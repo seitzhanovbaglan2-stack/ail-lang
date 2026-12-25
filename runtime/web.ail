@@ -1,0 +1,237 @@
+# For programs in a browser. compiler/wasm.py puts their library together from prelude.ail, the memory of chip.ail, this
+# file and the whole numbers of uefi.ail. An address has 4 bytes. What a browser can do itself is in web.js: every extern
+# whose DLL is not "wasm" is a function there, under its symbol. "wasm" is instructions, in hexadecimal digits.
+extern __web_print "web" "web_print" (ptr, i32)
+extern __web_time "web" "web_time" () f64
+extern __web_date "web" "web_date" (ptr)
+extern __web_now "web" "web_now" () f64
+extern __web_seed "web" "web_seed" () i32
+extern __web_file_size "web" "web_file_size" (ptr) i32
+extern __web_file_read "web" "web_file_read" (ptr, ptr)
+extern __web_window "web" "web_window" (ptr) i32
+extern __web_length "web" "web_length" (f64)
+extern __web_wide "web" "web_wide" () i32
+extern __web_high "web" "web_high" () i32
+extern __web_letters "web" "web_letters" (ptr, i32, ptr, ptr) i32
+extern __grow_memory "wasm" "4000" (i32) i32
+extern __copy "wasm" "FC0A0000" (ptr, ptr, i32)
+extern __fill_memory "wasm" "FC0B00" (ptr, i32, i32)
+extern __leading "wasm" "79A7" (i64) i32          # how many zero bits it begins with
+extern __bits "wasm" "BD" (f64) i64
+extern __number "wasm" "BF" (i64) f64
+extern __stop_here "wasm" "00" ()
+extern __stack "wasm" "2300" () i32
+
+global __free_from = 0          # filled in by the linker
+global __data_from = 0
+global __data_to = 0
+global __made = 0               # bytes given out since memory was collected
+const __STACK = 0x100000        # the end of our stack, as in wasm.py
+const on_web = true
+const __MOST = 0x20000000       # the heap never grows beyond 512 MB
+
+fn __no_memory()
+  __print_text("out of memory\n")
+  __ExitProcess(3)
+end
+
+fn __zero(p ptr, n): __fill_memory(p, 0, n)
+
+# --- memory: the rest of it is in chip.ail ---
+# New memory comes from the browser when there is no room. Nobody can look into the local variables of WebAssembly, so memory
+# is collected only when no function is running: between two pictures, and between the lines of the main program, whose
+# variables lie on our own stack. What is in use then is what they and the global variables lead to.
+fn __more_room(size)
+  if __heap == 0
+    bits = __MOST / 64
+    __starts = __free_from + 7 & -8
+    __heap = __starts + bits
+    __end = __heap
+    __next = __heap
+    have = (__free_from >> 16) + 2
+    if __grow_memory((__heap >> 16) + 1 - have) < 0: __no_memory()
+    __end = (__heap >> 16) + 1 << 16
+    store(pointer(__heap), __end - __heap)
+    __turn(__heap)
+    if size < __end - __heap: ret
+  end
+  more = max(size + 65535 >> 16, max(__end - __heap >> 18, 32))
+  if __end - __heap + (more << 16) > __MOST: more = size + 65535 >> 16
+  if __end - __heap + (more << 16) > __MOST or __grow_memory(more) < 0: __no_memory()
+  store(pointer(__end), more << 16)
+  __turn(__end)
+  __next = __end
+  __end += more << 16
+end
+
+# n zeroed bytes. plain = 1 promises that no addresses will be stored there.
+fn __get(n, plain) ptr
+  if n < 0 or n > __MOST - 16: __no_memory()
+  size = n + 11 & -8
+  at = 0
+  if __heap != 0: at = __find(size)
+  if at == 0
+    __more_room(size)
+    at = __find(size)
+  end
+  __made += size
+  store(pointer(at), size | plain << 2 | __round | 1)
+  __zero(pointer(at + 4), size - 4)
+  ret pointer(at + 4)
+end
+
+fn __between()
+  if __made > max(__end - __heap >> 1, 0x800000): __collect()
+end
+
+fn __collect()
+  __made = 0
+  if __next < __end: __find(0x7FFFFFF8)          # what the last round found unused
+  __round = __round ^ 2
+  __scan(__data_from, __data_to)
+  __scan(__stack(), __STACK)
+  __look_through()
+  while __missed
+    __missed = false
+    at = __heap
+    while at < __end
+      head = load(pointer(at))
+      if head < 0
+        store(pointer(at), head & 0x7FFFFFFF)
+        __scan(at + 4, at + (head & 0x7FFFFFF8))
+        __look_through()
+      end
+      at += head & 0x7FFFFFF8
+    end
+  end
+  __next = __heap
+end
+
+# Add one element's room. A full array moves and leaves a note where to.
+fn __grow(old ptr, size i32) ptr
+  p = __fresh(old)
+  n = 0
+  if p != null
+    n = load(p + -8)
+    room = load(p + -4)
+    if n < room
+      store(p + -8, n + 1)
+      ret p
+    end
+    if room < n or int(address(p)) < __heap
+      __print_text("push: this array has a fixed size\n")
+      __ExitProcess(3)
+    end
+  end
+  q = __new_array(n * 2 + 4, size)
+  if p != null: __copy(q, p, n * abs(size))
+  store(q + -8, n + 1)
+  if p != null: __forward(p, q)
+  ret q
+end
+
+# Checked indexing comes here when i is not below the length: the array has moved, or the program is wrong.
+fn __at(p ptr, i) ptr
+  q = __fresh(p)
+  if i < 0 or i >= load(q + -8): __stop_here()
+  ret q
+end
+
+# --- pictures and time ---
+global __web_step fn(f64)
+global __web_events fn(i32, i32, i32)
+
+# f(seconds) is called for every picture that the browser shows. A program for a browser may not wait or loop for ever.
+fn web_loop(f fn(f64)): __web_step = f
+
+# f(what, a, b): 1 pressed, 2 let go, 3 moved to a, b (points of the picture), 4 turned the wheel by a.
+fn web_events(f fn(i32, i32, i32)): __web_events = f
+
+fn web_length(seconds f64): __web_length(seconds)
+
+fn web_window(title str) ptr = pointer(i64(__web_window(title)))
+
+# The letters of a text, white, as points: 4 bytes each. size becomes their width and height.
+fn web_letters(text str, high, size i32[]) ptr
+  __web_letters(text, high, size, null)
+  p = pixels(size[0] * size[1] * 4 + 4)
+  __web_letters(text, high, size, p)
+  ret p
+end
+
+fn __web_frame(now f64)
+  __between()
+  if __web_step != null: __web_step(now)
+end
+
+fn __web_event(what, a, b)
+  if __web_events != null: __web_events(what, a, b)
+end
+
+# --- what programs ask of Windows ---
+fn __os_memcpy(to ptr, from ptr, n) ptr
+  __copy(to, from, n)
+  ret to
+end
+fn __os_GetStdHandle(n) ptr = pointer(i64(n))
+fn __os_WriteFile(h ptr, p ptr, n, done ptr, unused ptr) i32
+  __web_print(p, n)
+  store(done, n)
+  ret 1
+end
+fn __os_ReadFile(h ptr, p ptr, n, done ptr, unused ptr) i32
+  store(done, 0)
+  ret 1
+end
+fn __os_QueryPerformanceCounter(p ptr) i32
+  t = i64(__web_time() * 1000)
+  store(p, int(t))
+  store(p + 4, int(t >> 32))
+  ret 1
+end
+fn __os_QueryPerformanceFrequency(p ptr) i32
+  store(p, 1000000)
+  store(p + 4, 0)
+  ret 1
+end
+fn __os_GetLocalTime(p ptr): __web_date(p)
+fn __os_GetSystemTimeAsFileTime(p ptr)
+  t = i64(__web_now()) * 10000 + 116444736000000000        # since 1601, in steps of 100 ns
+  store(p, int(t))
+  store(p + 4, int(t >> 32))
+end
+fn time_us() i64 = i64(__web_time() * 1000)
+fn time_ms() i32 = int(__web_time())
+fn sleep(ms i32)
+end
+
+fn __os_GetClientRect(w ptr, p ptr) i32
+  store(p, 0)
+  store(p + 4, 0)
+  store(p + 8, __web_wide())
+  store(p + 12, __web_high())
+  ret 1
+end
+fn __os_GetForegroundWindow() ptr = pointer(1)
+fn __os_SwapBuffers(dc ptr) i32 = 1
+fn __os_SetWindowTextW(w ptr, text ptr) i32 = __web_window(text)
+fn __os_GetFileAttributesW(path ptr) i32 = -1 if __web_file_size(path) < 0 else 0
+
+fn firmware() ptr = null
+fn firmware_service(low i64, high i64) ptr = null
+fn firmware_key(wait bool) i32 = -1
+fn board() i32 = 0
+
+fn wide(s str) ptr = s                          # JavaScript reads UTF-8
+fn from_wide(w ptr) str = __text(w)
+
+# Files are those that came with the program or were given to it on the page.
+fn read_file(path str) str
+  n = __web_file_size(path)
+  if n < 0: ret null
+  p = __new_text(n)
+  __web_file_read(path, p)
+  ret p
+end
+fn write_file(path str, text str) bool = false
+fn args() str[] = ["ail"]

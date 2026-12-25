@@ -431,10 +431,16 @@ fn _begin()
   _wait_l = new f32[128]
   _wait_r = new f32[128]
   if _answer == 0.0: space("none")
+  if on_web                          # there it is silent for now
+    each_frame3d(_silent)
+    ret
+  end
   on_record3d(_record)
   each_frame3d(_frame)
   _timer(null, 0, 15, _tick)
 end
+
+fn _silent(dt f64): _sounds = new Sound[0]
 
 fn _tick(w ptr, message, id i64, time_)
   if message != 0 or w == null: _pump()

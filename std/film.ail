@@ -3228,6 +3228,10 @@ fn _open_asked()
 end
 
 fn _run_to(until f64)
+  if on_web
+    print("action() cannot wait in a browser: put the changes into on_frame(...) and end with run_film()")
+    exit(3)
+  end
   if _acting                                   # the program has just changed things
     watch3d(true)
     step3d(0)
@@ -3393,7 +3397,37 @@ fn _play(until f64)
   end
 end
 
+# In a browser, which says when: it may stop at a moment, or go back to an earlier one.
+fn _web_play(until f64)
+  now = min(until, _told)
+  dt = now - _time
+  if dt < 0.0
+    _fresh = true
+    dt = 0
+  end
+  _time = now
+  _go_on(dt)
+  place3d()
+  let area i32[4]
+  _client(null, area)
+  _paint(area[2], area[3])
+end
+
 fn run_film()
+  if on_web
+    if _shots == null
+      run3d()
+      ret
+    end
+    _mode = "play"
+    _shown = -1
+    _time = 0
+    step3d(0)
+    _told = film_length()
+    web_length(_told)
+    web_loop(_web_play)
+    ret
+  end
   if _mode == ""
     if _shots == null and len(args()) < 2
       run3d()
@@ -3975,6 +4009,10 @@ end
 # --- a film told step by step ---
 # From here on the program runs with the film: what stands below a shot(...) happens during it, and the next shot(...) waits for its end.
 fn action()
+  if on_web
+    print("action() cannot wait in a browser: put the changes into on_frame(...) and end with run_film()")
+    exit(3)
+  end
   if _acting: ret
   _acting = true
   _hide_the_unplaced()

@@ -287,6 +287,29 @@ imitation also names the line. This was tried on a virtual computer (QEMU with U
 The firmware's services do the work, so there is one program at a time and no driver but those of the firmware;
 `port_in`, `port_out` and machine code reach further.
 
+## In a browser
+
+```
+.\ail build scene.ail -o scene.html notes.txt   one page with everything in it; files after it are there for read_file("notes.txt")
+.\ail build scene.ail -o scene.wasm             only the program, and beside it ail.js, which starts it in a page
+.\ail where scene.ail 1037 497                  the lines of an error that the browser reported
+```
+
+The code becomes WebAssembly and the pictures of `std/3d` and `std/film` are drawn with WebGL 2, so a scene looks the same as on Windows. In a page of your own:
+
+```html
+<canvas id="c"></canvas><script src="ail.js"></script><script>
+fetch('scene.wasm').then(r => r.arrayBuffer()).then(b => ailStart(document.getElementById('c'), b, {files: {'scene.txt': 'car red'}}))
+  .then(p => { p.play(3); p.onstop = () => { /* ask something, then */ p.play(); }; });
+</script>
+```
+
+`p.play(3)` stops at second 3, `p.play()` goes on to the end, `p.time = 0` goes back. The same .wasm shows any number of scenes when a program reads what to
+show from a text file. A page may not wait, so a program ends with `run_film()` or `run3d()`, or gives a function to `web_loop(f)`, which gets the seconds; `action()`
+of `std/film` does not work there, there is no sound, and pictures from files and the modules made for Windows (`std/window`, `std/net`, `std/db`, ...) are missing: the
+compiler or the console of the browser says so. Memory is collected between pictures and between the lines of the main program, up to 512 MB: a road with cars takes 80 MB, a whole town
+(`ail new game3d`) does not fit yet. Tried in Chromium on Windows, not yet on phones.
+
 ## Large projects
 
 Split code into files and join them with `use`; each file is loaded once, and circular `use` is fine. Only the main file has
@@ -298,8 +321,8 @@ and those that depend on a changed signature. This works for functions that star
 | | |
 |---|---|
 | `ail.py` `ail.cmd` | the command |
-| `compiler/` | makes programs out of AIL code: x64 for Windows, RISC-V for chips |
-| `runtime/` | what every program can use without `use`: for Windows, for computers without it, for chips |
+| `compiler/` | makes programs out of AIL code: x64 for Windows, RISC-V for chips, WebAssembly for browsers |
+| `runtime/` | what every program can use without `use`: for Windows, for computers without it, for chips, for browsers |
 | `std/` | the modules: `use "std/window"` |
 | `templates/` | the programs of `ail new` |
 | `examples/` | the two programs above |
