@@ -1,0 +1,150 @@
+# Numbers, beside abs, min, max, sqrt, pow, exp, log, floor, ceil, sin, cos, tan, atan2 and random, which are always there.
+#   gcd(12, 18)  lcm(4, 6)  factorial(5)  comb(5, 2)  isqrt(17)  is_prime(7)  divmod(17, 5) gives (3, 2)
+#   log2(x)  log10(x)  hypot(x, y)  cbrt(x)  degrees(x)  radians(x)  isclose(a, b)  copysign(x, y)  sign(x)
+#   bin(5) "0b101"  oct(8) "0o10"  hex_of(255) "0xff"  from_base("ff", 16)
+fn gcd(a, b) i32
+  while b != 0
+    rest = a % b
+    a = b
+    b = rest
+  end
+  ret abs(a)
+end
+
+fn lcm(a, b) i32
+  if a == 0 or b == 0: ret 0
+  ret abs(a / gcd(a, b) * b)
+end
+
+fn factorial(n) i64
+  let whole i64 = 1
+  for i in 2..n + 1: whole *= i64(i)
+  ret whole
+end
+
+fn comb(n, k) i64
+  if k < 0 or k > n: ret 0
+  let whole i64 = 1
+  for i in min(k, n - k): whole = whole * i64(n - i) / i64(i + 1)
+  ret whole
+end
+
+fn perm(n, k) i64
+  if k < 0 or k > n: ret 0
+  let whole i64 = 1
+  for i in k: whole *= i64(n - i)
+  ret whole
+end
+
+fn isqrt(n) i32
+  root = int(sqrt(float(n)))
+  while root * root > n: root -= 1
+  ret root
+end
+
+fn is_prime(n) bool
+  if n < 2: ret false
+  i = 2
+  while i <= n / i
+    if n % i == 0: ret false
+    i += 1
+  end
+  ret true
+end
+
+# the whole part and the rest, which is never below 0 if b is above 0
+fn divmod(a, b) Tuple2<i32, i32>
+  rest = _rest(a, b)
+  ret Tuple2((a - rest) / b, rest)
+end
+
+fn _rest(a, b) i32
+  rest = a % b
+  ret rest + b if rest != 0 and (rest < 0) != (b < 0) else rest
+end
+
+fn pow_mod(a, n, m) i32
+  let whole i64 = 1
+  let step i64 = i64(_rest(a, m))
+  while n > 0
+    if n & 1: whole = whole * step % i64(m)
+    step = step * step % i64(m)
+    n = n >> 1
+  end
+  ret int(whole)
+end
+
+fn log2(x f64) f64
+  whole = log(x) / 0.6931471805599453
+  near = floor(whole + 0.5)
+  ret near if abs(whole - near) < 0.00000000000001 else whole
+end
+
+fn log10(x f64) f64
+  whole = log(x) / 2.302585092994046
+  near = floor(whole + 0.5)
+  ret near if abs(whole - near) < 0.00000000000001 else whole
+end
+
+fn log_of(x f64, base f64) f64
+  if base == 2.0: ret log2(x)
+  if base == 10.0: ret log10(x)
+  ret log(x) / log(base)
+end
+
+fn hypot(x f64, y f64) f64 = sqrt(x * x + y * y)
+
+fn cbrt(x f64) f64 = -pow(-x, 1.0 / 3.0) if x < 0.0 else pow(x, 1.0 / 3.0)
+
+fn degrees(x f64) f64 = x * 180.0 / 3.141592653589793
+
+fn radians(x f64) f64 = x * 3.141592653589793 / 180.0
+
+fn isclose(a f64, b f64) bool = a == b or abs(a - b) <= 0.000000001 * max(abs(a), abs(b))
+
+fn copysign(x f64, y f64) f64 = -abs(x) if y < 0.0 else abs(x)
+
+fn sign(x f64) i32 = 1 if x > 0.0 else -1 if x < 0.0 else 0
+
+fn bin(n) str = f"-0b{-n:b}" if n < 0 else f"0b{n:b}"
+
+fn oct(n) str = f"-0o{-n:o}" if n < 0 else f"0o{n:o}"
+
+fn hex_of(n) str = f"-0x{-n:x}" if n < 0 else f"0x{n:x}"
+
+fn is_whole(x f64) bool = x == floor(x)
+
+fn isnan(x f64) bool = x != x
+
+# to_base(255, 16) gives "ff"
+fn to_base(n i64, base) str
+  if n == 0: ret "0"
+  rest = -n if n < 0 else n
+  out = ""
+  while rest > 0
+    digit = int(rest % i64(base))
+    out = chr(digit + 48 if digit < 10 else digit + 87) + out
+    rest = rest / i64(base)
+  end
+  ret "-" + out if n < 0 else out
+end
+
+# the number that a text says in base 2 to 36, with or without 0x, 0b or 0o
+fn from_base(s str, base) i32
+  at = 0
+  while at < len(s) and s[at] == ' ': at += 1
+  minus = at < len(s) and s[at] == '-'
+  if minus: at += 1
+  if at + 1 < len(s) and s[at] == '0'
+    c = s[at + 1] | 32
+    if c == 'x' and base == 16 or c == 'b' and base == 2 or c == 'o' and base == 8: at += 2
+  end
+  whole = 0
+  for i in at..len(s)
+    c = s[i] | 32                     # small letters; it leaves digits alone
+    digit = c - 48 if c < 58 else c - 87
+    if digit < 0 or digit >= base: break
+    whole = whole * base + digit
+  end
+  ret -whole if minus else whole
+end

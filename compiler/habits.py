@@ -1,4 +1,4 @@
-"""What people and models who know other languages write, and how AIL says it. Used only to explain errors."""
+"""What people and models who know other languages write, and how AIL says it: other names of what is there, and advice for the rest."""
 import os
 import re
 
@@ -23,7 +23,7 @@ WORDS = {  # words at the start of a line
     **dict.fromkeys(('public', 'private', 'static', 'export', 'final', 'pub', 'async', 'await', 'unsafe', 'inline'), "leave this word out"),
     'pass': "leave it out; a block may be empty",
     'then': "leave it out, or write if x: statement",
-    'del': "nothing needs to be deleted; remove(xs, i) of std/list takes an element out",
+    'del': "write del m[key] or del xs[i]; memory is freed by itself",
 }
 CALLS = {
     **dict.fromkeys(('println', 'printf', 'puts', 'echo', 'log', 'fprintf', 'console_log'), PRINT),
@@ -32,8 +32,9 @@ CALLS = {
     **dict.fromkeys(('parseFloat', 'atof', 'double', 'to_float'), "float(s) makes an f64"),
     **dict.fromkeys(('String', 'toString', 'to_string', 'string', 'repr'), "str(x) makes a text"),
     **dict.fromkeys(('strlen', 'size', 'length', 'sizeof', 'count'), "len(x)"),
+    **dict.fromkeys(('setTimeout', 'setInterval'), 'a program runs line by line: sleep(500) waits half a second, then call the function'),
     **dict.fromkeys(('malloc', 'calloc', 'Array', 'list', 'array', 'vector', 'vec'), "xs = [] or xs = new i32[n]; memory is freed by itself"),
-    **dict.fromkeys(('dict', 'HashMap', 'Dictionary', 'Object', 'set_new', 'Set'), 'use "std/map"; m = new_map<str, i32>()'),
+    **dict.fromkeys(('dict', 'HashMap', 'Dictionary', 'Object', 'set_new', 'Set'), 'write m = {} or m = {"a": 1}'),
     **dict.fromkeys(('round', 'rint', 'lround'), "int(x + 0.5) is a whole number; fixed(x, 2) a text with two decimals"),
     **dict.fromkeys(('open', 'fopen', 'readFile'), 'read_file("a.txt") gives the whole text or null; write_file("a.txt", text); more in std/file'),
     **dict.fromkeys(('ord', 'charCodeAt'), "s[i] is already the number of a byte"),
@@ -42,19 +43,44 @@ CALLS = {
     **dict.fromkeys(('randint', 'rand', 'randrange', 'randInt'), "random(n) gives 0 to n - 1"),
     **dict.fromkeys(('memcpy', 'strcpy', 'strcat'), "assign texts and join them with +; ys = xs[:] copies an array"),
     **dict.fromkeys(('isinstance', 'type', 'typeof'), "types are known before the program runs"),
-    **dict.fromkeys(('map', 'any', 'all', 'zip', 'reduce', 'forEach'), "write a loop; std/list has filter and transform"),
+    **dict.fromkeys(('map', 'any', 'all', 'zip', 'reduce', 'forEach'), 'on an array: xs.map(x => x * 2), any(x > 2 for x in xs), zip(xs, ys)'),
     **dict.fromkeys(('add', 'insert_end', 'push_back', 'append'), "push(xs, x)"),
     'ball': 'sphere(radius, color) of std/3d', 'cube': 'box(width, height, depth, color) of std/3d',
     **dict.fromkeys(('load3d', 'load_obj', 'load_gltf', 'loadModel'), 'load_model("m.obj", color) of std/3d, load_glb("m.glb") of std/glb'),
 }
+CALL_NAMES = {  # other names of functions that are there
+    'println': 'print', 'puts': 'print', 'echo': 'print', 'parseInt': 'int', 'toInt': 'int', 'to_int': 'int', 'atoi': 'int', 'stoi': 'int', 'Int': 'int',
+    'parseFloat': 'float', 'atof': 'float', 'to_float': 'float', 'stof': 'float', 'Number': 'float', 'String': 'str', 'toString': 'str', 'to_string': 'str',
+    'strlen': 'len', 'size': 'len', 'length': 'len', 'fabs': 'abs', 'fmin': 'min', 'fmax': 'max', 'quit': 'exit', 'readline': 'input', 'readLine': 'input',
+    'Println': 'print', 'hex': 'hex_of', 'isNaN': 'isnan', 'trunc': 'int'}
+LONGER = {  # functions that have a name of their own when more or fewer values are given: split(s, ",", 1)
+    ('split', 3): 'split_some', ('replace', 4): 'replace_some', ('trim', 2): 'trim_of', ('trim_left', 2): 'trim_left_of', ('trim_right', 2): 'trim_right_of', ('starts', 3): 'starts_at',
+    ('find', 3): 'find_from', ('map_pop', 2): 'map_take', ('pow', 3): 'pow_mod', ('int', 2): 'from_base', ('log', 2): 'log_of', ('str', 2): 'to_base',
+    ('pad_left', 3): 'pad_left_with', ('pad_right', 3): 'pad_right_with'}
+OBJECTS = {'console': ('log', 'info', 'error', 'warn', 'debug'), 'fmt': ('Println', 'Print'), 'performance': (), 'Date': (), 'JSON': (), 'Object': (), 'Array': (),
+           'heapq': (), 'collections': (), 'functools': (), 'itertools': (), 'strings': (), 'strconv': (), 'copy': (), 'operator': (), 'String': (), 'Number': ()}
+HERE = {'round', 'random', 'list', 'range', 'dict', 'set', 'bool', 'ord', 'zip', 'map', 'filter', 'transform', 'min', 'max', 'sort', 'sorted', 'sort_by', 'sorted_by', 'reversed', 'sum',
+        'any', 'all', 'enumerate', 'repr', 'isinstance', 'next', 'Counter', 'defaultdict', 'deque', 'tuple', 'frozenset', 'Set', 'HashSet', 'Map', 'HashMap', 'OrderedDict', 'reduce', 'make'}
+OF_OBJECTS = {  # what the functions of these modules are called here
+    'heapq': {'heappush': 'heap_push', 'heappop': 'heap_pop'}, 'copy': {'copy': 'clone', 'deepcopy': 'clone'},
+    'strings': {'ToUpper': 'upper', 'ToLower': 'lower', 'Split': 'split', 'Join': 'join', 'Repeat': 'times', 'TrimSpace': 'trim', 'ReplaceAll': 'replace', 'HasPrefix': 'starts',
+                'HasSuffix': 'ends', 'Index': 'find', 'Fields': 'words', 'Title': 'title', 'Count': 'count_text'},
+    'String': {'fromCharCode': 'chr', 'fromCodePoint': 'chr'}, 'Number': {'isInteger': 'is_whole', 'isNaN': 'isnan', 'parseInt': 'int', 'parseFloat': 'float'},
+    'strconv': {'Itoa': 'str', 'Atoi': 'int', 'ParseFloat': 'float'}, 'Object': {'keys': 'keys', 'values': 'values', 'entries': 'map_items'}}
 METHODS = {  # after a point; those of arrays and texts
     'append': 'push', 'push_back': 'push', 'length': 'len', 'size': 'len', 'toString': 'str', 'to_string': 'str', 'strip': 'trim',
     'toUpperCase': 'upper', 'toLowerCase': 'lower', 'to_uppercase': 'upper', 'to_lowercase': 'lower', 'startswith': 'starts', 'startsWith': 'starts',
     'starts_with': 'starts', 'endswith': 'ends', 'endsWith': 'ends', 'ends_with': 'ends', 'indexOf': 'find', 'substring': 'substr',
-    'extend': 'append', 'concat': 'append', 'map': 'transform', 'index': 'index_of', 'toFixed': 'fixed'}
+    'extend': 'append', 'concat': 'append', 'map': 'transform', 'index': 'index_of', 'toFixed': 'fixed', 'trimStart': 'trim_left', 'lstrip': 'trim_left',
+    'trimEnd': 'trim_right', 'rstrip': 'trim_right', 'isdigit': 'is_digits', 'isnumeric': 'is_digits', 'isdecimal': 'is_digits', 'isalpha': 'is_letters', 'isspace': 'is_blank',
+    'islower': 'is_lower', 'isupper': 'is_upper', 'isalnum': 'is_alnum', 'rfind': 'find_last', 'lastIndexOf': 'find_last', 'chars': 'letters', 'charAt': 'letter_at',
+    'codePointAt': 'byte_at', 'toUpper': 'upper', 'toLower': 'lower', 'ToUpper': 'upper', 'ToLower': 'lower', 'to_upper': 'upper', 'to_lower': 'lower', 'uppercase': 'upper',
+    'lowercase': 'lower', 'trim_start': 'trim_left', 'trim_end': 'trim_right', 'findIndex': 'find_index', 'is_empty': 'is_blank', 'fields': 'words',
+    'padStart': 'pad_left', 'rjust': 'pad_left', 'padEnd': 'pad_right', 'ljust': 'pad_right', 'zfill': 'pad_zeros', 'replaceAll': 'replace', 'some': 'any_of', 'every': 'all_of',
+    'copy': 'clone', 'splitlines': 'lines', 'capitalize': 'capital', 'charCodeAt': 'byte_at', 'repeat': 'times', 'localeCompare': 'compare', 'compareTo': 'compare', 'removeprefix': 'remove_prefix', 'removesuffix': 'remove_suffix', 'strip_prefix': 'remove_prefix', 'strip_suffix': 'remove_suffix'}
 TYPES = {
     **dict.fromkeys(('list', 'List', 'Vec', 'vector', 'array', 'Array', 'slice'), "write i32[], str[] or Name[]"),
-    **dict.fromkeys(('dict', 'Dict', 'map', 'HashMap', 'Dictionary', 'object', 'Object'), 'use "std/map" and write Map<str, i32>'),
+    **dict.fromkeys(('dict', 'Dict', 'map', 'HashMap', 'Dictionary', 'object', 'Object'), "write Map<str, i32>"),
     **dict.fromkeys(('char', 'byte', 'u8', 'i8', 'uint8', 'Char'), "a byte is an i32, a text is str; bytes[100] is memory for bytes"),
     **dict.fromkeys(('u32', 'i16', 'u16', 'short', 'unsigned', 'number', 'Number', 'uint', 'usize', 'size_t'), "write i32, i64 or f64"),
     **dict.fromkeys(('u64', 'int64', 'i128'), "write i64"),
@@ -79,6 +105,25 @@ def owner(name):
             if re.search(rf'^(?:fn|struct|const|global) {name}\b', f.read(), re.M):
                 return f'add this line at the top: use "std/{file[:-4]}"'
     return ''
+
+
+COMMON = ('text', 'list', 'sort', 'map', 'math', 'file', 'time', 'json')     # these are found without `use`
+_found = {}
+
+
+def is_common(path):
+    return os.path.basename(path or '')[:-4] in COMMON and os.path.basename(os.path.dirname(path)) == 'std'
+
+
+def common(name):
+    """The everyday module of std that has `name`, or None."""
+    if not _found:
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'std')
+        for module in COMMON:
+            with open(os.path.join(folder, module + '.ail'), encoding='utf-8') as f:
+                for found in re.findall(r'^(?:fn|struct|const|global) ([^\W_]\w*)', f.read(), re.M):
+                    _found.setdefault(found, module)
+    return _found.get(name)
 
 
 def namesake(name, count):
@@ -127,7 +172,7 @@ def module(name, there):
     for own, others in MODULES.items():
         if word in others.split() and own in there:
             return f'that is in std/{own}: use "std/{own}"'
-    if word in ('math', 'random', 'core', 'prelude', 'builtin', 'builtins', 'system', 'console'):
+    if word in ('random', 'core', 'prelude', 'builtin', 'builtins', 'system', 'console'):
         return 'nothing has to be used for that: abs, sqrt, sin, random(n) and the like are always there; ail help lists them'
     import difflib
     near = difflib.get_close_matches(word, there, 1, 0.7)

@@ -99,6 +99,17 @@ end
 
 # The shortest text that reads back as exactly x.
 fn __format_float(x f64, b ptr)
+  if x - x != 0.0                 # nothing but inf, -inf and nan
+    let word = 'n' | 'a' << 8 | 'n' << 16
+    if x == x: word = 'i' | 'n' << 8 | 'f' << 16
+    if x < 0.0
+      b[0] = '-'
+      store(b + 1, word)
+    else
+      store(b, word)
+    end
+    ret
+  end
   let digits = 15
   while true
     ___gcvt(x, digits, b)
@@ -873,7 +884,259 @@ fn split(s str, separator str) str[]
   ret parts
 end
 
+# --- several values together: ret a, b ---
+struct Tuple2<A, B>
+  a A
+  b B
+end
+
+struct Tuple3<A, B, C>
+  a A
+  b B
+  c C
+end
+
+struct Tuple4<A, B, C, D>
+  a A
+  b B
+  c C
+  d D
+end
+
+struct Tuple5<A, B, C, D, E>
+  a A
+  b B
+  c C
+  d D
+  e E
+end
+
+struct Tuple6<A, B, C, D, E, F>
+  a A
+  b B
+  c C
+  d D
+  e E
+  f F
+end
+
+# --- what the signs mean for texts and arrays: "ab" * 3, [0] * n, xs + ys, xs[::2] ---
+fn __times_text(s str, n i32) str
+  let size = len(s)
+  let p = __new_text(size * __max_i32(n, 0))
+  for i in n: __RtlMoveMemory(p + i * size, s, size)
+  ret p
+end
+
+fn __times_array(xs ptr, n i32, size i32) ptr
+  let count = __array_len(xs)
+  let p = __new_array(count * __max_i32(n, 0), size)
+  let bytes_ = count * abs(size)
+  for i in n: __RtlMoveMemory(p + i * bytes_, xs, bytes_)
+  ret p
+end
+
+fn __join_arrays(a ptr, b ptr, size i32) ptr
+  let n = __array_len(a)
+  let m = __array_len(b)
+  let p = __new_array(n + m, size)
+  if n > 0: __RtlMoveMemory(p, a, n * abs(size))
+  if m > 0: __RtlMoveMemory(p + n * abs(size), b, m * abs(size))
+  ret p
+end
+
+# How many times a loop from `first` towards `last` runs.
+fn __steps(first i32, last i32, step i32) i32
+  if step == 0
+    __print_str("range: the step is 0\n")
+    __ExitProcess(3)
+  end
+  if step > 0: ret __max_i32((last - first + step - 1) / step, 0)
+  ret __max_i32((first - last - step - 1) / -step, 0)
+end
+
+# The place where a part with a step begins (`end_` false) or ends; 0x7fffffff says that none is given.
+fn __edge(at i32, n i32, step i32, end_ bool) i32
+  if at == 0x7fffffff
+    if step > 0: ret n if end_ else 0
+    ret -1 if end_ else n - 1
+  end
+  if at < 0: at += n
+  if step > 0: ret __max_i32(__min_i32(at, n), 0)
+  ret __max_i32(__min_i32(at, n - 1), -1)
+end
+
+fn __step_str(s str, from i32, to i32, step i32) str
+  let n = len(s)
+  let first = __edge(from, n, step, false)
+  let count = __steps(first, __edge(to, n, step, true), step)
+  let p = __new_text(count)
+  let q ptr = s
+  for i in count: p[i] = q[first + i * step]
+  ret p
+end
+
+fn __step_array(xs ptr, from i32, to i32, step i32, size i32) ptr
+  let n = __array_len(xs)
+  let first = __edge(from, n, step, false)
+  let count = __steps(first, __edge(to, n, step, true), step)
+  let p = __new_array(count, size)
+  let width = abs(size)
+  for i in count: __RtlMoveMemory(p + i * width, xs + (first + i * step) * width, width)
+  ret p
+end
+
+# --- how f"{x:>8,.2f}" writes ---
+fn __str_base(n i64, base i32, big bool) str
+  let b bytes[72]
+  let at = 71
+  let rest = n
+  while at == 71 or rest != 0
+    let digit = __abs_i32(int(rest % i64(base)))
+    at -= 1
+    b[at] = digit + 48 if digit < 10 else digit + 55 if big else digit + 87
+    rest = rest / i64(base)
+  end
+  if n < 0
+    at -= 1
+    b[at] = '-'
+  end
+  ret str_from(b + at, 71 - at)
+end
+
+fn __commas(s str) str
+  let n = len(s)
+  let first = 0
+  if n > 0
+    if s[0] == '-': first = 1
+  end
+  let whole = first
+  while whole < n
+    if s[whole] == '.': break
+    whole += 1
+  end
+  let extra = __max_i32((whole - first - 1) / 3, 0)
+  let p = __new_text(n + extra)
+  let to = 0
+  for i in n
+    if i > first and i < whole and (whole - i) % 3 == 0
+      p[to] = ','
+      to += 1
+    end
+    p[to] = s[i]
+    to += 1
+  end
+  ret p
+end
+
+fn __plus(s str) str
+  if len(s) > 0
+    if s[0] == '-': ret s
+  end
+  ret __concat("+", s)
+end
+
+# `side`: 0 the text stands left, 1 right, 2 in the middle, 3 right with the filling after the sign. The width counts letters, not bytes.
+fn __pad(s str, width i32, side i32, fill i32) str
+  let n = len(s)
+  let letters = 0
+  for c in s
+    if c & 0xC0 != 0x80: letters += 1
+  end
+  let more = width - letters
+  if more <= 0: ret s
+  let before = 0 if side == 0 else more / 2 if side == 2 else more
+  let p = __new_text(n + more)
+  let sign = 0
+  if side == 3 and n > 0
+    if s[0] == '-' or s[0] == '+': sign = 1
+  end
+  for i in n + more: p[i] = fill
+  if sign > 0: p[0] = s[0]
+  let q ptr = s
+  __RtlMoveMemory(p + before + sign, q + sign, n - sign)
+  ret p
+end
+
 # --- numbers ---
+fn __power_i32(a i32, n i32) i32
+  let result = 1
+  while n > 0
+    if n & 1 == 1: result = result * a
+    a = a * a
+    n = n >> 1
+  end
+  ret result
+end
+
+fn __power_i64(a i64, n i32) i64
+  let result i64 = 1
+  while n > 0
+    if n & 1 == 1: result = result * a
+    a = a * a
+    n = n >> 1
+  end
+  ret result
+end
+
+# a // b rounds down, a / b towards 0.
+fn __floor_i32(a i32, b i32) i32
+  let q = a / b
+  if q * b != a and (a < 0) != (b < 0): q -= 1
+  ret q
+end
+
+fn __floor_i64(a i64, b i64) i64
+  let q = a / b
+  if q * b != a and (a < i64(0)) != (b < i64(0)): q -= i64(1)
+  ret q
+end
+
+fn __floor_f64(a f64, b f64) f64 = floor(a / b)
+
+# the rest as in Python: it has the sign of b
+fn __mod_i32(a i32, b i32) i32
+  let rest = a % b
+  if rest != 0 and (rest < 0) != (b < 0): rest += b
+  ret rest
+end
+
+fn __mod_i64(a i64, b i64) i64
+  let rest = a % b
+  if rest != i64(0) and (rest < i64(0)) != (b < i64(0)): rest += b
+  ret rest
+end
+
+fn __mod_f64(a f64, b f64) f64
+  let rest = fmod(a, b)
+  if rest != 0.0 and (rest < 0.0) != (b < 0.0): rest += b
+  ret rest
+end
+
+fn __round_up(x f64) i32 = int(floor(x + 0.5))
+
+# 2.5 becomes 2 and 3.5 becomes 4, as in Python
+fn __round_even(x f64) i32
+  let near = int(floor(x + 0.5))
+  if float(near) - x == 0.5 and near % 2 != 0: near -= 1
+  ret near
+end
+
+fn __round_to(x f64, n i32) f64
+  let p = pow(10.0, float(n))
+  ret floor(x * p + 0.5) / p
+end
+
+fn __random_float() f64 = float(random(0x40000000)) / 1073741824.0
+
+# 5 instead of 5.0, as JavaScript shows it.
+fn __short_float(x f64) str
+  s = __str_float(x)
+  n = len(s)
+  if n > 2 and s[n - 1] == '0' and s[n - 2] == '.': ret substr(s, 0, n - 2)
+  ret s
+end
+
 fn __min_i32(a i32, b i32) i32
   if a < b
     ret a
@@ -964,6 +1227,10 @@ fn random(n i32) i32
   __seed = __seed ^ (__seed >> 17 & 32767)
   __seed = __seed ^ __seed << 5
   ret (__seed & 2147483647) % n
+end
+
+fn __set_seed(n i32)
+  __seed = n * 2 + 1
 end
 
 fn exit(code i32)

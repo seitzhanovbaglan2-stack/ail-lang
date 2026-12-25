@@ -1,6 +1,8 @@
 # Sort an array in place. Equal elements keep their order.
 #   sort(xs)              numbers or text, smallest first
 #   sort_by(xs, before)   anything; fn before(a T, b T) bool says whether a belongs before b, for example a.price < b.price
+#   sort_key(xs, x => x.price)   by what the function gives; sort_key(xs, x => x.price, true) largest first
+#   sorted(xs)  sorted_key(xs, x => x.age)   a new array; the old one stays as it is
 fn _widest(n, width) i32
   while width < n - width: width = width * 2
   ret width
@@ -87,3 +89,77 @@ end
 
 fn sort_f64(xs f64[]): sort(xs)
 fn sort_str(xs str[]): sort(xs)
+
+fn sorted<T>(xs T[]) T[]
+  ys = xs[:]
+  sort(ys)
+  ret ys
+end
+
+fn sorted_by<T>(xs T[], before fn(T, T) bool) T[]
+  ys = xs[:]
+  sort_by(ys, before)
+  ret ys
+end
+
+fn sort_down<T>(xs T[], down bool)
+  if down: _sort_with(xs, xs[:], true)
+  else: sort(xs)
+end
+
+fn sorted_down<T>(xs T[], down bool) T[]
+  ys = xs[:]
+  sort_down(ys, down)
+  ret ys
+end
+
+fn sort_key<T, K>(xs T[], key fn(T) K, down bool = false)
+  keys = new K[len(xs)]
+  for i, x in xs: keys[i] = key(x)
+  _sort_with(xs, keys, down)
+end
+
+fn sorted_key<T, K>(xs T[], key fn(T) K, down bool = false) T[]
+  ys = xs[:]
+  sort_key(ys, key, down)
+  ret ys
+end
+
+# Sort `xs` in the order of `keys`, which is sorted, too.
+fn _sort_with<T, K>(xs T[], keys K[], down bool)
+  n = len(xs)
+  spare = new T[n]
+  spare_keys = new K[n]
+  width = 1
+  while width < n
+    low = 0
+    while low + width < n
+      middle = low + width
+      end_ = min(middle + width, n)
+      for i in width
+        spare[i] = xs[low + i]
+        spare_keys[i] = keys[low + i]
+      end
+      a = 0
+      b = middle
+      to = low
+      while a < width
+        take = false
+        if b < end_: take = keys[b] > spare_keys[a] if down else keys[b] < spare_keys[a]
+        if take
+          xs[to] = xs[b]
+          keys[to] = keys[b]
+          b += 1
+        else
+          xs[to] = spare[a]
+          keys[to] = spare_keys[a]
+          a += 1
+        end
+        to += 1
+      end
+      low = end_
+    end
+    if width >= n - width: break
+    width = width * 2
+  end
+end

@@ -36,7 +36,8 @@ Try them: `.\ail examples/programs/shop.ail` and `.\ail examples/scenes/kazakh.a
 
 **Start from a program that works:** `ail new` lists them (app, window, game, 3d, model, film, movie, game3d, city3d, server, data, tool, os, basic), `ail new game my.ail` writes one,
 `ail my.ail` runs it. `ail help` prints the next section, `ail help window` how to use a module.
-The next section is the whole language: paste it into a prompt.
+The next section is the whole language: paste it into a prompt. Code written from habit in the style of Python, JavaScript, C, Go, Rust or Kotlin
+[works as well](#if-you-know-another-language).
 
 ## The language
 
@@ -45,7 +46,7 @@ One statement per line, `#` comments. Blocks close with `end`; a block of one st
 ```ail
 use "std/map"                  # another file: path relative to this one, or a std module; more on one line: use "std/3d" "std/film"
 const LIMIT = 20
-global calls = 0               # shared by all functions; other variables are local
+global calls = 0               # shared by all functions, which may change it; other variables are local
 
 struct Item
   name str
@@ -90,6 +91,8 @@ print(first([2.5, 1], 0), first(["a"], ""))
   i32 becomes i64 or f64 by itself; back with `int(x)`. `0xFFFFFFFF` is -1 as an i32 and 4294967295 beside an i64. Two i32 give an i32 that wraps, so write `i64(a) * b` for a big product.
   `/` on whole numbers drops the fraction.
 - **Functions are values:** `f = add` then `f(1, 2)`; pass them, keep them in fields, or give them to Windows as callbacks.
+- **Other forms:** `x => x * 2` is a function without a name; `{"a": 1}` a map and `m["a"]` its value; `[x * x for x in xs if x > 1]`; `a, b = b, a`;
+  first values `fn f(a, b = 2)` and arguments by name `f(1, b = 3)`.
 - **Operators,** loosest first: `a if condition else b`, `or`, `and`, `not`, `== != < <= > >= in`, `|`, `^`, `&`, `<< >>`, `+ -`, `* / %` (`%` also of f64). Shift by 0..31, or 0..63 for i64.
 - **Arrays:** `[1, 2]` and `new i32[n]` (zeroed) grow with `push`. `let a i32[100]` and `let b bytes[64]` are faster fixed arrays that vanish
   with their block. Indexes are checked, except on `ptr`; `xs[-1]` is the last element.
@@ -97,13 +100,14 @@ print(first([2.5, 1], 0), first(["a"], ""))
 - **Methods:** `x.f(a)` means `f(x, a)`, or `item_f(x, a)` if x is an `Item` and there is such a function: `m.set(k, v)` is `map_set(m, k, v)`.
 - **Generic:** `fn swap<A, B>(p Pair<A, B>) Pair<B, A>`, `struct Pair<A, B>`. The types of a call follow from its arguments or from where the
   result goes; else write them: `none<str>()`, `new Map<str, Item>`.
-- **Text:** `s + t`, `==` and `<` compare contents, `s[i]` is a byte, `'A'` is 65. `f"{x} and {y:.2f}"` puts values into it, `str(n)` converts one.
+- **Text:** `s + t`, `==` and `<` compare contents, `s[i]` is a byte, a number (`chr(s[i])` is its letter), `'A'` is 65. `f"{x} and {y:.2f}"` puts values into it, `str(n)` converts one.
   Text never changes in place; build long text with `std/text`.
 - **Structs and arrays are references:** a function may `push` to an array it was given. `null` is the empty one. Memory that nothing uses
   any more is reused by itself. Keep a variable for memory that only Windows still points to.
 - `let x T = v` states a type, for example `let next Node = null`.
 - Statements outside functions are the program; or write `fn main()`. `ret n` there is the exit code.
 - A `global` gets any value, `global names = read_lines("a.txt")`, calculated when the program starts, in the order of the lines; below a statement of the main program one that calls a function waits for its line.
+- `==` compares what is in arrays and maps; two structs are the same only if they are one.
 - Nothing throws: functions give `null`, `false` or -1 when something fails, as their module says.
 - An expression continues on the next line only inside parentheses. A file sees its own names and those of the files it uses,
   its own first; names starting with `_` stay private. Only struct names must differ across the whole program.
@@ -121,6 +125,7 @@ A line `# icon: car.png` in the program gives its EXE and its window that pictur
 | | |
 |---|---|
 | [std/text](std/text.ail) [std/list](std/list.ail) [std/sort](std/sort.ail) [std/map](std/map.ail) | join, replace, trim, columns; insert, remove, filter; sorting; from keys to values |
+| [std/math](std/math.ail) | gcd, factorial, divmod, is_prime, log10, hypot; numbers in base 2, 8 and 16 |
 | [std/file](std/file.ail) [std/time](std/time.ail) [std/process](std/process.ail) | files and folders; dates and clock; running other programs |
 | [std/json](std/json.ail) [std/net](std/net.ail) [std/server](std/server.ail) [std/sql](std/sql.ail) | JSON; HTTP(S) requests; web sites; SQLite databases |
 | [std/crypto](std/crypto.ail) | passwords, encryption, SHA-256, random tokens |
@@ -155,25 +160,60 @@ Machine code: `extern ticks "code" "0F 31 48 C1 E2 20 48 09 D0 C3" () i64`.
 
 ## If you know another language
 
-These all work: `x: i32 = 5`, `:=`, `fn f(a: i32) -> i32`, `return`, `else if`, `elsif`, `then` and `do` at the end of a line, `i++`, `&& || !`,
-`True`, `None`, `nil`, `//` before a comment on its own line, `;` at the end of a line, `xs.append(x)`, `xs.length`, `s.contains(t)`,
-`for i in range(n)`, `for i, x in enumerate(xs)`, `math.sqrt(x)`, `input("Name: ")`.
+Write as you are used to. This is a whole program for AIL, and nothing has to be imported:
 
-These do not, and the error says what to write:
+```python
+class Shop:
+    def __init__(self, name, goods=None):
+        self.name = name
+        self.goods = goods or {}
+
+    def add(self, what, price, count=1):
+        self.goods[what] = price * count
+        return self
+
+shop = Shop("Corner").add("tea", 1.5, count=2).add("nut", 4)
+best = max(shop.goods, key=lambda g: shop.goods[g])
+print(f"{shop.name}: {sum(shop.goods.values()):.2f}, best {best}")
+```
+
+And so is this:
+
+```js
+const goods = [{ name: "tea", price: 2.5 }, { name: "nut", price: 4 }];
+const dear = goods.filter(g => g.price > 3).map(({ name }) => name.toUpperCase());
+let total = 0;
+for (const { price } of goods) total += price;
+console.log(`total ${total.toFixed(2)}`, dear.join(", "), goods.length > 1 ? "many" : "one");
+```
+
+| | What works, beside the forms of AIL |
+|---|---|
+| Blocks | `end`, `{ }`, or indentation alone |
+| Functions | `def`, `function`, `func`, `fun`; `*nums`, `...nums`; `lambda x: x + 1`, `x => x + 1`, `\|x\| x + 1`, `function (x) { ... }`; functions inside of functions that change its variables (`nonlocal`); `yield` gives an array |
+| Variables | `let`, `var`, `const`, `int x = 5`, `x: int = 5`, `x := 5`; `const { name, age = 5 } = p`, `[a, b] = [b, a]`, `first, *rest = xs`; `n++`, `a \|\|= b`; types such as `list[int]`, `Vec<i32>`, `[]int`, `number`, `usize`, `Double` |
+| Choices and loops | `c ? a : b`, `ready && go()`, `a ?? b`, `p?.name`, `0 < x < 10`, `switch`, `match`, `when`, also as a value; `for (let i = 0; i < n; i++)`, `for (const x of xs)`, `for i, x in enumerate(xs)`, `for i := range xs`, `1..=5`, `do ... while`, `loop`, `for ... else`, `pass`, `del` |
+| Texts | `'text'`, `` `${x}` ``, `"%d" % n`, `"{}".format(x)`, `println!("{:.2}", x)`; `s.upper()`, `s.toUpperCase()`, `s.split(",", 1)`, `", ".join(xs)`, `s[::-1]`; `json.dumps(x)`, `JSON.stringify(x)` |
+| Lists, maps, sets | `xs.append(x)`, `xs.map(f).filter(g).reduce(h, 0)`, `xs.map((x, i) => x * i)`, `xs[1:3] = [9]`, `Array(3).fill(0)`, `xs.sort(key=...)`, `sorted`, `sum`, `any`, `zip`; `m["a"] += 1`, `m.items()`, `Object.entries(m)`, `defaultdict(list)`, `Counter`, `new Map()`, `set()`; `(1, "a")` |
+| Classes | `class` with `__init__`, `constructor` or fields; `self`, `this`, `get`, `static`, `__str__`, `__eq__`, `__lt__`, `Dog.count += 1`, `impl`; two of a `@dataclass` or `data class` are equal when their fields are |
+| Modules | `import math`, `random.randint(1, 6)`, `Math.max(a, b)`, `console.log(x)`, `fmt.Println(x)`; an import of these is not needed |
+
+**The same sign may mean another thing.** A file with `def`, `function`, `===`, `console.log` or an import of Python is read as that language: `7 / 2` is 3.5, `s[0]` is
+a letter, `'a'` is a text, and for Python `-7 % 3` is 2. In all other files `7 / 2` is 3, `s[0]` is a number, `'a'` is 97 and `-7 % 3` is -1. One file should have
+one style.
+
+Words of AIL such as `end`, `fn`, `use` and `new` are names where a file has no other use for them: `start, end = 0, 5`.
+
+This does not work, and the error says what to write:
 
 | Instead of | Write |
 |---|---|
-| `{ }` or indentation alone | `end` after every block |
-| `def f(x):`, `function f(x)` | `fn f(x i32) i32` |
-| `var x = 5`, `int x = 5` | `x = 5` |
-| `'text'` | `"text"`; `'a'` is the number of one byte |
-| `c ? a : b` | `a if c else b` |
-| `{"a": 1}` | `use "std/map"`, `m = new_map<str, i32>()`, `m.set("a", 1)` |
-| `class`, methods inside | `struct`, then functions `fn show(p Item)`, called `p.show()` |
-| `x => x + 1`, `lambda` | a function with a name, passed by its name |
-| `try`, `throw` | a test of the result: `if text == null: ...` |
-| `import math` | nothing; other modules: `use "std/time"` |
-| default and named arguments | every argument, in order |
+| `try`, `except`, `throw` | a test of the result: `if text == null: ...` |
+| `class Dog(Animal)` | the fields of both, or one field `base Animal` |
+| `{ name: "Ann", greet() { ... } }` | a class |
+| `None` where a number is expected, values of different types in one list | -1 or a flag; a struct |
+| `**options`, `async`, `setTimeout`, a `yield` without end | arguments by name; a plain call; `sleep(ms)`; a limit |
+| regular expressions | `find`, `split`, `starts`, `replace` |
 
 ## Commands
 
@@ -268,7 +308,7 @@ and those that depend on a changed signature. This works for functions that star
 
 `ail.py` is the command, `compiler/ailc02.py` the driver. The steps are `function_parser.py` → `checker.py` → `function_codegen.py` →
 `pe64_compact.py`. `crash.py` runs a program and finds the lines of a crash; `testing.py` is `ail test`, `guide.py` is `ail new` and
-`ail help`, `habits.py` has the advice for words of other languages, `firmware.py` imitates a computer without Windows, `disk.py` makes a disk.
+`ail help`, `friendly.py` and `habits.py` know how other languages say it, `firmware.py` imitates a computer without Windows, `disk.py` makes a disk.
 Built-ins are AIL code in `runtime/prelude.ail` and, without Windows, `runtime/uefi.ail`; modules are in `std/`, programs of `ail new` in `templates/`.
 The people of `std/person` are calculated from `std/human.dat`; it was made once from the human shape of
 [MakeHuman](http://www.makehumancommunity.org), which its authors gave to everybody (CC0). Programs do not need MakeHuman.

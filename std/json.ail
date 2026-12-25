@@ -217,6 +217,14 @@ fn _string(r _Reader) str
   ret ""
 end
 
+# a text as JSON writes it, with quotes
+fn json_quoted(s str) str
+  if s == null: ret "null"
+  t = new_text()
+  _quote(t, s)
+  ret text_str(t)
+end
+
 fn json_text(j Json) str
   t = new_text()
   _write(t, j)

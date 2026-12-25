@@ -79,7 +79,7 @@ def section(title):
     text = read(ROOT, 'README.md')
     start = text.index(f'## {title}\n')
     end = text.find('\n## ', start + 3)
-    return text[start:end if end > 0 else len(text)].strip()
+    return text[start:end if end > 0 else len(text)].strip().replace('\\|', '|')       # as a table of GitHub needs it
 
 
 def explain(words, usage):
@@ -102,7 +102,7 @@ def explain(words, usage):
     if word in ('commands', 'command', 'options'):
         print(usage)
         return 0
-    if word in ('habits', 'python', 'javascript', 'js', 'c', 'c++', 'rust', 'go', 'java'):
+    if word in ('habits', 'python', 'javascript', 'js', 'c', 'c++', 'rust', 'go', 'java', 'kotlin'):
         print(section('If you know another language'))
         return 0
     found = [f'std/{name}: {line.lstrip("# ")}' for name in names(STD) for line in read(STD, name + '.ail').split('\n')

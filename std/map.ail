@@ -1,6 +1,8 @@
 # Hash map. Keys are text or whole numbers, values anything; a new_map() without types goes from text to i32.
 #   m = new_map()  or  new Map<str, f64>  or  new Map<i32, Item>       write its type as Map<str, f64>
 #   map_set(m, "a", 1)  map_get(m, "a", 0) (the last is for absent keys)  map_has(m, "a")  map_remove(m, "a")
+#   m = {"a": 1, "b": 2}   m["a"]   m["c"] = 3   "a" in m   len(m)   for k, v in m   m.get("x", 0)   m.remove("a")     say the same in short
+#   a set is a map to bool:   s = {1, 2, 3}   s.add(4)   2 in s   set_of(xs)
 #   for k in m.keys: ...   len(m.keys)   m.values[i] belongs to m.keys[i]; the order is that of adding, until something is removed
 struct Map<K = str, V = i32>
   keys K[]
@@ -36,12 +38,12 @@ fn map_get<K, V>(m Map<K, V>, key K, default V) V
   ret m.values[at - 1]
 end
 
-fn map_set<K, V>(m Map<K, V>, key K, value V)
+fn map_set<K, V>(m Map<K, V>, key K, value V) Map<K, V>
   i = _slot(m, key)
   at = m.slots[i]
   if at != 0
     m.values[at - 1] = value
-    ret
+    ret m
   end
   push(m.keys, key)
   push(m.values, value)
@@ -52,6 +54,7 @@ fn map_set<K, V>(m Map<K, V>, key K, value V)
     free(old)
     for k in len(m.keys): m.slots[_slot(m, m.keys[k])] = k + 1
   end
+  ret m
 end
 
 # The last key takes the place of the removed one. False if there was none.
@@ -78,4 +81,106 @@ fn map_remove<K, V>(m Map<K, V>, key K) bool
   pop(m.keys)
   pop(m.values)
   ret true
+end
+
+# {"a": 1, "b": 2} is map_of(["a", "b"], [1, 2]).
+fn map_of<K, V>(keys K[], values V[]) Map<K, V>
+  m = new Map<K, V>
+  for i, k in keys: map_set(m, k, values[i])
+  ret m
+end
+
+fn set_of<K>(xs K[]) Map<K, bool>
+  m = new Map<K, bool>
+  for x in xs: map_set(m, x, true)
+  ret m
+end
+
+fn map_items<K, V>(m Map<K, V>) Tuple2<K, V>[]
+  let all_ Tuple2<K, V>[] = new Tuple2<K, V>[0]
+  for i, k in m.keys: push(all_, Tuple2<K, V>(k, m.values[i]))
+  ret all_
+end
+
+fn map_clear<K, V>(m Map<K, V>)
+  m.keys = new K[0]
+  m.values = new V[0]
+  m.slots = new i32[0]
+end
+
+fn map_copy<K, V>(m Map<K, V>) Map<K, V> = map_of(m.keys, m.values)
+
+fn map_update<K, V>(m Map<K, V>, other Map<K, V>)
+  for i, k in other.keys: map_set(m, k, other.values[i])
+end
+
+# Take the key out and give its value.
+fn map_pop<K, V>(m Map<K, V>, key K, default V) V
+  value = map_get(m, key, default)
+  map_remove(m, key)
+  ret value
+end
+
+# The value of the key, which is removed.
+fn map_take<K, V>(m Map<K, V>, key K) V
+  value = m[key]
+  map_remove(m, key)
+  ret value
+end
+
+# The value of the key; if there is none, `value` becomes it.
+fn map_setdefault<K, V>(m Map<K, V>, key K, value V) V
+  if not map_has(m, key): map_set(m, key, value)
+  ret map_get(m, key, value)
+end
+
+fn map_union<K, V>(a Map<K, V>, b Map<K, V>) Map<K, V>
+  m = map_copy(a)
+  map_update(m, b)
+  ret m
+end
+
+fn map_intersection<K, V>(a Map<K, V>, b Map<K, V>) Map<K, V>
+  m = new Map<K, V>
+  for i, k in a.keys
+    if map_has(b, k): map_set(m, k, a.values[i])
+  end
+  ret m
+end
+
+fn map_difference<K, V>(a Map<K, V>, b Map<K, V>) Map<K, V>
+  m = new Map<K, V>
+  for i, k in a.keys
+    if not map_has(b, k): map_set(m, k, a.values[i])
+  end
+  ret m
+end
+
+# How often each element is there.
+fn counted<K>(xs K[]) Map<K, i32>
+  m = new Map<K, i32>
+  for x in xs: map_set(m, x, map_get(m, x, 0) + 1)
+  ret m
+end
+
+# From pairs such as [("a", 1), ("b", 2)].
+fn map_from<K, V>(items Tuple2<K, V>[]) Map<K, V>
+  m = new Map<K, V>
+  for x in items: map_set(m, x.a, x.b)
+  ret m
+end
+
+# The n keys with the largest values, and these: for the words that are there most often.
+fn map_most<K>(m Map<K, i32>, n) Tuple2<K, i32>[]
+  let out Tuple2<K, i32>[] = new Tuple2<K, i32>[0]
+  taken = new bool[len(m.keys)]
+  while len(out) < n and len(out) < len(m.keys)
+    best = -1
+    for i, v in m.values
+      if not taken[i] and (best < 0 or v > m.values[best]): best = i
+    end
+    taken[best] = true
+    push(out, Tuple2<K, i32>(m.keys[best], m.values[best]))
+  end
+  ret out
 end

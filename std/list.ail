@@ -2,11 +2,28 @@
 #   index_of(xs, x) (-1 if absent)  contains(xs, x)  last(xs)  sum(xs)  reverse(xs) (in place)
 #   insert(xs, i, x)  remove(xs, i) (gives the element)  append(xs, more)  slice(xs, from, to)  clone(xs)
 #   filter(xs, keep)  fn keep(x T) bool        transform(xs, f)  fn f(x T) U        count(xs, keep)
+#   filter(xs, x => x > 2)   transform(xs, x => x * 2)   any_of(xs, x => x < 0)  all_of(xs, x => x > 0)  reduce(xs, (a, b) => a + b, 0)
+#   choice(xs)  shuffle(xs)  randint(1, 6)  uniform(0.0, 1.0)
+#   smallest(xs)  largest(xs)  reversed(xs)  count_of(xs, x)  remove_value(xs, x)  find_by(xs, x => x > 2)  pairs(xs, ys)
+#   largest_by(xs, p => p.age)  smallest_by(xs, f)  find_index(xs, x => x > 2)  clear(xs)  splice(xs, at, count)  flat(lists)
+#   heap_push(h, x)  heap_pop(h)  an array whose smallest element comes out first
 fn index_of<T>(xs T[], x T) i32
   for i in len(xs)
     if xs[i] == x: ret i
   end
   ret -1
+end
+
+fn last_index_of<T>(xs T[], x T) i32
+  at = len(xs) - 1
+  while at >= 0 and xs[at] != x: at -= 1
+  ret at
+end
+
+# every element becomes x; gives the same array
+fn fill<T>(xs T[], x T) T[]
+  for i in len(xs): xs[i] = x
+  ret xs
 end
 
 fn contains<T>(xs T[], x T) bool = index_of(xs, x) >= 0
@@ -77,5 +94,230 @@ end
 fn transform<T, U>(xs T[], f fn(T) U) U[]
   out = new U[len(xs)]
   for i in len(xs): out[i] = f(xs[i])
+  ret out
+end
+
+fn any(xs bool[]) bool
+  for x in xs
+    if x: ret true
+  end
+  ret false
+end
+
+fn all(xs bool[]) bool
+  for x in xs
+    if not x: ret false
+  end
+  ret true
+end
+
+fn any_of<T>(xs T[], test_ fn(T) bool) bool
+  for x in xs
+    if test_(x): ret true
+  end
+  ret false
+end
+
+fn all_of<T>(xs T[], test_ fn(T) bool) bool
+  for x in xs
+    if not test_(x): ret false
+  end
+  ret true
+end
+
+# The first element that passes, or null or 0.
+fn find_by<T>(xs T[], test_ fn(T) bool) T
+  for x in xs
+    if test_(x): ret x
+  end
+  let nothing T
+  ret nothing
+end
+
+fn reduce<T, U>(xs T[], f fn(U, T) U, start U) U
+  result = start
+  for x in xs: result = f(result, x)
+  ret result
+end
+
+fn smallest<T>(xs T[]) T
+  best = xs[0]
+  for x in xs
+    if x < best: best = x
+  end
+  ret best
+end
+
+fn largest<T>(xs T[]) T
+  best = xs[0]
+  for x in xs
+    if x > best: best = x
+  end
+  ret best
+end
+
+fn reversed<T>(xs T[]) T[]
+  n = len(xs)
+  ys = new T[n]
+  for i in n: ys[i] = xs[n - 1 - i]
+  ret ys
+end
+
+fn count_of<T>(xs T[], x T) i32
+  n = 0
+  for y in xs
+    if y == x: n += 1
+  end
+  ret n
+end
+
+# Take out the first element that is `x`. False if there is none.
+fn remove_value<T>(xs T[], x T) bool
+  i = index_of(xs, x)
+  if i < 0: ret false
+  remove(xs, i)
+  ret true
+end
+
+# Elements side by side, as far as both go: for a, b in pairs(xs, ys)
+fn pairs<A, B>(xs A[], ys B[]) Tuple2<A, B>[]
+  let all_ Tuple2<A, B>[] = new Tuple2<A, B>[0]
+  for i in min(len(xs), len(ys)): push(all_, Tuple2<A, B>(xs[i], ys[i]))
+  ret all_
+end
+
+# By chance: one of the elements; all of them in another order; a whole number from `low` to `high`; any number between two.
+fn choice<T>(xs T[]) T = xs[random(len(xs))]
+
+fn shuffle<T>(xs T[])
+  for i in len(xs)
+    j = i + random(len(xs) - i)
+    x = xs[i]
+    xs[i] = xs[j]
+    xs[j] = x
+  end
+end
+
+fn randint(low, high) i32 = low + random(high - low + 1)
+
+fn uniform(low f64, high f64) f64 = low + (high - low) * float(random(0x40000000)) / 1073741824.0
+
+fn largest_by<T, K>(xs T[], key fn(T) K) T
+  best = xs[0]
+  top = key(best)
+  for x in xs
+    k = key(x)
+    if k > top
+      best = x
+      top = k
+    end
+  end
+  ret best
+end
+
+fn smallest_by<T, K>(xs T[], key fn(T) K) T
+  best = xs[0]
+  low = key(best)
+  for x in xs
+    k = key(x)
+    if k < low
+      best = x
+      low = k
+    end
+  end
+  ret best
+end
+
+fn find_index<T>(xs T[], test_ fn(T) bool) i32
+  for i, x in xs
+    if test_(x): ret i
+  end
+  ret -1
+end
+
+fn clear<T>(xs T[])
+  while len(xs) > 0: pop(xs)
+end
+
+# Take `count` elements out from `at` on, and give them.
+fn splice<T>(xs T[], at, count) T[]
+  let out T[] = new T[0]
+  while len(out) < count and at < len(xs): push(out, remove(xs, at))
+  ret out
+end
+
+# splice(xs, at, count) with others in their place
+fn splice_in<T>(xs T[], at, count, other T[]) T[]
+  out = splice(xs, at, count)
+  for i, x in other: insert(xs, at + i, x)
+  ret out
+end
+
+# the elements from `from` to `to` give way to those of `other`; places below 0 count from the end
+fn set_part<T>(xs T[], from, to, other T[])
+  rest = clone(xs[to:])
+  first = clone(xs[:from])
+  while len(xs) > len(first): pop(xs)
+  append(xs, other)
+  append(xs, rest)
+end
+
+fn flat<T>(lists T[][]) T[]
+  let out T[] = new T[0]
+  for xs in lists
+    for x in xs: push(out, x)
+  end
+  ret out
+end
+
+fn heap_push<T>(heap T[], x T)
+  push(heap, x)
+  i = len(heap) - 1
+  while i > 0 and heap[i] < heap[(i - 1) / 2]
+    up = (i - 1) / 2
+    y = heap[i]
+    heap[i] = heap[up]
+    heap[up] = y
+    i = up
+  end
+end
+
+fn heap_pop<T>(heap T[]) T
+  top = heap[0]
+  end_ = pop(heap)
+  if len(heap) == 0: ret top
+  heap[0] = end_
+  i = 0
+  while true
+    low = i
+    for j in 2 * i + 1..2 * i + 3
+      if j < len(heap) and heap[j] < heap[low]: low = j
+    end
+    if low == i: ret top
+    y = heap[i]
+    heap[i] = heap[low]
+    heap[low] = y
+    i = low
+  end
+  ret top
+end
+
+fn heapify<T>(xs T[])
+  all_ = clone(xs)
+  clear(xs)
+  for x in all_: heap_push(xs, x)
+end
+
+# The columns of a table: [[1, 2], [3, 4]] gives [[1, 3], [2, 4]].
+fn columns<T>(rows T[][]) T[][]
+  out = new T[][0]
+  if len(rows) == 0: ret out
+  for i in 0..len(rows[0])
+    column = new T[0]
+    for row in rows
+      if i < len(row): push(column, row[i])
+    end
+    push(out, column)
+  end
   ret out
 end

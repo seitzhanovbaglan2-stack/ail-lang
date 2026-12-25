@@ -16,14 +16,15 @@ sys.path.insert(0, HERE)
 
 import cache
 import checker
-from checker import Checker, CompileErrors, Symbol, show, size_of, substitute, type_args
+from checker import Checker, CompileErrors, Symbol, clone, show, size_of, substitute, type_args
+from friendly import Better, Module, Share, names_in, vague
 from function_codegen import MOVED, FunctionCodeGenerator
-from function_parser import AilError, FunctionParser, Node, tokenize
+from function_parser import FOREIGN_TYPES, AilError, FunctionParser, Node, calls, tokenize, written as changed
 from pe64_compact import link
 
 PRELUDE = os.path.join(cache.ROOT, 'runtime', 'prelude.ail')
 # A function or test that can be compiled alone: one line, or an indented body closed by `end` in the first column.
-CHUNK = re.compile(r'''^fn[ \t][^\n=\#]*(?:=|\)[^\n()=:\#]*:)[ \t]*[^\s\#=][^\n]*(?:(?:(?<=[,(\[+*/%=&|-])|(?<=[ \t]or)|(?<=[ \t]and))\n[^\n]*|\n[ \t]*[\])][^\n]*)*$
+CHUNK = re.compile(r'''^fn[ \t]+\w[^\n(=\#]*(?:\((?:[^()\n\#"]|"[^"\n]*"|\((?:[^()\n]|\([^()\n]*\))*\))*\))?[^\n=\#:{(]*(?:=|:)[ \t]*[^\s\#=][^\n]*(?:(?:(?<=[,(\[+*/%=&|-])|(?<=[ \t]or)|(?<=[ \t]and))\n[^\n]*|\n[ \t]*[\])][^\n]*)*$
                      |^fn[ \t][^\n]*\n(?:(?:[ \t\#][^\n]*)?\n)*end[ \t]*(?:\#[^\n]*)?$
                      |^test[ \t]+(?!"[^"\n]*"[ \t]*(?:\#|$))(?!-=)["\w(-][^\n]*$(?!\n[ \t]+[^\s\#])
                      |^test(?:[ \t]+"(?:[^"\\\n]|\\.)*")?[ \t]*(?:\#[^\n]*)?\n(?:(?:[ \t\#][^\n]*)?\n)*end[ \t]*(?:\#[^\n]*)?$''', re.M | re.X)
@@ -64,19 +65,78 @@ class Declaration:
     """A top-level name. `signature` is all that other functions depend on."""
     generics = ()   # type parameters with their defaults: (('T', 'i32'),)
     generic = None  # for a generic function or struct with chosen types: its general declaration
+    loose = ()      # parameters without a type: each choice of types makes a function of its own
+    names = None    # those of its parameters
+    first = None    # the values of those that may be left out
+    guessed = False  # its result type is not written, but found
+    unsure = given = None   # parameters whose types were only guessed: what is open, and the better types found since
+    broken = False  # its text has a mistake
+    open = False    # ... and not known yet, or not known to be still right
     is_test = False
+    entry = tree = text = source = make = key = binding = None
     def __init__(self, kind, name, id, file, at, **attrs):
         self.kind, self.name, self.id, self.file, self.at = kind, name, id, file, at
         self.__dict__.update(attrs)
 
+    def head(self):
+        """The names of its parameters, and the values of those that may be left out."""
+        d = self.generic or self
+        if d.names is None or d.first is None:
+            tree = read_function(d)
+            d.names, d.first = tuple(p[0] for p in tree.params), tree.first
+        return d.names, d.first
 
+
+def written(node):
+    """What a value says, without where it stands."""
+    if node.__class__ is Node:
+        return f"{node.kind}({' '.join(written(v) for k, v in node.__dict__.items() if k not in ('kind', 'line', 'col'))})"
+    return '[' + ' '.join(map(written, node)) + ']' if node.__class__ in (list, tuple) else repr(node)
+
+
+def parse(file, tokens, action, types=None, source=''):
+    """`action(parser)`; blocks end with `end`, or if that does not work out, where the lines stand further left again."""
+    parsers, first = [], None
+    for indented in (False, True):
+        parser = FunctionParser(tokens, types, indented)
+        parser.strict, parser.own = file.trusted, file.own
+        parser.folder = os.path.dirname(file.path) if file.path else None
+        try:
+            return action(parser), indented
+        except AilError as e:
+            if file.trusted or first and (e.error_id == 'E006' or re.search(r'^[ \t]*end\b', source, re.M)):
+                raise first or e
+            if first:
+                raise e
+            first = e
+
+
+def read_function(item, types=None):
+    """The tree of a function or test as it was written, with these types for its type parameters."""
+    if item.text:
+        action = (lambda p: p.parse_test().tree) if item.is_test else lambda p: p.parse_function()
+        return parse(item.file, tokenize(item.text, item.at.line), action, types, item.text)[0]
+    tokens, start, owner, indented = item.source
+    parser = FunctionParser(tokens, types, indented, start)
+    parser.strict, parser.own = item.file.trusted, item.file.own
+    parser.folder = os.path.dirname(item.file.path) if item.file.path else None
+    if owner == 'test':
+        return parser.parse_test().tree
+    if owner and owner[0] == 'typed':                           # int add(int a, int b) {
+        return parser.parse_function_rest(item.at, parser.next().value, ret=owner[1])
+    if owner == 'arrow':
+        return parser.parse_arrow()
+    return parser.parse_receiver() if owner == 'receiver' else parser.parse_method(*owner) if owner else parser.parse_function()
+
+
+OWN_TYPE = re.compile(r'\b(?:struct|class|enum|type|interface)[ \t]+(\w+)')
 STD = os.path.normcase(os.path.join(cache.ROOT, 'std', ''))
 
 
 class SourceFile:
     def __init__(self, path, stored):
         self.path = path
-        self.trusted = bool(path) and os.path.normcase(path).startswith(STD)
+        self.trusted = bool(path) and (os.path.normcase(path).startswith(STD) or path == PRELUDE)
         self.stored = stored or {}  # cached functions of the previous build
         self.kept = {}              # those of this build
         self.checks, self.kept_checks = {}, {}  # the same for tests, and for generic functions that only tests use
@@ -84,6 +144,8 @@ class SourceFile:
         self.changed = False
         self.names = {}             # what this file defines
         self.uses = []              # files it names with `use`
+        self.extra = {}             # modules of std that it needs without naming them: name -> file
+        self.rest = None            # what is outside of its functions
         self.embedded = []          # and with embed()
         self.finder = None
 
@@ -102,7 +164,13 @@ class Compiler:
         self.tests = []
         self.late = {}          # by file: the globals whose values are calculated when the program starts
         self.instances = {}     # generic functions and structs with chosen types
+        self.done = {}          # their machine code
         self.current = None     # the function being compiled
+        self.enums = {}         # name: the type of its values
+        self.objects = {}       # structs without a name, made of {a: 1, b: "x"}
+        self.guesses = {}       # of variables whose lists are filled by other functions: id of the function -> what is known of them
+        self.main_names, self.promoted, self.refused = {}, {}, set()    # variables of the main program; those that functions use
+        self.settled, self.asking, self.trial = set(), [], False
         self.incomplete = False  # some names are missing, so checking would only repeat the problem
 
     def fail(self, file, error):
@@ -123,6 +191,8 @@ class Compiler:
             if self.version and path:
                 file.checks = cache.load(path, '.checks', self.version) or {}
         self.embeds(file, source)
+        file.own = frozenset(OWN_TYPE.findall(source)) & FOREIGN_TYPES.keys()        # struct Int: not that of other languages
+        own = ' '.join(sorted(file.own))
         found, rest = [], []  # `rest`: text outside separately compiled functions, line numbers preserved
         last = line = 0
         for m in CHUNK.finditer(source):
@@ -132,33 +202,35 @@ class Compiler:
             at = AilError('', '', line + 1, 1)
             if text[0] == 't':
                 if file.tested:
-                    key = cache.digest(f'test {path}\n{text}{self.embeds(file, text)}'.encode())
+                    key = cache.digest(f'test {path}\n{text}{self.embeds(file, text)}{own}'.encode())
                     self.add_test(file, at, file.checks.get(key), key, text)
                 line += text.count('\n')
                 last = m.end()
                 continue
-            key = cache.digest(f'{prefix}{path}\n{text}{self.embeds(file, text)}'.encode())
+            key = cache.digest(f'{prefix}{path}\n{text}{self.embeds(file, text)}{own}'.encode())
             entry, tree = file.stored.get(key), None
             if not entry:
                 tree = self.parse_chunk(file, text, line + 1)
-            if entry and len(entry) == 4:  # a generic function has no code of its own
-                found.append(Node('fn', at, name=entry[0], types=entry[1], ret=entry[2], generics=entry[3], entry=None, key=key,
-                                  text=text, tree=None))
-            elif entry:
-                found.append(Node('fn', at, name=entry[0], types=entry[1], ret=entry[2], entry=entry, key=key, text=text, tree=None))
-            elif tree:
-                found.append(self.function_node(tree, key, text))
+                if tree:
+                    found.append(self.function_node(tree, key, text))
+            else:
+                generics, head = entry[3] if len(entry) == 5 else (), entry[4 if len(entry) == 5 else 8]
+                found.append(Node('fn', at, name=entry[0], types=entry[1], ret='?' if head[3] else entry[2], generics=generics, head=head,
+                                  entry=entry if len(entry) != 5 else None, key=key, text=text, tree=None, source=None))
             line += text.count('\n')
             last = m.end()
         rest.append(source[last:])
         top = []
         try:
-            parser = FunctionParser(tokenize(''.join(rest)))
-            parser.folder = os.path.dirname(path) if path else None
-            declarations, top = parser.parse_program()
+            tokens = tokenize(''.join(rest))
+            (declarations, top), indented = parse(file, tokens, lambda p: p.parse_program(), source=source)
+            file.rest = tokens, indented
             for d in declarations:
                 if d.kind == 'use':
                     self.use(file, d)
+                elif d.kind == 'enum':
+                    self.enums[d.name] = d.type
+                    found.append(d)
                 elif d.kind == 'test':
                     if file.tested:
                         self.add_test(file, d, tree=d.tree)
@@ -169,6 +241,8 @@ class Compiler:
             self.incomplete = True
         for d in found:
             self.declare(file, d, prefix)
+        for name in file.stored.get('extra') or ():
+            self.add_module(file, name)
         if is_main:
             self.top = top
         elif top:
@@ -195,15 +269,19 @@ class Compiler:
 
     @staticmethod
     def function_node(tree, key=None, text=None):
-        return Node('fn', tree, name=tree.name, types=[p[1] for p in tree.params], ret=tree.ret,
-                    entry=None, key=key, text=text, tree=tree, generics=tree.__dict__.get('generics', ()))
+        attrs = tree.__dict__
+        first = attrs.get('first') or {}
+        return Node('fn', tree, name=tree.name, types=[p[1] for p in tree.params], ret=tree.ret, entry=None, key=key, text=text, tree=tree,
+                    generics=attrs.get('generics', ()), source=None if text else attrs.get('source'), first=first,
+                    unsure=attrs.get('open'), head=(tuple(p[0] for p in tree.params), attrs.get('loose', ()), written([(n, v) for n, v in first.items()]) if first else '', tree.ret == '?'))
 
     def add_test(self, file, at, entry=None, key=None, text=None, tree=None):
         tree = tree or not entry and self.parse_chunk(file, text, at.line)
         if entry or tree:
             id = f'{file.path}:test {at.line}'
             item = Declaration('fn', entry[0] if entry else tree.name, id, file, at, types=[], ret='void', entry=entry, key=key, text=text,
-                               tree=tree, is_test=True, signature=f"fn {id}()void")
+                               tree=tree, is_test=True, signature=f"fn {id}()void", kept_head=((), (), '', False),
+                               source=None if text else tree.source)
             self.functions.append(item)
             self.tests.append(item)
 
@@ -240,9 +318,8 @@ class Compiler:
 
     def parse_chunk(self, file, text, line):
         try:
-            parser = FunctionParser(tokenize(text, line))
-            parser.folder = os.path.dirname(file.path) if file.path else None
-            return parser.parse_test().tree if text[0] == 't' else parser.parse_function()
+            tokens = tokenize(text, line)
+            return parse(file, tokens, (lambda p: p.parse_test().tree) if text[0] == 't' else lambda p: p.parse_function(), source=text)[0]
         except AilError as e:
             self.fail(file, e)
             if text[0] == 't':
@@ -275,6 +352,11 @@ class Compiler:
             hint = habits.module(name, sorted(x[:-4] for x in os.listdir(os.path.join(cache.ROOT, 'std')) if x.endswith('.ail')))
         self.fail(file, AilError('E017', f"File not found: {name}", d.line, d.col, hint))
 
+    def add_module(self, file, name):
+        """A module of std that `file` needs, but does not name."""
+        path = os.path.join(cache.ROOT, 'std', name + '.ail')
+        file.extra[name] = self.files.get(os.path.normcase(path)) or self.add_file(path, read_source(path))
+
     def declare(self, file, d, prefix=''):
         # Files may reuse each other's names, except for structs, whose name is their type.
         first = file.names.get(d.name) or d.kind == 'struct' and d.name[0] != '_' and self.structs.get(d.name)
@@ -288,13 +370,20 @@ class Compiler:
         id = f'{prefix or file.path}:{d.name}'
         item = file.names[d.name] = Declaration(d.kind, d.name, id, file, d, signature=None)
         if d.kind == 'fn':
-            item.types, item.ret, item.entry, item.key, item.text, item.tree = d.types, d.ret, d.entry, d.key, d.text, d.tree
-            item.generics = d.__dict__.get('generics', ())
-            item.signature = f"fn {id}({','.join(item.types)}){item.ret}{item.generics or ''}"
-            if not item.generics:
+            item.types, item.ret, item.entry, item.key, item.text, item.tree, item.source = d.types, d.ret, d.entry, d.key, d.text, d.tree, d.source
+            item.generics, item.kept_head = d.generics, d.head
+            item.names, item.loose, _, item.guessed = d.head
+            item.first = d.__dict__.get('first') if d.head[2] else {}
+            item.unsure = d.__dict__.get('unsure')
+            item.broken = d.tree is not None and d.tree.body is None
+            self.sign(item)
+            if not item.generics and not item.loose:
+                item.open = item.guessed
                 self.functions.append(item)
             elif d.key:
-                file.kept[d.key] = item.name, item.types, item.ret, item.generics
+                file.kept[d.key] = item.name, item.types, item.ret, item.generics, d.head
+        elif d.kind == 'enum':
+            item.signature = f"enum {d.type}"
         elif d.kind == 'extern':
             item.types, item.ret, item.dll = d.params, d.ret, d.dll
             item.symbol = d.name[2:] if prefix and d.name.startswith('__') else d.symbol
@@ -321,28 +410,57 @@ class Compiler:
             offset += size
         item.size = max(checker.ADDRESS, (offset + checker.ADDRESS - 1) & -checker.ADDRESS)
         item.signature = f"struct {item.layout}{item.generics or ''}"
+        tree = item.at.__dict__
+        if tree.get('first') or tree.get('starts'):
+            item.signature += f" {tree['starts']} {written([(n, v) for n, v in tree['first'].items()])}"
+
+    @staticmethod
+    def sign(item):
+        head = item.kept_head
+        item.signature = f"fn {item.id}({','.join(item.types)}){item.ret}{item.generics or ''} {' '.join(head[0])}{head[1] or ''}{head[2]}"
 
     def instance(self, d, name, find):
         """The generic function or struct `d` with the types in `name`, such as 'Map<str,i32>'."""
-        args = type_args(name)[1]
-        if len(args) != len(d.generics):
+        args, name = type_args(name)[1], name.lstrip('$')
+        if d.loose:
+            args = args or ['i32'] * len(d.loose)
+        if len(args) != len(d.loose or d.generics):
             return None
         private = {w: find(w) for w in re.findall(r'\b_\w*', ','.join(args))}  # other files may have the same private names
         id = f"{d.id}{name[name.index('<'):]}{''.join(p.id for p in private.values() if p)}"
         item = self.instances.get(id)
         if item:
             return item
+        if d.loose:
+            own = dict(zip(d.loose, args))
+            item = self.instances[id] = Declaration('fn', name if name[-2:] != '<>' else d.name, id, d.file, d.at, generic=d, private=private, user=self.current,
+                                                    binding={'$' + n: t for n, t in own.items()}, types=[own.get(n, t) for n, t in zip(d.names, d.types)], ret=d.ret)
+            return self.add_instance(item, d)
         binding = dict(zip((g for g, _ in d.generics), args))
         item = self.instances[id] = Declaration(d.kind, name, id, d.file, d.at, generic=d, binding=binding, private=private, user=self.current)
         if d.kind == 'struct':
             self.lay_out(item, [(n, substitute(t, binding)) for n, t in d.at.fields])
             return item
         item.types, item.ret = [substitute(t, binding) for t in d.types], substitute(d.ret, binding)
-        item.signature = f"fn {id}({','.join(item.types)}){item.ret}"
-        item.key = d.key and cache.digest(f"{d.key}{id}".encode())
-        item.entry, item.tree = self.main.stored.get(item.key) or self.main.checks.get(item.key), None
-        self.functions.append(item)
+        return self.add_instance(item, d)
+
+    def add_instance(self, item, d):
+        """It is compiled only when a function that needs it is finished: see want()."""
+        item.kept_head = d.kept_head[0], (), d.kept_head[2], d.guessed
+        item.guessed = item.open = d.guessed
+        self.sign(item)
+        item.key = d.key and cache.digest(f"{d.key}{item.id}".encode())
+        item.entry = self.done.get(item.id) or self.main.stored.get(item.key) or self.main.checks.get(item.key)
         return item
+
+    def want(self, item, find):
+        """Compile the generic functions that `item` uses, too."""
+        for name, _ in item.entry[3]:
+            if name[-1] == '>':
+                d = find(name)
+                if d and d.kind == 'fn' and not d.__dict__.get('wanted'):
+                    d.wanted = True
+                    self.todo.append(d)
 
     # --- names ---
     def finder(self, file):
@@ -366,25 +484,73 @@ class Compiler:
                         found[name] = d
             names.update(found)
         library = self.library_names() if self.library else {}
-        file.finder = self.make_finder(lambda name: names.get(name) or (library.get(name) if name[:2] != '__' else None),
-                                       lambda: [*names, *library])
+        more = {}
+        if not file.extra:
+            own = lambda name: names.get(name) or (library.get(name) if name[:2] != '__' else None)
+        else:                      # modules that are not named come last, one after the other
+            seen = set(seen)
+            for module in file.extra.values():
+                level = [module]
+                while level:
+                    for used in level:
+                        seen.add(used)
+                        for name, d in used.names.items():
+                            if name[0] != '_':
+                                more.setdefault(name, d)
+                    level = [u for f in level for u in f.uses if u not in seen]
+            own = lambda name: names.get(name) or (library.get(name) if name[:2] != '__' else None) or more.get(name)
+
+        def plain(name):
+            if name[:1] == '$':                # that of std, though the program has one with the same name
+                d = names.get(name[1:])
+                return d if d and d.file.trusted else library.get(name[1:]) or more.get(name[1:])
+            return own(name)
+        file.finder = self.make_finder(plain, lambda: [*names, *library])
+        if file is self.main:
+            file.finder.main_names, file.finder.promoted = self.main_names, self.promoted
+        if not file.trusted and self.library:
+            file.finder.extra = lambda name: self.extra(file, name)
         return file.finder
 
     def make_finder(self, plain, names):
         def find(name):
             if name[-1:] != '>':
-                return plain(name)
-            d = find(name[:name.index('<')])
-            return self.instance(d, name, find) if d and d.generics else None
+                d = plain(name) or name[:5] == 'Obj__' and self.object(name) or None
+            else:
+                d = find(name[:name.index('<')])
+                d = self.instance(d, name, find) if d and (d.generics or d.loose) else None
+            if d and d.open and d not in self.asking:
+                self.find_result(d)
+            return d
         find.names = names
         return find
+
+    def object(self, name):
+        """The struct of {name: "Ann", age: 30}, whose fields may have any types."""
+        if name not in self.objects:
+            fields = name[5:].split('__')
+            types = [f'T{i}' for i in range(len(fields))]
+            at = Node('struct', AilError('', '', 1, 1), name=name, fields=list(zip(fields, types)), generics=tuple((t, 'i32') for t in types), first={}, methods=[],
+                      starts=False, constants=[], open={})
+            item = self.objects[name] = Declaration('struct', name, 'object:' + name, self.main, at, signature=None, generics=at.generics)
+            self.lay_out(item, at.fields)
+        return self.objects[name]
+
+    def extra(self, file, name):
+        """`name` is not known: take the module of std that has it, and begin again."""
+        import habits
+        module = habits.common(name.lstrip('$'))
+        if module and module not in file.extra:
+            raise Module(file, module)
 
     def item_finder(self, item):
         """What function `item` sees. A generic one also knows the types chosen for it, wherever they are defined."""
         find = self.finder(item.file)
         if not item.generic:
             return find
-        return self.make_finder(lambda name: item.private.get(name) or find(name) or self.structs.get(name), find.names)
+        own = self.make_finder(lambda name: item.private.get(name) or find(name) or self.structs.get(name), find.names)
+        own.__dict__.update((k, v) for k, v in find.__dict__.items() if k != 'names')
+        return own
 
     def library_names(self):
         return next(iter((self.library or self).files.values())).names
@@ -396,7 +562,7 @@ class Compiler:
         if item.kind == 'struct':
             seen = set()
             for name, type_ in d.fields:
-                check.check_type(substitute(type_, dict(d.generics)), d)
+                type_ == 'null' or check.check_type(substitute(type_, dict(d.generics)), d)
                 if name in seen or type_ == 'void':
                     raise AilError('E009', f"Field '{name}' of {d.name} is {'repeated' if name in seen else 'void'}", d.line, d.col)
                 seen.add(name)
@@ -404,12 +570,17 @@ class Compiler:
             value = item.value = check.check_const(d)
             item.signature = f"const {value.type} {value.value!r}"
         else:
-            type_, array, values = check.check_global(d)
+            open_ = vague(d.value) if d.type is None and d.value is not None else d.__dict__.get('vague')
+            if d.type is None and open_ and open_[0] == '?' and d.value.kind == 'var':          # global hero = null: what it is follows later
+                type_, array, values = 'null', None, []
+            else:
+                type_, array, values = check.check_global(d)
             if values is None:
                 if self.testing or not d.__dict__.get('placed'):
                     self.late.setdefault(item.file, []).append(d)
                 values = ()
             item.sym = Symbol(d.name, type_, array, item.id)
+            item.sym.vague, item.sym.key = open_, item
             item.signature = f"global {item.id} {type_} {array}"
             if array:
                 code = {1: '<B', 4: '<i', 8: '<d' if type_ == 'f64[]' else '<q'}[array[0]] if type_ != 'f32[]' else '<f'
@@ -421,79 +592,337 @@ class Compiler:
             item.storage = size, header, data
 
     # --- functions ---
-    def compile_function(self, item):
-        """Fill item.entry: (name, types, ret, dependencies, non-ASCII text?, code, unwind data, fixups)."""
-        find, self.current = self.item_finder(item), item
-        if item.entry:
-            for name, signature in item.entry[3]:
-                d = find(name)
-                if (d and d.signature) != signature:
-                    item.entry = None
-                    if not item.generic:
-                        item.tree = self.parse_chunk(item.file, item.text, item.at.line)
-                    break
+    def fresh(self, item):
+        """The tree of a function to be checked, which changes it."""
+        tree, item.tree = item.tree, None
+        if item.make:
+            return item.make()
+        tree = tree or read_function(item.generic or item, item.binding)
+        if item.given:
+            tree.params = [(n, item.given.get(n, t), at) for n, t, at in tree.params]
+        if self.enums:
+            self.plain_types(tree)
+        if not item.file.trusted and tree.body:                       # def f(xs=None): if xs is None: xs = []
+            for i, (name, type_, at) in enumerate(tree.params):
+                if type_ == 'null' and name in changed(tree.body):
+                    tree.params = [*tree.params[:i], ('%' + name, type_, at), *tree.params[i + 1:]]
+                    tree.body = [Node('let', at, name=name, type=None, value=Node('var', at, name='null')), *tree.body]
+        return tree
+
+    def plain_types(self, node):
+        """The type of an enum is that of its values."""
+        plain = lambda t: substitute(t, self.enums) if t.__class__ is str else (plain(t[0]), t[1]) if t.__class__ is tuple and len(t) == 2 else t
+        if node.__class__ is list:
+            for n in node:
+                self.plain_types(n)
+        elif node.__class__ is Node:
+            for key, value in node.__dict__.items():
+                if key == 'params':
+                    node.params = [(n, plain(t), at) for n, t, at in value]
+                elif key in ('type', 'item', 'ret', 'declared') and value.__class__ in (str, tuple):
+                    node.__dict__[key] = plain(value)
+                elif value.__class__ in (Node, list):
+                    self.plain_types(value)
+
+    def checker(self, item):
+        check = Checker(self.item_finder(item), self.library_names(), self.library is None, item.file.trusted, self.safe is not None)
+        check.id, check.item = item.id, item
+        check.known = dict(self.guesses.get(item.id, ()))
+        return check
+
+    def still_right(self, item):
+        """Is the machine code of `item` still that of its text? Otherwise forget it."""
+        find = self.item_finder(item)
+        for name, signature in item.entry[3]:
+            d = find(name)
+            if (d and d.signature) != signature:
+                item.entry = None
+                return False
+        return True
+
+    def find_result(self, item):
+        """The type of what a function gives, which is not written."""
+        self.asking.append(item)
+        before, self.current = self.current, item
+        try:
+            if item.entry and self.still_right(item):
+                ret = item.entry[2]
+            elif (item.generic or item).broken:
+                ret = 'i32'
             else:
-                return
-        if item.generic:
-            d = item.generic
-            tokens = d.tree.__dict__.get('tokens') if d.tree else tokenize(d.text, d.at.line)
-            if d.tree and d.tree.body is None:
-                return
-            parser = FunctionParser(tokens, item.binding)
-            parser.folder = os.path.dirname(item.file.path) if item.file.path else None
-            item.tree = parser.parse_function()
-        if item.tree is None or item.tree.body is None:
+                ret = self.checker(item).find_result(lambda: self.fresh(item))
+        except Share:
+            if not self.trial:
+                raise
             return
-        check = Checker(find, self.library_names(), self.library is None, item.file.trusted, self.safe is not None)
-        check.check_function(item.tree)
+        finally:
+            self.asking.pop()
+            self.current = before
+        if ret == 'any':                              # it depends on one that is asked for now
+            if self.asking:
+                return
+            self.fail(item.file, AilError('E014', f"The type of what '{item.name}' gives cannot be found out", item.at.line, item.at.col, "write it after the parameters: fn f(x) i32"))
+            ret = 'i32'
+        item.ret, item.open = 'void' if ret == 'null' else ret, False
+        self.sign(item)
+
+    def compile_function(self, item):
+        """Fill item.entry: (name, types, ret, dependencies, non-ASCII text?, code, unwind data, fixups, head, functions inside, their variables)."""
+        self.current = item
+        if (item.generic or item).broken or item.entry and self.still_right(item):
+            return
+        if item.open:
+            self.find_result(item)
+        check = self.checker(item)
+        again = lambda: self.typed_tree(item)
+        tree = check.check_function(again(), again)
         if check.errors:
             for e in check.errors:
-                if item.generic:
-                    types = ', '.join(f'{g} = {show(t)[:60]}' for g, t in item.binding.items())
+                if item.generic and item.binding and item.name[-1:] == '>':
+                    types = ', '.join(f'{g.lstrip("$")} = {show(t)[:60]}' for g, t in item.binding.items())
                     e = AilError(e.error_id, f"{e.message} (with {types} for '{item.user.name[:60]}')", e.line, e.col, e.hint)
                 self.fail(item.file, e)
             return
-        generator = self.generator(item)
-        code, unwind, fixups = generator.generate(item.tree)
-        item.lines = generator.lines
-        item.entry = (item.name, item.types, item.ret, tuple(check.deps.items()), check.non_ascii,
-                      code, unwind, tuple(fixups))
-        item.tree = None
+        code, item.lines = self.generate(item, tree)
+        inside, todo, trees, seen = [], [code], {d.id: (d, t) for d, t in check.nested}, set()
+        for part in todo:                               # those that are used
+            for _, kind, target, *_ in part[2]:
+                if kind == 'fn' and target in trees and target not in seen:
+                    seen.add(target)
+                    d, t = trees[target]
+                    part, lines = self.generate(item, t)
+                    todo.append(part)
+                    inside.append((d.id, (f'{item.name}: {d.name}', tuple(d.types), d.ret, (), check.non_ascii, *part)))
+                    item.lines_inside = {**item.__dict__.get('lines_inside', {}), d.id: lines}
+        item.entry = (item.name, tuple(item.types), item.ret, tuple(check.deps.items()), check.non_ascii, *code, item.kept_head, tuple(inside), tuple(check.slots))
+        if item.generic:
+            self.done[item.id] = item.entry
         (self.main if item.generic else item.file).changed = True
+
+    def typed_tree(self, item):
+        tree = self.fresh(item)
+        if item.guessed:
+            tree.ret = item.ret
+        return tree
+
+    def generate(self, item, tree):
+        generator = self.generator(item)
+        code, unwind, fixups = generator.generate(tree)
+        return (code, unwind, tuple(fixups)), generator.lines
 
     def generator(self, item):
         return FunctionCodeGenerator(self.with_lines, isinstance(self, FirmwareCompiler) and self.library is not None)
 
     def compile_all(self):
-        for item in self.waiting:
+        """Compile what the program needs. If that shows that a variable of the main program is used by functions, that a global has another type or
+        that a module is missing, it begins again, with the finished functions that are still right."""
+        if self.enums:
+            self.replace_enums()
+        errors = list(self.errors)
+        for turn in range(1000):
             try:
-                self.settle(item)
-            except AilError as e:
-                self.fail(item.file, e)
-                self.incomplete = True
+                self.compile_once()
+                break
+            except (Share, Better, Module) as step:
+                while step:
+                    step = self.prepare(step)
+            self.errors[:] = errors
+            self.asking, self.instances = [], {}
+            for item in self.functions:
+                item.open = item.guessed                      # what they give may be another type now
+            for file in self.files.values():
+                file.finder = None
+        self.keep()
+
+    def prepare(self, step):
+        """What has to be known before the next turn. That can show that something else is needed first."""
+        try:
+            if isinstance(step, Share):
+                self.promote(step.name)
+            elif isinstance(step, Better):
+                self.refine(step)
+            else:
+                self.add_module(step.file, step.name)
+        except (Better, Module) as more:
+            return more
+
+    def compile_once(self):
+        self.todo, start = list(self.functions), len(self.errors)
+        later = []
+        for item in self.waiting:
+            if item in self.settled:
+                continue
+            if item.kind == 'global' and not item.file.trusted and calls(item.at.value):      # what it calls may need the others
+                later.append(item)
+                continue
+            self.settle_one(item)
+        for item in later:
+            self.settle_one(item)
+        if later:
+            for file, items in self.late.items():
+                items.sort(key=lambda d: d.line)
         if self.incomplete:
             return
         for file, globals_ in self.late.items():
-            body = [Node('assign', g, target=Node('var', g, name=g.name), value=g.value) for g in globals_]
-            self.functions.append(Declaration('fn', 'global values', f'{file.path}:=', file, globals_[0], types=[], ret='void', entry=None, key=None,
-                                              tree=Node('fn', globals_[0], name='global values', params=[], ret='void', body=body)))
-        for item in self.functions:
+            make = lambda globals_=globals_: Node('fn', globals_[0], name='global values', params=[], ret='void', loose=(), first={}, body=[
+                Node('assign', g, target=Node('var', g, name=g.name), value=clone(g.value)) for g in globals_])
+            self.todo.append(Declaration('fn', 'global values', f'{file.path}:=', file, globals_[0], types=[], ret='void', make=make, kept_head=((), (), '', False)))
+        self.compiled = self.todo
+        for item in self.todo:                          # grows
+            before = len(self.errors)
             try:
                 self.compile_function(item)
             except AilError as e:
                 self.fail(item.file, e)
+            if item.entry:
+                self.want(item, self.item_finder(item))
+            if item is self.todo[-1] and len(self.errors) == before and not self.errors:
+                self.want_loose()
+        if len(self.errors) > start and self.library:
+            self.ask_the_rest()
+
+    def ask_the_rest(self):
+        """The functions that failing code calls may say more about the types of variables and fields; then all begins again."""
+        errors, seen = list(self.errors), set(self.todo)
+        try:
+            while rest := [d for d in self.instances.values() if d.kind == 'fn' and d not in seen]:
+                seen.update(rest)
+                for item in rest:
+                    try:
+                        self.compile_function(item)
+                    except AilError:
+                        pass
+        finally:
+            self.errors[:] = errors
+
+    def want_loose(self):
+        """Functions without types that nobody calls: check them too, with numbers."""
+        used = {d.generic for d in self.instances.values()}
+        for file in self.files.values():
+            for d in file.names.values():
+                if d.kind == 'fn' and d.loose and d not in used and not d.broken:
+                    item = self.finder(file)(d.name + '<>')
+                    if not item.__dict__.get('wanted'):
+                        item.wanted = True
+                        self.todo.append(item)
+
+    def settle_one(self, item):
+        try:
+            self.settle(item)
+            self.settled.add(item)
+        except AilError as e:
+            self.fail(item.file, e)
+            self.incomplete = True
+
+    def keep(self):
+        """Store the compiled functions for the next time."""
+        self.functions = self.__dict__.get('compiled', self.functions)
+        for item in self.functions:
             if item.key and item.entry:
                 file = self.main if item.generic else item.file
                 for_tests = item.is_test or self.testing and item.generic and item.key not in file.stored
                 (file.kept_checks if for_tests else file.kept)[item.key] = item.entry
         if self.version:
             if self.testing:                    # generic functions that the main program needs
-                self.main.kept.update((k, e) for k, e in self.main.stored.items() if e[0][-1] == '>' and k not in self.main.kept)
+                self.main.kept.update((k, e) for k, e in self.main.stored.items() if e[0][-1:] == '>' and k not in self.main.kept)
             for file in self.files.values():
+                if file.extra:
+                    file.kept['extra'] = tuple(file.extra)
                 if file.path and file.tested and (file.changed or file.kept_checks.keys() != file.checks.keys()):
                     cache.save(file.path, '.checks', self.version, file.kept_checks)
                 if file.path and (file.changed or file.kept.keys() != file.stored.keys()):
                     cache.save(file.path, '.functions', self.version, file.kept)
+
+    def replace_enums(self):
+        plain = lambda t: substitute(t, self.enums)
+        for file in self.files.values():
+            for d in file.names.values():
+                if d.kind == 'fn':
+                    d.types, d.ret = [plain(t) for t in d.types], plain(d.ret)
+                    self.sign(d)
+                    if d.tree:
+                        self.plain_types(d.tree)
+                elif d.kind == 'struct':
+                    d.at.fields = [(n, plain(t)) for n, t in d.at.fields]
+                    self.lay_out(d, d.at.fields)
+                elif d.kind == 'global':
+                    self.plain_types(d.at)
+
+    # --- variables of the main program that functions use ---
+    def main_tree(self):
+        """The statements outside of functions as a function."""
+        file = self.main
+        tokens, indented = file.rest
+        if self.top:
+            top, self.top = self.top, None
+        else:
+            parser = FunctionParser(tokens, None, indented)
+            parser.own = file.own
+            parser.folder = os.path.dirname(file.path) if file.path else None
+            top = parser.parse_program()[1]
+        if self.calls_main:
+            at = top[-1]
+            top.append(Node('expr', at, expr=Node('call', at, name='main', args=[])))
+        for i, s in enumerate(top):
+            if s.kind == 'let' and s.name in self.promoted:
+                top[i] = Node('assign', s, target=Node('var', s, name=s.name), value=s.value) if s.value is not None else Node('scope', s, body=[])
+        tree = Node('fn', top[0], name='main', params=[], ret='i32', body=top, loose=(), first={}, style=FunctionParser(tokens, None, indented).style)
+        if self.enums:
+            self.plain_types(tree)
+        return tree
+
+    def promote(self, name):
+        """A function uses this variable of the main program: make it a global with the type that it has there."""
+        check = self.checker(self.main_item)
+        self.trial, self.current, self.asking = True, self.main_item, []
+        try:
+            sym = (check.check_function(self.main_tree(), self.main_tree).__dict__.get('own') or {}).get(name)
+        except (Better, Module):
+            raise
+        except (Share, AilError):
+            sym = (check.fn.__dict__.get('own') or {}).get(name)
+        finally:
+            self.trial = False
+        at = self.main_names.pop(name)
+        if not sym or sym.type in ('any', 'void') or sym.local or at.kind == 'let' and at.type.__class__ is tuple:
+            return
+        node = Node('global', at, name=name, type=sym.type, value=None, placed=True, vague=sym.vague)
+        if sym.type == 'null':                             # only the functions say what it is
+            node.type, node.value = None, Node('var', at, name='null')
+        item = Declaration('global', name, f'{self.main.path}:{name}', self.main, node, signature=None)
+        self.main.names[name] = self.promoted[name] = item
+        self.waiting.append(item)
+
+    def refine(self, better):
+        """The first value of a global said little about its type; its uses say more."""
+        item = better.key
+        if item.__class__ is tuple:
+            what, item, name = item
+            if what == 'arg':                                 # what was given to that function: a variable of the one that calls it, or again something given
+                kind, of, _, key = item.sources[name]
+                if kind == 'other':
+                    return self.refine(Better(None, of, better.type, better.vague))
+                self.guesses.setdefault(of.id, {})[key] = better.type, better.vague
+                of.entry = None
+                self.done.pop(of.id, None)
+            elif what == 'field':
+                item.at.fields = [(n, better.type if n == name else t) for n, t in item.at.fields]
+                item.at.open[name] = better.vague
+                self.lay_out(item, item.at.fields)
+                self.settled.discard(item)
+            else:
+                item.types = [better.type if n == name else t for n, t in zip(item.names, item.types)]
+                item.unsure[name], item.given, item.entry = better.vague, {**(item.given or {}), name: better.type}, None
+                self.sign(item)
+            return
+        item.at.type, item.at.vague = better.type, better.vague
+        if item.at.__dict__.get('placed'):
+            item.at.value = None                                 # the main program gives it its value
+        self.settled.discard(item)
+        for items in self.late.values():
+            if item.at in items:
+                items.remove(item.at)
+        self.late = {f: items for f, items in self.late.items() if items}
 
 
 # What --safe allows only on request: --allow files,net,run
@@ -607,18 +1036,32 @@ def without_echoes(errors):
                                       or len(errors) > 1 and e.message == "Nothing to run")]
 
 
-def name_main_variables(errors, top, tree, path):
-    """Functions used variables of the main program: say the line that shares each. Returns the errors that are left."""
-    assigned = {s.target.name for s in top if s.kind == 'assign' and s.target.kind == 'var'}
-    types = tree.__dict__.get('own') or {}
-    shared = set()
-    for e in errors:
-        name = e.message.split("'")[1] if e.message.startswith("Unknown variable '") else None
-        if name in assigned and e.file == path:
-            shared.add(name)
-            kind = show(types[name]) if types.get(name) else 'TYPE'
-            e.hint = f"it belongs to the main program; add the line 'global {name} {kind}' above the functions, then they see it"
-    return [e for e in errors if not (e.error_id == 'E019' and e.file == path and e.message.split("'")[1] in shared)]
+def assigned(node, found):
+    """The variables that these statements give a value: name -> the first such statement."""
+    if node.__class__ is list:
+        for n in node:
+            assigned(n, found)
+    elif node.__class__ is Node and node.kind not in ('local', 'lambda'):
+        targets = [node.target] if node.kind == 'assign' else node.targets if node.kind == 'multi' else ()
+        for name in [t.name for t in targets if t.kind == 'var'] + ([node.name] if node.kind == 'let' else []):
+            found.setdefault(name, node)
+        for value in node.__dict__.values():
+            if value.__class__ in (Node, list):
+                assigned(value, found)
+
+
+def drop_loops(node, found):
+    """The variables of loops belong to the loops."""
+    if node.__class__ is list:
+        for n in node:
+            drop_loops(n, found)
+    elif node.__class__ is Node:
+        if node.kind == 'for':
+            for name in [node.name, node.second, *node.more]:
+                found.pop(name, None)
+        for value in node.__dict__.values():
+            if value.__class__ in (Node, list):
+                drop_loops(value, found)
 
 
 def compile_program(source, path=None, version=None, functions=None, tests=None, testing=None, firmware=0, safe=None, chip=None):
@@ -643,19 +1086,30 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
         program.with_lines, program.testing = functions is not None, testing
         file = program.add_file(path and os.path.abspath(path), source)
         main, top = file.names.get('main'), program.top
-        tree = None
+        program.calls_main = False
+        found = {}
+        if main and top:
+            names_in(top, found, [])
+            program.calls_main = 'main' not in found and all(s.kind in ('let', 'assign', 'multi') for s in top)     # variables above main
         if testing:
             main = program.add_runner() if program.tests else None
             if not program.tests and not program.errors:
                 return None, [f.path for f in program.files.values() if f.path]
             tests += [(t.file.path, t.at.line, t.name) for t in program.tests]
-        elif main and top:
+        elif main and top and not program.calls_main and 'main' not in found:
             program.fail(file, AilError('E015', "Statements outside a function while 'main' exists", top[0].line, top[0].col,
                                         "move them into main, or remove 'fn main'"))
         elif top:
-            tree = Node('fn', top[0], name='main', params=[], ret='i32', body=top)
-            program.declare(file, program.function_node(tree))
-            main = file.names['main']
+            assigned(top, program.main_names)
+            drop_loops(top, program.main_names)
+            for name in [n for n in program.main_names if n in file.names]:
+                del program.main_names[name]
+            main = Declaration('fn', 'main', f'{file.path}:main program' if main else f'{file.path}:main', file, top[0], types=[], ret='i32',
+                               make=program.main_tree, kept_head=((), (), '', False), signature='main')
+            program.main_item = main
+            program.functions.append(main)
+            if 'main' not in file.names:
+                file.names['main'] = main
         elif not main and not program.errors:
             program.fail(file, AilError('E015', "Nothing to run", 1, 1, "add 'fn main()' or top-level statements"))
         if main and (main.kind != 'fn' or main.types):
@@ -664,17 +1118,19 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
         if program.errors:
             order = {f.path: i for i, f in enumerate(program.files.values())}
             program.errors = without_echoes(program.errors)
-            if top and tree:
-                program.errors = name_main_variables(program.errors, top, tree, file.path)
             raise CompileErrors(sorted(program.errors, key=lambda e: (order.get(e.file, 0), e.line, e.col)))
         entries = {f.id: f.entry for f in library.functions + program.functions}
+        slots = {}
+        for f in program.functions:
+            entries.update(f.entry[9])                  # functions inside of functions
+            slots.update((id, (size, b'', b'')) for id, size in f.entry[10])
         if chip:
             entries.update(chips.helpers())
         else:
             entries['lib:__moved'] = MOVED
         if program.late or testing:
             entries[BEGIN] = chips.begin_code([f'{file.path}:=' for file in program.late]) if chip else begin_code(program.late)
-        storage = {g.id: g.storage for g in library.waiting + program.waiting if g.kind == 'global'}
+        storage = {**{g.id: g.storage for g in library.waiting + program.waiting if g.kind == 'global'}, **slots}
         places = {}
         rank = None
         if testing:                             # keep the program's own variables together, for the runner
@@ -701,9 +1157,11 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
         exe = link(entries, storage, main.id, places, rank, bool(firmware), BEGIN if program.late and not testing else None)
         if functions is not None:
             for item in library.functions + program.functions:
-                if item.id in places:
-                    file = item.file.path if item.file is not library.main else None
-                    functions.append((places[item.id], places[item.id] + len(item.entry[5]), item.name, file, item.__dict__.get('lines') or []))
+                file = item.file.path if item.file is not library.main else None
+                inside = [(id, entry, item.lines_inside[id]) for id, entry in item.entry[9]] if item.entry[9] else []
+                for id, entry, lines in [(item.id, item.entry, item.__dict__.get('lines') or []), *inside]:
+                    if id in places:
+                        functions.append((places[id], places[id] + len(entry[5]), entry[0], file, lines))
         return exe, [path for f in program.files.values() if f.path for path in [f.path] + f.embedded]
     except RecursionError:
         raise CompileErrors([AilError('E014', "Expression is nested too deeply", 1, 1, "split it into several statements")])

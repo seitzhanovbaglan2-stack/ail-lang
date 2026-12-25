@@ -2,6 +2,8 @@
 #   t = new_text()  add(t, "a")  add_byte(t, 'b')  add_char(t, 0x4D9)  text_str(t)
 # Also: join(parts, ", ")  upper(s)  lower(s)  trim(s)  replace(s, old, new_)  starts(s, prefix)  ends(s, suffix)
 #   pad_left(s, width)  pad_right(s, width)   add spaces before or after the text, for columns
+#   words(s) without the spaces   lines(s)   times("ab", 3)   capital(s)   is_digits(s)  is_letters(s)   trim_left(s)  trim_right(s)
+#   letters(s) an array of its letters, also of those with several bytes   letter_at(s, i)   is_upper(s)  is_lower(s)   title(s)   find_last(s, part)
 struct Text
   data ptr
   size i32
@@ -130,3 +132,189 @@ fn trim(s str) str
   while b > a and s[b - 1] <= ' ': b -= 1
   ret substr(s, a, b - a)
 end
+
+fn trim_left(s str) str
+  a = 0
+  while a < len(s) and s[a] <= ' ': a += 1
+  ret substr(s, a, len(s) - a)
+end
+
+fn trim_right(s str) str
+  b = len(s)
+  while b > 0 and s[b - 1] <= ' ': b -= 1
+  ret substr(s, 0, b)
+end
+
+# The words between spaces, tabs and new lines.
+fn words(s str) str[]
+  let all_ str[] = new str[0]
+  start = -1
+  for i in 0..len(s) + 1
+    blank = i == len(s) or s[i] <= ' '
+    if blank and start >= 0
+      push(all_, substr(s, start, i - start))
+      start = -1
+    elif not blank and start < 0: start = i
+  end
+  ret all_
+end
+
+fn lines(s str) str[]
+  all_ = split(replace(s, "\r\n", "\n"), "\n")
+  if len(all_) > 0
+    if all_[len(all_) - 1] == "": pop(all_)
+  end
+  ret all_
+end
+
+fn times(s str, n) str = s * n
+
+fn capital(s str) str
+  n = 2 if len(s) > 1 and int(s[0]) >= 0x80 else 1
+  ret upper(substr(s, 0, n)) + lower(substr(s, n, len(s)))
+end
+
+fn is_digits(s str) bool
+  for c in s
+    if c < '0' or c > '9': ret false
+  end
+  ret len(s) > 0
+end
+
+fn is_letters(s str) bool
+  for c in s
+    if c < 'A' or c > 'Z' and c < 'a' or c > 'z' and c < 0x80: ret false
+  end
+  ret len(s) > 0
+end
+
+fn is_blank(s str) bool = len(trim(s)) == 0
+
+fn pad_zeros(s str, width) str
+  if len(s) > 0 and s[0] == '-': ret "-" + pad_zeros(s[1:], width - 1)
+  while len(s) < width: s = "0" + s
+  ret s
+end
+
+fn byte_at(s str, i) i32 = int(s[i])
+
+fn char_at(s str, i) str = substr(s, i, 1)
+
+# How often `part` is in the text.
+fn count_text(s str, part str) i32 = len(split(s, part)) - 1
+
+# The letter that begins at byte i; "" where one of several bytes goes on.
+fn letter_at(s str, i) str
+  let at = i
+  if at < 0: at += len(s)
+  c = s[at]
+  if c < 0x80: ret substr(s, at, 1)
+  if c < 0xC0: ret ""
+  n = 2
+  if c >= 0xE0: n = 3
+  if c >= 0xF0: n = 4
+  ret substr(s, at, n)
+end
+
+fn letters(s str) str[]
+  let out str[] = new str[0]
+  i = 0
+  while i < len(s)
+    c = letter_at(s, i)
+    push(out, c)
+    i += max(len(c), 1)
+  end
+  ret out
+end
+
+fn is_upper(s str) bool = upper(s) == s and lower(s) != s
+
+fn is_lower(s str) bool = lower(s) == s and upper(s) != s
+
+fn is_alnum(s str) bool
+  for c in s
+    if (c < '0' or c > '9' and c < 'A' or c > 'Z' and c < 'a' or c > 'z') and c < 0x80: ret false
+  end
+  ret len(s) > 0
+end
+
+# Each word begins with a capital letter.
+fn title(s str) str
+  parts = split(s, " ")
+  for i, p in parts: parts[i] = capital(p)
+  ret join(parts, " ")
+end
+
+# Where `part` is for the last time, or -1.
+fn find_last(s str, part str) i32
+  at = -1
+  next = find(s, part)
+  while next >= 0
+    at = next
+    next = find_from(s, part, at + 1)
+  end
+  ret at
+end
+
+# the text before the first `part_`, the part itself and the text behind it; rpartition takes the last one
+fn partition(s str, part_ str) Tuple3<str, str, str>
+  at = find(s, part_)
+  if at < 0: ret Tuple3(s, "", "")
+  ret Tuple3(s[:at], part_, s[at + len(part_):])
+end
+
+fn rpartition(s str, part_ str) Tuple3<str, str, str>
+  at = find_last(s, part_)
+  if at < 0: ret Tuple3("", "", s)
+  ret Tuple3(s[:at], part_, s[at + len(part_):])
+end
+
+fn center(s str, width) str
+  left = (width - len(s)) / 2
+  ret pad_right(" " * left + s, width) if left > 0 else pad_right(s, width)
+end
+
+fn swapcase(s str) str
+  t = new_text()
+  for c in letters(s): add(t, lower(c) if is_upper(c) else upper(c))
+  ret text_str(t)
+end
+
+# -1 if a comes before b, 1 if it comes after it, 0 if they are the same
+fn compare(a str, b str) i32 = -1 if a < b else 1 if a > b else 0
+
+fn pad_left_with(s str, width, fill str) str = substr(times(fill, width), 0, width - len(s)) + s if len(s) < width else s
+
+fn pad_right_with(s str, width, fill str) str = s + substr(times(fill, width), 0, width - len(s)) if len(s) < width else s
+
+# split("a,b,c", ",", 1) gives ["a", "b,c"]
+fn split_some(s str, separator str, most) str[]
+  out = split(s, separator)
+  if most < 0 or len(out) <= most + 1: ret out
+  some = out[:most]
+  push(some, join(out[most:], separator))
+  ret some
+end
+
+fn replace_some(s str, old str, new_ str, most) str = join(split_some(s, old, most), new_)
+
+# without the letters of `these` at both ends, only at the left and only at the right
+fn trim_of(s str, these str) str = trim_right_of(trim_left_of(s, these), these)
+
+fn trim_left_of(s str, these str) str
+  at = 0
+  while at < len(s) and s[at] in these: at += 1
+  ret s[at:]
+end
+
+fn trim_right_of(s str, these str) str
+  at = len(s)
+  while at > 0 and s[at - 1] in these: at -= 1
+  ret s[:at]
+end
+
+fn starts_at(s str, prefix str, at) bool = starts(s[at:], prefix)
+
+fn remove_prefix(s str, prefix str) str = s[len(prefix):] if starts(s, prefix) else s
+
+fn remove_suffix(s str, suffix str) str = s[:len(s) - len(suffix)] if ends(s, suffix) else s
