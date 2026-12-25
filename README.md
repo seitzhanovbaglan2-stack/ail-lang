@@ -268,7 +268,7 @@ fetch('scene.wasm').then(r => r.arrayBuffer()).then(b => ailStart(document.getEl
 show from a text file. A page may not wait, so a program ends with `run_film()` or `run3d()`, or gives a function to `web_loop(f)`, which gets the seconds; `action()`
 of `std/film` does not work there, there is no sound, and pictures from files and the modules made for Windows (`std/window`, `std/net`, `std/db`, ...) are missing: the
 compiler or the console of the browser says so. Memory is collected between pictures and between the lines of the main program, up to 512 MB: a road with cars takes 80 MB, a whole town
-(`ail new game3d`) does not fit yet. Tried in Chrome on Windows, not yet on phones.
+(`ail new game3d`) does not fit yet. Tried in Chromium on Windows, not yet on phones.
 
 ## Large projects
 
