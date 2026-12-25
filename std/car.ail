@@ -1,0 +1,1418 @@
+# Cars whose every part moves: doors, hood, trunk, windows, wheels with springs, steering wheel, wipers, lights. They drive by the physics of std/physics.
+#   use "std/3d"
+#   use "std/car"
+#   c = car("sedan", 0xB02020)        in the scene at once. Kinds: sedan hatch suv van sport taxi police pickup.  0 is its usual color
+#      and as they drive in Kazakhstan: cobalt nexia lacetti matiz damas camry accent golf audi mercedes lada priora prado gazelle bus
+#   place_car(c, x, z, 90)            where, and the way it looks: 0 to +z, 90 to +x.  c.x c.y c.z c.ry tell where it is
+#   drive_to(c, x, z)                 drives there by itself and stops; c.there is true then.  c.cruise = 14 (metres a second; 14 is 50 km/h)
+#      c.stop_in = 12 makes it stop after 12 m, below 0 it drives freely again.   all_cars() gives every car
+#   drive_path(c, [x, z, x, z, ...], true)     through all these places, again and again; it brakes before curves and behind other cars
+#   steer_car(c, gas, turn, brake)    by hand, every frame for games: -1 .. 1 (below 0 backwards), -1 left .. 1 right, 0 .. 1.  c.speed in metres a second
+#   game_car(c)                       brakes hard and turns short, as in games; hero() does it with every car the hero gets into
+#   open_part(c, "front left", 70)    in degrees; 0 shuts it. Parts: front left, front right, rear left, rear right, hood, trunk
+#   window_down(c, "front left", 1)   0 shut .. 1 open
+#   c.lights = true   c.high = true   c.blink = "left" right both, ""    c.wipers = true    c.siren = true (police)
+#   horn(c, 0.6)                      sounds for so many seconds. With std/sound the motor, tyres, doors, siren and crashes are heard by themselves
+#   sit_in(c, p, 0)                   a person of std/person: seat 0 drives, 1 beside, 2 and 3 behind.   get_out(c, p, 0)
+#   paint_car(c, 0x2050A0)   dent(c, x, y, z, 10)   bends the metal there as a crash with 10 m/s does; real crashes do it by themselves (c.hard = true: never)
+#   m = light_car("cobalt", 0)        a car for streets full of cars: one model without physics, about a hundred times cheaper. put() and turn() move it,
+#      m.paint.car: how far the wheels have turned and steer (radians), then lamps on, braking, left and right blinker (0 or 1).  car_size("cobalt"): length width height
+#   c.body is its Body, c.engine its Vehicle of std/physics: c.engine.power  c.engine.grip  c.engine.top_speed
+use "std/3d"
+use "std/physics"
+use "std/person"
+
+struct Car
+  model Model
+  body Body
+  engine Vehicle
+  kind str
+  x f64
+  y f64
+  z f64
+  ry f64
+  speed f64
+  cruise f64
+  there bool
+  lights bool
+  high bool
+  blink str
+  wipers bool
+  siren bool
+  hard bool
+  stop_in f64               # it has to stop after so many metres (traffic lights); below 0 free
+  tag str
+  _own bool                 # it drives by itself
+  _actor Actor3d
+  _path f64[]
+  _at i32
+  _round bool
+  _part Model[]             # four doors, hood, trunk
+  _open f64[]
+  _want f64[]
+  _glass Model[]
+  _down f64[]
+  _down_want f64[]
+  _painted Model[]
+  _wheel Model
+  _wiper Model[]
+  _lens Model[]             # head left right, tail left right, blinkers front left right back left right, brake, siren red blue
+  _beam Lamp3d[]
+  _skins Model[]
+  _data f32[][]
+  _pivot f64[]
+  _clock f64
+  _wipe f64
+  _brakes f64
+  _horn f64
+  # sizes
+  _l f64
+  _w f64
+  _h f64
+  _belt f64
+  _nose f64                 # height of the hood in front
+  _tail f64                 # height of the trunk behind
+  _a0 f64                   # windscreen: z below and above
+  _a1 f64
+  _c0 f64                   # rear window
+  _c1 f64
+  _front f64                # axles
+  _rear f64
+  _r f64
+  _low f64
+  _gate bool                # the rear window opens with the trunk
+  _cut f64                  # how far nose and tail go round to the sides,
+  _sharp f64                #   and how suddenly: 3 round, 8 a corner
+  _flat f64                 # sides: 0 round, 1 flat
+  _up f64                   # half of the width of the roof, as a part of the width
+  _look f64[]               # lamps, grille, bumpers, wheels: see _LOOKS
+  _plate Model[]
+  _number i32
+  _d1 f64                   # front door ends, rear door ends
+  _d2 f64
+end
+
+global _cars Car[]
+global _numbers = 0
+fn all_cars() Car[] = _cars if _cars != null else new Car[0]
+
+fn _ease(a f64, b f64, x f64) f64
+  t = max(0.0, min(1.0, (x - a) / (b - a)))
+  ret t * t * (3 - 2 * t)
+end
+
+fn _blend(a f64, b f64, t f64) f64 = a + (b - a) * t
+
+# --- the form of the body ---
+fn _side(c Car, z f64, y f64) f64
+  s = abs(z) / (c._l / 2)
+  k = (y - 0.62) / 0.5
+  edge = (y - c._belt + 0.13) / 0.035
+  ret c._w / 2 * (1 - (0.05 * pow(s, 3) + 0.09 * _ease(0.78, 1.02, s)) * (1 - 0.65 * c._flat)) * (1 - 0.05 * k * k * (1 - 0.6 * c._flat)) + 0.007 * exp(-edge * edge)
+end
+
+fn _top(c Car, z f64) f64
+  if z > c._a0
+    t = (z - c._a0) / (c._l / 2 - 0.08 - c._a0)
+    ret _blend(c._belt, c._nose, min(t * t * 0.65 + t * 0.35, 1.0))
+  end
+  if z < c._c0
+    t = (c._c0 - z) / (c._l / 2 + c._c0)
+    ret _blend(c._belt + 0.01, c._tail, min(t, 1.0))
+  end
+  ret c._belt + 0.012 * (c._a0 - z) / (c._a0 - c._c0)
+end
+
+fn _bottom(c Car, z f64) f64
+  low = c._low
+  a = c._r + 0.055
+  for axle in [c._front, c._rear]
+    d = abs(z - axle)
+    if d < a: low = max(low, c._r + sqrt(a * a - d * d))
+  end
+  ret low
+end
+
+# Nose and tail: s from side to side -1 .. 1, t from below to above.
+fn _end_z(c Car, s f64, t f64, front bool) f64
+  round_ = c._cut * pow(abs(s), c._sharp)
+  if front: ret c._l / 2 - round_ - 0.10 * _ease(0.45, 1, t) * (1 - 0.6 * c._flat) - 0.06 * _ease(0.35, 0, t) + 0.012 * exp(-pow((t - 0.33) / 0.09, 2))
+  ret -c._l / 2 + round_ + 0.05 * _ease(0.5, 1, t) + 0.05 * _ease(0.35, 0, t) - 0.012 * exp(-pow((t - 0.36) / 0.09, 2))
+end
+
+fn _end_x(c Car, s f64, y f64, front bool) f64 = s * _side(c, (c._l / 2 - c._cut) * (1.0 if front else -1.0), y)
+
+fn _end_y(c Car, s f64, t f64, front bool) f64
+  top = _top(c, (c._l / 2 - 0.10) * (1.0 if front else -1.0)) + 0.030 * (1 - s * s)
+  edge = _top(c, (c._l / 2 - c._cut) * (1.0 if front else -1.0))
+  ret _blend(c._low - 0.02, _blend(top, edge, pow(abs(s), c._sharp)), t)
+end
+
+# The cabin: t 0 at the belt, 1 at the roof.
+fn _cab_x(c Car, t f64) f64 = _blend(_side(c, 0, c._belt) - 0.035, c._w * c._up, t) + 0.03 * sin(t * 3.141592653589793)
+
+fn _cab_y(c Car, t f64) f64 = c._belt + (c._h - 0.05 - c._belt) * t
+
+fn _line_a(c Car, t f64) f64 = _blend(c._a0, c._a1, t) - 0.12 * (1 - 0.35 * t)
+
+fn _line_c(c Car, t f64) f64 = _blend(c._c0, c._c1, t) + 0.09 * (1 - 0.35 * t)
+
+# --- pieces ---
+global _g f64[]
+global _fine = 1.0          # part of the corners: 1 for a car one gets into, less for those in the streets
+fn _few(n) i32 = max(int((n - 1) * _fine + 0.5), 1 if n < 4 else 2) + 1
+
+fn _piece(c Car, to Model, n, m, flip bool, color, px f64, py f64, pz f64) Model
+  for i in n * m
+    _g[i * 3] = _g[i * 3] - px
+    _g[i * 3 + 1] = _g[i * 3 + 1] - py
+    _g[i * 3 + 2] = _g[i * 3 + 2] - pz
+  end
+  d = new f32[0]
+  net3d(d, _g, n, m, flip)
+  p = add(to, mesh3d(d, color))
+  p.shine = 0.3
+  push(c._skins, p)
+  push(c._data, d)
+  for v in [px, py, pz]: push(c._pivot, v)
+  ret p
+end
+
+fn _paint(c Car, p Model) Model
+  p.shine = 0.86
+  push(c._painted, p)
+  ret p
+end
+
+fn _dot(at, x f64, y f64, z f64)
+  _g[at * 3] = x
+  _g[at * 3 + 1] = y
+  _g[at * 3 + 2] = z
+end
+
+# A part of the side between two z, from the sill (or the wheel) to the belt. inside: how far it lies further in.
+fn _side_piece(c Car, to Model, f f64, from f64, till f64, inside f64, color, px f64, py f64, pz f64) Model
+  n = _few(9)
+  m = max(_few(5), int((from - till) / 0.045 * max(_fine, 0.4)) + 1)
+  for i in n
+    for k in m
+      z = _blend(from, till, float(k) / (m - 1))
+      y = _blend(_top(c, z), _bottom(c, z) + (0.02 if inside > 0.0 else 0.0), float(i) / (n - 1))
+      _dot(i * m + k, f * (_side(c, z, y) - inside), y, z)
+    end
+  end
+  ret _piece(c, to, n, m, (f < 0.0) != (inside > 0.0), color, px, py, pz)
+end
+
+fn _end_piece(c Car, to Model, front bool, s0 f64, s1 f64, t0 f64, t1 f64, out f64, rows, columns, color, px f64, py f64, pz f64) Model
+  n = _few(rows)
+  m = _few(columns)
+  if _shell and out > 0.0: out += 0.010         # above the coarser body
+  for i in n
+    for k in m
+      s = _blend(s0, s1, float(k) / (m - 1))
+      t = _blend(t1, t0, float(i) / (n - 1))
+      y = _end_y(c, s, t, front)
+      _dot(i * m + k, _end_x(c, s, y, front) * (1 + out * 0.4), y, _end_z(c, s, t, front) + (out if front else -out))
+    end
+  end
+  ret _piece(c, to, n, m, not front, color, px, py, pz)
+end
+
+# Glass or metal of the cabin's side between two places along it (0 at the windscreen, 1 at the rear window).
+fn _cab_piece(c Car, to Model, f f64, q0 f64, q1 f64, t0 f64, t1 f64, out f64, color, px f64, py f64, pz f64) Model
+  n = _few(7)
+  m = _few(9)
+  if _shell and out > 0.005: out += 0.018
+  for i in n
+    for k in m
+      t = _blend(t1, t0, float(i) / (n - 1))
+      q = _blend(q0, q1, float(k) / (m - 1))
+      _dot(i * m + k, f * (_cab_x(c, t) + out), _cab_y(c, t), _blend(_line_a(c, t), _line_c(c, t), q))
+    end
+  end
+  ret _piece(c, to, n, m, f < 0.0, color, px, py, pz)
+end
+
+fn _as_glass(p Model) Model
+  p.clear = 0.66
+  p.shine = 0.97
+  ret p
+end
+
+# Windscreen and rear window.
+fn _screen(c Car, to Model, front bool, color, px f64, py f64, pz f64) Model
+  n = _few(9)
+  m = _few(15)
+  for i in n
+    for k in m
+      t = _blend(0.985, 0.0, float(i) / (n - 1))
+      u = -1 + k * 2.0 / (m - 1)
+      z = _line_a(c, t) + 0.12 * (1 - 0.35 * t) * (1 - u * u) if front else _line_c(c, t) - 0.09 * (1 - 0.35 * t) * (1 - u * u)
+      _dot(i * m + k, u * _cab_x(c, t) * 0.985, _cab_y(c, t) + 0.045 * t * (1 - pow(u, 4)), z)
+    end
+  end
+  ret _piece(c, to, n, m, not front, color, px, py, pz)
+end
+
+fn _lid(c Car, to Model, front bool, color, px f64, py f64, pz f64) Model
+  n = _few(9)
+  m = _few(13)
+  for i in n
+    for k in m
+      v = float(i) / (n - 1)
+      u = -1 + k * 2.0 / (m - 1)
+      start = c._a0 - 0.10 if front else c._c0 + 0.06
+      stop = _end_z(c, u, 1, front)
+      z = _blend(start, stop, v)
+      y = _top(c, z)
+      x = u * _side(c, max(min(z, c._l / 2 - c._cut), -c._l / 2 + c._cut), y)
+      _dot(i * m + k, x, y + 0.030 * (1 - u * u) + 0.012 * _ease(0.72, 0.62, abs(u)) * (1 - v * 0.4) * (1.0 if front else 0.4), z)
+    end
+  end
+  ret _piece(c, to, n, m, not front, color, px, py, pz)
+end
+
+fn _roof(c Car, color) Model
+  n = _few(11)
+  m = _few(13)
+  for i in n
+    for k in m
+      u = -1 + k * 2.0 / (m - 1)
+      front = _line_a(c, 0.985) + 0.12 * 0.655 * (1 - u * u)
+      back = _line_c(c, 0.985) - 0.09 * 0.655 * (1 - u * u)
+      w = float(i) / (n - 1)
+      _dot(i * m + k, u * _cab_x(c, 0.985), _cab_y(c, 0.985) + 0.045 * (1 - pow(u, 4)) + 0.022 * sin(w * 3.141592653589793), _blend(back, front, w))
+    end
+  end
+  ret _piece(c, c.model, n, m, false, color, 0, 0, 0)
+end
+
+# edge: how round, 0 .. 0.5 of the smallest side
+fn _soft(width f64, height f64, depth f64, edge f64, top f64, color) Model = soft_box(width, height, depth, edge * min(width, min(height, depth)), top, color)
+
+fn _chrome(m Model) Model
+  m.shine = 0.85
+  m.metal = 1
+  ret m
+end
+
+# A number plate of Kazakhstan, of the region of Shymkent.
+global _plate_paint Paint3d[]
+const _PLATES = 16
+fn _plate_of(c Car) Model
+  if _shell: ret box(0.52, 0.112, 0.012, 0xF0F0EC)
+  if _plate_paint == null
+    _plate_paint = new Paint3d[_PLATES]
+  end
+  n = c._number % _PLATES
+  if _plate_paint[n] == null
+    k = new Paint3d
+    k.color = plate_picture(n)
+    k.tint = 0xFFFFFF
+    _plate_paint[n] = k
+  end
+  m = add(group(), box(0.52, 0.112, 0.010, 0xD8D8D4))
+  w = 0.256
+  h = 0.052
+  let p f32[] = [-w, h, 0.006, 0, 0, 1, w, h, 0.006, 0, 0, 1, w, -h, 0.006, 0, 0, 1, -w, -h, 0.006, 0, 0, 1]
+  let at f32[] = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]
+  f = painted3d(p, at, [0, 3, 1, 1, 3, 2], _plate_paint[n])
+  g = group()
+  add(g, m)
+  add(g, f)
+  ret g
+end
+
+fn _dark(m Model) Model
+  m.shine = 0.12
+  ret m
+end
+
+# --- a car ---
+global _KINDS = ["sedan", "hatch", "suv", "van", "sport", "pickup", "cobalt", "nexia", "lacetti", "matiz", "damas", "camry", "accent", "golf", "audi", "mercedes", "lada", "priora", "prado", "gazelle", "bus"]
+#        length width height belt nose tail  a0 a1 c0 c1 (glass in front below and above, behind)  front rear axle radius low  door ends  kg
+global _SIZES = [[4.62, 1.82, 1.45, 0.93, 0.74, 0.97, 1.02, 0.28, -1.72, -1.08, 1.40, -1.36, 0.330, 0.19, 0.0, -0.98, 1350.0],
+  [4.02, 1.76, 1.49, 0.94, 0.78, 0.97, 0.98, 0.30, -1.90, -1.46, 1.26, -1.28, 0.315, 0.19, -0.02, -0.92, 1150],
+  [4.60, 1.90, 1.74, 1.10, 0.98, 1.10, 1.06, 0.42, -2.16, -1.92, 1.38, -1.38, 0.375, 0.25, 0.0, -0.98, 1850],
+  [4.95, 1.96, 2.02, 1.16, 0.98, 1.16, 1.72, 0.98, -2.40, -2.28, 1.62, -1.56, 0.345, 0.22, 0.50, -0.80, 2100],
+  [4.42, 1.88, 1.28, 0.82, 0.62, 0.88, 0.86, 0.10, -1.72, -0.72, 1.34, -1.28, 0.345, 0.14, -0.42, -0.42, 1300],
+  [5.20, 1.92, 1.80, 1.12, 1.00, 1.12, 1.30, 0.72, -0.62, -0.40, 1.68, -1.70, 0.390, 0.28, 0.24, -0.50, 2000],
+  [4.48, 1.735, 1.514, 0.97, 0.80, 1.04, 0.98, 0.20, -1.62, -1.02, 1.41, -1.21, 0.315, 0.18, -0.05, -1.00, 1150],
+  [4.48, 1.662, 1.393, 0.90, 0.72, 0.93, 0.92, 0.22, -1.52, -0.98, 1.38, -1.14, 0.290, 0.16, -0.06, -0.90, 1050],
+  [4.515, 1.725, 1.445, 0.93, 0.74, 0.98, 0.99, 0.26, -1.62, -1.02, 1.41, -1.19, 0.310, 0.17, -0.04, -0.96, 1200],
+  [3.495, 1.495, 1.485, 0.92, 0.78, 0.92, 0.95, 0.38, -1.66, -1.36, 1.13, -1.21, 0.270, 0.16, 0.0, -0.80, 800],
+  [3.485, 1.40, 1.90, 1.05, 0.90, 1.05, 1.48, 1.08, -1.68, -1.62, 0.96, -0.90, 0.265, 0.20, 0.35, -0.55, 850],
+  [4.825, 1.825, 1.48, 0.96, 0.78, 1.02, 1.02, 0.18, -1.72, -1.02, 1.46, -1.315, 0.335, 0.17, -0.06, -1.06, 1500],
+  [4.37, 1.70, 1.47, 0.95, 0.74, 1.02, 1.02, 0.12, -1.62, -0.88, 1.36, -1.21, 0.305, 0.17, -0.04, -0.96, 1150],
+  [4.02, 1.695, 1.425, 0.90, 0.74, 0.90, 0.86, 0.30, -1.86, -1.42, 1.21, -1.265, 0.300, 0.16, -0.10, -0.90, 1080],
+  [4.79, 1.777, 1.43, 0.92, 0.74, 0.94, 0.98, 0.18, -1.66, -0.96, 1.45, -1.237, 0.320, 0.16, -0.10, -1.00, 1400],
+  [4.74, 1.74, 1.446, 0.93, 0.78, 0.92, 0.92, 0.28, -1.56, -1.02, 1.50, -1.30, 0.320, 0.17, -0.10, -1.02, 1450],
+  [4.145, 1.62, 1.446, 0.92, 0.80, 0.90, 0.84, 0.36, -1.38, -0.98, 1.25, -1.174, 0.290, 0.18, -0.08, -0.84, 1050],
+  [4.35, 1.68, 1.42, 0.90, 0.70, 0.95, 0.98, 0.16, -1.52, -0.94, 1.33, -1.16, 0.290, 0.17, -0.04, -0.90, 1080],
+  [4.78, 1.885, 1.88, 1.18, 1.08, 1.18, 1.00, 0.44, -2.26, -2.08, 1.42, -1.37, 0.385, 0.26, 0.0, -0.98, 2200],
+  [5.475, 2.075, 2.24, 1.24, 0.98, 1.24, 1.78, 1.08, -2.64, -2.54, 1.80, -1.10, 0.340, 0.25, 0.72, -0.40, 2500],
+  [11.60, 2.50, 3.00, 1.18, 1.00, 1.18, 5.62, 5.40, -5.66, -5.56, 3.05, -2.95, 0.480, 0.34, 3.90, 0.60, 10500]]
+#        corner: depth sharp flat  roof   lamps in front: from the middle out, from below up   behind   grille: half its width, low, high, bars (0 across 1 dark 2 none 3 upright)
+#        bumper (0 painted 1 black 2 chrome)  wheels (0 light metal 1 steel with a cap)  a black strip along the sides
+global _LOOKS = [[0.36, 3.4, 0, 0.345, 0.50, 0.90, 0.70, 0.88, 0.52, 0.92, 0.72, 0.88, 0.40, 0.50, 0.76, 0, 0, 0, 0],
+  [0.36, 3.4, 0, 0.345, 0.50, 0.90, 0.70, 0.88, 0.52, 0.92, 0.72, 0.88, 0.40, 0.50, 0.76, 0, 0, 0, 0],
+  [0.36, 3.4, 0, 0.40, 0.50, 0.90, 0.70, 0.88, 0.52, 0.92, 0.72, 0.88, 0.40, 0.50, 0.76, 0, 0, 0, 0],
+  [0.36, 3.4, 0, 0.40, 0.50, 0.90, 0.70, 0.88, 0.52, 0.92, 0.72, 0.88, 0.40, 0.50, 0.76, 0, 0, 0, 0],
+  [0.36, 3.4, 0, 0.345, 0.50, 0.90, 0.70, 0.88, 0.52, 0.92, 0.72, 0.88, 0.40, 0.50, 0.76, 0, 0, 0, 0],
+  [0.36, 3.4, 0, 0.345, 0.50, 0.90, 0.70, 0.88, 0.52, 0.92, 0.72, 0.88, 0.40, 0.50, 0.76, 0, 0, 0, 0],
+  [0.34, 3.6, 0.2, 0.36, 0.48, 0.90, 0.62, 0.90, 0.62, 0.92, 0.56, 0.93, 0.42, 0.36, 0.80, 1, 0, 0, 0],           # cobalt
+  [0.30, 4.2, 0.4, 0.35, 0.40, 0.90, 0.68, 0.84, 0.40, 0.92, 0.62, 0.82, 0.32, 0.70, 0.80, 0, 0, 1, 1],              # nexia
+  [0.34, 3.6, 0.2, 0.35, 0.46, 0.90, 0.68, 0.88, 0.56, 0.92, 0.64, 0.88, 0.34, 0.64, 0.80, 0, 0, 0, 0],              # lacetti
+  [0.34, 3.0, 0.1, 0.38, 0.56, 0.90, 0.62, 0.90, 0.76, 0.92, 0.55, 0.92, 0.26, 0.62, 0.72, 1, 0, 1, 0],              # matiz
+  [0.24, 5.0, 0.8, 0.43, 0.56, 0.88, 0.62, 0.84, 0.80, 0.92, 0.42, 0.66, 0.40, 0.70, 0.80, 2, 1, 1, 0],              # damas
+  [0.38, 3.2, 0.1, 0.35, 0.46, 0.92, 0.68, 0.86, 0.50, 0.92, 0.68, 0.88, 0.42, 0.62, 0.80, 0, 0, 0, 0],              # camry
+  [0.38, 3.2, 0.1, 0.35, 0.44, 0.92, 0.66, 0.90, 0.54, 0.92, 0.64, 0.90, 0.36, 0.40, 0.62, 1, 0, 0, 0],              # accent
+  [0.28, 4.4, 0.5, 0.37, 0.42, 0.88, 0.66, 0.86, 0.68, 0.92, 0.56, 0.84, 0.38, 0.68, 0.82, 1, 1, 1, 1],              # golf
+  [0.30, 4.2, 0.4, 0.35, 0.40, 0.90, 0.68, 0.84, 0.40, 0.92, 0.66, 0.84, 0.30, 0.66, 0.84, 1, 0, 0, 1],              # audi
+  [0.28, 4.6, 0.5, 0.36, 0.44, 0.90, 0.62, 0.86, 0.52, 0.92, 0.58, 0.84, 0.36, 0.58, 0.92, 3, 1, 0, 1],              # mercedes
+  [0.18, 7.0, 0.9, 0.37, 0.50, 0.92, 0.62, 0.86, 0.56, 0.93, 0.58, 0.82, 0.46, 0.58, 0.90, 3, 2, 1, 0],              # lada
+  [0.34, 3.6, 0.3, 0.35, 0.46, 0.90, 0.66, 0.84, 0.70, 0.92, 0.60, 0.92, 0.34, 0.66, 0.78, 0, 0, 0, 0],              # priora
+  [0.30, 4.6, 0.5, 0.41, 0.52, 0.90, 0.66, 0.90, 0.78, 0.92, 0.55, 0.92, 0.44, 0.58, 0.88, 3, 0, 0, 1],              # prado
+  [0.28, 4.6, 0.8, 0.42, 0.54, 0.90, 0.60, 0.86, 0.82, 0.92, 0.52, 0.80, 0.44, 0.56, 0.84, 1, 1, 1, 0],              # gazelle
+  [0.22, 6.0, 1.0, 0.475, 0.62, 0.90, 0.40, 0.62, 0.84, 0.92, 0.40, 0.70, 0.40, 0.70, 0.78, 2, 1, 1, 0]]            # bus
+global _USUAL = [0x8C9AA6, 0x2F6F8F, 0x3E5A48, 0xD8D8D4, 0xB02020, 0x9A4428, 0xE6E8EA, 0xD8DADC, 0x9AA0A6, 0xC03028, 0xE4E4E0, 0x16181C, 0xE8EAEC, 0x2A5A3C, 0x2A3A5C, 0x3A4048, 0xC8BC98, 0x8A9098, 0x14161A, 0xE4E6E8, 0x2E8A4A]
+
+fn car(kind str, color) Car
+  c = _new_car(kind, color)
+  show(c.model)
+  if _cars == null
+    _cars = new Car[0]
+    each_frame3d(_cars_step)
+  end
+  c._clock = len(_cars) * 0.37
+  push(_cars, c)
+  _cars_step(0)
+  ret c
+end
+
+# All of it but its place in the scene.
+fn _new_car(kind str, color) Car
+  which = 5 if kind == "taxi" else 6 if kind == "police" else -1
+  form = 0 if which > 0 else -1
+  for i, name in _KINDS: if name == kind: form = i
+  if form < 0
+    print("no car", kind + "; there are: sedan hatch suv van sport taxi police pickup", join(_KINDS[6:], " "))
+    exit(1)
+  end
+  c = new Car
+  c.kind = kind
+  c._number = _numbers
+  _numbers += 1
+  size = _SIZES[form]
+  c._l = size[0]
+  c._w = size[1]
+  c._h = size[2]
+  c._belt = size[3]
+  c._nose = size[4]
+  c._tail = size[5]
+  c._a0 = size[6]
+  c._a1 = size[7]
+  c._c0 = size[8]
+  c._c1 = size[9]
+  c._front = size[10]
+  c._rear = size[11]
+  c._r = size[12]
+  c._low = size[13]
+  c._d1 = size[14]
+  c._d2 = size[15]
+  c._look = _LOOKS[form]
+  c._cut = c._look[0]
+  c._sharp = c._look[1]
+  c._flat = c._look[2]
+  c._up = c._look[3]
+  c._gate = form in [1, 2, 3, 9, 10, 13, 18, 19, 20]
+  if color == 0: color = _USUAL[form]
+  if which == 5: color = 0xF0B010
+  if which == 6: color = 0xE8EAEC
+  _g = new f64[40 * 80 * 3]
+  c.model = group()
+  if not _shell
+    c._actor = actor3d(c.model, "car")
+    c._actor.heavy = true
+  end
+  c._part = new Model[0]
+  c._open = new f64[6]
+  c._want = new f64[6]
+  c._glass = new Model[0]
+  c._down = new f64[4]
+  c._down_want = new f64[4]
+  c._painted = new Model[0]
+  c._wiper = new Model[0]
+  c._lens = new Model[0]
+  c._beam = new Lamp3d[0]
+  c._skins = new Model[0]
+  c._data = new f32[][0]
+  c._pivot = new f64[0]
+  c._plate = new Model[0]
+  c.cruise = 13
+  c.there = true
+  c.stop_in = -1
+  c.blink = ""
+  _build(c, color, form, which)
+  if not _shell: _build_inside(c, form)
+  _build_lights(c, which)
+  if not _shell: _build_wheels(c, form)
+  ret c
+end
+
+const _GLASS = 0x141A20
+global _shell = false        # only what is seen from outside, for light_car()
+
+# Where a place z of the car is along the windows: 0 at the windscreen, 1 at the rear window.
+fn _along(c Car, z f64) f64 = (_line_a(c, 0.35) - z) / (_line_a(c, 0.35) - _line_c(c, 0.35))
+
+# A strip along the side.
+fn _strip(c Car, to Model, f f64, from f64, till f64, y0 f64, y1 f64, out f64, color, px f64, pz f64) Model
+  m = max(_few(9), 3)
+  for i in 2
+    for k in m
+      z = _blend(from, till, float(k) / (m - 1))
+      y = y1 if i == 0 else y0
+      _dot(i * m + k, f * (_side(c, z, y) + out), y, z)
+    end
+  end
+  ret _piece(c, to, 2, m, f < 0.0, color, px, 0, pz)
+end
+
+fn _build(c Car, color, form, which)
+  m = c.model
+  half = c._l / 2
+  door = c._a0 - 0.14                          # where the front door begins
+  for s in 2
+    f = 1.0 if s == 0 else -1.0
+    _paint(c, _side_piece(c, m, f, half - c._cut, door + 0.006, 0, color, 0, 0, 0))
+    end_ = c._d2 if form != 4 else c._d1
+    _paint(c, _side_piece(c, m, f, end_ - 0.006, -half + c._cut, 0, color, 0, 0, 0))
+  end
+  # doors; places inside count from the hinge
+  for k in 4
+    f = 1.0 if k % 2 == 0 else -1.0
+    from = door if k < 2 else c._d1
+    till = c._d1 if k < 2 else c._d2
+    px = f * _side(c, from, 0.6)
+    d = add(m, put(group(), px, 0, from))
+    push(c._part, d)
+    if from - till < 0.05
+      push(c._glass, add(d, group()))
+      continue
+    end
+    _paint(c, _side_piece(c, d, f, from, till + 0.006, 0, color, px, 0, from))
+    _dark(_side_piece(c, d, f, from - 0.02, till + 0.03, 0.075, 0x24262A, px, 0, from))
+    q0 = 0.075 if k < 2 else 0.53
+    q1 = 0.47 if k < 2 else 0.90
+    if form == 4
+      q0 = 0.08
+      q1 = 0.70
+    end
+    if form == 5
+      q0 = 0.08 if k < 2 else 0.56
+      q1 = 0.50 if k < 2 else 0.90
+    end
+    if form == 3 and k > 1: q1 = 0.60
+    if form > 5                                # as long as the door
+      q0 = max(_along(c, from) + 0.03, 0.07) if k < 2 else _along(c, c._d1) + 0.022
+      q1 = _along(c, till) - 0.018
+    end
+    g = _as_glass(_cab_piece(c, d, f, q0, q1, 0.0, 0.93, 0, _GLASS, px, 0, from))
+    push(c._glass, g)
+    for e in 3                                 # the frame of the window
+      _cab_piece(c, d, f, q0 - 0.012 if e < 2 else q1 - 0.004, q0 + 0.010 if e == 1 else q1 + 0.016, 0.915 if e == 0 else 0.0, 0.955, 0.002, 0x101214, px, 0, from)
+    end
+    h = add(d, put(_soft(0.03, 0.028, 0.17, 0.4, 0.8, 0xC8CCD0), f * (_side(c, till + 0.2, c._belt - 0.13) + 0.012) - px, c._belt - 0.13, till + 0.2 - from))
+    h.shine = 0.8
+    h.metal = 1
+    if c._look[18] > 0.0: _dark(_strip(c, d, f, from - 0.01, till + 0.02, c._low + 0.27, c._low + 0.35, 0.014, 0x141517, px, from))
+    if k < 2                                   # a mirror
+      a = add(d, put(_soft(0.20, 0.13, 0.09, 0.45, 0.8, color), f * (_side(c, from, c._belt) + 0.13) - px, c._belt + 0.07, -0.16))
+      _paint(c, a)
+      glass = add(d, put(box(0.16, 0.10, 0.006, 0xA0B0C0), f * (_side(c, from, c._belt) + 0.13) - px, c._belt + 0.07, -0.207))
+      glass.shine = 0.98
+      glass.metal = 1
+    end
+  end
+  # hood, trunk or gate
+  hood = add(m, put(group(), 0, c._belt, c._a0 - 0.10))
+  push(c._part, hood)
+  _paint(c, _lid(c, hood, true, color, 0, c._belt, c._a0 - 0.10))
+  gate = add(m, group())
+  push(c._part, gate)
+  bumper = 1.0
+  if c._gate
+    bumper = 0.40
+    top = _cab_y(c, 0.985)
+    back = _line_c(c, 0.985) - 0.06
+    put(gate, 0, top, back)
+    _as_glass(_screen(c, gate, false, _GLASS, 0, top, back))
+    _paint(c, _end_piece(c, gate, false, -0.93, 0.93, 0.41, 1, 0, 8, 21, color, 0, top, back))
+  elif form != 5
+    put(gate, 0, c._belt, c._c0 + 0.06)
+    _paint(c, _lid(c, gate, false, color, 0, c._belt, c._c0 + 0.06))
+    _as_glass(_screen(c, m, false, _GLASS, 0, 0, 0))
+  else
+    _as_glass(_screen(c, m, false, _GLASS, 0, 0, 0))
+    # an open bed
+    for s in 2: _paint(c, add(m, put(box(0.07, 0.42, 1.92, color), (c._w / 2 - 0.115) * (1.0 if s == 0 else -1.0), c._belt - 0.21, -1.60)))
+    _dark(add(m, put(box(c._w - 0.2, 0.05, 1.95, 0x303234), 0, c._belt - 0.42, -1.58)))
+    _paint(c, add(m, put(box(c._w - 0.2, 0.45, 0.06, color), 0, c._belt - 0.21, c._c0 + 0.02)))
+  end
+  if bumper < 1.0
+    _paint(c, _end_piece(c, m, false, -1, 1, 0, bumper, 0, 7, 25, color, 0, 0, 0))
+    for s in 2: _paint(c, _end_piece(c, m, false, 0.935 if s == 0 else -1.0, 1.0 if s == 0 else -0.935, 0.4, 1, 0, 6, 4, color, 0, 0, 0))
+  else: _paint(c, _end_piece(c, m, false, -1, 1, 0, 1, 0, 14, 31, color, 0, 0, 0))
+  _paint(c, _end_piece(c, m, true, -1, 1, 0, 1, 0, 16, 31, color, 0, 0, 0))
+  # cabin
+  _paint(c, _roof(c, 0x15171A if which == 6 else color))
+  _as_glass(_screen(c, m, true, _GLASS, 0, 0, 0))
+  for s in 2
+    f = 1.0 if s == 0 else -1.0
+    _paint(c, _cab_piece(c, m, f, -0.01, 0.075, 0, 1, 0.004, color, 0, 0, 0))
+    _paint(c, _cab_piece(c, m, f, 0, 1, 0.93, 1, 0.004, color, 0, 0, 0))
+    b = 0.70 if form == 4 else 0.47
+    if form == 5: b = 0.50
+    if form > 5: b = _along(c, c._d1) - 0.022
+    if form != 4: _cab_piece(c, m, f, b, b + (0.06 if form < 6 else 0.044), 0, 0.95, 0.003, 0x101214, 0, 0, 0)
+    e = 0.70 if form == 4 else 0.60 if form == 3 else 0.90
+    if form > 5: e = _along(c, c._d2) - 0.020
+    if form == 3: _as_glass(_cab_piece(c, m, f, 0.64, 0.94, 0.12, 0.88, 0.006, _GLASS, 0, 0, 0))
+    if form in [10, 18, 19, 20]                # one more window behind the doors
+      _as_glass(_cab_piece(c, m, f, e + 0.04, 0.96, 0.03 if form == 20 else 0.10, 0.90, 0.008, _GLASS, 0, 0, 0))
+      posts = 4 if form == 20 else 1 if form == 19 else 0
+      for i in posts
+        q = _blend(e + 0.04, 0.96, (i + 1.0) / (posts + 1))
+        _dark(_cab_piece(c, m, f, q - 0.006, q + 0.006, 0.0, 0.93, 0.012, 0x101214, 0, 0, 0))
+      end
+    end
+    if form == 20                              # doors for the people, on the right, and a green stripe
+      if s == 1
+        for z in [4.75, -0.35, -4.55]
+          _dark(add(m, put(box(0.05, 2.10, 1.24, 0x1A1D20), -c._w / 2 - 0.004, 1.42, z)))
+          for k in 2: _as_glass(add(m, put(box(0.05, 1.86, 0.52, _GLASS), -c._w / 2 - 0.016, 1.44, z + 0.30 - k * 0.60)))
+        end
+      end
+      _strip(c, m, f, half - 0.4, -half + 0.4, 0.52, 0.70, 0.012, 0xE8E8E0, 0, 0)
+    end
+    _paint(c, _cab_piece(c, m, f, e, 1.01, 0, 1, 0.004, color, 0, 0, 0))
+  end
+  # grille, air below, number plates
+  k = c._look
+  g = k[12]
+  if k[16] > 0.0                               # bumpers of black plastic, or bright ones
+    for e in 2
+      front = e == 0
+      p = _end_piece(c, m, front, -1, 1, 0.16, 0.40, 0.028, 4, 25, 0x18191B if k[16] < 1.5 else 0xC4C8CC, 0, 0, 0)
+      p.shine = 0.25 if k[16] < 1.5 else 0.9
+      if k[16] > 1.5: p.metal = 1
+      for s in 2: _dark(_end_piece(c, m, front, 0.55 if s == 0 else -0.64, 0.64 if s == 0 else -0.55, 0.14, 0.42, 0.040, 2, 3, 0x0E0F10, 0, 0, 0))
+    end
+  end
+  if k[15] != 2.0
+    _dark(_end_piece(c, m, true, -g, g, k[13], k[14], 0.006, 5, 13, 0x0C0D0E, 0, 0, 0)).shine = 0.5
+    bars = 4 if k[15] == 0.0 else 0
+    if k[15] == 0.0
+      each = (k[14] - k[13]) / 4.5
+      for i in bars: _chrome(_end_piece(c, m, true, -g + 0.01, g - 0.01, k[13] + each * (i + 0.55), k[13] + each * (i + 0.85), 0.014, 2, 13, 0xB8BCC0, 0, 0, 0))
+    else
+      if k[15] == 3.0 and _fine > 0.4
+        for i in 11
+          x = -g + g * 2 * (i + 0.5) / 11
+          _chrome(_end_piece(c, m, true, x - 0.010, x + 0.010, k[13] + 0.02, k[14] - 0.02, 0.014, 3, 2, 0x9A9EA4, 0, 0, 0))
+        end
+      end
+      for t in [k[13], k[14] - 0.022]: _chrome(_end_piece(c, m, true, -g - 0.01, g + 0.01, t, t + 0.022, 0.016, 2, 13, 0xC4C8CC, 0, 0, 0))
+      for f in [-1.0, 1.0]: _chrome(_end_piece(c, m, true, min(f * g, f * (g + 0.02)), max(f * g, f * (g + 0.02)), k[13], k[14], 0.016, 3, 2, 0xC4C8CC, 0, 0, 0))
+      if form == 6                             # a bar across it
+        _paint(c, _end_piece(c, m, true, -g, g, 0.60, 0.665, 0.018, 2, 13, color, 0, 0, 0))
+        _chrome(_end_piece(c, m, true, -0.075, 0.075, 0.61, 0.655, 0.026, 2, 3, 0xD8B040, 0, 0, 0))
+      end
+    end
+  end
+  _dark(_end_piece(c, m, true, -0.62, 0.62, 0.10, 0.27 if k[13] > 0.45 else 0.2, 0.006 if k[16] == 0.0 else -0.004, 4, 13, 0x0C0D0E, 0, 0, 0))
+  _dark(_end_piece(c, m, false, -0.72, 0.72, 0.02, 0.17, 0.006, 4, 13, 0x101112, 0, 0, 0))
+  up = 0.030 if k[16] > 0.0 else 0.0
+  low = 0.29 if k[13] > 0.45 or k[16] > 0.0 else 0.27
+  back = min(0.55, k[10] - 0.02) if k[8] < 0.5 else 0.55
+  if k[16] == 0.0 and k[13] > 0.48: low = 0.38
+  push(c._plate, add(m, put(_plate_of(c), 0, _end_y(c, 0, low, true), _end_z(c, 0, low, true) + 0.012 + up)))
+  tail = gate if c._gate else m
+  push(c._plate, add(tail, turn(put(_plate_of(c), 0, _end_y(c, 0, back, false) - (gate.y if c._gate else 0.0), _end_z(c, 0, back, false) - 0.012 - (gate.z if c._gate else 0.0)), 0, 180, 0)))
+  # below
+  _dark(add(m, put(box(c._w - 0.50, 0.12, c._l - 0.7, 0x141516), 0, c._low + 0.04, 0)))
+  p = add(m, turn(put(cylinder(0.032, 0.18, 0x8A8C90), c._w * 0.28, c._low + 0.03, -half + 0.12), 90, 0, 0))
+  p.metal = 1
+  p.shine = 0.7
+  # wipers
+  for s in 2
+    w = add(m, put(group(), 0.36 if s == 0 else -0.28, c._belt + 0.028, c._a0 - 0.015))
+    slope = atan2(c._a0 - c._a1, _cab_y(c, 1) - c._belt) * 57.29577951308232
+    turn(w, -slope, 0, 0)
+    arm = add(w, group())
+    _dark(add(arm, put(box(0.016, 0.52, 0.012, 0x0A0A0A), 0, 0.27, 0.030)))
+    push(c._wiper, arm)
+  end
+end
+
+fn _build_inside(c Car, form)
+  m = c.model
+  floor_ = c._low + 0.03
+  cloth_ = 0x2A2C30
+  _dark(add(m, put(box(c._w - 0.36, 0.05, c._a0 - c._c0 - 0.1, 0x1A1B1D), 0, floor_ + 0.03, (c._a0 + c._c0) / 2)))
+  seat = _seat_y(c)
+  z = _seat_z(c)
+  for k in 4
+    if k > 1 and form == 4: continue
+    x = (0.37 if k % 2 == 0 else -0.37)
+    back = z if k < 2 else z - 0.86
+    s = add(m, group())
+    put(s, x, 0, back)
+    add(s, put(_soft(0.50, 0.16, 0.52, 0.35, 0.9, cloth_), 0, seat - 0.05, 0.12)).pattern = 11
+    add(s, turn(put(_soft(0.50, 0.62, 0.15, 0.35, 0.9, cloth_), 0, seat + 0.26, -0.19), -13, 0, 0)).pattern = 11
+    add(s, turn(put(_soft(0.26, 0.17, 0.10, 0.4, 0.9, cloth_), 0, seat + 0.64, -0.28), -13, 0, 0)).pattern = 11
+  end
+  _dark(add(m, put(_soft(c._w - 0.30, 0.26, 0.42, 0.35, 0.9, 0x1C1D20), 0, c._belt - 0.10, c._a0 - 0.26)))
+  screen = add(m, turn(put(box(0.26, 0.14, 0.01, 0x3A70A0), 0, c._belt + 0.02, c._a0 - 0.475), -8, 0, 0))
+  screen.glow = 0.5
+  # steering wheel: it turns inside a tilted group
+  tilt = add(m, turn(put(group(), 0.37, seat + 0.405, z + 0.43), -66, 0, 0))
+  c._wheel = add(tilt, group())
+  _dark(add(c._wheel, ring(0.180, 0.0135, 0x101010)))
+  for a in 3: _dark(add(c._wheel, turn(put(box(0.028, 0.014, 0.17, 0x181818), sin(a * 2.0944) * 0.09, 0, cos(a * 2.0944) * 0.09), 0, a * 120.0, 0)))
+  _dark(add(c._wheel, put(cylinder(0.05, 0.03, 0x181818), 0, 0, 0)))
+  # engine and trunk, seen when they are open
+  front = c._l / 2 - 0.42
+  _dark(add(m, put(box(c._w - 0.62, 0.30, front - c._a0 + 0.1, 0x0E0F10), 0, c._low + 0.24, (front + c._a0) / 2)))
+  motor_ = add(m, put(_soft(0.62, 0.24, 0.50, 0.2, 0.8, 0x5A5E62), -0.05, c._low + 0.46, (front + c._a0) / 2 + 0.05))
+  motor_.metal = 1
+  motor_.shine = 0.6
+  add(m, put(_soft(0.40, 0.06, 0.34, 0.3, 0.8, 0xA02020), -0.05, c._low + 0.59, (front + c._a0) / 2 + 0.05))
+  _dark(add(m, put(box(0.26, 0.18, 0.18, 0x202428), 0.52, c._low + 0.46, c._a0 + 0.26)))
+  if form != 5: _dark(add(m, put(box(c._w - 0.56, 0.04, c._l / 2 + c._c0 + 0.45, 0x1A1B1D), 0, c._low + 0.24, (c._c0 + 0.55 - c._l / 2 + 0.10) / 2)))
+end
+
+fn _seat_y(c Car) f64 = c._low + 0.03 + (0.215 if c._h < 1.6 else 0.32) - (0.12 if c._h < 1.3 else 0.0)
+
+fn _seat_z(c Car) f64 = c._a0 - (1.12 if c._h < 1.95 else 0.98)
+
+fn _build_lights(c Car, which)
+  m = c.model
+  tail_to = c._part[5] if c._gate else m
+  tx = c._part[5].x if c._gate else 0.0
+  ty = c._part[5].y if c._gate else 0.0
+  tz = c._part[5].z if c._gate else 0.0
+  u = c._look
+  for s in 2
+    l = _end_piece(c, m, true, u[4] if s == 0 else -u[5], u[5] if s == 0 else -u[4], u[6], u[7], 0.010, 5, 11, 0xE8ECF0, 0, 0, 0)
+    l.shine = 0.96
+    push(c._lens, l)
+  end
+  for s in 2
+    l = _end_piece(c, tail_to, false, u[8] if s == 0 else -u[9], u[9] if s == 0 else -u[8], u[10], u[11], 0.010, 5, 11, 0x8A0808, tx, ty, tz)
+    l.shine = 0.93
+    push(c._lens, l)
+  end
+  for end_ in 2
+    for s in 2
+      from = u[5] if end_ == 0 else u[9]
+      till = 0.985
+      t0 = u[6] + 0.01 if end_ == 0 else u[10] + 0.01
+      t1 = u[7] - 0.01 if end_ == 0 else u[11] - 0.01
+      if end_ == 1 and u[9] - u[8] < 0.25      # an upright lamp behind: the orange one is a part of it
+        from = u[8] + 0.01
+        till = u[9] - 0.01
+        t0 = u[10] + (u[11] - u[10]) * 0.36
+        t1 = u[10] + (u[11] - u[10]) * 0.56
+      end
+      l = _end_piece(c, m if end_ == 0 else tail_to, end_ == 0, from if s == 0 else -till, till if s == 0 else -from, t0, t1, 0.010 if till > 0.95 else 0.014, 4, 5, 0xC06A10, tx if end_ == 1 else 0.0, ty if end_ == 1 else 0.0, tz if end_ == 1 else 0.0)
+      l.shine = 0.93
+      push(c._lens, l)
+    end
+  end
+  third = add(tail_to, put(box(0.42, 0.018, 0.02, 0x700808), 0, _cab_y(c, 0.93) - ty, _line_c(c, 0.93) - 0.105 - tz))
+  push(c._lens, third)
+  y = _end_y(c, 0.7, 0.79, true)
+  if which == 5
+    t = add(m, put(_soft(0.42, 0.13, 0.15, 0.3, 0.8, 0xFFF4D0), 0, c._h + 0.08, -0.15))
+    t.glow = 1.3
+    add(m, put(box(0.46, 0.02, 0.18, 0x101010), 0, c._h + 0.01, -0.15))
+  end
+  if _shell: ret
+  for s in 2
+    x = _end_x(c, 0.7 if s == 0 else -0.7, y, true)
+    push(c._beam, lamp3d(m, x, y, c._l / 2 - 0.10, x * 1.15, y - 0.62, c._l / 2 + 9, 58, 0xFFF0D8, 0))
+  end
+  push(c._beam, lamp3d(m, 0, _end_y(c, 0, 0.8, false), -c._l / 2 - 0.25, 0, 0, 0, 0, 0xFF1808, 0))
+  if which == 6
+    for s in 2
+      l = add(m, put(_soft(0.50, 0.10, 0.20, 0.3, 0.8, 0x601010 if s == 0 else 0x101860), 0.27 if s == 0 else -0.27, c._h + 0.075, -0.15))
+      l.shine = 0.9
+      push(c._lens, l)
+      push(c._beam, lamp3d(m, 0.5 if s == 0 else -0.5, c._h + 0.45, -0.15, 0, 0, 0, 0, 0xFF1010 if s == 0 else 0x1030FF, 0))
+    end
+    add(m, put(box(1.10, 0.03, 0.24, 0x101010), 0, c._h + 0.02, -0.15))
+    for k in 4                                 # blue doors
+      for p in c._part[k].parts
+        for q in c._painted
+          if p == q and k < 4: p.color = 0x1A3A8A
+        end
+      end
+    end
+  end
+end
+
+fn _tyre(r f64, wide f64, form) Model
+  w = group()
+  s = add(w, turn(group(), 0, 0, 90))
+  h = wide / 2
+  t = add(s, lathe([r * 0.66, -h * 0.86, r * 0.72, -h, r * 0.88, -h * 1.02, r * 0.965, -h * 0.90, r, -h * 0.70, r, -h * 0.34, r * 0.985, -h * 0.32, r * 0.985, -h * 0.26, r, -h * 0.24, r, h * 0.24, r * 0.985, h * 0.26, r * 0.985, h * 0.32, r, h * 0.34, r, h * 0.70, r * 0.965, h * 0.90, r * 0.88, h * 1.02, r * 0.72, h, r * 0.66, h * 0.86], 0x17171A))
+  t.shine = 0.15
+  rim = 0xB4B8BE if form != 4 else 0x2A2C30
+  e = add(s, lathe([r * 0.60, -h * 0.80, r * 0.675, -h * 0.88, r * 0.675, h * 0.88, r * 0.62, h * 0.90, r * 0.60, h * 0.70, r * 0.60, -h * 0.80], rim))
+  e.metal = 1
+  e.shine = 0.75
+  disc = add(s, put(cylinder(r * 0.42, 0.02, 0x707276), 0, 0, 0))
+  disc.metal = 1
+  disc.shine = 0.6
+  for side in 2
+    f = 1.0 if side == 0 else -1.0
+    for a in 5
+      k = add(w, turn(put(group(), h * 0.62 * f, 0, 0), a * 72.0, 0, 0))
+      p = add(k, turn(put(_soft(0.030, r * 0.60, r * 0.17, 0.25, 0.72, rim), 0, r * 0.32, 0), 0, 0, -6 * f))
+      p.metal = 1
+      p.shine = 0.75
+    end
+    n = add(s, put(cylinder(r * 0.14, 0.03, rim), 0, -h * 0.64 * f, 0))
+    n.metal = 1
+    n.shine = 0.75
+  end
+  ret w
+end
+
+# A steel wheel with a cap.
+fn _plain_tyre(r f64, wide f64) Model
+  w = group()
+  s = add(w, turn(group(), 0, 0, 90))
+  h = wide / 2
+  t = add(s, lathe([r * 0.66, -h * 0.86, r * 0.72, -h, r * 0.88, -h * 1.02, r * 0.965, -h * 0.90, r, -h * 0.70, r, h * 0.70, r * 0.965, h * 0.90, r * 0.88, h * 1.02, r * 0.72, h, r * 0.66, h * 0.86], 0x17171A))
+  t.shine = 0.15
+  e = add(s, lathe([0.001, -h * 0.92, r * 0.16, -h * 0.90, r * 0.20, -h * 0.80, r * 0.56, -h * 0.72, r * 0.60, -h * 0.84, r * 0.68, -h * 0.88, r * 0.68, h * 0.88, r * 0.60, h * 0.84, r * 0.56, h * 0.72, r * 0.20, h * 0.80, r * 0.16, h * 0.90, 0.001, h * 0.92], 0xA4A8AE))
+  e.metal = 1
+  e.shine = 0.6
+  for side in 2
+    f = 1.0 if side == 0 else -1.0
+    for a in 8
+      k = add(w, turn(put(group(), h * 0.75 * f, 0, 0), a * 45.0, 0, 0))
+      _dark(add(k, put(box(0.012, r * 0.15, r * 0.10, 0x202224), 0, r * 0.41, 0)))
+    end
+  end
+  ret w
+end
+
+fn _build_wheels(c Car, form)
+  kg = _SIZES[form][16]
+  c.body = body_box(c.model, c._w - 0.08, c._belt - c._low - 0.16, c._l - 0.1, (c._belt + c._low) / 2 - 0.02, kg)
+  more_box(c.body, 0, (c._h + c._belt) / 2 - 0.03, (_line_a(c, 0.5) + _line_c(c, 0.5)) / 2, c._w * 0.80, c._h - c._belt, _line_a(c, 0.5) - _line_c(c, 0.5), 0.88)
+  c.body.grip = 0.35
+  c.body.drag = 0.03
+  c.body.crash = _crashed
+  c.engine = vehicle(c.body)
+  if form == 4
+    c.engine.power = 10
+    c.engine.top_speed = 75
+    c.engine.grip = 1.35
+  end
+  x = c._w / 2 - 0.135
+  for k in 4
+    f = 1.0 if k % 2 == 0 else -1.0
+    front = k < 2
+    t = add(c.model, _tyre(c._r, 0.215 if form != 4 else 0.255, form) if c._look[17] == 0.0 else _plain_tyre(c._r, min(0.215, c._r * 0.62)))
+    put(t, x * f, c._r, c._front if front else c._rear)
+    wheel(c.engine, t, x * f, c._r, c._front if front else c._rear, c._r, front, form == 2 or form == 5 or form == 18 or front != (form in [4, 10, 15, 16, 19, 20]))
+  end
+end
+
+fn paint_car(c Car, color)
+  for p in c._painted: p.color = color
+end
+
+fn place_car(c Car, x f64, z f64, ry f64)
+  turn(put(c.model, x, 0, z), 0, ry, 0)
+  land = -1000000.0
+  for l in lands3d(): land = max(land, land_height(l, x, z))
+  if land > 0.0 or (land > -900000.0 and len(grounds3d()) == 0): c.model.y = land
+  c.x = x
+  c.z = z
+  c.y = c.model.y
+  c.ry = ry
+  throw(c.body, 0, 0, 0)
+  c.body.wx = 0
+  c.body.wy = 0
+  c.body.wz = 0
+  c._path = null
+  c.there = true
+  c._actor.placed = true
+end
+
+# Takes it away for good.
+fn remove_car(c Car)
+  rest = new Car[0]
+  for o in _cars: if o != c: push(rest, o)
+  _cars = rest
+  remove_vehicle(c.engine)
+  s = stage3d()
+  free_model3d(s.root, c.model)
+  for b in c._beam: b.power = 0
+end
+
+# --- parts ---
+fn _part_number(name str) i32
+  names = ["front left", "front right", "rear left", "rear right", "hood", "trunk"]
+  for i in 6
+    if names[i] == name: ret i
+  end
+  print("no part", name + "; there are: front left, front right, rear left, rear right, hood, trunk")
+  exit(1)
+  ret 0
+end
+
+fn open_part(c Car, name str, degrees f64)
+  k = _part_number(name)
+  c._want[k] = max(0.0, min(degrees, 72.0 if k < 4 else 88.0))
+end
+
+fn horn(c Car, seconds_ f64): c._horn = seconds_
+
+fn window_down(c Car, name str, how_far f64)
+  k = _part_number(name)
+  if k < 4: c._down_want[k] = max(0.0, min(1.0, how_far))
+end
+
+fn sit_in(c Car, p Person, seat)
+  low = c._low + 0.05
+  board(p, c.model, 0.37 if seat % 2 == 0 else -0.37, low, _seat_z(c) - (0.86 if seat > 1 else 0.0), 0)
+  p.seat = (_seat_y(c) + 0.02 - low) / p.size
+  act(p, "drive" if seat == 0 else "sit")
+  if seat == 0: c.engine.running = true
+end
+
+fn get_out(c Car, p Person, seat)
+  a = c.ry * 0.017453292519943295
+  x = (c._w / 2 + 0.55) * (1.0 if seat % 2 == 0 else -1.0)
+  z = c._d1 + 0.35 - (0.8 if seat > 1 else 0.0)
+  if seat == 0: c.engine.running = false
+  p.ry = c.ry + (90 if seat % 2 == 0 else -90)
+  leave(p, c.x + x * cos(a) + z * sin(a), c.y, c.z - x * sin(a) + z * cos(a))
+end
+
+# --- driving ---
+fn steer_car(c Car, gas f64, turn_ f64, brake f64)
+  c._own = false
+  c._path = null
+  drive(c.engine, gas, turn_, brake)
+end
+
+# A car for games: it brakes hard and turns short. hero() of std/scenes makes each one so that the hero gets into.
+fn game_car(c Car)
+  v = c.engine
+  v.grip = max(v.grip, 1.9)
+  v.stopping = max(v.stopping, 17.0)
+  v.quick = max(v.quick, 6.0)
+  v.most_steer = max(v.most_steer, 40.0)
+end
+
+fn drive_path(c Car, points f64[], again bool)
+  c._path = points[:]
+  c._at = 0
+  c._round = again
+  c._own = true
+  c.engine.running = true
+  c.there = false
+end
+
+fn drive_to(c Car, x f64, z f64): drive_path(c, [x, z], false)
+
+fn _pilot(c Car, dt f64)
+  n = len(c._path) / 2
+  a = c.ry * 0.017453292519943295
+  dx = c._path[c._at * 2] - c.x
+  dz = c._path[c._at * 2 + 1] - c.z
+  far = sqrt(dx * dx + dz * dz)
+  last = not c._round and c._at == n - 1
+  ahead = dx * sin(a) + dz * cos(a)
+  near = 2.5 + abs(c.speed) * 0.45
+  if (far < near and not last) or (last and (far < 0.6 or (far < 5.0 and ahead < 0.0)))
+    if last
+      c.there = true
+      c._path = null
+      c._own = false
+      drive(c.engine, 0, 0, 1)
+      ret
+    end
+    c._at = (c._at + 1) % n
+    dx = c._path[c._at * 2] - c.x
+    dz = c._path[c._at * 2 + 1] - c.z
+    far = sqrt(dx * dx + dz * dz)
+  end
+  wrong = atan2(dx, dz) * 57.29577951308232 - c.ry
+  wrong -= floor((wrong + 180) / 360) * 360
+  want = c.cruise
+  # slower where the way bends: at the next place it has to look from here to the one after
+  after = (c._at + 1) % n if c._round else min(c._at + 1, n - 1)
+  if after != c._at
+    ex = c._path[after * 2] - c._path[c._at * 2]
+    ez = c._path[after * 2 + 1] - c._path[c._at * 2 + 1]
+    bend = atan2(ex, ez) * 57.29577951308232 - atan2(dx, dz) * 57.29577951308232
+    bend -= floor((bend + 180) / 360) * 360
+    slow = max(3.5, c.cruise * (1 - abs(bend) / 100))
+    want = min(want, sqrt(slow * slow + 5 * max(far - 4, 0.0)))
+  elif last: want = min(want, sqrt(max(6.0 * (far - 0.4), 0.04)))
+  want = min(want, max(c.cruise * (1 - abs(wrong) / 70), 3.0))
+  # something in the way?
+  stop = c.speed * c.speed / 9 + 3.5
+  for side in 3
+    x = (side - 1) * c._w * 0.42
+    h = _ahead(c, x, stop + 1)
+    if h < stop: want = min(want, sqrt(max(h - 2.6, 0.0) * 8))
+  end
+  for p in all_people()                          # nobody is run over
+    if p.aboard != null or not p.model.visible or abs(p.y - c.y) > 2.5: continue
+    px = p.x - c.x
+    pz = p.z - c.z
+    if abs(px) > stop + 4 or abs(pz) > stop + 4: continue
+    h = px * sin(a) + pz * cos(a) - c._l / 2
+    if h > -0.3 and h < stop and abs(px * cos(a) - pz * sin(a)) < c._w / 2 + 0.4: want = min(want, sqrt(max(h - 2.6, 0.0) * 8))
+  end
+  if c.stop_in >= 0.0: want = min(want, sqrt(max(c.stop_in - 0.3, 0.0) * 7))
+  steer = max(-1.0, min(1.0, -wrong / 24))
+  gas = max(0.0, min(1.0, (want - c.speed) * 0.45))
+  brake = max(0.0, min(1.0, (c.speed - want - 0.4) * 0.35))
+  if want < 0.3: brake = 1
+  drive(c.engine, gas, steer, brake)
+  if dt < 0.0: ret
+end
+
+# How far the way is free in front of the car.
+fn _ahead(c Car, x f64, far f64) f64
+  a = c.ry * 0.017453292519943295
+  z = c._l / 2 + 0.15
+  r = turning3d(c.body)                         # uphill it looks up
+  rise = max(min(r[5] / max(sqrt(r[2] * r[2] + r[8] * r[8]), 0.1), 0.5), -0.5)
+  h = ray(c.x + x * cos(a) + z * sin(a), c.y + 0.65 + z * rise, c.z - x * sin(a) + z * cos(a), sin(a), rise, cos(a), far)
+  if h == null: ret far
+  if h.body == c.body or h.ny > 0.6: ret far
+  ret h.far
+end
+
+# --- crashes ---
+fn _crashed(b Body, hit f64[])
+  if hit[3] < 3.0: ret
+  for c in _cars
+    if c.body == b and not c.hard: dent(c, hit[0], hit[1], hit[2], hit[3])
+  end
+end
+
+fn dent(c Car, x f64, y f64, z f64, speed f64)
+  m = c.model
+  # the place in the car
+  r = turning3d(c.body)
+  dx = x - m.x
+  dy = y - m.y
+  dz = z - m.z
+  px = r[0] * dx + r[3] * dy + r[6] * dz
+  py = r[1] * dx + r[4] * dy + r[7] * dz
+  pz = r[2] * dx + r[5] * dy + r[8] * dz
+  py = max(py, 0.45)
+  far = min(0.40 + speed * 0.05, 1.3)
+  deep = min(speed * 0.020, 0.34)
+  # the metal goes towards the middle of the car
+  nx = -px
+  ny = 0.55 - py
+  nz = -pz * 0.6
+  if abs(pz) > c._l / 2 - 0.7: nx = nx * 0.25
+  n = 1 / max(sqrt(nx * nx + ny * ny + nz * nz), 0.01)
+  for i in len(c._skins)
+    d = c._data[i]
+    ox = c._pivot[i * 3]
+    oy = c._pivot[i * 3 + 1]
+    oz = c._pivot[i * 3 + 2]
+    changed = false
+    for t in len(d) / 18
+      moved = false
+      for k in 3
+        o = t * 18 + k * 6
+        ax = d[o] + ox - px
+        ay = d[o + 1] + oy - py
+        az = d[o + 2] + oz - pz
+        q = (ax * ax + ay * ay + az * az) / (far * far)
+        if q < 1.0
+          # not even: folds
+          fold = 1 + 0.45 * sin((d[o] + ox) * 23 + (d[o + 2] + oz) * 31) * cos((d[o + 1] + oy) * 27)
+          k_ = deep * (1 - q) * (1 - q) * fold * n
+          d[o] = d[o] + nx * k_
+          d[o + 1] = d[o + 1] + ny * k_
+          d[o + 2] = d[o + 2] + nz * k_
+          moved = true
+        end
+      end
+      if moved
+        changed = true
+        o = t * 18
+        ux = d[o + 6] - d[o]
+        uy = d[o + 7] - d[o + 1]
+        uz = d[o + 8] - d[o + 2]
+        wx = d[o + 12] - d[o]
+        wy = d[o + 13] - d[o + 1]
+        wz = d[o + 14] - d[o + 2]
+        a = uy * wz - uz * wy
+        b = uz * wx - ux * wz
+        e = ux * wy - uy * wx
+        s = 1 / max(sqrt(a * a + b * b + e * e), 0.000000001)
+        for k in 3
+          d[o + k * 6 + 3] = a * s
+          d[o + k * 6 + 4] = b * s
+          d[o + k * 6 + 5] = e * s
+        end
+      end
+    end
+    if changed: remesh3d(c._skins[i], d)
+  end
+  noise3d("crash", x, y, z, min(0.2 + speed * 0.07, 1.5), 1)
+  if speed > 8.0: noise3d("shatter", x, y + 0.5, z, 0.7, 1)
+  effect3d("sparks", x, y, z, 0, speed * 0.25, 0, min(speed * 6, 80.0), 0.05)
+  effect3d("smoke", x, y, z, 0, 0.7, 0, min(speed, 12.0), 0.2)
+  if speed > 9.0 and pz > c._l / 2 - 0.8: c._want[4] = 12 + speed
+end
+
+# --- every frame ---
+fn _glow(m Model, on bool, dark, bright, power f64)
+  m.color = bright if on else dark
+  m.glow = power if on else 0.0
+end
+
+fn _cars_step(dt f64)
+  for c in _cars
+    c._clock += dt
+    m = c.model
+    c.x = m.x
+    c.y = m.y
+    c.z = m.z
+    c.ry = m.ry
+    c.speed = c.engine.speed
+    if c._path != null: _pilot(c, dt)
+    fast = max(c.speed, c.cruise * 0.4) if c._path != null else c.speed
+    c._actor.vx = sin(c.ry * 0.017453292519943295) * fast
+    c._actor.vz = cos(c.ry * 0.017453292519943295) * fast
+    for k in 6
+      was = c._open[k]
+      step = c._want[k] - was
+      most = (150.0 if k < 4 else 80.0) * dt
+      c._open[k] = c._open[k] + max(-most, min(most, step * min(dt * 5, 1.0) + (0.0 if abs(step) < 0.5 else most * 0.1 * (1.0 if step > 0.0 else -1.0))))
+      if step < 0.0 and was >= 1.5 and c._open[k] < 1.5
+        noise3d("car_door", c.x, c.y + 0.8, c.z, 0.8 if k < 4 else 1.0, 1.0 if k < 4 else 1.3)
+        c._open[k] = 0
+      elif step > 0.0 and was == 0.0 and c._open[k] > 0.0: noise3d("latch", c.x, c.y + 0.8, c.z, 0.6, 1)
+      if abs(step) < 0.05: c._open[k] = c._want[k]
+    end
+    for k in 4
+      c._part[k].ry = -c._open[k] if k % 2 == 0 else c._open[k]
+      c._down[k] = c._down[k] + max(-dt * 0.4, min(dt * 0.4, c._down_want[k] - c._down[k]))
+      c._glass[k].y = -c._down[k] * (c._h - c._belt) * 0.92
+      c._glass[k].x = c._down[k] * (-0.03 if k % 2 == 0 else 0.03)
+    end
+    c._part[4].rx = -c._open[4]
+    c._part[5].rx = c._open[5]
+    c._wheel.ry = steering3d(c.engine) * -430
+    if c.wipers or c._wipe > 0.0
+      c._wipe += dt * 0.95
+      if c._wipe >= 1.0: c._wipe = c._wipe - 1 if c.wipers else 0.0
+    end
+    a = 0.5 - 0.5 * cos(c._wipe * 6.283185307179586)
+    for w in c._wiper: w.rz = 83 - 96 * a
+    # lights
+    braking = c.engine.brake > 0.05 or c.engine.gas * c.speed < -0.5
+    c._brakes = 1.0 if braking else max(c._brakes - dt * 8, 0.0)
+    on = int(c._clock * 3) % 2 == 0
+    if c.siren: hum3d("siren", m, 1, 1)
+    if c.wipers: hum3d("wipers", m, 0.6, 1)
+    if c._horn > 0.0
+      c._horn -= dt
+      hum3d("horn", m, 1, 1)
+    end
+    left = on and (c.blink == "left" or c.blink == "both")
+    right = on and (c.blink == "right" or c.blink == "both")
+    l = c._lens
+    for s in 2
+      _glow(l[s], c.lights, 0xD8DCE0, 0xFFF6E4, 16)
+      _glow(l[2 + s], c.lights or c._brakes > 0.1, 0x7A0606, 0xFF1408, 2.2 + c._brakes * 7)
+      _glow(l[4 + s], left if s == 0 else right, 0xB06010, 0xFF8A10, 9)
+      _glow(l[6 + s], left if s == 0 else right, 0xB06010, 0xFF8A10, 9)
+      c._beam[s].power = (95.0 if c.high else 60.0) if c.lights else 0.0
+      c._beam[s].to_y = c._beam[s].y - (0.10 if c.high else 0.62)
+    end
+    _glow(l[8], c._brakes > 0.1, 0x600606, 0xFF1408, 8)
+    c._beam[2].power = (0.7 if c.lights else 0.0) + c._brakes * 2.2
+    if len(l) > 10
+      q = c._clock * 2.2 - floor(c._clock * 2.2)
+      for s in 2
+        flash = c.siren and (q < 0.5) == (s == 0) and int(q * 12) % 2 == 0
+        _glow(l[9 + s], flash, 0x601010 if s == 0 else 0x101860, 0xFF2020 if s == 0 else 0x2050FF, 22)
+        c._beam[3 + s].power = 26.0 if flash else 0.0
+      end
+    end
+  end
+end
+
+# --- number plates ---
+fn _letters(p ptr, wide, high, text str, size, color, x, y)       # x y: the middle of the words
+  c = new_caption3d(text, size, color)
+  w = caption_width3d(c)
+  h = caption_height3d(c)
+  q = caption_points3d(c)
+  for i in h
+    for k in w
+      a = x - w / 2 + k
+      b = y - h / 2 + i
+      if a < 0 or b < 0 or a >= wide or b >= high: continue
+      solid_ = int(q[((h - 1 - i) * w + k) * 4 + 3])
+      o = (b * wide + a) * 4
+      for e in 3: p[o + e] = (int(p[o + e]) * (255 - solid_) + (color >> e * 8 & 255) * solid_) / 255
+    end
+  end
+end
+
+fn _box_on(p ptr, wide, high, x0, y0, x1, y1, color)
+  for y in max(y0, 0)..min(y1, high)
+    for x in max(x0, 0)..min(x1, wide): store(p + (y * wide + x) * 4, 0xFF000000 | color)
+  end
+end
+
+fn _draw_plate(p ptr, wide, high, top, n)
+  letters_ = "ABCDEFKLMNOPSTUVXZ"
+  a = n * 7919 + 13
+  _box_on(p, wide, high, 0, top, 256, top + 56, 0x202428)
+  _box_on(p, wide, high, 3, top + 3, 253, top + 53, 0xF4F4F0)
+  _box_on(p, wide, high, 8, top + 8, 32, top + 24, 0x00A0C8)       # the flag
+  _box_on(p, wide, high, 16, top + 12, 24, top + 20, 0xF8D020)
+  _letters(p, wide, high, "KZ", 20, 0x1050A0, 20, top + 38)
+  let word str = ""
+  for i in 3
+    k = a / (i * 17 + 3) % len(letters_)
+    word += letters_[k:k + 1]
+  end
+  _letters(p, wide, high, f"{a % 900 + 100} {word}", 40, 0x101214, 118, top + 28)
+  _box_on(p, wide, high, 204, top + 4, 207, top + 52, 0x202428)
+  _letters(p, wide, high, "17", 36, 0x101214, 230, top + 28)
+end
+
+# Plate number n as a picture of 256 x 56 points.
+fn plate_picture(n) Picture3d
+  p = pixels(256 * 56 * 4)
+  _draw_plate(p, 256, 56, 0, n)
+  k = new Picture3d
+  k.width = 256
+  k.height = 56
+  k.points = str_from(p, 256 * 56 * 4)
+  free(p)
+  ret k
+end
+
+global _all_plates Picture3d         # 16 of them below each other, for light cars
+fn _plates() Picture3d
+  if _all_plates != null: ret _all_plates
+  p = pixels(256 * 1024 * 4)
+  for i in 256 * 1024: store(p + i * 4, 0xFFF0F0EC)
+  for n in 16: _draw_plate(p, 256, 1024, n * 64 + 4, n)
+  k = new Picture3d
+  k.width = 256
+  k.height = 1024
+  k.points = str_from(p, 256 * 1024 * 4)
+  free(p)
+  _all_plates = k
+  ret k
+end
+
+# --- cars for full streets: one mesh, drawn at once; std/film turns their wheels and lights their lamps ---
+struct _Light
+  kind str
+  near Model
+  far Model
+  numbers f64[]                      # x of the wheels, z of the axles, their radius
+end
+global _light_ones _Light[]
+
+fn car_size(kind str) f64[]
+  k = "sedan" if kind == "taxi" or kind == "police" else kind
+  for i, name in _KINDS: if name == k: ret _SIZES[i][:3]
+  ret _SIZES[0][:3]
+end
+
+fn light_car(kind str, color) Model
+  if _light_ones == null: _light_ones = new _Light[0]
+  let l _Light = null
+  for x in _light_ones: if x.kind == kind: l = x
+  if l == null
+    l = new _Light
+    l.kind = kind
+    l.near = _light_mesh(kind, 0.5, l)
+    l.far = _light_mesh(kind, 0.25, l)
+    push(_light_ones, l)
+  end
+  if color == 0
+    k = 0
+    for i, name in _KINDS: if name == kind: k = i
+    color = 0xF0B010 if kind == "taxi" else _USUAL[k]
+  end
+  g = group()
+  k = new Paint3d
+  k.tint = color
+  k.color = _plates()
+  k.car = [0.0, 0, 0, 0, 0, 0, l.numbers[0], l.numbers[1], l.numbers[2], l.numbers[3], float(_numbers % 16)]
+  _numbers += 1
+  for m in [l.near, l.far]
+    n = add(g, same_mesh3d(m))
+    n.paint = k
+    n.color = color
+  end
+  g.parts[1].visible = false
+  g.paint = null
+  ret g
+end
+
+# What it shows by itself: its numbers, the same for near and far. For light_car().
+fn car_lamps(m Model) f64[] = m.parts[0].paint.car
+
+fn _light_mesh(kind str, fine f64, l _Light) Model
+  _shell = true
+  _fine = fine
+  c = _new_car(kind, 0x808080)
+  _fine = 1.0
+  _shell = false
+  x = c._w / 2 - 0.135
+  l.numbers = [x, c._front, c._rear, c._r]
+  dark = add(c.model, put(box(c._w - 0.36, 0.30, c._l - 1.0, 0x0C0D0E), 0, c._low + 0.22, 0))
+  _dark(dark)
+  place_alone3d(c.model)
+  d = new f32[0]
+  a = new f32[0]
+  _melt(c, c.model, 0, d, a, fine)
+  for k in 4: _round_wheel(d, a, x * (1.0 if k % 2 == 0 else -1.0), c._r, c._front if k < 2 else c._rear, c._r, min(0.215, c._r * 0.62) / 2, 1 if k < 2 else 2, 16 if fine > 0.4 else 9)
+  # equal corners are kept once
+  n = len(d) / 6
+  size = 1
+  while size < n * 2: size = size * 2
+  table = new i32[size]
+  order = new i32[n]
+  points = new f32[0]
+  at = new f32[0]
+  for i in n
+    h = 17
+    for q in 6: h = h * 31 + int(d[i * 6 + q] * 2000 + 0.5)
+    for q in 3: h = h * 31 + int(a[i * 3 + q] * 4)
+    h = (h ^ h >> 15) & (size - 1)
+    while true
+      e = table[h] - 1
+      if e < 0
+        table[h] = len(points) / 6 + 1
+        order[i] = len(points) / 6
+        for q in 6: push(points, d[i * 6 + q])
+        for q in 3: push(at, a[i * 3 + q])
+        break
+      end
+      same = true
+      for q in 6: if abs(points[e * 6 + q] - d[i * 6 + q]) > 0.0004: same = false
+      for q in 3: if at[e * 3 + q] != a[i * 3 + q]: same = false
+      if same
+        order[i] = e
+        break
+      end
+      h = (h + 1) & (size - 1)
+    end
+  end
+  k = new Paint3d
+  k.color = _plates()
+  ret painted3d(points, at, order, k)
+end
+
+# Every part of the car into one: d its corners, a for each: color, what it is * 64 + shine and metal, which axle.
+fn _melt(c Car, m Model, what, d f32[], a f32[], fine f64)
+  if not m.visible: ret
+  for i, p in c._lens: if p == m: what = 7 if i == 8 else 3 if i < 2 else 4 if i < 4 else 5 if i % 2 == 0 else 6
+  for p in c._plate: if p == m: what = 9
+  if fine < 0.4                                # small things are not seen from afar
+    for w in c._wiper: if w == m: ret
+  end
+  s = corners3d(m)
+  if s != null
+    k = what
+    if m.clear > 0.0: k = 2
+    elif m.glow > 1.0: k = 8
+    for p in c._painted: if p == m: k = 1
+    t = place_of3d(m)
+    n = len(s) / 6
+    flat = k * 64.0 + floor(min(m.shine, 1.0) * 15 + 0.5) * 2 + (1.0 if m.metal > 0.5 else 0.0)
+    for i in n
+      o = i * 6
+      x = s[o]
+      y = s[o + 1]
+      z = s[o + 2]
+      push(d, t[0] * x + t[4] * y + t[8] * z + t[12])
+      push(d, t[1] * x + t[5] * y + t[9] * z + t[13])
+      push(d, t[2] * x + t[6] * y + t[10] * z + t[14])
+      nx = t[0] * s[o + 3] + t[4] * s[o + 4] + t[8] * s[o + 5]
+      ny = t[1] * s[o + 3] + t[5] * s[o + 4] + t[9] * s[o + 5]
+      nz = t[2] * s[o + 3] + t[6] * s[o + 4] + t[10] * s[o + 5]
+      e = 1 / max(sqrt(nx * nx + ny * ny + nz * nz), 0.000001)
+      push(d, nx * e)
+      push(d, ny * e)
+      push(d, nz * e)
+      push(a, float(m.color) if k != 9 else (0.0 if x < 0.0 else 1.0) + (0.0 if y > 0.0 else 2.0))
+      push(a, flat)
+      push(a, 0)
+    end
+  end
+  for q in m.parts: _melt(c, q, what, d, a, fine)
+end
+
+# A wheel at x y z, h half of its width.
+fn _round_wheel(d f32[], a f32[], x f64, y f64, z f64, r f64, h f64, axle, many)
+  f = 1.0 if x > 0.0 else -1.0
+  outline = [0.0, h * 0.72, r * 0.62, h * 0.80, r * 0.70, h, r * 0.93, h, r, h * 0.70, r, -h * 0.9]
+  for k in 5
+    r0 = outline[k * 2]
+    h0 = outline[k * 2 + 1]
+    r1 = outline[k * 2 + 2]
+    h1 = outline[k * 2 + 3]
+    nr = h0 - h1
+    nh = r1 - r0
+    e = 1 / max(sqrt(nr * nr + nh * nh), 0.0001)
+    rim = k == 0
+    for i in many
+      if k == 0
+        order = [0, 2, 3]
+        _ring_corner(d, a, x, y, z, f, i, many, r0, h0, r1, h1, nr * e, nh * e, order, axle, rim)
+      else: _ring_corner(d, a, x, y, z, f, i, many, r0, h0, r1, h1, nr * e, nh * e, [0, 2, 3, 0, 3, 1], axle, rim)
+    end
+  end
+end
+
+fn _ring_corner(d f32[], a f32[], x f64, y f64, z f64, f f64, i, many, r0 f64, h0 f64, r1 f64, h1 f64, nr f64, nh f64, order i32[], axle, rim bool)
+  for q in len(order)
+    k = order[q if f > 0.0 else len(order) - 1 - q]
+    g = (i + k % 2) * 6.283185307179586 / many
+    r = r0 if k < 2 else r1
+    h = h0 if k < 2 else h1
+    push(d, x + h * f)
+    push(d, y + cos(g) * r)
+    push(d, z + sin(g) * r)
+    push(d, nh * f)
+    push(d, cos(g) * nr)
+    push(d, sin(g) * nr)
+    push(a, 0xB4B8BE + 0.0 if rim else 0x17171A + 0.0)
+    push(a, 10.0 * 64 + 22 + 1 if rim else 4.0)
+    push(a, float(axle))
+  end
+end

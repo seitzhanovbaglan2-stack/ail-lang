@@ -1,0 +1,2081 @@
+# Birds with real feathers: every feather is its own, wings fold and beat, the neck bends, the beak opens. For std/3d; std/film makes them look best.
+#   use "std/3d"
+#   use "std/bird"
+#   b = bird("pelican")          in the scene at once. Kinds: pelican goose swan gull duck
+#   place_bird(b, x, z, 90)      where on the ground or the water, and the way it looks in degrees: 0 to +z, 90 to +x.  b.x b.y b.z b.ry may also be changed at any time
+#   bird_act(b, "walk")          what it does until the next one: stand walk run sit sleep swim fly glide land
+#                                bird_now(b) after it: at once, for a cut in a film
+#   bird_act(b, "call")          on top of that, once, then over: call (opens the beak) nod shake (ruffles its feathers) stretch (both wings) preen
+#   bird_go(b, x, z)             walks there and stops; b.there is true when it has come
+#   bird_fly(b, x, y, z, 8)      runs, over water too, gets into the air and flies to this place and on, 8 metres a second.   bird_land(b, x, z)   flies there and comes down
+#   bird_come(b, x, z, 90)       comes out of the sky, flying to 90 degrees, and lands at x, z: it is up there at once, 26 m away, and is down after 5 seconds
+#   fly_way(b, [x,y,z, x,y,z, ...], 9)     flies through these places at 9 metres a second; it leans into turns, beats its wings when it climbs
+#   flock("pelican", 9, x, y, z, 90, 8)    nine of them in a V, flying to 90 degrees at 8 metres a second; gives back the birds, the first one leads
+#   flock_to(all, x, y, z, 90, 8)          the whole V from another place, at once: for the next shot
+#   bird_look(b, x, y, z)        the head turns to a place;  bird_look_at(b, other)  a person, bird, car or bicycle;  bird_look_ahead(b)
+#   by hand, all go there softly:  b.left b.right (wings: 0 folded .. 1 spread)  b.beak (0 .. 1 open)  b.nod b.turn (head, degrees up and to the left)
+#                                b.rise (metres the head goes higher)  b.lean (degrees the body goes forward)
+#   b.coat.color b.tips.color b.bill.color      feathers, ends of the wings, beak and feet
+#   bandage(b, true)             a bandage around the body and one wing;  false takes it off;  lose_bandage(b)  it unwinds and flies away in the wind
+#   ride_bird(b, bike)           rides a bicycle of std/bicycle: the feet turn the pedals;  bird_off(b) gets down.  When the bicycle falls the bird is thrown off
+#   bird_up(b)                   gets up, a second long, wherever it lies; in water it swims.  b.fallen tells.  bird_tumble(b, vx, vy, vz)   is hit and falls, with this speed
+#   b.size (1 is life size)      b.floor = land(...) to walk on hills
+# A whole film: window3d("Ride", 1280, 720)  film("sunset")  world("coast")  c = bicycle(0x4E8C7C)  b = bird("pelican")  ride_bird(b, c)
+#   c.speed = 4  shot(6, 5, 1, 1, 0, 0.8, 0).beside = c.model  run_film()          each on its own line
+use "std/3d"
+use "std/bicycle"
+use "std/physics"
+
+struct Bird
+  model Model               # everything together
+  x f64
+  y f64
+  z f64
+  ry f64
+  size f64
+  speed f64                 # metres a second when it walks
+  there bool
+  left f64
+  right f64
+  beak f64
+  nod f64
+  turn f64
+  rise f64
+  lean f64
+  coat Model
+  tips Model
+  bill Model
+  head Model                # for a close picture: s.beside = b.head
+  floor Model
+  bike Bicycle
+  fallen bool               # it tumbles or lies: bird_up(b)
+  _kind f64[]               # its measures, see _measures
+  _name str
+  _trunk Model
+  _neck Model
+  _white Model              # the feathers of the wings that have the color of the body
+  _head Model
+  _jaw Model
+  _sack Model
+  _eyes Model[]
+  _lids Model[]
+  _feet Model[]
+  _shins Model[]
+  _thighs Model[]
+  _band Model
+  _plumes _Plume[]
+  _hair f64[]               # 6 numbers for each fine feather of the neck
+  _d_neck f32[]
+  _d_white f32[]
+  _d_black f32[]
+  _d_sack f32[]
+  _wings f64[]              # what the wings were last drawn for
+  _open f64
+  _act str
+  _old f64[]                # the pose before this act
+  _pose f64[]
+  _mix f64
+  _clock f64
+  _phase f64
+  _once str
+  _once_at f64
+  _hand f64[]               # left right beak nod turn rise lean, as they are now
+  _look f64[]
+  _to_x f64
+  _to_z f64
+  _goes bool
+  _way f64[]
+  _way_at f64
+  _way_speed f64
+  _air f64[]                # where it will fly when it has run far enough: x y z and the speed
+  _runs f64                 # seconds it has been running for that
+  _lands bool               # comes down at the end of its way
+  _bank f64
+  _climb f64
+  _wind f64
+  _blink f64
+  _detail i32               # 2 all feathers, 1 fewer, 0 far away
+  _seed i32
+  _body Body                # while it tumbles
+  _down f64                 # how long already
+  _rises f64                # seconds it has been getting up, -1 not
+  _keep f64[]               # how the trunk was held when it fell
+  _from f64[]               # where the trunk lay: x y z and its three angles
+  _neck_at f64[]
+  _roll f64                 # of the head
+  _scene i32                # the place of the film it belongs to, -1 for all
+  _actor Actor3d
+end
+
+struct _Plume
+  black bool
+  under bool
+  bone i32                  # 0 upper arm, 1 forearm, 2 hand
+  u f64                     # where along it
+  ahead f64                 # in front of the bone
+  up f64                    # above it
+  out f64                   # degrees it points outwards from straight back
+  size f64
+  wide f64
+  bend f64
+  tip f64
+  z f64                     # when folded: along the body
+  angle f64                 # around it, 0 the side, 90 the back
+  lift f64
+  slope f64
+end
+
+global _birds Bird[]
+global _G f64[]             # points of a tube
+global _H f64[]             # and their directions
+global _F f64[]             # the lines along the neck: 12 numbers for each ring
+global _q f64[]             # root, direction and upper side of the feather that is drawn
+const _NECK = 25            # rings of the neck, then those of the skull
+const _RINGS = 33
+const _AROUND = 18
+const _PLUME_CORNERS = 288  # numbers of a feather of 4 pieces
+
+global _chance = 3
+fn _any() f64
+  _chance = (_chance * 48271 + 11) & 0x7FFFFFFF
+  x = _chance ^ _chance >> 13
+  x = (x * 1540483477) & 0x7FFFFFFF
+  ret float(x ^ x >> 15 & 0xFFFF) / 0x7FFFFFFF
+end
+
+fn _soft(x f64) f64
+  t = max(0.0, min(1.0, x))
+  ret t * t * (3 - 2 * t)
+end
+
+# length of the neck, its radius, of the beak: length, half width, height, sack (0 or 1); length of a leg, size of the head, of the wings, of the body, radius of the breast
+fn _measures(kind str) f64[]
+  if kind == "pelican": ret [0.46, 0.047, 0.375, 0.031, 0.026, 1.0, 0.80, 1.10, 1.06, 1.12, 0.135]
+  if kind == "goose": ret [0.36, 0.033, 0.075, 0.019, 0.026, 0.0, 1.0, 0.86, 0.72, 0.9, 0.09]
+  if kind == "swan": ret [0.62, 0.036, 0.105, 0.021, 0.030, 0.0, 0.9, 0.95, 0.95, 1.15, 0.10]
+  if kind == "gull": ret [0.15, 0.040, 0.075, 0.011, 0.020, 0.0, 0.8, 0.85, 0.72, 0.62, 0.085]
+  if kind == "duck": ret [0.17, 0.034, 0.080, 0.021, 0.018, 0.0, 0.62, 0.85, 0.5, 0.68, 0.085]
+  print("no bird", kind + "; there are: pelican goose swan gull duck")
+  exit(1)
+  ret null
+end
+
+fn bird(kind str) Bird = _new_bird(kind, 2)
+
+fn _new_bird(kind str, detail) Bird
+  if _birds == null
+    _birds = new Bird[0]
+    _G = new f64[_RINGS * _AROUND * 3]
+    _H = new f64[_RINGS * _AROUND * 3]
+    _F = new f64[_RINGS * 12]
+    _q = new f64[9]
+    each_frame3d(_birds_step)
+  end
+  b = new Bird
+  b._name = kind
+  b._kind = _measures(kind)
+  b._detail = detail
+  b._seed = len(_birds) * 37 + 5
+  _chance = b._seed
+  b.size = 1
+  b.speed = 0.55
+  b.there = true
+  b.model = show(group())
+  b._scene = place_no3d()
+  b._rises = -1
+  b._neck_at = new f64[3]
+  b._actor = actor3d(b.model, kind)
+  white = 0xD9D4CA
+  dark = 0x2C2A2B
+  bare = 0xE0701C
+  neck_ = 0xDDD8CE
+  if kind == "goose"
+    white = 0x8E857A
+    neck_ = 0x7A6F64
+    dark = 0x35302C
+    bare = 0xE07A28
+  elif kind == "swan"
+    dark = 0xD9D4CA
+    bare = 0xE06818
+  elif kind == "gull"
+    white = 0xB4BAC2
+    neck_ = 0xDDDCD9
+    bare = 0xE0A028
+  elif kind == "duck"
+    white = 0x9A8C7C
+    neck_ = 0x1E4A34
+    dark = 0x3A3A4A
+    bare = 0xDDA028
+  end
+  b._trunk = add(b.model, group())
+  b.coat = add(b._trunk, _feathered(_body_mesh(b), white))
+  b._white = add(b._trunk, _feathered(_one(), white))
+  b.tips = add(b._trunk, _feathered(_one(), dark))
+  b._neck = add(b.model, _feathered(_one(), neck_))
+  _limits(b._white, 1.8)
+  _limits(b.tips, 1.8)
+  _limits(b._neck, 1.2)
+  _make_head(b, bare)
+  _make_legs(b, bare, white)
+  _make_plumes(b)
+  _make_hair(b)
+  b._hand = new f64[7]
+  b._old = new f64[_POSE]
+  b._pose = new f64[_POSE]
+  b._wings = [-9.0, 0, 0, 0, 0, 0]
+  b._open = -1
+  b._act = "stand"
+  b._once = ""
+  b._mix = 1
+  b._clock = _any() * 5
+  b._wind = _any() * 9
+  _find_bird_pose(b, b._act, b._pose)
+  _draw_bird(b)
+  push(_birds, b)
+  ret b
+end
+
+fn _one() Model = mesh3d([0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0], 0)
+
+fn _feathered(m Model, color) Model
+  m.color = color
+  m.pattern = 22
+  m.shine = 0.22
+  ret m
+end
+
+fn _bare(m Model, color, shine f64) Model
+  m.color = color
+  m.pattern = 23
+  m.shine = shine
+  ret m
+end
+
+fn _limits(m Model, r f64)
+  b = bounds3d(m)
+  for i in 6: b[i] = -r if i < 3 else r
+end
+
+# --- one feather: 4 pieces, the shaft higher than the edges. The length of a direction tells the picture how far from the shaft a point is ---
+global _strip f64[]
+fn _plume(d f32[], at, long_ f64, wide f64, bend f64, tip f64) i32
+  if _strip == null: _strip = new f64[5 * 18]
+  q = _q
+  s = _strip
+  x = q[7] * q[5] - q[8] * q[4]
+  y = q[8] * q[3] - q[6] * q[5]
+  z = q[6] * q[4] - q[7] * q[3]
+  k = 1 / max(sqrt(x * x + y * y + z * z), 0.000001)
+  x = x * k                                    # to its side
+  y = y * k
+  z = z * k
+  ux = q[4] * z - q[5] * y                     # up from it
+  uy = q[5] * x - q[3] * z
+  uz = q[3] * y - q[4] * x
+  for i in 5
+    t = i / 4.0
+    e = t * t
+    e = e * e if tip > 3.0 else e
+    w = wide * 0.5 * min(1.0, 0.35 + 2.2 * t) * sqrt(max(1 - e, 0.0))
+    if i == 4: w = wide * 0.06
+    b = bend * long_ * t * t
+    cx = q[0] + q[3] * long_ * t + ux * b
+    cy = q[1] + q[4] * long_ * t + uy * b
+    cz = q[2] + q[5] * long_ * t + uz * b
+    nx = ux - q[3] * 2 * bend * t
+    ny = uy - q[4] * 2 * bend * t
+    nz = uz - q[5] * 2 * bend * t
+    rise = w * 0.16
+    o = i * 18
+    for c in 3
+      j = c - 1.0
+      s[o] = cx + x * w * j + (0.0 if c != 1 else ux * rise)
+      s[o + 1] = cy + y * w * j + (0.0 if c != 1 else uy * rise)
+      s[o + 2] = cz + z * w * j + (0.0 if c != 1 else uz * rise)
+      vx = nx + x * j * 0.28
+      vy = ny + y * j * 0.28
+      vz = nz + z * j * 0.28
+      l = (2 + j * 0.5) / sqrt(vx * vx + vy * vy + vz * vz)
+      s[o + 3] = vx * l
+      s[o + 4] = vy * l
+      s[o + 5] = vz * l
+      o += 6
+    end
+  end
+  for i in 4
+    for c in 2
+      a = i * 18 + c * 6
+      e2 = a + 18
+      for v in 6
+        d[at + v] = s[a + v]
+        d[at + 6 + v] = s[a + 6 + v]
+        d[at + 12 + v] = s[e2 + 6 + v]
+        d[at + 18 + v] = s[a + v]
+        d[at + 24 + v] = s[e2 + 6 + v]
+        d[at + 30 + v] = s[e2 + v]
+      end
+      at += 36
+    end
+  end
+  ret at
+end
+
+# the same at the end of an array
+global _alone f32[]
+fn _grow(d f32[], long_ f64, wide f64, bend f64, tip f64)
+  if _alone == null: _alone = new f32[_PLUME_CORNERS]
+  _plume(_alone, 0, long_, wide, bend, tip)
+  for v in _alone: push(d, v)
+end
+
+# --- the body: rings from tail to breast. z, height of the middle, half width, half height ---
+const _HULL = 12
+global _hull f64[]
+fn _hull_at(b Bird, z f64) f64[]
+  if _hull == null
+    _hull = [-0.40, 0.045, 0.008, 0.006, -0.33, 0.038, 0.050, 0.028, -0.25, 0.026, 0.082, 0.062, -0.16, 0.012, 0.112, 0.100, -0.06, 0.002, 0.134, 0.130, 0.04, -0.004, 0.146, 0.148,
+      0.13, -0.004, 0.142, 0.152, 0.21, 0.004, 0.120, 0.134, 0.265, 0.014, 0.092, 0.104, 0.305, 0.022, 0.058, 0.066, 0.325, 0.026, 0.030, 0.034, 0.335, 0.028, 0.004, 0.004]
+  end
+  k = b._kind[9]
+  z = z / k
+  i = 0
+  while i < _HULL - 2 and z > _hull[(i + 1) * 4]: i += 1
+  t = max(0.0, min(1.0, (z - _hull[i * 4]) / (_hull[i * 4 + 4] - _hull[i * 4])))
+  # a smooth line through four rings
+  r = new f64[3]
+  for c in 3
+    p0 = _hull[max(i - 1, 0) * 4 + 1 + c]
+    p1 = _hull[i * 4 + 1 + c]
+    p2 = _hull[i * 4 + 5 + c]
+    p3 = _hull[min(i + 2, _HULL - 1) * 4 + 1 + c]
+    r[c] = (p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)))) * k
+  end
+  ret r
+end
+
+# A point on the body: the root of a feather into _q, its direction back along the body, its upper side away from it.
+fn _on_hull(b Bird, z f64, angle f64, lift f64, slope f64, side f64)
+  a = angle * 0.017453292519943295
+  r = _hull_at(b, z)
+  r2 = _hull_at(b, z - 0.02)
+  c = cos(a)
+  s = sin(a)
+  nx = c / max(r[1], 0.004)
+  ny = s / max(r[2], 0.004)
+  n = 1 / sqrt(nx * nx + ny * ny)
+  nx = nx * n
+  ny = ny * n
+  x = r[1] * c + nx * lift
+  y = r[0] + r[2] * s + ny * lift
+  dx = r2[1] * c + nx * lift - x
+  dy = r2[0] + r2[2] * s + ny * lift - y
+  dz = -0.02
+  l = 1 / sqrt(dx * dx + dy * dy + dz * dz)
+  dx = dx * l - s * slope
+  dy = dy * l + c * slope
+  dz = dz * l
+  l = 1 / sqrt(dx * dx + dy * dy + dz * dz)
+  _q[0] = x * side
+  _q[1] = y
+  _q[2] = z
+  _q[3] = dx * l * side
+  _q[4] = dy * l
+  _q[5] = dz * l
+  k = nx * dx * l + ny * dy * l                # upwards must stand on the direction
+  _q[6] = (nx - dx * l * k) * side
+  _q[7] = ny - dy * l * k
+  _q[8] = -dz * l * k
+end
+
+fn _body_mesh(b Bird) Model
+  k = b._kind[9]
+  n = 40
+  m = 28
+  g = new f64[n * (m + 1) * 3]
+  for i in n
+    z = (-0.40 + 0.735 * i / (n - 1)) * k
+    r = _hull_at(b, z)
+    for j in m + 1
+      a = j * 6.283185307179586 / m
+      g[(i * (m + 1) + j) * 3] = r[1] * cos(a) * 0.97
+      g[(i * (m + 1) + j) * 3 + 1] = r[0] + r[2] * sin(a) * 0.97
+      g[(i * (m + 1) + j) * 3 + 2] = z
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, m + 1, true)
+  if b._detail > 0
+    rows = 31 if b._detail == 2 else 14
+    for i in rows
+      t = i / (rows - 1.0)
+      z = (-0.345 + 0.665 * t) * k
+      r = _hull_at(b, z)
+      many = int((r[1] + r[2]) * 3.1416 / (0.0235 if b._detail == 2 else 0.05) / k) + 3
+      long_ = (0.105 - 0.045 * t) * k * (1.0 if b._detail == 2 else 1.7)
+      for j in many
+        a = (j + i % 2 * 0.5 + (_any() - 0.5) * 0.3) * 360 / many
+        _on_hull(b, z + (_any() - 0.5) * 0.008, a, 0.001, (_any() - 0.5) * 0.22, 1)
+        _grow(d, long_ * (0.85 + 0.3 * _any()), 0.047 * k * (1.0 if b._detail == 2 else 2.0), 0.03 + 0.10 * _any() * (1 - t), 2)
+      end
+    end
+  end
+  # the tail: a fan
+  for i in 13
+    s = (i - 6.0) / 6
+    _q[0] = s * 0.032 * k
+    _q[1] = (0.052 - s * s * 0.012) * k
+    _q[2] = -0.32 * k
+    a = s * 0.42
+    _q[3] = sin(a)
+    _q[4] = 0.10
+    _q[5] = -cos(a)
+    _q[6] = s * 0.35
+    _q[7] = 1
+    _q[8] = 0
+    _grow(d, (0.165 - 0.02 * s * s) * k, 0.048 * k, -0.03, 4)
+  end
+  ret mesh3d(d, 0)
+end
+
+# --- the head ---
+fn _bill_line(b Bird, t f64) f64[]             # half width, top, bottom, how far it hangs down: t from the head to the tip
+  k = b._kind
+  w = k[3]
+  h = k[4]
+  if k[5] > 0.0
+    half = w * (1.05 - 0.62 * _soft(t / 0.35) + 0.16 * _soft((t - 0.55) / 0.35)) * sqrt(max(1 - _pow(t, 14), 0.0))
+    ret [half, h * (1.05 - 0.72 * _soft(t / 0.6)) + 0.002, 0.004, 0.022 * _soft((t - 0.94) / 0.06) * 0.8]
+  end
+  half = w * (1 - 0.35 * t) * sqrt(max(1 - _pow(t, 7), 0.0))
+  ret [half, h * (1.0 - 0.80 * _pow(t, 0.8)) + 0.002, 0.004, h * 0.30 * t * t]
+end
+
+fn _pow(x f64, n f64) f64
+  if x <= 0.0: ret 0
+  ret exp(n * log(x))
+end
+
+fn _make_head(b Bird, bare)
+  k = b._kind
+  h = k[7]
+  b._head = add(b.model, group())
+  b.head = b._head
+  b._actor.head = b._head
+  b._actor.eyes_from = 78
+  long_ = k[2]
+  n = 26
+  m = 15
+  g = new f64[n * m * 3]
+  for i in n
+    t = i / (n - 1.0)
+    r = _bill_line(b, t)
+    for j in m
+      a = j * 6.283185307179586 / (m - 1)
+      c = cos(a)
+      s = sin(a)
+      y = (r[1] * _pow(s, 0.8) if s > 0.0 else -r[2] * _pow(-s, 0.5))
+      o = (i * m + j) * 3
+      g[o] = r[0] * (c if abs(c) < 0.0001 else _pow(abs(c), 0.75) * (1.0 if c > 0.0 else -1.0))
+      g[o + 1] = y - r[3] - 0.004 * h
+      g[o + 2] = t * long_
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, m, true)
+  b.bill = add(b._head, _bare(mesh3d(d, 0), bare, 0.52))
+  put(b.bill, 0, 0.002, 0.092 * h)
+  if k[5] > 0.0                                # a red nail at the tip
+    put(add(b.bill, _bare(scale(sphere(1, 0), 0.009, 0.007, 0.013), 0xC8481C, 0.6)), 0, -0.016, long_ * 0.985)
+  end
+  b._jaw = put(add(b._head, group()), 0, -0.010 * h, 0.080 * h)
+  b._sack = add(b._jaw, _bare(_one(), bare, 0.42))
+  _limits(b._sack, 0.6)
+  b._d_sack = new f32[17 * 12 * 36 + 2 * 17 * 6 * 36]
+  b._eyes = new Model[0]
+  b._actor.eyes = b._eyes
+  b._lids = new Model[0]
+  for i in 2
+    s = 1.0 - i * 2
+    if k[5] > 0.0                              # bare skin around the eye
+      patch = add(b._head, _bare(scale(sphere(1, 0), 0.0125, 0.0195, 0.052), 0xDC8420, 0.4))
+      put(turn(patch, 6, s * -15, 0), s * 0.0352, 0.004, 0.090)
+    end
+    e = add(b._head, sphere(0.0118 * (0.6 + 0.4 * h), 0x160C08))
+    e.shine = 0.97
+    out = 0.0415 if k[5] > 0.0 else 0.0395 * h
+    put(e, s * out, 0.008 * h, 0.066 * h)
+    push(b._eyes, e)
+    l = add(b._head, _bare(sphere(0.0131 * (0.6 + 0.4 * h), 0), 0xE0A850 if k[5] > 0.0 else 0x50483E, 0.3))
+    put(l, s * out, 0.008 * h, 0.066 * h)
+    l.visible = false
+    push(b._lids, l)
+  end
+end
+
+# The lower beak: two thin sides, and skin between them that hangs down and widens when the beak opens.
+fn _draw_sack(b Bird, open f64)
+  if abs(open - b._open) < 0.002: ret
+  b._open = open
+  k = b._kind
+  long_ = k[2] * 0.975
+  full = k[5]
+  n = 18
+  m = 13
+  g = new f64[n * m * 3]
+  for i in n
+    t = i / (n - 1.0)
+    z = -0.045 * full + t * (long_ + 0.045 * full)
+    r = _bill_line(b, max(z, 0.0) / long_)
+    half = r[0] * 0.97 * (1 + open * 0.45 * full * sin(3.14159 * min(t * 1.2, 1.0)))
+    deep = (0.006 + full * (0.062 * _pow(t + 0.03, 0.25) * _pow(1 - t, 0.8) + 0.105 * open * _pow(t + 0.02, 0.45) * _pow(1 - t, 0.7) * 1.5))
+    for j in m
+      a = j * 3.141592653589793 / (m - 1)
+      o = (i * m + j) * 3
+      g[o] = half * cos(a) * (1 - 0.10 * open * sin(a))
+      g[o + 1] = -deep * _pow(sin(a), 0.8) - r[3] * 0.4
+      g[o + 2] = z
+    end
+  end
+  d = b._d_sack
+  at = _net_into(d, 0, g, n, m)
+  ring_ = 7
+  g2 = new f64[n * ring_ * 3]
+  for s in 2
+    for i in n
+      p = (i * m + (0 if s == 0 else m - 1)) * 3
+      thick = 0.0042 * (1.0 if i < n - 1 else 0.3)
+      for j in ring_
+        a = j * 6.283185307179586 / (ring_ - 1)
+        o = (i * ring_ + j) * 3
+        g2[o] = g[p] + cos(a) * thick
+        g2[o + 1] = g[p + 1] + sin(a) * thick * 1.2
+        g2[o + 2] = g[p + 2]
+      end
+    end
+    at = _net_into(d, at, g2, n, ring_)
+  end
+  remesh3d(b._sack, d)
+end
+
+fn _net_into(d f32[], at, g f64[], n, m) i32
+  t = new f32[0]
+  net3d(t, g, n, m, true)
+  for i in len(t): d[at + i] = t[i]
+  ret at + len(t)
+end
+
+# --- legs ---
+fn _make_legs(b Bird, bare, white)
+  k = b._kind
+  h = k[6]
+  b._feet = new Model[0]
+  b._shins = new Model[0]
+  b._thighs = new Model[0]
+  shin = _shin_mesh()
+  foot = _foot_mesh(b)
+  thigh = _thigh_mesh(b)
+  for i in 2
+    push(b._thighs, add(b.model, _feathered(copy(thigh), white)))
+    push(b._shins, add(b.model, _bare(copy(shin), bare, 0.35)))
+    f = add(b.model, _bare(copy(foot), bare, 0.35))
+    f.sx = h * (1.0 if i == 0 else -1.0)
+    f.sy = h
+    f.sz = h
+    push(b._feet, f)
+  end
+end
+
+fn _shin_mesh() Model                          # from the heel at 0 down to the foot at 1
+  line = [0.0, 0.0125, 0.05, 0.0135, 0.12, 0.0105, 0.3, 0.0088, 0.6, 0.0086, 0.85, 0.0098, 0.96, 0.0115, 1.0, 0.009]
+  n = len(line) / 2
+  m = 9
+  g = new f64[n * m * 3]
+  for i in n
+    for j in m
+      a = j * 6.283185307179586 / (m - 1)
+      g[(i * m + j) * 3] = cos(a) * line[i * 2 + 1] * 0.85
+      g[(i * m + j) * 3 + 1] = line[i * 2]
+      g[(i * m + j) * 3 + 2] = sin(a) * line[i * 2 + 1] * 1.25
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, m, false)
+  ret mesh3d(d, 0)
+end
+
+fn _thigh_mesh(b Bird) Model                   # from the body at 0 to the heel at 1, feathers as far as 0.8
+  d = new f32[0]
+  n = 9
+  m = 12
+  g = new f64[n * m * 3]
+  for i in n
+    t = i / (n - 1.0)
+    r = 0.012 + 0.046 * _pow(1 - t, 1.3)
+    for j in m
+      a = j * 6.283185307179586 / (m - 1)
+      g[(i * m + j) * 3] = cos(a) * r * 0.8
+      g[(i * m + j) * 3 + 1] = t * 0.97
+      g[(i * m + j) * 3 + 2] = sin(a) * r * 1.1
+    end
+  end
+  net3d(d, g, n, m, false)
+  rows = 9 if b._detail == 2 else 0
+  for i in rows
+    t = i / float(rows)
+    r = 0.012 + 0.046 * _pow(1 - t, 1.3)
+    for j in 11
+      a = (j + i % 2 * 0.5) * 6.283185307179586 / 11
+      _q[0] = cos(a) * r * 0.8
+      _q[1] = t * 0.95
+      _q[2] = sin(a) * r * 1.1
+      _q[3] = cos(a) * -0.02
+      _q[4] = 1
+      _q[5] = sin(a) * -0.02
+      _q[6] = cos(a)
+      _q[7] = 0
+      _q[8] = sin(a)
+      _grow(d, 0.24, 0.030, 0.02, 2)
+    end
+  end
+  ret mesh3d(d, 0)
+end
+
+fn _foot_mesh(b Bird) Model
+  d = new f32[0]
+  angles = [-0.55, -0.02, 0.50, 1.75]          # the last toe looks inwards and back
+  longs = [0.105, 0.128, 0.112, 0.055]
+  for t in 4
+    c = cos(angles[t])
+    s = sin(angles[t])
+    n = 9
+    m = 7
+    g = new f64[n * m * 3]
+    for i in n
+      u = i / (n - 1.0)
+      r = (0.0085 - 0.0045 * u) * (1.0 + 0.16 * cos(u * 25.0))
+      if i == n - 1: r = 0.0008
+      at_ = longs[t] * u
+      y = 0.007 + 0.014 * (1 - u) * (1 - u)
+      for j in m
+        a = j * 6.283185307179586 / (m - 1)
+        g[(i * m + j) * 3] = s * at_ + cos(a) * r * c
+        g[(i * m + j) * 3 + 1] = y + sin(a) * r
+        g[(i * m + j) * 3 + 2] = c * at_ - cos(a) * r * s
+      end
+    end
+    net3d(d, g, n, m, true)
+  end
+  for w in 3                                   # the skin between them, its edge curved inwards
+    n = 7
+    m = 7
+    g = new f64[n * m * 3]
+    for i in n
+      for j in m
+        u = i / (n - 1.0)
+        v = j / (m - 1.0)
+        a = angles[w] + (angles[w + 1] - angles[w]) * v
+        l = (longs[w] * (1 - v) + longs[w + 1] * v) * 0.95 * u * (1 - 0.62 * v * (1 - v))
+        o = (i * m + j) * 3
+        g[o] = sin(a) * l
+        g[o + 1] = 0.006 + 0.013 * (1 - u) * (1 - u) + sin(v * 3.14159) * 0.003 * u
+        g[o + 2] = cos(a) * l
+      end
+    end
+    net3d(d, g, n, m, false)
+  end
+  ret mesh3d(d, 0)
+end
+
+# --- the feathers of a wing, spread and folded ---
+fn _put_plume(b Bird, n f64[])
+  p = _Plume(n[0] > 0.5, n[1] > 0.5, int(n[2]), n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14])
+  push(b._plumes, p)
+end
+
+fn _make_plumes(b Bird)
+  b._plumes = new _Plume[0]
+  far = b._detail == 0
+  # n: black under bone u ahead up out long wide bend tip | folded: z angle lift slope
+  for i in 10                                  # the hand
+    t = i / 9.0
+    _put_plume(b, [1, 0, 2, 0.05 + 0.93 * t, -0.012, -0.002 - 0.0008 * i, 8 + 72 * _pow(t, 1.15), 0.33 + 0.13 * sin(t * 2.4), 0.058 - 0.012 * t, 0.05, 5,
+      0.03 - 0.010 * i, -12 + 1.4 * i, 0.010 + 0.0011 * i, 0.13])
+  end
+  many = 16 if not far else 8
+  for i in many                                # the forearm
+    t = i / (many - 1.0)
+    _put_plume(b, [1, 0, 1, t, -0.014, -0.001, 3 + 5 * t, 0.262 + 0.03 * t, 0.055 if not far else 0.10, 0.03, 4, 0.075 - 0.035 * t, 6 - 27 * t, 0.018 - 0.004 * t, 0.07])
+  end
+  many = 8 if not far else 4
+  for i in many                                # the upper arm
+    t = i / (many - 1.0)
+    _put_plume(b, [0, 0, 0, t, -0.012, 0, 0, 0.225 + 0.03 * t, 0.062 if not far else 0.12, 0.03, 4, 0.04 - 0.03 * t, 66 - 42 * t, 0.022 - 0.002 * t, -0.04])
+  end
+  # rows of small feathers over them: length, place ahead, height, how many, folded: z, lowest and highest angle, height above the body
+  rows = [0.170, -0.008, 0.007, 30, 0.015, -21, 66, 0.029,  0.120, 0.004, 0.011, 30, 0.080, -21, 64, 0.033,  0.090, 0.013, 0.014, 34, 0.125, -19, 62, 0.036,
+    0.070, 0.022, 0.015, 36, 0.165, -14, 60, 0.036,  0.060, 0.030, 0.014, 38, 0.192, -11, 57, 0.033,  0.052, 0.037, 0.010, 38, 0.215, -7, 53, 0.027,  0.046, 0.042, 0.003, 38, 0.234, -2, 48, 0.018]
+  count = 7 if not far else 2
+  for r in count
+    o = r * 8
+    many = int(rows[o + 3]) if b._detail == 2 else int(rows[o + 3]) * 2 / 3
+    big = 1.0 if b._detail == 2 else 1.5
+    for i in many
+      t = (i + 0.5 * (r % 2)) / (many - 0.5)
+      place = t * 3 * 0.985
+      bone = min(int(place), 2)
+      long_ = rows[o] * (1.0 - 0.25 * t) * (0.92 + 0.16 * _any()) * (big if big == 1.0 else 1.15)
+      _put_plume(b, [0, 0, bone, place - bone, rows[o + 1], rows[o + 2], 4 + 34 * t * t, long_, long_ * 0.50 * big, 0.04, 2,
+        rows[o + 4] + (_any() - 0.5) * 0.008, rows[o + 6] + (rows[o + 5] - rows[o + 6]) * t, rows[o + 7] + _any() * 0.002, (_any() - 0.5) * 0.14 + 0.03])
+    end
+  end
+  if far: ret
+  for r in 3                                   # below
+    many = 26 if b._detail == 2 else 14
+    for i in many
+      t = (i + 0.5 * (r % 2)) / (many - 0.5)
+      place = t * 3 * 0.985
+      bone = min(int(place), 2)
+      long_ = [0.13, 0.095, 0.07][r] * (1.0 - 0.25 * t)
+      _put_plume(b, [0, 1, bone, place - bone, [-0.004, 0.014, 0.032][r], -0.008 - 0.003 * r, 4 + 34 * t * t, long_, long_ * 0.6, 0.02, 2, 0.05 + 0.05 * r, 40 - 45 * t, 0.004, 0])
+    end
+  end
+end
+
+# Where the bones of a wing are. w: 0 folded .. 1 spread; lift in degrees; the hand comes later than the arm; bent: 0 .. 1 on the way up
+global _bones f64[]
+fn _wing_bones(b Bird, side f64, w f64, lift f64, late f64, bent f64, twist f64)
+  if _bones == null: _bones = new f64[3 * 18]
+  k = b._kind[8]
+  longs = [0.27 * k, 0.33 * k, 0.24 * k]
+  hull = b._kind[9]
+  x = side * 0.095 * hull
+  y = 0.078 * hull
+  z = 0.165 * hull
+  close = 1 - w
+  for i in 3
+    e = (lift + (0.0 if i == 0 else late * 0.5 if i == 1 else late) + 6 - i * 4 - close * 45) * 0.017453292519943295
+    a = ([-16.0, 17, -8][i] + bent * [-14.0, 30, -34][i] + close * [-40.0, 45, -60][i]) * 0.017453292519943295
+    v = twist * (0.3 + 0.35 * i) * 0.017453292519943295
+    ox = side * cos(e)
+    oy = sin(e)
+    ux = -side * sin(e)
+    uy = cos(e)
+    # ahead and up after the twist
+    fx = ux * sin(v)
+    fy = uy * sin(v)
+    fz = cos(v)
+    nx = ux * cos(v)
+    ny = uy * cos(v)
+    nz = -sin(v)
+    o = i * 18
+    q = _bones
+    q[o] = x
+    q[o + 1] = y
+    q[o + 2] = z
+    ca = cos(a)
+    sa = sin(a)
+    q[o + 3] = ox * ca + fx * sa
+    q[o + 4] = oy * ca + fy * sa
+    q[o + 5] = fz * sa
+    q[o + 6] = fx * ca - ox * sa               # in front of the bone
+    q[o + 7] = fy * ca - oy * sa
+    q[o + 8] = fz * ca
+    q[o + 9] = nx
+    q[o + 10] = ny
+    q[o + 11] = nz
+    q[o + 12] = ox
+    q[o + 13] = oy
+    q[o + 14] = fx
+    q[o + 15] = fy
+    q[o + 16] = fz
+    q[o + 17] = longs[i]
+    x += q[o + 3] * longs[i]
+    y += q[o + 4] * longs[i]
+    z += q[o + 5] * longs[i]
+  end
+end
+
+fn _draw_wings(b Bird, left f64, right f64, lift f64, late f64, bent f64, twist f64)
+  w = b._wings
+  same = abs(w[0] - left) + abs(w[1] - right) < 0.0005
+  if same and left + right > 0.001: same = abs(w[2] - lift) + abs(w[3] - late) + abs(w[4] - bent) * 20 + abs(w[5] - twist) < 0.02
+  if same: ret
+  b._wings = [left, right, lift, late, bent, twist]
+  if b._d_black == null
+    black = 0
+    for p in b._plumes
+      if p.black: black += 1
+    end
+    b._d_black = new f32[black * 2 * _PLUME_CORNERS]
+    b._d_white = new f32[(len(b._plumes) - black) * 2 * _PLUME_CORNERS]
+  end
+  at_black = 0
+  at_white = 0
+  hull = b._kind[9]
+  long_ = b._kind[8]
+  for s in 2
+    side = 1.0 - s * 2
+    open = left if s == 0 else right
+    _wing_bones(b, side, open, lift, late, bent, twist)
+    k = _soft(open * 1.25)
+    for p in b._plumes
+      _on_hull(b, p.z * hull, p.angle, p.lift * hull, p.slope, side)
+      far = p.size * (hull if open < 0.5 else hull + (long_ - hull) * (open - 0.5) * 2)
+      if k > 0.0
+        q = _bones
+        o = p.bone * 18
+        a = (p.out * (1 - 0.35 * bent)) * 0.017453292519943295
+        c = cos(a)
+        e = sin(a)
+        turn_ = -1.0 if p.under else 1.0
+        let r f64[9]
+        along = q[o + 17] * p.u
+        for i in 3
+          r[i] = q[o + i] + q[o + 3 + i] * along + q[o + 6 + i] * p.ahead * long_ + q[o + 9 + i] * p.up * long_
+          r[3 + i] = q[o + 14 + i] * -c + (q[o + 12 + i] * e if i < 2 else 0.0)
+          r[6 + i] = q[o + 9 + i] * turn_
+        end
+        for i in 9: _q[i] = _q[i] * (1 - k) + r[i] * k
+        l = 1 / max(sqrt(_q[3] * _q[3] + _q[4] * _q[4] + _q[5] * _q[5]), 0.0001)
+        for i in 3: _q[3 + i] = _q[3 + i] * l
+      end
+      bend = p.bend * (1 - k) + k * (p.bend - late * 0.012 * (1.4 if p.bone == 2 else 0.5)) * (-1.0 if p.under else 1.0)
+      if p.black: at_black = _plume(b._d_black, at_black, far, p.wide * hull, bend, p.tip)
+      else: at_white = _plume(b._d_white, at_white, far, p.wide * hull, bend, p.tip)
+    end
+  end
+  remesh3d(b.tips, b._d_black)
+  remesh3d(b._white, b._d_white)
+end
+
+# --- neck and skull: one tube, covered with fine feathers ---
+fn _make_hair(b Bird)
+  many = 7600 if b._detail == 2 else 900 if b._detail == 1 else 0
+  b._hair = new f64[many * 6]
+  h = b._hair
+  for i in many
+    t = _pow(_any(), 0.9)
+    s = t * (_NECK + 3.4)                      # which ring
+    a = _any() * 6.2831853
+    back = max(sin(a), 0.0)
+    on_head = _soft((s - _NECK + 5) / 4) * (1 - _soft((s - _NECK - 1.5) / 1.5))
+    long_ = 0.016 + 0.034 * (1 - _soft(s / 11.0)) + 0.040 * on_head * back * back * b._kind[5]
+    if b._detail < 2: long_ = long_ * 1.5
+    if s > _NECK + 1.2 and abs(cos(a)) > 0.45: long_ = 0.007
+    o = i * 6
+    h[o] = s
+    h[o + 1] = cos(a)
+    h[o + 2] = sin(a)
+    h[o + 3] = long_ * (0.7 + 0.6 * _any())
+    h[o + 4] = 0.14 + 0.22 * _any() + 0.25 * on_head * back     # how far it stands off
+    h[o + 5] = (_any() - 0.5) * 0.5
+  end
+  n = (_RINGS - 1) * _AROUND * 36
+  b._d_neck = new f32[n + many * 18]
+end
+
+# p: the place of the breast, its direction (3), the back of the skull (3), forward and up of the head (3, 3)
+fn _draw_neck(b Bird, p f64[])
+  k = b._kind
+  f = _F
+  let r f64[3]
+  let c f64[12]
+  reach = k[0] * 0.50
+  for i in 3
+    c[i] = p[i]
+    c[3 + i] = p[i] + p[3 + i] * reach
+    c[6 + i] = p[6 + i] - p[9 + i] * reach * 0.42 - p[12 + i] * reach * 0.55
+    c[9 + i] = p[6 + i]
+  end
+  h = k[7]
+  sx = 1.0
+  sy = 0.0
+  sz = 0.0
+  off = [0.028, 0.055, 0.080, 0.100, 0.117, 0.128, 0.134, 0.1345]
+  wide = [0.0475, 0.0475, 0.0425, 0.0345, 0.0265, 0.0170, 0.0060, 0.0005]
+  high = [0.0530, 0.0530, 0.0455, 0.0340, 0.0235, 0.0140, 0.0050, 0.0005]
+  up = [0.005, 0.008, 0.005, 0.0005, -0.003, -0.004, -0.004, -0.004]
+  for i in _RINGS
+    rx = 0.0
+    ry = 0.0
+    let q f64[3]
+    let t f64[3]
+    if i < _NECK
+      u = i / (_NECK - 1.0)
+      v = 1 - u
+      for j in 3
+        q[j] = v * v * v * c[j] + 3 * v * v * u * c[3 + j] + 3 * v * u * u * c[6 + j] + u * u * u * c[9 + j]
+        t[j] = v * v * (c[3 + j] - c[j]) + 2 * v * u * (c[6 + j] - c[3 + j]) + u * u * (c[9 + j] - c[6 + j])
+      end
+      base = k[10] - k[1]
+      rx = k[1] + base * v * v * v * 1.0 + (0.044 * h - k[1]) * _soft((u - 0.86) / 0.14)
+      ry = rx * 1.06
+      if u > 0.86: ry = ry + (0.048 * h - ry) * _soft((u - 0.86) / 0.14)
+    else
+      j2 = i - _NECK
+      for j in 3
+        t[j] = p[9 + j]
+        q[j] = p[6 + j] + p[9 + j] * off[j2] * h + p[12 + j] * up[j2] * h
+      end
+      rx = wide[j2] * h
+      ry = high[j2] * h
+    end
+    l = 1 / max(sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]), 0.000001)
+    for j in 3: t[j] = t[j] * l
+    if i == _NECK                              # the skull stands as the head does
+      sx = p[12 + 1] * t[2] - p[12 + 2] * t[1]
+      sy = p[12 + 2] * t[0] - p[12] * t[2]
+      sz = p[12] * t[1] - p[12 + 1] * t[0]
+    end
+    w = sx * t[0] + sy * t[1] + sz * t[2]
+    sx = sx - t[0] * w
+    sy = sy - t[1] * w
+    sz = sz - t[2] * w
+    l = 1 / max(sqrt(sx * sx + sy * sy + sz * sz), 0.000001)
+    sx = sx * l
+    sy = sy * l
+    sz = sz * l
+    ux = t[1] * sz - t[2] * sy
+    uy = t[2] * sx - t[0] * sz
+    uz = t[0] * sy - t[1] * sx
+    o = i * 12
+    f[o] = q[0]
+    f[o + 1] = q[1]
+    f[o + 2] = q[2]
+    f[o + 3] = t[0]
+    f[o + 4] = t[1]
+    f[o + 5] = t[2]
+    f[o + 6] = sx * rx
+    f[o + 7] = sy * rx
+    f[o + 8] = sz * rx
+    f[o + 9] = ux * ry
+    f[o + 10] = uy * ry
+    f[o + 11] = uz * ry
+    for j in _AROUND
+      a = j * 6.283185307179586 / _AROUND
+      ca = cos(a)
+      sa = sin(a)
+      at = (i * _AROUND + j) * 3
+      _G[at] = q[0] + f[o + 6] * ca + f[o + 9] * sa
+      _G[at + 1] = q[1] + f[o + 7] * ca + f[o + 10] * sa
+      _G[at + 2] = q[2] + f[o + 8] * ca + f[o + 11] * sa
+    end
+  end
+  for i in _RINGS
+    above = max(i - 1, 0) * _AROUND
+    below = min(i + 1, _RINGS - 1) * _AROUND
+    for j in _AROUND
+      direction3d(_G, (above + j) * 3, (below + j) * 3, (i * _AROUND + (j + _AROUND - 1) % _AROUND) * 3, (i * _AROUND + (j + 1) % _AROUND) * 3, _H, (i * _AROUND + j) * 3, -1)
+    end
+  end
+  d = b._d_neck
+  at = 0
+  for i in _RINGS - 1
+    for j in _AROUND
+      a = (i * _AROUND + j) * 3
+      e = (i * _AROUND + (j + 1) % _AROUND) * 3
+      _corner(d, at, a)
+      _corner(d, at + 6, e)
+      _corner(d, at + 12, e + _AROUND * 3)
+      _corner(d, at + 18, a)
+      _corner(d, at + 24, e + _AROUND * 3)
+      _corner(d, at + 30, a + _AROUND * 3)
+      at += 36
+    end
+  end
+  hair = b._hair
+  blow = wind3d()
+  gust = min(sqrt(blow[0] * blow[0] + blow[1] * blow[1]), 12.0) * 0.012
+  clock = b._clock * 9
+  thin = 0.0034 if b._detail == 2 else 0.011
+  for i in len(hair) / 6
+    o = i * 6
+    ring = int(hair[o])
+    u = hair[o] - ring
+    ring = min(ring, _RINGS - 2)
+    g = ring * 12
+    ca = hair[o + 1]
+    sa = hair[o + 2]
+    v = 1 - u
+    let e2 f64[12]
+    for j in 12: e2[j] = f[g + j] * v + f[g + 12 + j] * u
+    nx = e2[6] * ca + e2[9] * sa
+    ny = e2[7] * ca + e2[10] * sa
+    nz = e2[8] * ca + e2[11] * sa
+    x = e2[0] + nx * 0.985
+    y = e2[1] + ny * 0.985
+    z = e2[2] + nz * 0.985
+    l = 1 / max(sqrt(nx * nx + ny * ny + nz * nz), 0.000001)
+    nx = nx * l
+    ny = ny * l
+    nz = nz * l
+    # across the tube
+    ax = e2[4] * nz - e2[5] * ny
+    ay = e2[5] * nx - e2[3] * nz
+    az = e2[3] * ny - e2[4] * nx
+    off_ = hair[o + 4] + gust * (0.5 + 0.5 * sin(clock + hair[o] * 0.9 + sa * 2.0))
+    side_ = hair[o + 5]
+    long_ = hair[o + 3] * k[9]
+    tx = x + (-e2[3] + nx * off_ + ax * side_) * long_
+    ty = y + (-e2[4] + ny * off_ + ay * side_) * long_
+    tz = z + (-e2[5] + nz * off_ + az * side_) * long_
+    d[at] = x - ax * thin
+    d[at + 1] = y - ay * thin
+    d[at + 2] = z - az * thin
+    d[at + 6] = x + ax * thin
+    d[at + 7] = y + ay * thin
+    d[at + 8] = z + az * thin
+    d[at + 12] = tx
+    d[at + 13] = ty
+    d[at + 14] = tz
+    nx = nx + ax * side_ * 0.8
+    ny = ny + ay * side_ * 0.8
+    nz = nz + az * side_ * 0.8
+    for j in 3
+      d[at + 3 + j * 6] = nx
+      d[at + 4 + j * 6] = ny
+      d[at + 5 + j * 6] = nz
+    end
+    at += 18
+  end
+  remesh3d(b._neck, d)
+end
+
+fn _corner(d f32[], at, a)
+  d[at] = _G[a]
+  d[at + 1] = _G[a + 1]
+  d[at + 2] = _G[a + 2]
+  d[at + 3] = _H[a]
+  d[at + 4] = _H[a + 1]
+  d[at + 5] = _H[a + 2]
+end
+
+# --- poses ---
+# 0 height, 1 ahead, 2 breast up (degrees), 3 roll, 4 5 6 the head from the breast: side up ahead, 7 head up, 8 head to the side, 9 10 wings left right,
+# 11 wings lifted, 12 the hands later, 13 bent, 14 twist, 15 beak, 16..19 left foot x y z and toes up, 20..23 right foot
+const _POSE = 24
+fn _feet(q f64[], x f64, y f64, z f64, up f64)
+  for s in 2
+    q[16 + s * 4] = x * (1.0 if s == 0 else -1.0)
+    q[17 + s * 4] = y
+    q[18 + s * 4] = z
+    q[19 + s * 4] = up
+  end
+end
+
+fn _find_bird_pose(b Bird, name str, q f64[])
+  k = b._kind
+  t = b._clock
+  long_ = k[0]
+  leg = 0.385 * k[6]
+  for i in _POSE: q[i] = 0
+  breath = sin(t * 1.9)
+  q[0] = leg * 1.22 * (0.9 + 0.1 * k[9])
+  q[2] = 34
+  q[4] = 0
+  q[5] = long_ * 0.86
+  q[6] = long_ * 0.17
+  q[8] = 0
+  _feet(q, 0.068 * k[9], 0, 0.045, 0)
+  if name == "stand"
+    q[2] = 35 + breath * 0.8
+    q[5] = long_ * (0.86 + breath * 0.006)
+    q[8] = 7 * sin(t * 0.43) * sin(t * 0.19 + 1)
+    q[7] = 2 * sin(t * 0.31)
+  elif name == "walk" or name == "run"
+    fast = name == "run"
+    ph = b._phase
+    q[2] = 30.0 if not fast else 22.0
+    q[3] = sin(ph * 6.2832) * (5.5 if not fast else 4.0)
+    q[0] = q[0] * 0.96 + abs(cos(ph * 6.2832)) * 0.012
+    q[5] = long_ * (0.82 if not fast else 0.60)
+    q[6] = long_ * (0.26 if not fast else 0.52) + sin(ph * 12.566) * 0.022
+    step = _stride(b, name) * 0.5
+    for s in 2
+      u = ph + s * 0.5
+      u = u - floor(u)
+      o = 16 + s * 4
+      down = 0.6 if not fast else 0.45
+      if u < down
+        q[o + 2] = 0.045 + step * (1 - 2 * u / down) * (down if not fast else 0.7)
+        q[o + 3] = -40 * _soft((u / down - 0.75) * 4)
+        q[o + 1] = 0.03 * _soft((u / down - 0.75) * 4)
+      else
+        v = (u - down) / (1 - down)
+        q[o + 2] = 0.045 + step * (2 * v - 1) * (down if not fast else 0.7)
+        q[o + 1] = sin(v * 3.14159) * (0.075 if not fast else 0.12) + 0.03 * (1 - v)
+        q[o + 3] = -55 * sin(v * 3.14159) * (1 - v) + 18 * _soft(v * 2 - 1)
+      end
+    end
+    if fast
+      _beat(b, q, 0.8, 44)
+      q[9] = 1
+      q[10] = 1
+    end
+  elif name == "sit" or name == "sleep"
+    q[0] = 0.150 * k[9] + breath * 0.001
+    q[2] = 7
+    q[5] = long_ * 0.72
+    q[6] = long_ * 0.12
+    q[8] = 9 * sin(t * 0.37)
+    _feet(q, 0.05 * k[9], 0.0, 0.05, 0)
+    if name == "sleep"
+      q[5] = long_ * 0.34
+      q[6] = -long_ * 0.16
+      q[8] = 152
+      q[7] = -14
+    end
+  elif name == "swim"
+    q[0] = 0.055 * k[9] + 0.006 * sin(t * 1.7)
+    q[2] = 5 + 1.5 * sin(t * 1.3)
+    q[3] = 1.5 * sin(t * 1.1)
+    q[5] = long_ * 0.80
+    q[6] = long_ * 0.16
+    for s in 2
+      o = 16 + s * 4
+      q[o] = 0.06 * (1.0 - s * 2)
+      q[o + 1] = -0.16
+      q[o + 2] = 0.09 * sin(t * 3.4 + s * 3.14159) - 0.02
+      q[o + 3] = -20 - 25 * cos(t * 3.4 + s * 3.14159)
+    end
+  elif name == "fly" or name == "glide" or name == "land"
+    q[0] = 0.40
+    q[2] = 4
+    if b._name == "pelican" or b._name == "gull"                 # the head rests on the shoulders
+      q[5] = 0.155 if k[5] > 0.0 else 0.05
+      q[6] = 0.110 if k[5] > 0.0 else long_ * 0.7
+    else
+      q[5] = long_ * 0.14
+      q[6] = long_ * 0.93
+    end
+    q[7] = -5
+    q[9] = 1
+    q[10] = 1
+    if name == "fly"
+      _beat(b, q, 1.0, 32)
+      q[0] = q[0] - q[11] * 0.0006
+    else
+      q[11] = 5 + 1.5 * sin(t * 0.9)
+      q[12] = 3 + 2 * sin(t * 1.3)
+      q[14] = 2
+    end
+    _feet(q, 0.035 * k[9], 0.40 - 0.02, -0.40 * k[9] - 0.10 * k[6], -100)
+    if name == "land"
+      q[2] = 38
+      q[5] = long_ * 0.60
+      q[6] = long_ * 0.35
+      _beat(b, q, 1.3, 34)
+      q[14] = 24
+      _feet(q, 0.06 * k[9], 0.03, 0.22, 35)
+    end
+  end
+end
+
+fn _beat(b Bird, q f64[], fast f64, far f64)
+  u = b._clock * 2.35 * fast / max(b._kind[8], 0.4)
+  u = u - floor(u)
+  # down takes a little longer than up; on the way up the hand folds
+  a = u / 0.56 * 3.14159 if u < 0.56 else 3.14159 + (u - 0.56) / 0.44 * 3.14159
+  q[11] = far * cos(a) + 7
+  q[12] = far * 0.55 * sin(a - 0.35) * (1.0 if u < 0.56 else 1.5)
+  q[13] = 0.0 if u < 0.56 else sin((u - 0.56) / 0.44 * 3.14159) * 0.85
+  q[14] = -9 * sin(a)
+end
+
+fn _stride(b Bird, name str) f64 = (0.30 if name == "walk" else 0.62) * b._kind[6]
+
+fn _once_pose(b Bird, q f64[])
+  t = b._once_at
+  long_ = b._kind[0]
+  if b._once == "call"
+    k = _soft(t / 0.35) * (1 - _soft((t - 1.3) / 0.5))
+    q[7] = q[7] + 24 * k
+    q[5] = q[5] + long_ * 0.08 * k
+    q[15] = max(q[15], k * (0.75 + 0.2 * sin(t * 21)))
+  elif b._once == "nod"
+    q[7] = q[7] - 22 * sin(min(t / 0.9, 1.0) * 6.283) * 0.7
+    q[5] = q[5] - long_ * 0.12 * sin(min(t / 0.9, 1.0) * 3.14159)
+  elif b._once == "shake"
+    k = sin(min(t / 1.3, 1.0) * 3.14159)
+    q[3] = q[3] + 9 * k * sin(t * 42)
+    q[8] = q[8] + 26 * k * sin(t * 39 + 1)
+    q[9] = max(q[9], k * 0.16)
+    q[10] = max(q[10], k * 0.16)
+  elif b._once == "stretch"
+    k = _soft(t / 0.8) * (1 - _soft((t - 2.3) / 0.8))
+    q[9] = max(q[9], k)
+    q[10] = max(q[10], k)
+    q[11] = q[11] + k * (18 + 5 * sin(t * 5))
+    q[2] = q[2] + 10 * k
+    q[5] = q[5] + long_ * 0.08 * k
+  elif b._once == "preen"
+    k = _soft(t / 0.7) * (1 - _soft((t - 3.0) / 0.7))
+    q[8] = q[8] + (132 + 7 * sin(t * 9)) * k
+    q[7] = q[7] - (30 + 6 * sin(t * 11)) * k
+    q[5] = q[5] - long_ * 0.30 * k
+    q[15] = max(q[15], 0.06 * k * (1 + sin(t * 17)))
+  end
+end
+
+fn _once_length(name str) f64
+  names = ["call", "nod", "shake", "stretch", "preen"]
+  longs = [1.8, 0.9, 1.3, 3.1, 3.7]
+  for i in len(names)
+    if names[i] == name: ret longs[i]
+  end
+  ret 0
+end
+
+# x y z of the body as a place of the bird; r is how the body is turned
+global _body_turn f64[]
+global _body_at f64[]
+fn _from_body(x f64, y f64, z f64) f64[]
+  r = _body_turn
+  ret [r[0] * x + r[1] * y + r[2] * z + _body_at[0], r[3] * x + r[4] * y + r[5] * z + _body_at[1], r[6] * x + r[7] * y + r[8] * z + _body_at[2]]
+end
+
+fn _turning(x f64, y f64, z f64) f64[]
+  a = x * 0.017453292519943295
+  b = y * 0.017453292519943295
+  c = z * 0.017453292519943295
+  sa = sin(a)
+  ca = cos(a)
+  sb = sin(b)
+  cb = cos(b)
+  sc = sin(c)
+  cc = cos(c)
+  ret [cb * cc + sb * sa * sc, sb * sa * cc - cb * sc, sb * ca, ca * sc, ca * cc, -sa, cb * sa * sc - sb * cc, sb * sc + cb * sa * cc, cb * ca]
+end
+
+# A part that is 1 long along y goes from p to q.
+fn _between(m Model, p f64[], q f64[])
+  x = q[0] - p[0]
+  y = q[1] - p[1]
+  z = q[2] - p[2]
+  far = sqrt(x * x + y * y + z * z)
+  m.x = p[0]
+  m.y = p[1]
+  m.z = p[2]
+  m.sy = max(far, 0.0001)
+  m.rx = atan2(sqrt(x * x + z * z), y) * 57.29577951308232
+  m.ry = atan2(x, z) * 57.29577951308232
+end
+
+fn _draw_bird(b Bird)
+  q = b._pose
+  k = b._kind
+  hull = k[9]
+  hand = b._hand
+  m = b.model
+  m.x = b.x
+  m.y = b.y
+  m.z = b.z
+  m.ry = b.ry
+  placed3d(b._actor)
+  m.sx = b.size
+  m.sy = b.size
+  m.sz = b.size
+  b._white.color = b.coat.color
+  for i in 2: b._thighs[i].color = b.coat.color
+  pitch = q[2] - hand[6]
+  t = b._trunk
+  t.x = 0
+  t.y = q[0]
+  t.z = q[1]
+  t.rx = -pitch
+  t.rz = q[3]
+  _body_turn = _turning(-pitch, 0, q[3])
+  _body_at = [0.0, q[0], q[1]]
+  seen = watched3d() and (b._scene < 0 or b._scene == place_no3d())       # nobody looks: only where its head and its feet are
+  if seen: _draw_wings(b, max(q[9], hand[0]), max(q[10], hand[1]), q[11] + (12 * max(hand[0], hand[1]) if q[9] < 0.5 else 0.0), q[12], q[13], q[14])
+
+  # neck and head
+  base = _from_body(0, 0.030 * hull, 0.165 * hull)
+  ahead = _from_body(0, 0.030 * hull + 0.45, 0.165 * hull + 0.89)
+  yaw = (q[8] + hand[4]) * 0.017453292519943295
+  up = (q[7] + hand[3]) * 0.017453292519943295
+  fx = sin(yaw) * cos(up)
+  fy = sin(up)
+  fz = cos(yaw) * cos(up)
+  tip = b._roll * 0.017453292519943295
+  ux = -sin(yaw) * sin(up) * cos(tip) - cos(yaw) * sin(tip)
+  uy = cos(up) * cos(tip)
+  uz = -cos(yaw) * sin(up) * cos(tip) + sin(yaw) * sin(tip)
+  x = base[0] + q[4]
+  y = base[1] + q[5] + hand[5]
+  z = base[2] + q[6] + hand[6] * 0.002
+  if seen: _draw_neck(b, [base[0], base[1], base[2], ahead[0] - base[0], ahead[1] - base[1], ahead[2] - base[2], x, y, z, fx, fy, fz, ux, uy, uz])
+  h = b._head
+  h.x = x
+  h.y = y
+  h.z = z
+  h.rx = -up * 57.29577951308232
+  h.ry = yaw * 57.29577951308232
+  h.rz = b._roll
+  open = max(0.0, min(1.0, q[15] + hand[2]))
+  b._jaw.rx = open * (34.0 if k[5] > 0.0 else 26.0)
+  b._sack.color = b.bill.color
+  if seen: _draw_sack(b, open)
+  for i in 2: b._lids[i].visible = b._blink > 0.0 or b._act == "sleep"
+
+  # legs
+  for s in 2
+    side = 1.0 - s * 2
+    o = 16 + s * 4
+    hip = _from_body(side * 0.060 * hull, -0.085 * hull, -0.045 * hull)
+    ground = _turning(-q[o + 3], 0, 0)
+    ankle = [q[o] + ground[1] * 0.024, q[o + 1] + ground[4] * 0.024 * k[6], q[o + 2] + ground[7] * 0.024 * k[6]]
+    a1 = 0.215 * k[6]
+    a2 = 0.185 * k[6]
+    dx = ankle[0] - hip[0]
+    dy = ankle[1] - hip[1]
+    dz = ankle[2] - hip[2]
+    far = max(sqrt(dx * dx + dy * dy + dz * dz), 0.03)
+    if far > (a1 + a2) * 0.985                 # a cartoon leg: it grows if it must
+      grow = far / ((a1 + a2) * 0.985)
+      a1 = a1 * grow
+      a2 = a2 * grow
+    end
+    if far < abs(a1 - a2) * 1.05: far = abs(a1 - a2) * 1.05
+    along = (far * far + a1 * a1 - a2 * a2) / (2 * far)
+    out = sqrt(max(a1 * a1 - along * along, 0.0))
+    # the heel of a bird goes backwards
+    bx = 0.0
+    by = dz / far * dy / far
+    bz = -(1 - dz / far * dz / far)
+    bx = dx / far * dz / far
+    n = 1 / max(sqrt(bx * bx + by * by + bz * bz), 0.0001)
+    heel = [hip[0] + dx / far * along + bx * n * out, hip[1] + dy / far * along + by * n * out, hip[2] + dz / far * along + bz * n * out]
+    _between(b._thighs[s], hip, heel)
+    _between(b._shins[s], heel, ankle)
+    f = b._feet[s]
+    f.x = q[o]
+    f.y = q[o + 1]
+    f.z = q[o + 2]
+    f.rx = -q[o + 3]
+    f.ry = side * 9
+  end
+end
+
+# --- what the program calls ---
+fn place_bird(b Bird, x f64, z f64, ry f64)
+  if b.fallen
+    _on_feet(b)
+    b.bike = null
+  end
+  b.x = x
+  b.z = z
+  b.ry = ry
+  placed3d(b._actor)
+  b._actor.placed = true
+  b._goes = false
+  b._way = null
+  b._air = null
+  b.there = true
+  b.y = land_height(b.floor, x, z) if b.floor != null else stand3d(x, b.y, z)
+  if _over_water(b)                            # nothing to stand on: it swims
+    b.y = water_at3d(x, z)
+    if b._act == "stand" or b._act == "walk"
+      b._act = "swim"
+      b._mix = 1
+    end
+  elif b._act == "swim"
+    b._act = "stand"
+    b._mix = 1
+  end
+end
+
+fn _over_water(b Bird) bool
+  if b.floor != null: ret false
+  wet = water_at3d(b.x, b.z)
+  if wet < -900000.0: ret false
+  ret b.y < wet + 0.02 or floor_under3d(b.x, b.y + 0.5, b.z, b.y + 0.5 - wet) == null
+end
+
+fn bird_act(b Bird, name str)
+  if _once_length(name) > 0.0
+    b._once = name
+    b._once_at = 0
+    if name == "call": noise3d("call_" + b._name, b.x, b.y + 0.9 * b.size, b.z, 0.9, 1)
+    if name == "shake" or name == "stretch": noise3d("feathers", b.x, b.y + 0.5, b.z, 0.5, 1)
+    ret
+  end
+  ok = false
+  for n in ["stand", "walk", "run", "sit", "sleep", "swim", "fly", "glide", "land"]
+    if n == name: ok = true
+  end
+  if not ok
+    print("no act", name + " for a bird; there are: stand walk run sit sleep swim fly glide land, call nod shake stretch preen")
+    exit(1)
+  end
+  if b._act == name: ret
+  for i in _POSE: b._old[i] = b._pose[i]
+  b._mix = 0
+  b._act = name
+end
+
+# At once, without the soft change from what it did before: after a cut.
+fn bird_now(b Bird)
+  b._mix = 1
+  b._hand = [b.left, b.right, b.beak, b.nod, b.turn, b.rise, b.lean]
+end
+
+fn bird_go(b Bird, x f64, z f64)
+  if b.fallen: bird_up(b)
+  b._to_x = x
+  b._to_z = z
+  b._way = null
+  b._air = null
+  b._goes = true
+  b.there = false
+  bird_act(b, "walk")
+end
+
+fn bird_look(b Bird, x f64, y f64, z f64): b._look = [x, y, z]
+
+fn bird_look_at<T>(b Bird, other T): b._look = [other.x, other.y + head_high3d(other.model), other.z]
+
+fn bird_look_ahead(b Bird): b._look = null
+
+# Runs, over the water too, beats its wings, gets into the air and flies to x,y,z and on in that direction.
+fn bird_fly(b Bird, x f64, y f64, z f64, speed f64)
+  if b.fallen: bird_up(b)
+  if b.bike != null: bird_off(b)
+  in_air = b._way != null and not b.there
+  b._goes = false
+  b._way = null
+  b._lands = false
+  b.there = false
+  if in_air
+    _into_air(b, [x, y, z, speed])
+    ret
+  end
+  b._air = [x, y, z, speed]
+  b._runs = 0
+  bird_act(b, "run")
+end
+
+# Flies there from where it is and comes down; then it stands, or swims.
+# Out of the sky, from where nothing stands in its way.
+fn bird_come(b Bird, x f64, z f64, ry f64)
+  place_bird(b, x, z, ry)
+  y = b.y + 0.9 * b.size
+  for i in 14
+    a = (ry + [0.0, 20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180][i]) * 0.017453292519943295
+    dx = -sin(a) * 26
+    dz = -cos(a) * 26
+    if b.floor != null or ray(x, y, z, dx, 9, dz, 27.5) == null or i == 13
+      b.ry = a * 57.29577951308232
+      b.x = x + dx
+      b.z = z + dz
+      b.y = y + 9
+      break
+    end
+  end
+  bird_act(b, "fly")
+  bird_now(b)
+  bird_land(b, x, z)
+end
+
+fn bird_land(b Bird, x f64, z f64)
+  if b.bike != null: bird_off(b)
+  y = _ground_at(b, x, z, 60)
+  far = max(sqrt((x - b.x) * (x - b.x) + (z - b.z) * (z - b.z)), 0.1)
+  k = min(4.0, far * 0.4) / far
+  start = b.y + 0.40 * b.size
+  fly_way(b, [b.x, start, b.z, x + (b.x - x) * k, y + (0.9 + (start - y) * k * 0.6) * b.size, z + (b.z - z) * k, x, y + 0.40 * b.size, z], 7.5)
+  b._lands = true
+end
+
+fn _ground_at(b Bird, x f64, z f64, far f64) f64
+  if b.floor != null: ret land_height(b.floor, x, z)
+  h = floor_under3d(x, b.y + 0.8 * b.size, z, far)
+  wet = water_at3d(x, z)
+  ret max(h.y, wet) if h != null else wet if wet > -900000.0 else 0.0
+end
+
+fn _start_run(b Bird, dt f64)
+  to = b._air
+  b._runs += dt
+  turn_ = atan2(to[0] - b.x, to[2] - b.z) * 57.29577951308232 - b.ry
+  turn_ = turn_ - floor(turn_ / 360 + 0.5) * 360
+  b.ry += max(-160 * dt, min(160 * dt, turn_))
+  a = b.ry * 0.017453292519943295
+  v = min(1.2 + b._runs * 1.5, to[3] * 0.75)
+  b.x += sin(a) * v * dt
+  b.z += cos(a) * v * dt
+  low = _ground_at(b, b.x, b.z, 3)
+  if low < b.y - 0.5 and b._runs > 0.3         # over an edge
+    _into_air(b, to)
+    ret
+  end
+  b.y = low
+  wet = water_at3d(b.x, b.z)
+  if b.y <= wet + 0.001
+    b.y = wet - 0.05 * b.size
+    if floor(b._runs * 4) != floor((b._runs - dt) * 4)         # its feet strike the water
+      effect3d("splash", b.x, wet, b.z + 0.1, -sin(a) * 1.6, 1.3, -cos(a) * 1.6, 34, 0.05)
+      noise3d("splash", b.x, wet, b.z, 0.35, 0.5)
+    end
+  end
+  if b._runs > 2.6 and abs(turn_) < 20.0
+    b.y += 0.05 * b.size
+    _into_air(b, to)
+  end
+end
+
+fn _into_air(b Bird, to f64[])
+  y = b.y + 0.40 * b.size
+  dx = to[0] - b.x
+  dz = to[2] - b.z
+  far = max(sqrt(dx * dx + dz * dz), 0.1)
+  dx = dx / far
+  dz = dz / far
+  k = min(far * 0.3, 7.0)
+  fly_way(b, [b.x, y, b.z, b.x + dx * k, y + min(0.5, max(to[1] - y, -0.5) * 0.3), b.z + dz * k, to[0], to[1], to[2],
+              to[0] + dx * 60, to[1], to[2] + dz * 60, to[0] + dx * 4000, to[1], to[2] + dz * 4000], to[3])
+end
+
+fn fly_way(b Bird, points f64[], speed f64)
+  if b.fallen
+    _on_feet(b)
+    b.bike = null
+  end
+  b._air = null
+  b._lands = false
+  b._goes = false
+  b._way = points
+  b._way_at = 0
+  b._way_speed = speed
+  b.there = false
+  bird_act(b, "fly")
+end
+
+fn flock(kind str, many, x f64, y f64, z f64, ry f64, speed f64) Bird[] = flock_near(kind, many, x, y, z, ry, speed, 0)
+
+# detail: 0 far away, 1 closer, 2 as near as a single one
+fn flock_near(kind str, many, x f64, y f64, z f64, ry f64, speed f64, detail) Bird[]
+  all = new Bird[0]
+  a = ry * 0.017453292519943295
+  for i in many
+    b = _new_bird(kind, detail)
+    row = (i + 1) / 2
+    side = 1.0 - i % 2 * 2
+    out = side * row * 1.7 * b._kind[8] + (_any() - 0.5) * 0.4
+    back = -row * 1.9 * b._kind[8] + (_any() - 0.5) * 0.5
+    b.x = x + cos(a) * out + sin(a) * back
+    b.z = z - sin(a) * out + cos(a) * back
+    b.y = y + (_any() - 0.5) * 0.35
+    b.ry = ry
+    b._way = [b.x, b.y, b.z, b.x + sin(a) * 4000, b.y, b.z + cos(a) * 4000]
+    b._way_speed = speed
+    b._clock = row * 0.13 + _any() * 0.06      # the beat runs through the V from the first to the last
+    bird_act(b, "fly")
+    b._mix = 1
+    push(all, b)
+  end
+  ret all
+end
+
+fn flock_to(all Bird[], x f64, y f64, z f64, ry f64, speed f64)
+  a = ry * 0.017453292519943295
+  for i, b in all
+    row = (i + 1) / 2
+    out = (1.0 - i % 2 * 2) * row * 1.75 * b._kind[8]
+    back = -row * 1.9 * b._kind[8]
+    x1 = x + cos(a) * out + sin(a) * back
+    y1 = y + i % 3 * 0.3 * b._kind[8]
+    z1 = z - sin(a) * out + cos(a) * back
+    fly_way(b, [x1, y1, z1, x1 + sin(a) * 4000, y1, z1 + cos(a) * 4000], speed)
+    b.x = x1
+    b.y = y1 - 0.40 * b.size
+    b.z = z1
+    b.ry = ry
+    b.model.visible = true
+    bird_now(b)
+  end
+end
+
+# --- the bandage in the air ---
+global _ribbon Model
+global _ribbon_time = 0.0
+fn lose_bandage(b Bird)
+  bandage(b, false)
+  if _ribbon == null
+    g = new f64[40 * 2 * 3]
+    for i in 40
+      t = i / 39.0
+      for j in 2
+        o = (i * 2 + j) * 3
+        g[o] = 0.15 * sin(t * 8) * (1 - 0.3 * t) + 0.04 * j
+        g[o + 1] = t * 0.75 - 0.35 + 0.05 * j
+        g[o + 2] = 0.13 * cos(t * 6.5) - 0.05
+      end
+    end
+    d = new f32[0]
+    net3d(d, g, 40, 2, false)
+    net3d(d, g, 40, 2, true)
+    _ribbon = show(mesh3d(d, 0xCDBB9E))
+    _ribbon.pattern = 11
+    _ribbon.shine = 0.05
+    each_frame3d(_ribbon_step)
+  end
+  _ribbon.visible = true
+  _ribbon_time = 0
+  put(_ribbon, b.x + 0.25, b.y + 0.55, b.z + 0.1)
+end
+
+fn _ribbon_step(dt f64)
+  if not _ribbon.visible: ret
+  _ribbon_time += dt
+  w = wind3d()
+  _ribbon.x += dt * (0.1 + w[0] * 0.15)
+  _ribbon.y += dt * (0.25 * sin(_ribbon_time * 2.3) - 0.2)
+  _ribbon.z += dt * (1.8 + w[1] * 0.2)
+  _ribbon.rx += dt * 60
+  _ribbon.rz += dt * 35
+  if _ribbon_time > 8.0: _ribbon.visible = false
+end
+
+fn bandage(b Bird, on bool)
+  if b._band != null: b._band.visible = on
+  if b._band != null or not on: ret
+  d = new f32[0]
+  for w in 3
+    n = 61
+    m = 5
+    g = new f64[n * m * 3]
+    for i in n
+      a = i * 360 / (n - 1.0)
+      c = cos(a * 0.0174533)
+      s = sin(a * 0.0174533)
+      for j in m
+        v = j / (m - 1.0) - 0.5
+        z = [0.055, 0.035, 0.105][w] + v * 0.060 + [0.055, 0.075, -0.075][w] * s + [0.0, 0.02, 0.0][w] * c
+        z = max(-0.3, min(z, 0.29))
+        around = atan2(s, abs(c)) * 57.29577951308232          # over the wings it lies higher
+        lift = 0.017 + 0.029 * _soft((around + 34) / 18) * (1 - _soft((around - 60) / 22)) + w * 0.0022 - v * v * 0.008 + 0.0012 * sin(a * 0.11 + j * 2.0 + w)
+        _on_hull(b, z * b._kind[9], a, lift * b._kind[9], 0, 1)
+        o = (i * m + j) * 3
+        for e in 3: g[o + e] = _q[e]
+      end
+    end
+    net3d(d, g, n, m, false)
+  end
+  b._band = add(b._trunk, mesh3d(d, 0xCDBB9E))
+  b._band.pattern = 11
+  b._band.shine = 0.05
+end
+
+# --- each picture ---
+fn _near(now f64, to f64, dt f64, soft f64) f64 = now + (to - now) * (1 - exp(-dt / soft))
+
+fn _birds_step(dt f64)
+  bicycles3d(dt)
+  for b in _birds
+    if not b.model.visible: continue
+    if b.bike != null
+      if b.bike.fallen and not b.fallen: _thrown_off(b)
+      elif b.fallen and not b.bike.fallen: _on_feet(b)         # the bicycle was put up again: it rides on
+    end
+    if moved3d(b._actor)
+      if b.fallen: _on_feet(b)
+      b.x = b.model.x
+      b.y = b.model.y
+      b.z = b.model.z
+      b.ry = b.model.ry
+    end
+    b._clock += dt
+    b._mix = min(b._mix + dt / 0.45, 1.0)
+    b._blink -= dt
+    if b._blink < -3.2 - (b._seed % 7) * 0.4: b._blink = 0.14
+    if b._goes and not b.fallen: _walk_there(b, dt)
+    if b._air != null and not b.fallen: _start_run(b, dt)
+    if b._way != null: _fly_there(b, dt)
+    if b._act == "walk" or b._act == "run"
+      old = floor(b._phase * 2)
+      b._phase += dt * (b.speed if b._goes else 0.55 if b._act == "walk" else 2.2) / (_stride(b, b._act) * 2 * b.size)
+      if floor(b._phase * 2) != old: noise3d("step_" + under3d(b.x, b.z), b.x, b.y, b.z, 0.20, 0.42)
+    end
+    if (b._act == "fly" or b._act == "land" or b._act == "run") and b._detail > 0      # each stroke of the wings
+      fast = 2.35 / max(b._kind[8], 0.4) * (1.0 if b._act == "fly" else 1.3 if b._act == "land" else 0.8)
+      if floor(b._clock * fast) != floor((b._clock - dt) * fast): noise3d("wing", b.x, b.y + 0.4, b.z, 0.55, b.size)
+    end
+    if b._once != ""
+      b._once_at += dt
+      if b._once_at > _once_length(b._once): b._once = ""
+    end
+    if b._act == "swim" and not b.fallen       # up and down with the waves
+      wet = water_at3d(b.x, b.z)
+      if abs(b.y - wet) < 1.5: b.y = _near(b.y, wet, dt, 0.12)
+    end
+    q = b._pose
+    _find_bird_pose(b, b._act, q)
+    k = _soft(b._mix)
+    if k < 1.0
+      for i in _POSE: q[i] = b._old[i] + (q[i] - b._old[i]) * k
+    end
+    if b._once != "": _once_pose(b, q)
+    if b._way != null
+      q[3] = q[3] + b._bank
+      q[2] = q[2] + b._climb
+    end
+    h = b._hand
+    h[0] = _near(h[0], b.left, dt, 0.18)
+    h[1] = _near(h[1], b.right, dt, 0.18)
+    h[2] = _near(h[2], b.beak, dt, 0.10)
+    side = b.turn
+    up = b.nod
+    if b._look != null
+      a = b.ry * 0.017453292519943295
+      x = b._look[0] - b.x
+      z = b._look[2] - b.z
+      y = b._look[1] - b.y - (q[0] + q[5]) * b.size
+      ahead = x * sin(a) + z * cos(a)
+      out = x * cos(a) - z * sin(a)
+      side = max(-120.0, min(120.0, atan2(out, ahead) * 57.29577951308232)) - q[8]
+      up = max(-50.0, min(60.0, atan2(y, sqrt(ahead * ahead + out * out)) * 57.29577951308232)) - q[7]
+    end
+    h[3] = _near(h[3], up, dt, 0.16)
+    h[4] = _near(h[4], side, dt, 0.16)
+    h[5] = _near(h[5], b.rise, dt, 0.22)
+    h[6] = _near(h[6], b.lean, dt, 0.22)
+    if b.fallen: _tumbles(b, q, dt)
+    elif b.bike != null: _on_bike(b, q)
+    _draw_bird(b)
+    a = b.ry * 0.017453292519943295
+    fast = b._way_speed if b._way != null and not b.there else b.speed if b._goes else b.bike.speed if b.bike != null and not b.fallen else 0.0
+    b._actor.vx = sin(a) * fast
+    b._actor.vz = cos(a) * fast
+  end
+end
+
+fn _walk_there(b Bird, dt f64)
+  x = b._to_x - b.x
+  z = b._to_z - b.z
+  far = sqrt(x * x + z * z)
+  if far < b.speed * dt * 1.5 + 0.01
+    b._goes = false
+    b.there = true
+    bird_act(b, "swim" if b._act == "swim" else "stand")
+    ret
+  end
+  turn_ = atan2(x, z) * 57.29577951308232 - b.ry
+  turn_ = turn_ - floor(turn_ / 360 + 0.5) * 360
+  b.ry += max(-150 * dt, min(150 * dt, turn_))
+  if abs(turn_) < 60.0
+    a = b.ry * 0.017453292519943295
+    b.x += sin(a) * b.speed * dt
+    b.z += cos(a) * b.speed * dt
+  end
+  if _over_water(b)
+    bird_act(b, "swim")
+    b.y = _near(b.y, water_at3d(b.x, b.z), dt, 0.08)
+    ret
+  end
+  bird_act(b, "walk")
+  b.y = land_height(b.floor, b.x, b.z) if b.floor != null else solid3d(b.x, b.y, b.z)
+end
+
+# along a smooth line through the points
+fn _fly_there(b Bird, dt f64)
+  w = b._way
+  n = len(w) / 3
+  at = b._way_at
+  e = 0.01
+  let v f64[3]
+  for c in 3: v[c] = (way_point3d(w, 3, at + e, c) - way_point3d(w, 3, at, c)) / e
+  far = max(sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), 0.0001)
+  b._way_at = at + dt * b._way_speed / far
+  if b._way_at >= n - 1.0
+    b._way_at = n - 1.0
+    b.there = true
+  end
+  b.x = way_point3d(w, 3, b._way_at, 0)
+  b.y = way_point3d(w, 3, b._way_at, 1) - 0.40 * b.size
+  b.z = way_point3d(w, 3, b._way_at, 2)
+  to = atan2(v[0], v[2]) * 57.29577951308232
+  turn_ = to - b.ry
+  turn_ = turn_ - floor(turn_ / 360 + 0.5) * 360
+  b.ry += turn_ * (1 - exp(-dt / 0.15))
+  b._bank = _near(b._bank, max(-50.0, min(50.0, -turn_ * 4)), dt, 0.3)
+  b._climb = _near(b._climb, atan2(v[1], sqrt(v[0] * v[0] + v[2] * v[2])) * 57.29577951308232 * 0.8, dt, 0.25)
+  if not b._lands: ret
+  dx = w[(n - 1) * 3] - b.x
+  dz = w[(n - 1) * 3 + 2] - b.z
+  left_ = sqrt(dx * dx + dz * dz)
+  if left_ < 4.5
+    bird_act(b, "land")
+    b._way_speed = max(1.1, min(b._way_speed, left_ * 1.8))
+    b._climb = _near(b._climb, 0, dt, 0.1)
+  end
+  if b.there
+    b._way = null
+    b._lands = false
+    b._bank = 0
+    b._climb = 0
+    b.y = _ground_at(b, b.x, b.z, 3)
+    bird_act(b, "swim" if b.y <= water_at3d(b.x, b.z) + 0.001 else "stand")
+  end
+end
+
+# --- on a bicycle ---
+fn ride_bird(b Bird, bike Bicycle)
+  if b.fallen: _on_feet(b)
+  b.bike = bike
+  b._actor.placed = true
+  was_placed3d(bike.model)
+  b._goes = false
+  b._way = null
+  b._air = null
+  cycle_load3d(bike, b._name, _bird_kg(b))
+  bird_act(b, "stand")
+end
+
+fn bird_off(b Bird)
+  if b.bike != null: cycle_load3d(b.bike, "", 0.1)
+  b.bike = null
+  if b.fallen: ret
+  b.model.rx = 0
+  b.model.rz = 0
+  for i in _POSE: b._old[i] = b._pose[i]
+  b._mix = 0
+end
+
+fn _bird_kg(b Bird) f64 = 7 * b._kind[9] * b._kind[9] * b._kind[9] * b.size * b.size * b.size
+
+# --- falling: a real body that rolls; the wings beat, the legs kick, and the neck holds the head up as all birds do ---
+fn bird_tumble(b Bird, vx f64, vy f64, vz f64)
+  if b.fallen: ret
+  b.fallen = true
+  b._down = 0
+  b._rises = -1
+  b._goes = false
+  b._way = null
+  b._air = null
+  q = b._pose
+  if q[0] == 0.0: q[0] = 0.4
+  b._keep = [q[0], q[1], q[2], q[3]]
+  for i in 3: b._neck_at[i] = q[4 + i]
+  hull = b._kind[9] * b.size
+  bars = new f64[0]
+  for s in 2                                   # broad, so that it comes to rest on its breast or its back
+    x = (0.050 - s * 0.1) * hull
+    for z in [-0.17, 0.13]
+      p = _trunk_place(b, 0, 0, z * b._kind[9])
+      push(bars, x)
+      push(bars, p[1] * b.size)
+      push(bars, p[2] * b.size)
+    end
+    push(bars, 0.088 * hull)
+  end
+  m = b.model
+  f = body_bars(turn(put(group(), b.x, b.y, b.z), m.rx, b.ry, m.rz), _bird_kg(b), bars)
+  f.sound = "soft"
+  f.grip = 0.7
+  f.drag = 0.5
+  f.tag = b._name
+  throw(f, vx, vy, vz)
+  b._body = f
+end
+
+fn _thrown_off(b Bird)
+  c = b.bike
+  bird_tumble(b, 0, 0, 0)
+  f = b._body
+  v = cycle_speed3d(c, f.x, f.y, f.z)
+  w = cycle_turning3d(c)
+  k = cycle_clear3d(c, 1.2)
+  throw(f, v[0] + k[0], v[1] + 0.9, v[2] + k[1])
+  f.wx = w[0] * 0.6
+  f.wy = w[1]
+  f.wz = w[2] * 0.6
+  all = [f]                                    # it does not get caught by the bicycle it sits on
+  for x in cycle_bodies3d(c): push(all, x)
+  one_team(all)
+end
+
+# A place in the trunk, seen from the bird.
+fn _trunk_place(b Bird, x f64, y f64, z f64) f64[]
+  k = b._keep
+  a = k[2] * 0.017453292519943295
+  ret [x, k[0] + y * cos(a) + z * sin(a), k[1] + z * cos(a) - y * sin(a)]
+end
+
+# Upright again at once.
+fn _on_feet(b Bird)
+  b.fallen = false
+  b._rises = -1
+  b._roll = 0
+  if b._body != null: remove_body(b._body)
+  b._body = null
+  b.model.rx = 0
+  b.model.rz = 0
+end
+
+# Gets on its feet, where it lies.
+fn bird_up(b Bird)
+  if not b.fallen or b._rises >= 0.0: ret
+  if b.bike != null: bird_off(b)
+  m = b._body.model
+  r = turning_of3d(m.rx, m.ry, m.rz)
+  k = b._keep
+  b._from = [m.x + (r[1] * k[0] + r[2] * k[1]) * b.size, m.y + (r[4] * k[0] + r[5] * k[1]) * b.size, m.z + (r[7] * k[0] + r[8] * k[1]) * b.size, m.rx, m.ry, m.rz]
+  remove_body(b._body)
+  b._body = null
+  b._rises = 0
+  b.there = false
+  wet = water_at3d(b._from[0], b._from[2])
+  b._act = "swim" if wet > -900000.0 and b._from[1] < wet + 0.3 * b.size else "stand"
+  b._mix = 1
+end
+
+fn _tumbles(b Bird, q f64[], dt f64)
+  b._down += dt
+  m = b.model
+  k = b._keep
+  fast = 0.0
+  up = 0.0                                     # 0 lies .. 1 stands
+  stand = [q[0], q[1], q[2], q[3]]
+  neck_ = [q[4], q[5], q[6]]
+  if b._body != null
+    f = b._body
+    if b._down > 0.35 and b._down - dt <= 0.35: one_team([f])
+    turn(put(m, f.model.x, f.model.y, f.model.z), f.model.rx, f.model.ry, f.model.rz)
+    fast = sqrt(f.vx * f.vx + f.vy * f.vy + f.vz * f.vz) + 0.15 * sqrt(f.wx * f.wx + f.wy * f.wy + f.wz * f.wz)
+    b.ry = m.ry
+    for i in 4: q[i] = k[i]
+  else
+    b._rises += dt
+    t = b._rises / 1.05
+    up = _soft(t)
+    g = b._from
+    for i in 4: q[i] = k[i] + (stand[i] - k[i]) * up
+    m.rx = g[3] * (1 - up)
+    m.rz = g[5] * (1 - _soft(t * 1.35))
+    b.ry = g[4]
+    r = turning_of3d(m.rx, b.ry, m.rz)
+    x = g[0]
+    y = g[1] + (_floor_of(b, g) + stand[0] * b.size - g[1]) * up + 0.05 * sin(up * 3.14159) * b.size
+    z = g[2]
+    m.x = x - (r[1] * q[0] + r[2] * q[1]) * b.size
+    m.y = y - (r[4] * q[0] + r[5] * q[1]) * b.size
+    m.z = z - (r[7] * q[0] + r[8] * q[1]) * b.size
+    if t >= 1.0
+      _on_feet(b)
+      b.there = not b._goes
+      b.x = x
+      b.z = z
+      b.y = _floor_of(b, g)
+      ret
+    end
+    fast = 1.6 * sin(min(t, 1.0) * 3.14159)
+  end
+  b.x = m.x
+  b.y = m.y
+  b.z = m.z
+  r = turning_of3d(m.rx, m.ry if b._body != null else b.ry, m.rz)
+  # wings: they open while it goes fast, and not the one it lies on
+  beats = _soft((fast - 0.5) / 1.6)
+  _beat(b, q, 1.7, 40 * beats)
+  for s in 2
+    side = r[3] * (1.0 - s * 2)                # does this side look up?
+    q[9 + s] = 0.85 * beats * _soft((side + 0.55) / 0.5) * (1.0 if up == 0.0 else 0.6)
+  end
+  q[15] = 0.6 * beats
+  # legs: they kick, then hang
+  for s in 2
+    o = 16 + s * 4
+    kick = sin(b._clock * 11 + s * 2.6) * 0.09 * beats
+    p = _trunk_place(b, 0, -0.24 * b._kind[6], 0.02 + kick)
+    x = q[o]
+    y = q[o + 1]
+    z = q[o + 2]
+    q[o] = 0.055 * b._kind[9] * (1.0 - s * 2)
+    q[o + 1] = p[1]
+    q[o + 2] = p[2]
+    q[o + 3] = -30 - 25 * beats
+    if up > 0.0                                # on the ground, where they will stand
+      a = b.ry * 0.017453292519943295
+      g = b._from
+      wx = g[0] + (x * cos(a) + z * sin(a)) * b.size - m.x
+      wy = _floor_of(b, g) + y * b.size - m.y
+      wz = g[2] + (z * cos(a) - x * sin(a)) * b.size - m.z
+      w = _soft((up - 0.15) / 0.45)
+      q[o] = q[o] + ((r[0] * wx + r[3] * wy + r[6] * wz) / b.size - q[o]) * w
+      q[o + 1] = q[o + 1] + ((r[1] * wx + r[4] * wy + r[7] * wz) / b.size - q[o + 1]) * w
+      q[o + 2] = q[o + 2] + ((r[2] * wx + r[5] * wy + r[8] * wz) / b.size - q[o + 2]) * w
+      q[o + 3] = q[o + 3] * (1 - w)
+    end
+  end
+  # the head: above the breast and level, whatever the body does
+  a = q[2] * 0.017453292519943295
+  fx = r[1] * sin(a) + r[2] * cos(a)
+  fz = r[7] * sin(a) + r[8] * cos(a)
+  n = sqrt(fx * fx + fz * fz)
+  if n < 0.25
+    fx = sin(m.ry * 0.017453292519943295)
+    fz = cos(m.ry * 0.017453292519943295)
+    n = 1
+  end
+  fx = fx / n
+  fz = fz / n
+  long_ = b._kind[0]
+  hx = fx * long_ * 0.42
+  hy = long_ * 0.66
+  hz = fz * long_ * 0.42
+  let at f64[3]
+  at[0] = r[0] * hx + r[3] * hy + r[6] * hz
+  at[1] = r[1] * hx + r[4] * hy + r[7] * hz
+  at[2] = r[2] * hx + r[5] * hy + r[8] * hz
+  w = up * up
+  for i in 3
+    want = at[i] * (1 - w) + neck_[i] * w
+    b._neck_at[i] = _near(b._neck_at[i], want, dt, 0.09)
+    q[4 + i] = b._neck_at[i]
+  end
+  gx = r[0] * fx + r[6] * fz
+  gy = r[1] * fx + r[7] * fz
+  gz = r[2] * fx + r[8] * fz
+  q[7] = atan2(gy, sqrt(gx * gx + gz * gz)) * 57.29577951308232 * (1 - w)
+  q[8] = atan2(gx, gz) * 57.29577951308232 * (1 - w)
+  yaw = q[8] * 0.017453292519943295
+  tip = q[7] * 0.017453292519943295
+  level = atan2(-(r[3] * cos(yaw) - r[5] * sin(yaw)), -r[3] * sin(yaw) * sin(tip) + r[4] * cos(tip) - r[5] * cos(yaw) * sin(tip)) * 57.29577951308232
+  b._roll = _near(b._roll, max(-100.0, min(100.0, level)) * (1 - w), dt, 0.08)
+end
+
+# On water it swims.
+fn _floor_of(b Bird, g f64[]) f64
+  y = land_height(b.floor, g[0], g[2]) if b.floor != null else solid3d(g[0], g[1], g[2])
+  ret water_at3d(g[0], g[2]) if b._act == "swim" else y
+end
+
+fn _on_bike(b Bird, q f64[])
+  c = b.bike
+  b.x = c.x
+  b.y = c.y
+  b.z = c.z
+  b.ry = c.ry
+  s = 1 / b.size
+  long_ = b._kind[0]
+  hull = b._kind[9]
+  push_ = sin(c.turned * 0.017453292519943295)
+  b.model.rx = c.model.rx
+  b.model.rz = c.model.rz
+  q[0] = (c.seat_y + 0.165 * hull + c.dip * 0.6) * s
+  q[1] = (c.seat_z + 0.105) * s
+  q[2] = 36 + 1.2 * cos(c.turned * 0.0349)
+  q[3] = push_ * 2.2
+  q[4] = -q[3] * 0.002
+  q[5] = long_ * 0.80
+  q[6] = long_ * 0.30
+  for i in 2
+    p = pedal_at(c, i == 0)
+    o = 16 + i * 4
+    q[o] = p[0] * s
+    q[o + 1] = p[1] * s + 0.014
+    q[o + 2] = p[2] * s - 0.035
+    q[o + 3] = -14 - 10 * sin((c.turned + 180 * i) * 0.017453292519943295)
+  end
+end

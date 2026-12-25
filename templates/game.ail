@@ -1,0 +1,90 @@
+# game: a 2D game: move the basket with the arrows or the mouse and catch what falls
+use "std/window"
+use "std/sound"
+
+const WIDTH = 480
+const HEIGHT = 560
+
+struct Drop
+  x f64
+  y f64
+  speed f64
+  bad bool
+end
+
+global win ptr
+global drops Drop[]
+global basket = 200.0
+global direction = 0
+global score = 0
+global lives = 3
+global frame = 0
+
+fn start()
+  drops = new Drop[0]
+  score = 0
+  lives = 3
+  frame = 0
+end
+
+fn lose_life()
+  lives -= 1
+  play("lose" if lives == 0 else "drip")
+end
+
+fn step()                                      # 60 times a second
+  if lives > 0
+    frame += 1
+    if frame % 40 == 0: push(drops, Drop(random(WIDTH - 30), -30, 2 + score / 10.0, random(5) == 0))
+    basket = max(0.0, min(WIDTH - 90.0, basket + direction * 7))
+    left = new Drop[0]                         # those that are still falling
+    for d in drops
+      d.y += d.speed
+      caught = d.y > HEIGHT - 60 and d.y < HEIGHT - 20 and d.x > basket - 25 and d.x < basket + 85
+      if caught and d.bad: lose_life()
+      elif caught
+        score += 1
+        play("coin")
+      elif d.y < HEIGHT: push(left, d)
+      elif not d.bad: lose_life()
+    end
+    drops = left
+  end
+  redraw(win)
+end
+
+fn on_press(key)
+  if key == 37: direction = -1
+  if key == 39: direction = 1
+  if key == 38 or key == 40: direction = 0
+  if key == 32 and lives <= 0: start()
+end
+
+fn on_click(x, y)
+  basket = x - 45
+  direction = 0
+end
+
+fn paint()
+  draw_rect(0, 0, WIDTH, HEIGHT, 0x14213D)
+  for d in drops
+    draw_circle(int(d.x), int(d.y), 30, 0xD62828 if d.bad else 0xFCA311)
+  end
+  draw_round(int(basket), HEIGHT - 40, 90, 24, 12, 0xE5E5E5)
+  text_size(22)
+  draw_text(12, 8, f"Score {score}   Lives {lives}", 0xFFFFFF)
+  if lives <= 0
+    text_size(34)
+    over = "Game over - press Space"
+    draw_text((WIDTH - text_width(over)) / 2, 240, over, 0xFFFFFF)
+  end
+end
+
+start()
+win = window("Catch", WIDTH, HEIGHT)
+on_draw(paint)
+on_key(on_press)
+on_mouse(on_click)
+music("happy", 0.4)                            # the game sounds: play() for a moment, music() all the time
+every(16, step)
+run_window(win)

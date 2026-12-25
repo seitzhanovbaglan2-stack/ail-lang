@@ -1,0 +1,47 @@
+# basic: questions and answers in the terminal; shows most of the language
+use "std/map"
+use "std/sort"
+
+struct Student
+  name str
+  points i32[]
+end
+
+fn average(xs i32[]) f64
+  if len(xs) == 0: ret 0
+  sum = 0
+  for x in xs: sum += x
+  ret float(sum) / len(xs)
+end
+
+fn better(a Student, b Student) bool = average(a.points) > average(b.points)
+
+fn grade(points f64) str
+  if points >= 90: ret "excellent"
+  elif points >= 70: ret "good"
+  else: ret "keep going"
+end
+
+students = [Student("Aru", [95, 88]), Student("Dana", [60, 72, 81]), Student("Miras", [90, 99])]
+
+write("New student (Enter to skip): ")
+name = input()
+if name != null and name != ""
+  new_one = Student(name, new i32[0])          # an empty list of numbers
+  write("Points, separated by spaces: ")
+  for word in split(input(), " "): push(new_one.points, int(word))
+  push(students, new_one)
+end
+
+sort_by(students, better)
+count = new_map()                              # text -> i32
+for i in len(students)
+  s = students[i]
+  g = grade(average(s.points))
+  map_set(count, g, map_get(count, g, 0) + 1)
+  print(str(i + 1) + ".", s.name, average(s.points), g)
+end
+for k in count.keys: print(k + ":", map_get(count, k, 0))
+
+test grade(95) == "excellent"
+test average([1, 2]) == 1.5

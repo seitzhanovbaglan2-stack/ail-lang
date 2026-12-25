@@ -1,0 +1,517 @@
+# Pictures as PNG files, made small without losing anything. Your program: save_picture("x.png") of std/3d or picture(...) of std/window.
+#   write_file("x.png", png(points, width, height, true, true))      points: blue green red solid, a byte each, row after row
+#   down: the first row is the upper one.  solid: leave out how solid each point is
+#   gunzip(read_file("x.gz"))         what was packed into a .gz file; null if it is broken
+
+struct _Bits
+  p ptr
+  at i32
+  hold i32
+  many i32
+end
+
+fn _put(b _Bits, v, n)
+  b.hold = b.hold | v << b.many
+  b.many += n
+  while b.many >= 8
+    b.p[b.at] = b.hold
+    b.at += 1
+    b.hold = b.hold >> 8 & 0xFFFFFF
+    b.many -= 8
+  end
+end
+
+# How long the code of each letter is, so that common ones are short; none longer than `most` bits.
+fn _lengths(many_ i32[], n, most) i32[]
+  many = many_[:]
+  r = new i32[n]
+  let who i32[] = new i32[0]
+  for i in n
+    if many[i] > 0: push(who, i)
+  end
+  m = len(who)
+  if m < 2
+    r[0] = 1
+    if m == 1: r[who[0]] = 1
+    if r[1] == 0 and n > 1 and (m == 0 or who[0] == 0): r[1] = 1
+    ret r
+  end
+  while true
+    for i in 1..m                              # the rare ones first
+      v = who[i]
+      k = i
+      while k > 0 and many[who[k - 1]] > many[v]
+        who[k] = who[k - 1]
+        k -= 1
+      end
+      who[k] = v
+    end
+    weight = new i32[m * 2]
+    above = new i32[m * 2]
+    for i in m: weight[i] = many[who[i]]
+    a = 0
+    b = m
+    for to in m..m * 2 - 1
+      for _ in 2
+        k = a
+        if a >= m or b < to and weight[b] < weight[a]
+          k = b
+          b += 1
+        else: a += 1
+        weight[to] = weight[to] + weight[k]
+        above[k] = to
+      end
+    end
+    deep = new i32[m * 2]
+    longest = 0
+    k = m * 2 - 3
+    while k >= 0
+      deep[k] = deep[above[k]] + 1
+      longest = max(longest, deep[k])
+      k -= 1
+    end
+    if longest <= most
+      for i in m: r[who[i]] = deep[i]
+      ret r
+    end
+    for i in n
+      if many[i] > 0: many[i] = many[i] / 4 + 1
+    end
+  end
+  ret r
+end
+
+# The codes themselves, first bit lowest.
+fn _codes(length i32[]) i32[]
+  n = len(length)
+  let of i32[17]
+  let next i32[17]
+  for i in 17: of[i] = 0
+  for l in length: of[l] = of[l] + 1
+  of[0] = 0
+  c = 0
+  for i in 1..17
+    c = (c + of[i - 1]) * 2
+    next[i] = c
+  end
+  r = new i32[n]
+  for l, i in length
+    if i == 0: continue
+    v = next[i]
+    next[i] = v + 1
+    q = 0
+    for _ in i
+      q = q * 2 + (v & 1)
+      v = v >> 1
+    end
+    r[l] = q
+  end
+  ret r
+end
+
+global _long_from = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+global _long_more = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+global _far_from = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+global _far_more = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+fn _which(from i32[], v) i32
+  a = 0
+  b = len(from) - 1
+  while a < b
+    m = (a + b + 1) / 2
+    if from[m] <= v: a = m
+    else: b = m - 1
+  end
+  ret a
+end
+
+# Bytes in fewer bytes (deflate, as in zip and png). Gives back how many were written to `to`, which has room for n + n / 8 + 1000.
+fn pack(d ptr, n, to ptr) i32
+  b = _Bits(to, 0, 0, 0)
+  first = new i32[32768]
+  before = new i32[32768]
+  for i in 32768: first[i] = -1
+  words = new i32[40000]                       # below 256 a byte, else how long << 16 | how far
+  long_at = new i32[259]
+  for i in 256: long_at[i + 3] = _which(_long_from, i + 3)
+  at = 0
+  done = n == 0
+  while not done
+    count = 0
+    letters = new i32[286]
+    fars = new i32[30]
+    while count < 40000 and at < n
+      best = 0
+      where = 0
+      if at + 3 <= n
+        h = (int(d[at]) << 10 ^ int(d[at + 1]) << 5 ^ int(d[at + 2])) & 32767
+        k = first[h]
+        most = min(n - at, 258)
+        tries = 12
+        while k >= 0 and at - k <= 32000 and tries > 0
+          if best == 0 or d[k + best] == d[at + best]
+            l = 0
+            while l < most and d[k + l] == d[at + l]: l += 1
+            if l > best
+              best = l
+              where = at - k
+              if l >= most or l > 64: break
+            end
+          end
+          k = before[k & 32767]
+          tries -= 1
+        end
+        if best < 3 or best == 3 and where > 2000: best = 0
+      end
+      step = 1
+      if best > 0
+        words[count] = best << 16 | where
+        letters[257 + long_at[best]] = letters[257 + long_at[best]] + 1
+        far = _which(_far_from, where)
+        fars[far] = fars[far] + 1
+        step = best
+      else
+        v = int(d[at])
+        words[count] = v
+        letters[v] = letters[v] + 1
+      end
+      count += 1
+      for i in step
+        q = at + i
+        if q + 3 > n or i > 0 and step > 40 and i % 8 != 0: continue
+        h = (int(d[q]) << 10 ^ int(d[q + 1]) << 5 ^ int(d[q + 2])) & 32767
+        before[q & 32767] = first[h]
+        first[h] = q
+      end
+      at += step
+    end
+    done = at >= n
+    letters[256] = 1
+    one = _lengths(letters, 286, 15)
+    two = _lengths(fars, 30, 15)
+    _begin(b, done, one, two)
+    code = _codes(one)
+    ways = _codes(two)
+    for i in count
+      v = words[i]
+      if v < 256
+        _put(b, code[v], one[v])
+        continue
+      end
+      l = v >> 16
+      f = v & 0xFFFF
+      k = long_at[l]
+      _put(b, code[257 + k], one[257 + k])
+      if _long_more[k] > 0: _put(b, l - _long_from[k], _long_more[k])
+      k = _which(_far_from, f)
+      _put(b, ways[k], two[k])
+      if _far_more[k] > 0: _put(b, f - _far_from[k], _far_more[k])
+    end
+    _put(b, code[256], one[256])
+  end
+  if n == 0
+    _put(b, 3, 3)
+    _put(b, 0, 7)
+  end
+  if b.many > 0: _put(b, 0, 8 - b.many)
+  ret b.at
+end
+
+# What the codes are, itself in codes.
+fn _begin(b _Bits, last bool, one i32[], two i32[])
+  _put(b, 5 if last else 4, 3)
+  all = one[:]
+  for v in two: push(all, v)
+  let kinds i32[] = new i32[0]
+  let more i32[] = new i32[0]
+  i = 0
+  while i < len(all)
+    run = 1
+    while all[i] == 0 and i + run < len(all) and all[i + run] == 0 and run < 138: run += 1
+    if all[i] == 0 and run >= 3
+      push(kinds, 17 if run < 11 else 18)
+      push(more, run)
+      i += run
+    else
+      push(kinds, all[i])
+      push(more, 0)
+      i += 1
+    end
+  end
+  many = new i32[19]
+  for k in kinds: many[k] = many[k] + 1
+  short_ = _lengths(many, 19, 7)
+  code = _codes(short_)
+  _put(b, 286 - 257, 5)
+  _put(b, 30 - 1, 5)
+  _put(b, 19 - 4, 4)
+  for k in [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]: _put(b, short_[k], 3)
+  for q, k in kinds
+    _put(b, code[k], short_[k])
+    if k == 17: _put(b, more[q] - 3, 3)
+    if k == 18: _put(b, more[q] - 11, 7)
+  end
+end
+
+fn _four(p ptr, at, v)
+  p[at] = v >> 24
+  p[at + 1] = v >> 16
+  p[at + 2] = v >> 8
+  p[at + 3] = v
+end
+
+fn _check(p ptr, at, n, table i32[])            # over the name and the bytes of a piece
+  c = -1
+  for i in n: c = table[(c ^ int(p[at + i])) & 255] ^ c >> 8 & 0xFFFFFF
+  _four(p, at + n, ~c)
+end
+
+fn png(points ptr, width, height, down bool, solid bool) str
+  each = 3 if solid else 4
+  row = width * each
+  raw = alloc((row + 1) * height)
+  line = new bytes[row]
+  above = new bytes[row]
+  let sum i32[3]
+  at = 0
+  for y in height
+    from = points + (y if down else height - 1 - y) * width * 4
+    for x in width
+      for k in each: line[x * each + k] = from[x * 4 + (2 - k if k < 3 else 3)]
+    end
+    # each byte as the difference to the one on the left, above, or what both and the corner between make likely
+    for i in 3: sum[i] = 0
+    for i in row
+      a = int(line[i - each]) if i >= each else 0
+      b = int(above[i])
+      v = int(line[i])
+      c = int(above[i - each]) if i >= each else 0
+      sum[0] = sum[0] + _size_of(v - a)
+      sum[1] = sum[1] + _size_of(v - b)
+      sum[2] = sum[2] + _size_of(v - _likely(a, b, c))
+    end
+    way = 0
+    for i in 1..3
+      if sum[i] < sum[way]: way = i
+    end
+    raw[at] = [1, 2, 4][way]
+    at += 1
+    for i in row
+      a = int(line[i - each]) if i >= each else 0
+      b = int(above[i])
+      c = int(above[i - each]) if i >= each else 0
+      raw[at + i] = int(line[i]) - (a if way == 0 else b if way == 1 else _likely(a, b, c))
+    end
+    at += row
+    swap_ = line
+    line = above
+    above = swap_
+  end
+  p = alloc(at + at / 8 + 1100)
+  store(p, 0x474E5089)
+  store(p + 4, 0x0A1A0A0D)
+  _four(p, 8, 13)
+  store(p + 12, 0x52444849)
+  _four(p, 16, width)
+  _four(p, 20, height)
+  p[24] = 8
+  p[25] = 2 if solid else 6
+  p[26] = 0
+  p[27] = 0
+  p[28] = 0
+  store(p + 37, 0x54414449)
+  p[41] = 0x78
+  p[42] = 0x9C
+  n = pack(raw, at, p + 43)
+  a = 1
+  b = 0
+  for i in at
+    a = a + int(raw[i])
+    if a >= 65521: a -= 65521
+    b = b + a
+    if b >= 65521: b -= 65521
+  end
+  _four(p, 43 + n, b << 16 | a)
+  _four(p, 33, n + 6)
+  end_ = 47 + n
+  _four(p, end_ + 4, 0)
+  store(p + end_ + 8, 0x444E4549)
+  table = new i32[256]
+  for i in 256
+    c = i
+    for _ in 8: c = c >> 1 & 0x7FFFFFFF ^ 0xEDB88320 if c & 1 != 0 else c >> 1 & 0x7FFFFFFF
+    table[i] = c
+  end
+  _check(p, 12, 17, table)
+  _check(p, 37, n + 10, table)
+  _check(p, end_ + 8, 4, table)
+  ret str_from(p, end_ + 16)
+end
+
+fn _size_of(v) i32
+  v = v & 255
+  ret v if v < 128 else 256 - v
+end
+
+fn _likely(a, b, c) i32
+  x = abs(b - c)
+  y = abs(a - c)
+  z = abs(a + b - c - c)
+  if x <= y and x <= z: ret a
+  ret b if y <= z else c
+end
+
+# --- the other way: out of fewer bytes ---
+struct _From
+  p ptr
+  size i32
+  at i32
+  hold i32
+  many i32
+end
+
+fn _bits(b _From, n) i32
+  while b.many < n
+    b.hold = b.hold | (int(b.p[b.at]) if b.at < b.size else 0) << b.many
+    b.at += 1
+    b.many += 8
+  end
+  v = b.hold & ((1 << n) - 1)
+  b.hold = b.hold >> n
+  b.many -= n
+  ret v
+end
+
+struct _Tree
+  many i32[]                                   # codes of each length
+  letters i32[]
+end
+
+fn _tree(long_ i32[], from, n) _Tree
+  t = _Tree(new i32[16], new i32[n])
+  for i in n: t.many[long_[from + i]] = t.many[long_[from + i]] + 1
+  t.many[0] = 0
+  at = new i32[16]
+  for i in 1..15: at[i + 1] = at[i] + t.many[i]
+  for i in n
+    l = long_[from + i]
+    if l == 0: continue
+    t.letters[at[l]] = i
+    at[l] = at[l] + 1
+  end
+  ret t
+end
+
+fn _letter(b _From, t _Tree) i32
+  code = 0
+  first = 0
+  at = 0
+  for l in 1..16
+    code = code | _bits(b, 1)
+    n = t.many[l]
+    if code - n < first: ret t.letters[at + code - first]
+    at += n
+    first = (first + n) << 1
+    code = code << 1
+  end
+  ret -1
+end
+
+# What pack() made smaller, as it was before: how many bytes were written to `to`, which has room for so many; -1 if it is broken.
+fn unpack(d ptr, n, to ptr, room) i32
+  b = _From(d, n, 0, 0, 0)
+  out = 0
+  last = 0
+  while last == 0
+    if b.at > n + 4: ret -1
+    last = _bits(b, 1)
+    kind = _bits(b, 2)
+    if kind == 3: ret -1
+    if kind == 0                               # as it is
+      b.hold = 0
+      b.many = 0
+      l = int(d[b.at]) | int(d[b.at + 1]) << 8 if b.at + 4 <= n else -1
+      b.at += 4
+      if l < 0 or b.at + l > n or out + l > room: ret -1
+      for i in l: to[out + i] = d[b.at + i]
+      b.at += l
+      out += l
+      continue
+    end
+    long_ = new i32[320]
+    many = 288
+    fars = 30
+    if kind == 1
+      for i in 288: long_[i] = 8 if i < 144 else 9 if i < 256 else 7 if i < 280 else 8
+      for i in 30: long_[288 + i] = 5
+    else
+      many = _bits(b, 5) + 257
+      fars = _bits(b, 5) + 1
+      small = new i32[19]
+      for i in _bits(b, 4) + 4: small[[16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15][i]] = _bits(b, 3)
+      t = _tree(small, 0, 19)
+      i = 0
+      while i < many + fars
+        v = _letter(b, t)
+        if v < 0: ret -1
+        if v < 16
+          long_[i] = v
+          i += 1
+          continue
+        end
+        if v == 16 and i == 0: ret -1
+        same = long_[i - 1] if v == 16 else 0
+        times = 3 + _bits(b, 2) if v == 16 else 3 + _bits(b, 3) if v == 17 else 11 + _bits(b, 7)
+        if i + times > many + fars: ret -1
+        for _ in times
+          long_[i] = same
+          i += 1
+        end
+      end
+    end
+    one = _tree(long_, 0, many)
+    two = _tree(long_, many, fars)
+    while true
+      v = _letter(b, one)
+      if v < 0 or b.at > n + 4: ret -1
+      if v < 256
+        if out >= room: ret -1
+        to[out] = v
+        out += 1
+        continue
+      end
+      if v == 256: break
+      if v > 285: ret -1
+      l = _long_from[v - 257] + (_bits(b, _long_more[v - 257]) if _long_more[v - 257] > 0 else 0)
+      f = _letter(b, two)
+      if f < 0 or f > 29: ret -1
+      far = _far_from[f] + (_bits(b, _far_more[f]) if _far_more[f] > 0 else 0)
+      if far > out or out + l > room: ret -1
+      for _ in l
+        to[out] = to[out - far]
+        out += 1
+      end
+    end
+  end
+  ret out
+end
+
+fn gunzip(data str) str
+  n = len(data)
+  if n < 18 or int(data[0]) != 0x1F or int(data[1]) != 0x8B or int(data[2]) != 8: ret null
+  flags = int(data[3])
+  at = 10
+  if flags & 4 != 0: at += 2 + int(data[10]) + int(data[11]) * 256
+  for k in 2                                     # a name, a comment
+    if flags & (8 << k) == 0: continue
+    while at < n and data[at] != 0: at += 1
+    at += 1
+  end
+  if flags & 2 != 0: at += 2
+  if at > n - 8: ret null
+  size = int(data[n - 4]) | int(data[n - 3]) << 8 | int(data[n - 2]) << 16 | int(data[n - 1]) << 24
+  if size < 0 or size > 1000000000: ret null
+  to = alloc(size + 8)
+  if unpack(pointer(address(data) + at), n - at - 8, to, size) != size: ret null
+  ret str_from(to, size)
+end

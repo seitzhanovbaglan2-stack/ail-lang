@@ -1,0 +1,220 @@
+A FILM, STEP BY STEP. Everything here is ready: only put it together.
+  1. ail new movie my.ail       a whole film that works. Change it, take parts out, or write your own in the same order
+  2. ail my.ail check           takes a third of the length of the film: says what is wrong in which shot, and check.jpg shows all shots small. Correct until nothing is wrong
+  3. ail my.ail a.png 12        the picture of second 12      ail my.ail my.mp4      the film with its sound
+
+THE ORDER OF A PROGRAM
+  use "std/3d" "std/film" "std/scenes" "std/sound" "std/voice" "std/bird" "std/bicycle" "std/physics"
+  window3d("Name", 1280, 720)   film("day")          first of all
+  who plays                                          made here they can be seen in all places; who has no place yet is not seen until it gets one
+  sea = scene("day", "none")   world("coast")        a place; who is made below it is only there. More places: the same again.  Only one place: film("night") and world("village") are enough
+  sounds()   action()
+  to_scene(sea)                                      go there, then put everybody where they belong
+  shot_of(4, "full", p.model)                        a shot of 4 seconds; the lines below it happen while it lasts; wait(1.5) between them
+  cut()                                              waits for the end of the shot. Lines above a shot_of still happen in the shot before it: put cut() before place_person, act, go for the next one
+  run_film()                                         the last line
+  Places are in metres: x, z on the ground, y up. Directions in degrees: 0 looks to +z, 90 to +x, 180 to -z, -90 to -x.
+
+PLACES     world(NAME), the middle is 0, 0:
+           street   a crossing: cars go to +z at x -2, to -z at x 2; people walk at x -4.9 and 4.9
+           village  a sand road along x, z -2.5 .. 2.5: cars go to -x at z 1.2, to +x at z -1.2;  a path from 0, 2 to +z;  houses at z 13 and -13, a well at 6, 6.5, a bench at -4, 5
+           forest   a path along z, 2.4 m wide, trees from 6 m on             park     a fountain at 0, 0, paved 7 m around it, ways along x and z, benches 13 m out
+           beach    sand, palms at z 9, the sea where z < -8                  pier     planks x -1.4 .. 1.4, z -40 .. 12, behind its end the sea
+           coast    the road x -3 .. 3 along z, the sea where x < -8          desert   a straight road along z       winter   a way along z, x -2.5 .. 2.5, between firs
+           hill     high grass, a fence along x at z -2.2                     room     x -3.4 .. 3.4, z -2.7 .. 2.7, seen from +z; a sofa at 0, -1.55, a table with two chairs at 1.9, 0.9
+LIGHT      scene(LIGHT, WEATHER): day morning sunset night fog storm studio space      WEATHER: none rain snow dust
+THINGS     t = thing("bench", x, z, 90)   outside: house cottage building tree pine birch palm bush flowers rock fence bench lamp traffic_light bin bus_stop well haystack
+           fountain tent yurt campfire (it burns) log crate barrel cone ball umbrella sunbed boat    inside: table chair sofa armchair bed shelf desk tv floor_lamp plant rug picture kitchen fridge
+           scatter("tree", 30, x, z, 40)   traffic(5)   crowd(8)   fire(x, y, z, 1)   smoke(x, y, z, 1)
+           your own: show(surface(put(box(2, 1, 2, 0xA05040), x, y, z), "brick"))   box sphere cylinder cone roof; surfaces: ail help film
+WHO        p = person("woman")   man woman boy girl old_man old_woman     place_person(p, x, z, 90)     hair_style(p, "long")  p.shirt.color = 0xB02038
+           clothes: wear(p, "suit hat")   "kazakh" "winter" all together;  coat jacket suit shapan kamzol belt  dress koilek skirt shorts boots  hat cap takiya borik kalpak tymaq
+           saukele kimeshek headscarf  glasses beard moustache bag   colors after that: p.coat.color  p.trim.color (ornaments, tie)  p.hat.color
+           another body and face: form(p, "fat", 0.6)  "strong"  "age" 0 child .. 2 old  "east" "west" "south" the family, with its skin  "nose long" "eyes big" "chin wide"  "face" 7
+           b = bird("pelican")   pelican goose swan gull duck             place_bird(b, x, z, 90)  on the ground or the water       flight = flock("gull", 7, x, y, z, 90, 8)
+           c = car("taxi", 0)    0 is its usual color, or 0x2040A0:  sedan hatch suv van sport taxi police pickup     place_car(c, x, z, 90)
+           k = bicycle(0x3E8C7C)                                          place_cycle(k, x, z, 90)
+PEOPLE     go(p, x, z)  run_to(p, x, z)  act(p, "walk")  stand walk run sit lie crouch dance drive sad_walk;  arms, for 4 seconds: wave point (at what it looks at) clap cheer salute
+           until act(p, "rest"): talk phone think cross hips hands_up carry pray;  once: nod no bow jump punch kick throw pick shrug      feel(p, "happy")  neutral sad angry surprised scared tired smug pain laugh
+           look_to(p, x, y, z)  look_at(p, other)  look_ahead(p), other: a person, bird, car, bicycle     speak(p, "Сәлем!", "happy")  with a voice, in Kazakh; the program goes on at once, wait(speak(...)) waits for its end     narrate("...", "neutral", "male")
+           sit_on(p, thing_you_made)  a chair, bench, log, sofa;   act(p, "sit")  on what is there, else on the ground
+BIRDS      bird_go(b, x, z)  bird_act(b, "call")  stand walk run sit sleep swim fly glide land; once: call nod shake stretch preen
+           bird_come(b, x, z, 90)  out of the sky, down after 5 seconds   bird_fly(b, x, y, z, 8)  away   bird_land(b, x, z)
+           bird_look_at(b, other)  bird_look(b, x, y, z)  bird_look_ahead(b)
+CARS       drive_to(c, x, z)  sit_in(c, p, 0)  get_out(c, p, 0)  0 drives, 1 beside, 2 and 3 behind   open_part(c, "front left", 70)  c.lights = true  c.blink = "left"  horn(c, 0.6)
+BICYCLES   ride_bird(b, k)  ride_person(p, k)  bird_off(b)  person_off(p)  k.speed = 4  k.steer = 10  ring_bell(k)  k.lit = true
+HORSES     h = horse("bay")  chestnut black grey white buckskin palomino pinto roan brown   saddle(h, "kazakh")  or "plain"   place_horse(h, x, z, 90)  ride(p, h)  get_off(p, h)   horse_go(h, x, z, 9)  1.6 walks, 3.5 trots, 9 gallops
+           h.speed = 9  gallops straight on, h.ry steers   horse_act(h, "rear")  nod kick rise eat lie fall stand   speak(h.speaker, "Төстік!", "neutral")     needs use "std/horse"
+ANIMALS    a = animal("wolf")   wolf dog sheep camel, nar (a camel with one hump)   with a color: "dog black" "sheep brown" "camel white"   place_animal(a, x, z, 90)  animal_go(a, x, z, 1.2)  1.2 walks, 3 trots, 8 gallops
+           animal_act(a, "eat")  stand eat lie fall, dog and wolf also sit; once: call (barks, howls, bleats) nod   animal_look_at(a, other)   a.wag = 1  a glad dog   h = herd("sheep", 12, x, z, 6)  grazes by itself   herd_go(h, x, z, 1.2)
+           ride_animal(p, camel)  get_off_animal(p, camel)   speak(a.speaker, "Сәлем!", "neutral")     needs use "std/animal"
+SNAKES     s = snake(2.4, "")  s.model.color = 0x4A6A2E   place_snake(s, x, z, 90)  snake_go(s, x, z, 0.8)  snake_up(s, 0.9)  rises like a cobra  snake_look(s, x, z)     needs use "std/snake"
+OWN MODELS m = show(put(load_glb("yurt.glb"), x, y, z))     p = person_from("man.glb", "man")  walks, talks, feels like any person     needs use "std/glb"     save your own for other programs: save_glb(m, "chair.glb")  save_person(p, "man.glb", "walk wave")
+GIANTS     p.size = 2.3   his voice: p.voice = "giant"     IN THE HAND, ON THE BODY  hold(p, "right", thing)   reach(p, "left", x, y, z)  let_go(p, "left")   hang(p, "hips", thing)  float_person(p, x, y, z, 0, 90, 0)  in the air
+WILD       ground: show(surface(ground_of(200, height, 0x6A7A4A), "hills"))  with  fn height(x f64, z f64) f64;  p.floor = that model, then people walk on it; a camera stands at height(x, z) + 1.5
+           boulder(1.5, 7, color)  cliff(30, 12, 1, color)  crystals(2, 3, 0x35D9FF)  old_tree(18, 3, 0x6A5846, 0x4E7A3A)  mushroom(0.6, 5, 0xA855F7)  river([x, z, x, z], 6, y, color)  cave_roof(120, 40, 1, color)     needs use "std/nature"
+           surfaces for them: "rock" "crystal" "petal" "hills" "water"        many of the same: copy(model)
+LAMPS      lamp(x, y, z, 0xFFB060, 40)     soft_light(x, y, z, 0xFFE8CC, 12)  for faces at night: beside the camera, it is not seen itself     dust_cloud(x, y, z, 2, 0, 0, 0xCFC4B0)
+FALLING    real physics, nothing to calculate: cycle_fall(k)  cycle_jump(k, 2)  collapse(p, 0, 0, 3)  bird_tumble(b, 0, 1, 3)  then  bird_up(b)  stand_up(p)
+           What runs into a wall, a crate or a car falls by itself.   With std/physics: m = body(thing_you_made, 5) falls and rolls, 5 kg;  throw(m, vx, vy, vz)
+           blast(x, y, z, 6, 9) throws all around away;  fall_apart(model, 40)  it breaks into its parts
+SHOTS      s = shot_of(seconds, KIND, who.model)    far full half close eye feet | side front back low above over | around nearer away pass
+           shot_two(4, a.model, b.model)  both, and nearer when they come together      shot(5, 0, 2, 12, 0, 1, 0)  by numbers: the camera stands at 0,2,12 and looks at 0,1,0
+           s.slow = 0.35 slow motion   s.shake = 0.3   s.lens = 85   s.side = -1 other side   s.fade_in = 1   s.fade_out = 2
+           Put who is in the shot in their places in the lines right below shot_of: the camera then finds them
+SOUND      music("calm", 0.8)  sad happy tense epic hope mystery solemn march funny; Kazakh: dombra kui kobyz sybyzgy gallop feast; music("", 0) ends it      steps, motors, waves, rain, blows sound by themselves
+TEXT       title("NAME", 1, 3)  from second 1 for 3 seconds      title("END", film_time() + 2, 3)  2 seconds from now      subtitles(true)
+
+MOMENTS TO COPY  (p, q people, b a bird, c a car, k a bicycle; change the numbers to your place)
+
+## somebody comes and talks
+shot_of(3, "full", p.model)
+place_person(p, 0, -6, 0)
+place_person(q, 0, 2, 180)
+go(p, 0, 0.6)
+shot_two(4, p.model, q.model)
+act(q, "wave")
+feel(q, "happy")
+speak(q, "Сәлем! Көптен бері көрінбедің ғой!", "happy")
+shot_of(3, "close", p.model)
+feel(p, "surprised")
+
+## a car comes and takes somebody away
+shot_of(5, "full", p.model)
+place_person(p, -4.4, 10, 90)
+place_car(c, -2, -30, 0)
+drive_to(c, -2, 11)
+wait(4)
+shot_two(6, p.model, c.model)
+open_part(c, "rear right", 68)
+go(p, -3.5, 10)
+wait(2.4)
+sit_in(c, p, 3)
+open_part(c, "rear right", 0)
+wait(1)
+drive_to(c, -2, 80)
+
+## a car brings somebody home
+shot_two(6, c.model, p.model)
+place_person(p, 0, 4, 180)
+place_car(c, -2, -30, 0)
+sit_in(c, q, 0)
+drive_to(c, -2, -3)
+look_at(p, c)
+shot_of(4, "full", q.model)
+open_part(c, "front left", 70)
+wait(0.6)
+get_out(c, q, 0)
+wait(0.5)
+open_part(c, "front left", 0)
+look_at(q, p)
+act(q, "wave")
+shot_two(5, q.model, p.model)
+go(q, -0.4, 1.4)
+run_to(p, -0.3, 2.3)
+
+## sitting by a fire, somebody comes running
+thing("campfire", 0, 0, 0)
+log = thing("log", 0, 1.9, 180)
+shot_of(4, "around", p.model)
+sit_on(p, log)
+feel(p, "sad")
+shot_two(5, q.model, p.model)
+place_person(q, -12, 1, 90)
+run_to(q, -1.3, 1.2)
+look_at(p, q)
+
+## a bird comes out of the sky and lands beside somebody
+shot_of(5, "side", b.model)
+place_person(p, 0, 2, 180)
+bird_come(b, 0.6, 0.2, 90)
+look_at(p, b)
+shot_two(4, p.model, b.model)
+bird_act(b, "call")
+wait(1)
+act(p, "jump")
+
+## a ride that ends with a fall, and getting up
+shot_of(6, "full", k.model)
+place_cycle(k, 0, -10, 0)
+ride_person(p, k)
+k.speed = 3
+wait(1)
+cycle_fall(k)
+wait(2.6)
+stand_up(p)
+wait(1.3)
+act(p, "shrug")
+
+## into something, in slow motion
+box_ = thing("crate", 0, 6, 20)
+s = shot_of(5, "side", k.model)
+s.slow = 0.4
+place_cycle(k, 0, 2, 0)
+ride_bird(b, k)
+k.speed = 6
+wait(3)
+bird_look(b, box_.x, 0.5, box_.z)
+
+## off the end of the pier into the sea     (world "pier")
+s = shot_of(5, "side", k.model)
+s.slow = 0.35
+place_cycle(k, 0, 9.5, 0)
+ride_bird(b, k)
+k.speed = 7
+wait(0.8)
+cycle_jump(k, 2.4)
+
+## out of the water into the air     (world "pier")
+shot_of(6, "side", b.model)
+place_bird(b, 0, 24, 0)               # x, z, degrees: on the water
+bird_fly(b, 0, 6, 70, 7)
+
+## a flock at the end
+s = shot_of(7, "away", b.model)
+flock_to(flight, 0, 9, 40, 0, 7.5)
+fly_way(b, [3, 8, 36, 3, 9, 60, 3, 9, 900], 7.5)
+s.fade_out = 2
+t = title("THE END", film_time() + 3, 3.5)
+t.y = 0.2
+
+## it blows up
+s = shot_of(5, "full", c.model)
+s.shake = 0.6
+place_car(c, 0, 0, 90)
+wait(1.5)
+fire(0, 0.4, 0, 2)
+burst("sparks", 0, 1, 0, 0, 6, 0, 200, 0.05)
+blast(0.6, -0.4, 0.5, 6, 45)
+play_at("explosion", 0, 1, 0, 1)
+
+## a giant lifts a stone over his head and throws it     (street)
+rock = show(surface(put(boulder(0.8, 7, 0x8A8078), -6, 0.5, 0.8), "rock"))
+s = shot_of(6, "full", p.model)
+place_person(p, -6, 0, 0)
+p.size = 1.6
+for i in 40
+  up = 0.5 + 2.6 * i / 39
+  put(rock, -6, up, 0.8)
+  reach(p, "left", -5.5, up, 0.8)
+  reach(p, "right", -6.5, up, 0.8)
+  wait(0.05)
+end
+wait(0.6)
+let_go(p, "left")
+let_go(p, "right")
+act(p, "throw")
+move_to(rock, -6, 0.5, 14, 0.9)
+wait(0.9)
+play_at("big_stone", -6, 0.5, 14, 1)
+s.shake = 0.3
+cut()
+p.size = 1
+
+## wind, night, somebody alone
+s = shot_of(6, "around", p.model)
+place_person(p, 0, 0, 0)
+act(p, "cross")
+feel(p, "sad")
+look_to(p, 4, 6, 20)
+music("sad", 0.8)

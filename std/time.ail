@@ -1,0 +1,110 @@
+# Date and time. time_ms() measures short times and sleep(ms) waits; both need no module.
+#   t = now()                                   t.year t.month t.day t.hour t.minute t.second t.weekday (1 Monday .. 7 Sunday)
+#   time_text(t)  "2026-12-23 12:20:05"         date_text(t)  "2026-12-23"
+#   n = seconds_now()                           i64, since 1970 in UTC, as databases and servers use
+#   time_of(n)                                  the date and time in UTC;  seconds_of(t) goes back
+#   parse_time("2026-12-23 12:20")              null if it is not a date; the time may be missing
+#   add_days(t, 7)    days_between(a, b)
+extern _local "kernel32.dll" "GetLocalTime" (ptr)
+extern _system "kernel32.dll" "GetSystemTimeAsFileTime" (ptr)
+
+struct Time
+  year i32
+  month i32
+  day i32
+  hour i32
+  minute i32
+  second i32
+  weekday i32
+end
+
+fn now() Time
+  let t i32[4]
+  _local(t)
+  weekday = t[1] & 0xFFFF
+  if weekday == 0: weekday = 7
+  ret Time(t[0] & 0xFFFF, t[0] >> 16, t[1] >> 16, t[2] & 0xFFFF, t[2] >> 16, t[3] & 0xFFFF, weekday)
+end
+
+fn seconds_now() i64
+  let t i64[1]
+  _system(t)
+  ret t[0] / 10000000 - 11644473600
+end
+
+# Days since 1970-01-01.
+fn _days(year, month, day) i32
+  y = year
+  if month <= 2: y -= 1
+  era = _down(y, 400)
+  of_era = y - era * 400
+  of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+  ret era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+end
+
+fn _down(a, b) i32
+  if a >= 0: ret a / b
+  ret (a - b + 1) / b
+end
+
+fn _date(days, seconds) Time
+  z = days + 719468
+  era = _down(z, 146097)
+  of_era = z - era * 146097
+  y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+  of_year = of_era - (365 * y + y / 4 - y / 100)
+  m = (5 * of_year + 2) / 153
+  day = of_year - (153 * m + 2) / 5 + 1
+  month = m + 3
+  if month > 12: month -= 12
+  year = y + era * 400
+  if month <= 2: year += 1
+  weekday = (days + 3) % 7
+  if weekday < 0: weekday += 7
+  ret Time(year, month, day, seconds / 3600, seconds / 60 % 60, seconds % 60, weekday + 1)
+end
+
+fn time_of(n i64) Time
+  days = int(n / 86400)
+  left = int(n % 86400)
+  if left < 0
+    left += 86400
+    days -= 1
+  end
+  ret _date(days, left)
+end
+
+fn seconds_of(t Time) i64 = i64(_days(t.year, t.month, t.day)) * 86400 + i64(t.hour * 3600 + t.minute * 60 + t.second)
+
+fn add_days(t Time, n) Time = time_of(seconds_of(t) + i64(n) * 86400)
+
+fn days_between(a Time, b Time) i32 = _days(b.year, b.month, b.day) - _days(a.year, a.month, a.day)
+
+fn _two(n) str
+  if n < 10: ret "0" + str(n)
+  ret str(n)
+end
+
+fn date_text(t Time) str = str(t.year) + "-" + _two(t.month) + "-" + _two(t.day)
+
+fn time_text(t Time) str = date_text(t) + " " + _two(t.hour) + ":" + _two(t.minute) + ":" + _two(t.second)
+
+fn parse_time(s str) Time
+  let n i32[6]
+  k = 0
+  digits = 0
+  for c in s
+    if c >= '0' and c <= '9'
+      if k > 5 or digits > 4: ret null
+      n[k] = n[k] * 10 + c - '0'
+      digits += 1
+    elif digits > 0
+      k += 1
+      digits = 0
+    end
+  end
+  if n[0] < 1 or n[1] < 1 or n[1] > 12 or n[2] < 1 or n[2] > 31 or n[3] > 23 or n[4] > 59 or n[5] > 59: ret null
+  t = _date(_days(n[0], n[1], n[2]), n[3] * 3600 + n[4] * 60 + n[5])
+  if t.day != n[2]: ret null                   # such as 30 February
+  ret t
+end

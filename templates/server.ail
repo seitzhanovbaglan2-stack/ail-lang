@@ -1,0 +1,37 @@
+# server: a web site with a form and a database: a guest book.  Open http://localhost:8080
+use "std/server"
+use "std/sql"
+use "std/time"
+
+global db Database
+
+fn page(inside str) Reply
+  ret html("<!doctype html><meta charset=utf-8><title>Guest book</title>" +
+    "<style>body{font:16px sans-serif;max-width:40em;margin:2em auto}li{margin:.5em 0}small{color:#777}</style>" + inside)
+end
+
+fn home() Reply
+  s = "<h1>Guest book</h1><form method=post action=/add><input name=name placeholder=Name required> "
+  s += "<input name=text placeholder=Message required> <button>Send</button></form><ul>"
+  for row in db_rows(db, "select name, text, at from posts order by id desc limit 50", [])
+    s += f"<li><b>{escape(row[0])}</b> {escape(row[1])} <small>{row[2]}</small>"
+  end
+  ret page(s + "</ul>")
+end
+
+fn answer(r Request) Reply                     # for every request of a browser
+  if r.path == "/": ret home()
+  if r.path == "/add" and r.method == "POST"
+    if form(r, "name") != "" and len(form(r, "text")) < 1000
+      db_run(db, "insert into posts(name, text, at) values(?, ?, ?)", [form(r, "name"), form(r, "text"), time_text(now())])
+    end
+    ret redirect("/")
+  end
+  if r.path == "/count": ret json("{\"count\": " + db_value(db, "select count(*) from posts", []) + "}")
+  ret file_reply("public", r.path)             # pictures, styles and scripts from the folder public
+end
+
+port = int(args()[1]) if len(args()) > 1 else 8080
+db = open_db("guests.db")
+db_run(db, "create table if not exists posts(id integer primary key, name text, text text, at text)", [])
+serve(port, answer)

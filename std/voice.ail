@@ -1,0 +1,193 @@
+# People who speak Kazakh aloud, with feeling. The lips follow every letter. The voice is KazEmoTTS of ISSAI, Nazarbayev University.
+#   use "std/voice"
+#   speak(p, "Сәлем! Қалың қалай?", "happy")      p of std/person says it: the voice comes from the mouth, the face shows the feeling, the hands talk along.
+#                                                 Gives back how many seconds it takes. Write the words in the program itself, then `ail` makes the voice before the start
+#   narrate("Баяғыда бір хан болыпты.", "neutral", "male")     a voice without a person: tells the story
+#   Feelings: neutral happy sad angry surprised scared (tired smug pain laugh change only the face)
+#   p.voice = "male2"      male male2 female boy girl old_man old_woman; each person has the right one already
+#                          for stories with many people also: storyteller young quick deep giant jolly king iron
+#   subtitles(true)        the words are also written below             speaking(p)   true while p speaks         hush(p)  stops it
+# The first `ail prog.ail` speaks new lines, about 4 seconds of work for each second, and keeps them in the folder voices next to the program; put your own recording there
+# under the same name to use it. This computer needs for that: python -m pip install torch numpy gguf.
+# `ail build` puts them into the EXE: it needs nothing else. Without a voice the lips move all the same and the words are written.
+use "std/3d"
+use "std/sound"
+use "std/person"
+
+struct _Speech
+  person Person
+  sound Sound
+  words str
+  left f64
+  hands bool
+end
+
+global _speeches _Speech[]
+global _pack str
+global _looked = false
+global _written = false
+
+extern _own_name "kernel32.dll" "GetModuleFileNameW" (ptr, ptr, i32) i32
+extern _setting "kernel32.dll" "GetEnvironmentVariableW" (ptr, ptr, i32) i32
+
+fn speak(p Person, words str, feeling str) f64
+  feel(p, feeling)
+  hush(p)
+  d = _voice_of(p.voice, feeling, words)
+  let s Sound = null
+  long_ = 0.0
+  if d != null
+    w = wave_in(d, "voice")
+    s = voice3d(w, p.x, p.y + 1.55 * p.size, p.z, true)
+    long_ = len(w.left) / 48000.0
+    letters = _letters(d)
+    if len(letters) > 0: lips3d(p, letters)
+    else                                         # a recording of your own: the letters share its time
+      k = long_ / say(p, words)
+      for i in len(p._words) / 4: p._words[i * 4] = p._words[i * 4] * k
+    end
+    for i in len(p._words) / 4: p._words[i * 4] = p._words[i * 4] + late3d()
+  else: long_ = say(p, words)
+  hands = p._act == "rest" and p.aboard == null
+  if hands and long_ > 0.9: act(p, "talk")
+  _begin_speech(_Speech(p, s, words, long_, hands), d == null)
+  ret long_
+end
+
+fn narrate(words str, feeling str, who str) f64
+  known = false
+  for name in ["male", "male2", "female", "boy", "girl", "old_man", "old_woman", "storyteller", "young", "quick", "deep", "giant", "jolly", "king", "iron"]: known = known or name == who
+  if not known
+    print("no voice", who + "; there are: male male2 female boy girl old_man old_woman storyteller young quick deep giant jolly king iron")
+    exit(1)
+  end
+  d = _voice_of(who, feeling, words)
+  let s Sound = null
+  long_ = 0.4 + len(words) * 0.045
+  if d != null
+    w = wave_in(d, "voice")
+    long_ = len(w.left) / 48000.0
+    s = voice3d(w, 0, 0, 0, false)
+    s._dry = true
+  end
+  _begin_speech(_Speech(null, s, words, long_, false), d == null)
+  ret long_
+end
+
+fn subtitles(on bool)
+  _written = on
+  if not on: spoken3d("")
+end
+
+fn speaking(p Person) bool
+  if _speeches != null
+    for q in _speeches
+      if q.person == p: ret true
+    end
+  end
+  ret false
+end
+
+fn hush(p Person)
+  if _speeches == null: ret
+  for q in _speeches
+    if q.person == p
+      stop(q.sound, 0.08)
+      q.left = 0
+    end
+  end
+  p._words = null
+end
+
+fn _begin_speech(q _Speech, silent bool)
+  if _speeches == null
+    _speeches = new _Speech[0]
+    each_frame3d(_speech_step)
+  end
+  push(_speeches, q)
+  if _written or silent: spoken3d(q.words)
+end
+
+fn _speech_step(dt f64)
+  i = 0
+  while i < len(_speeches)
+    q = _speeches[i]
+    q.left -= dt
+    p = q.person
+    if p != null and q.sound != null
+      m = place_of3d(p.model)
+      if m != null and m[15] != 0.0
+        q.sound.x = m[12]
+        q.sound.y = m[13] + (1.55 if p._base != "sit" else 1.2) * p.size
+        q.sound.z = m[14]
+      end
+    end
+    if q.left > 0.0
+      i += 1
+      continue
+    end
+    if q.hands and p._act == "talk": act(p, "rest")
+    last = pop(_speeches)
+    if i < len(_speeches): _speeches[i] = last
+    if len(_speeches) == 0: spoken3d("")
+  end
+end
+
+# --- the spoken lines behind the program: how many, then for each its number, place and length; at the very end the length of all this and a mark ---
+fn _number(i) i32 = int(_pack[i]) | int(_pack[i + 1]) << 8 | int(_pack[i + 2]) << 16 | int(_pack[i + 3]) << 24
+
+fn _voice_of(who str, feeling str, words str) str
+  if not _looked
+    _looked = true
+    name = alloc(2000)
+    _own_name(null, name, 1000)
+    _pack = read_file(from_wide(name))
+    free(name)
+    n = len(_pack) - 12
+    if n > 0 and _pack[n + 4:] == "AILVOICE": _pack = _pack[n - _number(n):n]
+    else: _pack = null
+  end
+  sound_ = feeling                              # the feelings the voice knows
+  if feeling == "surprised": sound_ = "surprise"
+  elif feeling == "scared": sound_ = "fear"
+  elif feeling == "tired" or feeling == "pain": sound_ = "sad"
+  elif feeling == "laugh": sound_ = "happy"
+  elif feeling == "smug": sound_ = "neutral"
+  line = who + "|" + sound_ + "|" + words
+  if _pack != null
+    n = _number(0)
+    for i in n
+      at = 4 + i * 12
+      if _number(at) == hash(line): ret _pack[4 + n * 12 + _number(at + 4):4 + n * 12 + _number(at + 4) + _number(at + 8)]
+    end
+  end
+  # nobody has spoken this yet: `ail` tells where to note it, so that it does before the next start
+  place = alloc(2000)
+  if _setting(wide("AIL_WANTED"), place, 1000) > 0
+    path = from_wide(place)
+    old = read_file(path)
+    if old == null: old = ""
+    if find("\n" + old, "\n" + line + "\n") < 0: write_file(path, old + line + "\n")
+  end
+  free(place)
+  ret null
+end
+
+# When each letter ends, from the part "lips" of the sound file: letter, second, letter, second ...
+fn _letters(d str) f64[]
+  t = new f64[0]
+  at = 12
+  while at + 8 < len(d)
+    size = int(d[at + 4]) | int(d[at + 5]) << 8 | int(d[at + 6]) << 16 | int(d[at + 7]) << 24
+    if d[at:at + 4] == "lips"
+      for i in size / 8
+        k = at + 8 + i * 8
+        push(t, int(d[k + 4]) | int(d[k + 5]) << 8)
+        push(t, (int(d[k]) | int(d[k + 1]) << 8 | int(d[k + 2]) << 16) / 1000.0)
+      end
+      ret t
+    end
+    at += 8 + size + size % 2
+  end
+  ret t
+end

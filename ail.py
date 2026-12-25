@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""AIL command line.
+
+  ail new [KIND] [prog.ail]        a ready program to change; without KIND: the list of them
+  ail help [WORD]                  the language on one page; WORD: a module such as window, or anything to look up
+  ail prog.ail [args]              compile and run (same as: ail run prog.ail)
+  ail build prog.ail [-o out.exe]  write an EXE
+  ail check prog.ail               list errors only
+  ail test [prog.ail | folder]     run the tests in a program or folder (default: this folder)
+
+  ail prog.ail --os                run a program that starts without Windows, in an imitation of a computer
+  ail build prog.ail --os -o x     write x.efi, or a disk to start a computer from: x.img (USB stick), x.vhd (virtual machine);
+                                   more file names put those files on the disk
+
+  ail prog.ail --chip              run a program for an ESP32-C6, a RISC-V chip, in an imitation of it
+  ail build prog.ail --chip        write x.bin for its flash memory, address 0 (not yet tried on a real one)
+
+  --safe                           with run, build and check: refuse everything that is not checked (addresses, extern), and
+                                   files, network and other programs unless allowed: --allow files,net,run
+
+Options: --json (result as JSON), --timeout SECONDS (for run; 10 with --json. For each test: 10).
+With --os: --keys "abc{enter}{up}{esc}" types these, --picture screen.png saves the last screen (both without a window),
+--memory MEGABYTES for its objects (64).
+Other words after the file name go to the program.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'compiler'))
+import cache  # the compiler itself is imported only when something changed
+
+
+def show_json(value):
+    import json
+    print(json.dumps(value))
+
+
+def report(errors, path, file=None):
+    """Two short lines per error: position, message and hint; then the source line."""
+    from crash import short
+    sources = {}
+    for e in errors:
+        name = e.file or file or path
+        if name not in sources:
+            try:
+                with open(name, encoding='utf-8', errors='replace') as f:
+                    sources[name] = f.read().split('\n')
+            except OSError:
+                sources[name] = []
+        print(f"{short(name, path)}:{e.line}:{e.col}: {e.error_id} {e.message}" + (f" ({e.hint})" if e.hint else ''), file=sys.stderr)
+        if 0 < e.line <= len(sources[name]):
+            print(f"    {sources[name][e.line - 1].strip()}", file=sys.stderr)
+
+
+def run(path, data, arguments, as_json, timeout, safe=None):
+    exe = cache.executable(data)
+    if exe is None:
+        print("cannot write to the cache folder " + cache.FOLDER, file=sys.stderr)
+        return 1
+    import crash as tracer
+    sys.stdout.flush()
+    code, output, stop = tracer.run(exe, arguments, as_json, timeout)
+
+    def functions():
+        from ailc02 import code_map
+        return code_map(path, data, safe=safe)
+    crash, calls = tracer.describe(code, stop, timeout, path, functions)
+    if as_json:
+        result = {'ok': not crash, 'exit_code': code, 'crash': crash, 'stdout': output.decode('utf-8', 'replace'), 'exe_bytes': len(data)}
+        if crash:
+            result['calls'] = calls
+        show_json(result)
+    elif crash:
+        print(f"runtime error: {crash}", *calls, sep='\n  ', file=sys.stderr)
+    return 1 if crash else code & 0xFF
+
+
+def run_without_windows(path, data, options, as_json):
+    import subprocess
+    exe = cache.executable(data)
+    if exe is None:
+        print("cannot write to the cache folder " + cache.FOLDER, file=sys.stderr)
+        return 1
+    sys.stdout.flush()
+    folder = os.path.dirname(os.path.abspath(path))
+    command = [sys.executable, '-S', '-E', os.path.join(cache.ROOT, 'compiler', 'firmware.py'), exe, path, folder, *options]
+    done = subprocess.run(command, stdout=subprocess.PIPE if as_json else None, stderr=subprocess.PIPE if as_json else None)
+    died = "runtime error: endless recursion, or memory that is not the program's own" if done.returncode > 255 else None
+    if as_json:
+        why = died or (done.stderr.decode('utf-8', 'replace').strip() or None if done.returncode else None)
+        show_json({'ok': not why, 'exit_code': done.returncode, 'crash': why, 'stdout': done.stdout.decode('utf-8', 'replace'), 'exe_bytes': len(data)})
+        return 1 if why else done.returncode
+    if died:
+        print(died, file=sys.stderr)
+    return 1 if died else done.returncode
+
+
+def run_on_chip(data, as_json, timeout):
+    """runtime/board.ail imitates the chip."""
+    import subprocess
+    from ailc02 import compile_path
+    board = cache.executable(compile_path(os.path.join(cache.ROOT, 'runtime', 'board.ail')))
+    program = cache.executable(data, '.bin')
+    if board is None or program is None:
+        print("cannot write to the cache folder " + cache.FOLDER, file=sys.stderr)
+        return 1
+    sys.stdout.flush()
+    done = subprocess.run([board, program, str(timeout or 0), '1' if as_json else '0'], stdout=subprocess.PIPE if as_json else None,
+                          stderr=subprocess.PIPE if as_json else None)
+    if as_json:
+        text = done.stdout.decode('utf-8', 'replace')
+        crash = text.rpartition('runtime error: ')[2].split('\n')[0] if done.returncode == 1 and 'runtime error: ' in text else None
+        if done.returncode == 124:
+            crash = f"still running after {timeout:g} s"
+        show_json({'ok': not crash, 'exit_code': done.returncode, 'crash': crash, 'stdout': text, 'pins': done.stderr.decode('utf-8', 'replace'),
+                   'bin_bytes': len(data)})
+    return done.returncode
+
+
+def finished_file(target, data, files):
+    """What to write to `target`: a program, or a disk with it."""
+    kind = os.path.splitext(target)[1].lower()
+    if kind not in ('.img', '.vhd'):
+        return data
+    import disk
+    more = []
+    for name in files:
+        with open(name, 'rb') as f:
+            more.append((os.path.basename(name), f.read()))
+    whole = disk.image(data, more)
+    return disk.virtual_disk(whole) if kind == '.vhd' else whole
+
+
+def made_for_os(words):
+    """Does the program use std/os? Then it is not one for Windows."""
+    try:
+        with open(next(w for w in words if w.endswith('.ail')), 'rb') as f:
+            return b'\nuse "std/os"' in b'\n' + f.read()
+    except (OSError, StopIteration):
+        return False
+
+
+def main(words):
+    for stream in (sys.stdout, sys.stderr):  # never crash on a character the console lacks
+        stream.reconfigure(encoding=None if stream.isatty() else 'utf-8', errors='backslashreplace')      # a pipe gets every letter
+    command = words.pop(0) if words and words[0] in ('run', 'build', 'check', 'test', 'new', 'help') else 'run'
+    if command in ('new', 'help'):
+        import guide
+        return guide.new(words) if command == 'new' else guide.explain(words, __doc__.strip())
+    as_json, timeout, output, rest, safe, chip = False, None, None, [], None, None
+    without_windows, memory, keys, picture = '--os' in words or made_for_os(words), 64, '', ''
+    while words:
+        word = words.pop(0)
+        if word == '--json':
+            as_json = True
+        elif word == '--timeout' and words:
+            timeout = float(words.pop(0))
+        elif word == '--safe':
+            safe = safe or ()
+        elif word == '--allow' and words:
+            safe = [*(safe or ()), *words.pop(0).split(',')]
+        elif word == '--os':
+            pass
+        elif word == '--chip':
+            chip = 'c6'
+        elif without_windows and word == '--keys' and words:
+            keys = words.pop(0)
+        elif without_windows and word == '--picture' and words:
+            picture = words.pop(0)
+        elif without_windows and word == '--memory' and words and words[0].isdigit():
+            memory = min(max(int(words.pop(0)), 1), 16384)
+        elif word in ('-o', '--output') and words and command == 'build':
+            output = words.pop(0)
+        else:
+            rest.append(word)
+    if command == 'test':
+        import testing
+        try:
+            return testing.main(rest, as_json, timeout or 10, report, show_json)
+        except KeyboardInterrupt:
+            return 130
+    if not rest or rest[0] in ('-h', '--help', 'help'):
+        print(__doc__.strip())
+        return 0 if rest else 2
+    path, arguments = rest[0], rest[1:]
+    firmware = memory if without_windows and not chip else 0
+    if safe is not None and set(safe) - {'files', 'net', 'run', 'windows'}:
+        print("--allow takes some of files,net,run,windows", file=sys.stderr)
+        return 2
+    data = cache.finished_build(path, cache.compiler_version(), cache.build_suffix(firmware, safe, chip))
+    if data is None:
+        from ailc02 import CompileErrors, compile_path, error_dict
+        try:
+            data = compile_path(path, firmware, safe, chip)
+        except CompileErrors as e:
+            if as_json:
+                show_json({'ok': False, 'errors': [error_dict(x, path) for x in e.errors]})
+            else:
+                report(e.errors, path)
+            return 1
+    if command != 'check' and not firmware and not chip:
+        import icon
+        picture_of_it = icon.wanted(path)
+        if picture_of_it:
+            try:
+                data = icon.add_to(data, picture_of_it)
+            except (OSError, ValueError) as e:
+                print(f"{path}: its icon {picture_of_it}: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
+                return 1
+    if command != 'check' and not firmware and not chip and b'AILVOICE' in data:        # it speaks: std/voice
+        import voices
+        data = voices.add_to(data, path, as_json)
+    if command == 'run':
+        try:
+            if chip:
+                return run_on_chip(data, as_json, timeout or (10 if as_json else None))
+            if firmware:
+                if as_json and not timeout:
+                    timeout = 10
+                return run_without_windows(path, data, [str(memory), picture, keys, str(timeout or '')], as_json)
+            return run(path, data, arguments, as_json, timeout or (10 if as_json else None), safe)
+        except KeyboardInterrupt:
+            return 130
+    result = {'ok': True, 'exe_bytes': len(data)}
+    if command == 'build':
+        result['exe'] = output or os.path.splitext(path)[0] + ('.bin' if chip else '.efi' if firmware else '.exe')
+        try:
+            data = finished_file(result['exe'], data, arguments if firmware else ())
+            with open(result['exe'], 'wb') as f:
+                f.write(data)
+        except (OSError, ValueError) as e:
+            result = {'ok': False, 'error': f"Cannot write {result['exe']}: {getattr(e, 'strerror', None) or e}"}
+    show_json(result) if as_json else print(' '.join(f"{k}={v}" for k, v in result.items()))
+    return 0 if result['ok'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

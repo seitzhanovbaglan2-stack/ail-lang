@@ -1,0 +1,355 @@
+# A menu for games: a page over the picture, for the mouse and the keys. It is there at the beginning, and Esc opens and shuts it; the game stands still meanwhile.
+#   use "std/3d"
+#   use "std/menu"
+#   loading("MY GAME", "the city is being built", 0.3)     a picture while the program gets ready, with a bar: 0 .. 1. Between the slow lines
+#   ...                                    the whole game
+#   menu("MY GAME", "a taxi in the city")  title and a line below it. Then what stands in it, from above:
+#   menu_play("Play", "Go on")             shuts the menu: its name at the beginning, and later
+#   menu_choice("Car", ["Cobalt", "Camry"], 0, pick_car)     calls  fn pick_car(i)  when another one is chosen; 0 is the first one now
+#   menu_button("New game", again)         shuts the menu and calls  fn again()
+#   menu_page("Keys")                      all lines after this one are on a page of its own, and "Keys" leads there
+#   menu_text("W A S D  drive")            a line to read
+#   menu_top()                             the lines after this one are on the first page again
+#   menu_button("Exit", leave)             fn leave() with exit(0) in it
+#   run_film()                             or run3d()
+# menu_open(true)  opens it, false shuts it.  menu_is_open()  menu_set("Car", 1) shows another choice   menu_color(0xFFB020) of the chosen line
+# menu_view(m)  at the beginning the camera goes around this model, first before its face; without it around what the camera looked at.
+# full_screen(true) of std/3d fills the screen, false goes back to the window.
+use "std/3d"
+
+struct _Line
+  page i32
+  kind i32                       # 0 button, 1 choice, 2 leads to a page, 3 words, 4 back, 5 play
+  name str
+  later str
+  choices str[]
+  at i32
+  to i32
+  go fn()
+  pick fn(i32)
+end
+
+struct _Menu
+  title str
+  second str
+  lines _Line[]
+  pages i32
+  adding i32                     # the page that new lines go to
+  page i32
+  chosen i32                     # a line of lines
+  open bool
+  first bool                     # the game has not begun
+  color i32
+  shown str                      # what is in the picture now
+  places i32[]                   # each line on it: number, top, height
+  left i32
+  wide i32
+  mouse_x f64
+  mouse_y f64
+  pressed bool
+  angle f64
+  mid f64[]
+  aim f64[]
+  model Model
+  words i32[]
+  letters str[]                  # letters drawn already, by size, color and text
+  drawn Caption[]
+end
+
+global _menu _Menu
+global _keys i32[] = [27, 38, 40, 37, 39, 13, 32, 87, 83, 65, 68]
+global _held bool[11]
+global _again f64[11]
+
+fn menu(title str, second str)
+  _menu = new _Menu
+  _menu.title = title
+  _menu.second = second
+  _menu.lines = new _Line[0]
+  _menu.pages = 1
+  _menu.color = 0xFFB020
+  _menu.first = true
+  _menu.angle = -0.6
+  _menu.letters = new str[0]
+  _menu.drawn = new Caption[0]
+  over3d(_menu_step)
+  menu_open(true)
+end
+
+fn _add(kind, name str) _Line
+  if _menu == null: menu("", "")
+  l = new _Line
+  l.kind = kind
+  l.name = name
+  l.page = _menu.adding
+  push(_menu.lines, l)
+  _menu.shown = ""
+  ret l
+end
+
+fn menu_play(name str, later str)
+  l = _add(5, name)
+  l.later = later
+end
+
+fn menu_button(name str, go fn())
+  l = _add(0, name)
+  l.go = go
+end
+
+fn menu_choice(name str, choices str[], at, pick fn(i32))
+  l = _add(1, name)
+  l.choices = choices
+  l.at = at
+  l.pick = pick
+end
+
+fn menu_text(text str): _add(3, text)
+
+fn menu_page(name str)
+  m = _menu
+  m.adding = 0
+  l = _add(2, name)
+  l.to = m.pages
+  m.adding = m.pages
+  m.pages += 1
+  _add(4, name)
+end
+
+fn menu_view(m Model)
+  if _menu.model == null: _menu.angle = m.ry * 0.017453292519943295 + 0.6
+  _menu.model = m
+end
+
+fn menu_top(): _menu.adding = 0
+
+fn menu_color(color): _menu.color = color
+fn menu_is_open() bool = _menu != null and _menu.open
+
+fn menu_set(name str, at)
+  for l in _menu.lines
+    if l.kind == 1 and l.name == name: l.at = at
+  end
+end
+
+fn menu_open(on bool)
+  m = _menu
+  if not on: m.first = false
+  m.open = on
+  m.shown = ""
+  _to_page(0)
+  hold3d(on and not m.first, on)
+  if not on: only_captions3d(null)
+end
+
+fn _to_page(page)
+  _menu.page = page
+  _menu.chosen = -1
+  for i, l in _menu.lines
+    if l.page == page and l.kind != 3 and (_menu.chosen < 0 or _menu.lines[_menu.chosen].kind == 4): _menu.chosen = i
+  end
+end
+
+# --- keys ---
+# Was it pressed just now, or is it held so long that it counts again?
+fn _hit(key) bool
+  for i, k in _keys
+    if k != key: continue
+    down = key_now3d(k)
+    was = _held[i]
+    _held[i] = down
+    if not down: ret false
+    now = seconds()
+    if was and (now < _again[i] or i == 0 or i == 5 or i == 6): ret false
+    _again[i] = now + (0.12 if was else 0.4)
+    ret true
+  end
+  ret false
+end
+
+fn _step_to(by)
+  m = _menu
+  i = m.chosen
+  for n in len(m.lines)
+    i = (i + by + len(m.lines)) % len(m.lines)
+    if m.lines[i].page == m.page and m.lines[i].kind != 3: break
+  end
+  m.chosen = i
+end
+
+fn _change(l _Line, by)
+  if l.kind != 1 or len(l.choices) == 0: ret
+  l.at = (l.at + by + len(l.choices)) % len(l.choices)
+  pick = l.pick
+  if pick != null: pick(l.at)
+end
+
+fn _use(l _Line)
+  if l.kind == 1: _change(l, 1)
+  elif l.kind == 2: _to_page(l.to)
+  elif l.kind == 4: _to_page(0)
+  elif l.kind == 5: menu_open(false)
+  elif l.kind == 0
+    menu_open(false)
+    go = l.go
+    if go != null: go()
+  end
+end
+
+fn _menu_step(dt f64)
+  m = _menu
+  esc = _hit(27)
+  if not m.open
+    if esc: menu_open(true)
+    if not m.open: ret
+    esc = false
+  end
+  if len(m.lines) == 0: ret
+  if m.chosen < 0: _to_page(m.page)
+  if esc
+    if m.page != 0: _to_page(0)
+    elif not m.first: menu_open(false)
+    if not m.open: ret
+  end
+  if m.first: _go_round(dt)
+  up = _hit(38)
+  if _hit(87) or up: _step_to(-1)
+  down = _hit(40)
+  if _hit(83) or down: _step_to(1)
+  left = _hit(37)
+  if _hit(65) or left: _change(m.lines[m.chosen], -1)
+  right = _hit(39)
+  if _hit(68) or right: _change(m.lines[m.chosen], 1)
+  enter = _hit(13)
+  if _hit(32) or enter: _use(m.lines[m.chosen])
+  if not m.open: ret
+  q = mouse3d()
+  _show_menu(int(q[3]), int(q[4]))
+  let over _Line = null
+  for i in len(m.places) / 3
+    if q[0] >= m.left and q[0] < m.left + m.wide and q[1] >= m.places[i * 3 + 1] and q[1] < m.places[i * 3 + 1] + m.places[i * 3 + 2]
+      l = m.lines[m.places[i * 3]]
+      if l.kind == 3: continue
+      over = l
+      if q[0] != m.mouse_x or q[1] != m.mouse_y: m.chosen = m.places[i * 3]
+    end
+  end
+  m.mouse_x = q[0]
+  m.mouse_y = q[1]
+  press = q[2] > 0.5
+  if press and not m.pressed and over != null
+    if over.kind == 1: _change(over, -1 if q[0] > m.left + m.wide * 0.4 and q[0] < m.left + m.wide * 0.62 else 1)
+    else: _use(over)
+  end
+  m.pressed = press
+end
+
+# Before the game: the camera goes slowly around what it looks at.
+fn _go_round(dt f64)
+  m = _menu
+  s = stage3d()
+  if m.model != null: m.mid = [m.model.x, m.model.y + 1.0, m.model.z]
+  elif m.mid == null or m.aim == null or s.look_x != m.aim[0] or s.look_y != m.aim[1] or s.look_z != m.aim[2]: m.mid = [s.look_x, s.look_y, s.look_z]
+  m.angle += dt * 0.09
+  c = m.mid
+  sa = sin(m.angle)
+  ca = cos(m.angle)
+  m.aim = [c[0] - ca * 1.7, c[1] - 0.1, c[2] + sa * 1.7]          # it stands at the right, beside the words
+  camera(c[0] + sa * 8, c[1] + 0.7, c[2] + ca * 8, m.aim[0], m.aim[1], m.aim[2])
+end
+
+# --- what it looks like ---
+fn _letters(text str, size, color) Caption
+  m = _menu
+  name = f"{size} {color} {text}"
+  for i, n in m.letters
+    if n == name: ret m.drawn[i]
+  end
+  if len(m.letters) > 160
+    m.letters = new str[0]
+    m.drawn = new Caption[0]
+  end
+  c = new_caption3d(text, size, color)
+  push(m.letters, name)
+  push(m.drawn, c)
+  ret c
+end
+
+fn _put(list Caption[], text str, size, color, x, y) i32
+  c = _letters(text, size, color)
+  o = Caption(x, y, c.text, c.size, c.color, true, null, 0, 0, null, 0, 0)
+  same_letters3d(o, c)
+  push(list, o)
+  ret caption_width3d(c)
+end
+
+fn _show_menu(width, height)
+  m = _menu
+  now = f"{width} {height} {m.page} {m.chosen} {m.first}"
+  for l in m.lines
+    if l.kind == 1: now += f" {l.at}"
+  end
+  if now == m.shown: ret
+  m.shown = now
+  k = height / 720.0
+  list = new Caption[0]
+  m.places = new i32[0]
+  if not m.first: push(list, new_box3d(0, 0, width, height, 0x05080C, 0.35))
+  m.left = int(44 * k)
+  m.wide = int(430 * k)
+  push(list, new_box3d(0, 0, int(500 * k), height, 0x070B10, 0.66))
+  push(list, new_box3d(0, 0, int(6 * k), height, m.color, 1))
+  _put(list, m.title, int(56 * k), 0xFFFFFF, int(62 * k), int(44 * k))
+  _put(list, m.second, int(20 * k), m.color, int(64 * k), int(116 * k))
+  many = 0.0
+  for l in m.lines
+    if l.page == m.page: many += 0.66 if l.kind == 3 else 1.0
+  end
+  each = min(48.0, 500 / max(many, 1.0)) * k
+  y = 178 * k
+  for i, l in m.lines
+    if l.page != m.page: continue
+    high = each * (0.66 if l.kind == 3 else 1.0)
+    here = i == m.chosen and l.kind != 3
+    if here: push(list, new_box3d(m.left, int(y), m.wide, int(high * 0.92), m.color, 0.95))
+    size = int(min(25 * k, each * 0.56)) if l.kind != 3 else int(min(18 * k, each * 0.44))
+    color = 0x10141A if here else 0xBAC4CE if l.kind == 3 else 0xF2F4F6
+    top = int(y + (high * 0.92 - size * 1.33) / 2)
+    name = "‹  " + l.name if l.kind == 4 else l.later if l.kind == 5 and not m.first else l.name
+    _put(list, name, size, color, int(64 * k), top)
+    if l.kind == 2: _put(list, "›", size, color, m.left + m.wide - int(26 * k), top)
+    if l.kind == 1 and len(l.choices) > 0
+      c = _letters("‹  " + l.choices[l.at] + "  ›", size, color if here else m.color)
+      _put(list, c.text, size, c.color, m.left + m.wide - int(14 * k) - caption_width3d(c), top)
+    end
+    push(m.places, i)
+    push(m.places, int(y))
+    push(m.places, int(high))
+    y += high
+  end
+  _put(list, "↑ ↓     ← →     Enter     Esc", int(15 * k), 0x8C98A4, int(64 * k), height - int(38 * k))
+  only_captions3d(list)
+end
+
+# --- while the program gets ready ---
+fn loading(title str, text str, part f64)
+  s = mouse3d()
+  width = int(s[3])
+  height = int(s[4])
+  k = height / 720.0
+  list = new Caption[0]
+  c = new_caption3d(title, int(64 * k), 0xFFFFFF)
+  c.x = (width - caption_width3d(c)) / 2
+  c.y = int(270 * k)
+  push(list, c)
+  c = new_caption3d(text, int(20 * k), 0xB8C2CC)
+  c.x = (width - caption_width3d(c)) / 2
+  c.y = int(396 * k)
+  push(list, c)
+  w = int(420 * k)
+  push(list, new_box3d((width - w) / 2, int(372 * k), w, int(6 * k), 0x2A323C, 1))
+  push(list, new_box3d((width - w) / 2, int(372 * k), int(w * max(0.0, min(part, 1.0))), int(6 * k), 0xFFB020, 1))
+  only_captions3d(list)
+  show_captions3d(0x0B0F14)
+  only_captions3d(null)
+end

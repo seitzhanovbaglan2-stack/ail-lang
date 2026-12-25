@@ -1,0 +1,89 @@
+# Sort an array in place. Equal elements keep their order.
+#   sort(xs)              numbers or text, smallest first
+#   sort_by(xs, before)   anything; fn before(a T, b T) bool says whether a belongs before b, for example a.price < b.price
+fn _widest(n, width) i32
+  while width < n - width: width = width * 2
+  ret width
+end
+
+fn sort<T>(xs T[])
+  n = len(xs)
+  for start in 0..(n + 7) / 8
+    low = start * 8
+    for i in low + 1..min(low + 8, n)
+      x = xs[i]
+      j = i
+      while j > low and xs[j - 1] > x
+        xs[j] = xs[j - 1]
+        j -= 1
+      end
+      xs[j] = x
+    end
+  end
+  # Join sorted runs of 8, then of 16, and so on.
+  spare = new T[_widest(n, 8)]
+  width = 8
+  while width < n
+    low = 0
+    while low + width < n
+      middle = low + width
+      end_ = min(middle + width, n)
+      if xs[middle - 1] > xs[middle]
+        for i in width: spare[i] = xs[low + i]
+        a = 0
+        b = middle
+        to = low
+        while a < width
+          if b < end_ and spare[a] > xs[b]
+            xs[to] = xs[b]
+            b += 1
+          else
+            xs[to] = spare[a]
+            a += 1
+          end
+          to += 1
+        end
+      end
+      low = end_
+    end
+    if width >= n - width: break
+    width = width * 2
+  end
+end
+
+fn sort_by<T>(xs T[], before fn(T, T) bool)
+  n = len(xs)
+  spare = new T[_widest(n, 1)]
+  width = 1
+  while width < n
+    low = 0
+    while low + width < n
+      middle = low + width
+      end_ = min(middle + width, n)
+      if before(xs[middle], xs[middle - 1])
+        for i in width: spare[i] = xs[low + i]
+        a = 0
+        b = middle
+        to = low
+        while a < width
+          take = false
+          if b < end_: take = before(xs[b], spare[a])
+          if take
+            xs[to] = xs[b]
+            b += 1
+          else
+            xs[to] = spare[a]
+            a += 1
+          end
+          to += 1
+        end
+      end
+      low = end_
+    end
+    if width >= n - width: break
+    width = width * 2
+  end
+end
+
+fn sort_f64(xs f64[]): sort(xs)
+fn sort_str(xs str[]): sort(xs)

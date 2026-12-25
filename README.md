@@ -1,0 +1,276 @@
+# AIL
+
+A compact language for AI-written code. It compiles straight to small Windows x64 EXE files ("Hello" is 1024 bytes), or to a program
+that starts a computer without any system, and needs only Python 3.10+.
+
+```
+print("Hello")
+```
+
+**Install:** Windows 10 or 11 (64 bit) and Python 3.10 or newer. Download this repository, open a terminal in its folder and type `.\ail hello.ail`.
+There is nothing else to install. MIT licence; data made by others: [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Two examples
+
+**A program for a shop:** goods, sales, customers, charts, Excel, PDF, names with PINs, and the same data on phones. The whole program is
+[66 lines](examples/programs/shop.ail); a page with a table, search, a form and sums is one of them:
+
+```
+records("people", "Аты, Телефон, Ескерту: long")
+```
+
+![A shop program](docs/shop.png)
+
+**A film in 3D:** people, clothes, yurts, fire and grass are calculated by AIL itself, without models or pictures made elsewhere
+([75 lines](examples/scenes/kazakh.ail)):
+
+```
+grandfather = person("old_man")
+wear(grandfather, "kazakh")
+sit_on(grandfather, thing("log", 3.4, -1.3, 0))
+```
+
+![A family by the fire](docs/kazakh.jpg)
+
+Try them: `.\ail examples/programs/shop.ail` and `.\ail examples/scenes/kazakh.ail`.
+
+**Start from a program that works:** `ail new` lists them (app, window, game, 3d, model, film, movie, game3d, city3d, server, data, tool, os, basic), `ail new game my.ail` writes one,
+`ail my.ail` runs it. `ail help` prints the next section, `ail help window` how to use a module.
+The next section is the whole language: paste it into a prompt.
+
+## The language
+
+One statement per line, `#` comments. Blocks close with `end`; a block of one statement can be `if x < 0: ret 0` with no `end`.
+
+```ail
+use "std/map"                  # another file: path relative to this one, or a std module; more on one line: use "std/3d" "std/film"
+const LIMIT = 20
+global calls = 0               # shared by all functions; other variables are local
+
+struct Item
+  name str
+  price f64
+end
+
+fn add(a, b) = a + b           # types not written are i32
+fn total(items Item[]) f64     # a result type is needed to return a value
+  calls += 1
+  sum = 0.0                    # the first assignment declares, for the current block
+  for it in items: sum += it.price
+  ret sum
+end
+
+items = [Item("tea", 2.5)]     # grows; an empty one is new Item[0]
+push(items, Item("nut", 4))
+print("total", total(items), "calls", calls)
+
+n = add(2, 3)
+while n < LIMIT
+  if n % 2 == 0: n += 5
+  elif n > 10: break
+  else: n = n * 2
+end
+for i in 3: write(i, " ")      # 0 1 2; also: for i in 5..n, for i in range(10, 0, -2)
+print(f"n = {n}, half {n / 2.0:.1f}")
+
+m = new_map()                  # from std/map
+for w in split("a b a", " "): m.set(w, m.get(w, 0) + 1)
+for k, v in m: print(k, v)
+for i, w in ["x", "y"]: print(i, w, "first" if i == 0 else "later")
+
+fn first<T>(xs T[], none T) T  # works for every type T; calls need not name it
+  if len(xs) == 0: ret none
+  ret xs[0]
+end
+print(first([2.5, 1], 0), first(["a"], ""))
+```
+
+- **Types:** `i32`, `i64`, `f64`, `bool`, `str`, structs, arrays `T[]`, functions `fn(i32, str) bool`, `ptr` (raw bytes).
+  `f32` takes 4 bytes in arrays, fields and Windows calls, and is an f64 in every calculation.
+  i32 becomes i64 or f64 by itself; back with `int(x)`. `0xFFFFFFFF` is -1 as an i32 and 4294967295 beside an i64. Two i32 give an i32 that wraps, so write `i64(a) * b` for a big product.
+  `/` on whole numbers drops the fraction.
+- **Functions are values:** `f = add` then `f(1, 2)`; pass them, keep them in fields, or give them to Windows as callbacks.
+- **Operators,** loosest first: `a if condition else b`, `or`, `and`, `not`, `== != < <= > >= in`, `|`, `^`, `&`, `<< >>`, `+ -`, `* / %` (`%` also of f64). Shift by 0..31, or 0..63 for i64.
+- **Arrays:** `[1, 2]` and `new i32[n]` (zeroed) grow with `push`. `let a i32[100]` and `let b bytes[64]` are faster fixed arrays that vanish
+  with their block. Indexes are checked, except on `ptr`; `xs[-1]` is the last element.
+- **Parts:** `s[1:3]`, `xs[:2]`, `xs[-3:]` copy a part of a text or an array. `x in xs`, `"b" in text`, `key in map` test.
+- **Methods:** `x.f(a)` means `f(x, a)`, or `item_f(x, a)` if x is an `Item` and there is such a function: `m.set(k, v)` is `map_set(m, k, v)`.
+- **Generic:** `fn swap<A, B>(p Pair<A, B>) Pair<B, A>`, `struct Pair<A, B>`. The types of a call follow from its arguments or from where the
+  result goes; else write them: `none<str>()`, `new Map<str, Item>`.
+- **Text:** `s + t`, `==` and `<` compare contents, `s[i]` is a byte, `'A'` is 65. `f"{x} and {y:.2f}"` puts values into it, `str(n)` converts one.
+  Text never changes in place; build long text with `std/text`.
+- **Structs and arrays are references:** a function may `push` to an array it was given. `null` is the empty one. Memory that nothing uses
+  any more is reused by itself. Keep a variable for memory that only Windows still points to.
+- `let x T = v` states a type, for example `let next Node = null`.
+- Statements outside functions are the program; or write `fn main()`. `ret n` there is the exit code.
+- A `global` gets any value, `global names = read_lines("a.txt")`, calculated when the program starts, in the order of the lines; below a statement of the main program one that calls a function waits for its line.
+- Nothing throws: functions give `null`, `false` or -1 when something fails, as their module says.
+- An expression continues on the next line only inside parentheses. A file sees its own names and those of the files it uses,
+  its own first; names starting with `_` stay private. Only struct names must differ across the whole program.
+
+**Built in:** `print(a, b)` `write(a, b)` (no spaces or newline) `input()` (a line, null at the end) `read_int()` `len` `push` `pop` `free`
+`str` `int` `i64` `float` `hash(x)` (text or whole number to i32) `chr` `substr(s, start, count)` `find(s, part)` (-1 if absent) `find_from(s, part, start)` `split(s, sep)` `fixed(x, 2)` (text with decimals) `abs` `min` `max` `sqrt` `pow` `sin` `cos`
+`tan` `atan2` `exp` `log` `floor` `ceil` `random(n)` `time_ms()` `sleep(ms)` `read_file(path)` (null if absent) `write_file(path, text)`
+`embed("logo.png")` (the file itself, put into the program when it is compiled: it runs without it)
+A line `# icon: car.png` in the program gives its EXE and its window that picture (256 x 256 is best).
+`args()` (0 is the program) `exit(code)` `alloc(n)` (a ptr) `pixels(n)` (the same for pictures: no addresses in it) `str_from(p, n)`
+`wide(s)` `from_wide(p)` (text for Windows functions ending in W) `address(p)` (an i64) `pointer(n)` (back to ptr)
+
+**Modules** (`ail help NAME` shows how to use one; so do its first lines):
+
+| | |
+|---|---|
+| [std/text](std/text.ail) [std/list](std/list.ail) [std/sort](std/sort.ail) [std/map](std/map.ail) | join, replace, trim, columns; insert, remove, filter; sorting; from keys to values |
+| [std/file](std/file.ail) [std/time](std/time.ail) [std/process](std/process.ail) | files and folders; dates and clock; running other programs |
+| [std/json](std/json.ail) [std/net](std/net.ail) [std/server](std/server.ail) [std/sql](std/sql.ail) | JSON; HTTP(S) requests; web sites; SQLite databases |
+| [std/crypto](std/crypto.ail) | passwords, encryption, SHA-256, random tokens |
+| [std/app](std/app.ail) | **programs for people, one line for each thing:** pages, fields, buttons, big numbers, tables, charts; everything finds its own place and looks new, light or dark, in Kazakh, Russian or English |
+| [std/records](std/records.ail) | **a page that keeps things in a database, in one line:** `records("goods", "Name, Price: price, Count: number, Day: day")` gives the list, search, new, change, delete, sums, Excel, PDF and printing; calculated columns, columns taken from other tables, who added it and when; the database is copied by itself every day (14 days are kept) and can go back; `history_page()` tells who changed what. To start: `ail new app`; an example: [examples/programs/shop.ail](examples/programs/shop.ail) |
+| [std/share](std/share.ail) | **the same program on phones and other computers at the same time, in one line:** `share_app(8080)`; the others open it in a browser with a code or the camera, each with a page and form of their own, all with one database; who changes what another one just changed is told so ([examples/programs/shop.ail](examples/programs/shop.ail)) |
+| [std/staff](std/staff.ail) | **who may do what:** `role("Seller", "Sales: add, Goods: see")` and `staff()`; everybody signs in with a name and a PIN, sees only the pages of their role, at the computer and on phones; the chief adds people, sees who changed what and takes it back ([examples/programs/shop.ail](examples/programs/shop.ail)) |
+| [std/qr](std/qr.ail) | QR codes: `qr_code("https://...")` |
+| [std/excel](std/excel.ail) [std/paper](std/paper.ail) [std/zip](std/zip.ail) | Excel and .csv files, read and written; reports as PDF and on the printer; .zip files; nothing has to be installed |
+| [std/window](std/window.ail) | desktop programs with the controls of Windows, or drawn by yourself: buttons, text, lists, menus, dialogs, pictures, drawing, keys, timers |
+| [std/3d](std/3d.ail) | 3D scenes with light, shadows and .obj models |
+| [std/film](std/film.ail) | the same scenes as in a film: a story told step by step (`shot_of(3, "close", p.model)`, then what happens, `wait(1)`), cameras that find their place by themselves, moods, materials, lamps, rain, fire, grass, focus; saves .mp4 with its sound, .png, and .wav; slow motion; `ail film.ail check` finds mistakes and shows small pictures of all shots. **`ail help movie` is all that a film can do on one page, with moments to copy; `ail new movie` writes a long film to change** |
+| [std/scenes](std/scenes.ail) | ready places in one line: `world("street")`, village, forest, park, beach, room, pier, coast, desert, winter, hill; houses, trees, furniture, traffic, crowds; a hero for games |
+| [std/person](std/person.ail) | realistic people: bodies with real proportions, skin with pores, hair of strands, clothes with folds. They walk, sit down on what is there (`sit_on(p, bench)`), talk, point, phone, dance, ride a bicycle, fall and get up, with feelings on their faces and every joint and finger to move. Each one looks different; `form(p, "fat", 0.5)`, `form(p, "age", 2)`, `form(p, "south", 1)`, `form(p, "nose long", 1)` change body and face. **One word dresses them:** `wear(p, "suit hat glasses")`, `wear(p, "winter")`, and Kazakh national dress with ornaments `wear(p, "kazakh")` (shapan, kamzol, koilek, saukele, kimeshek, borik, kalpak, tymaq, takiya), in any color: `p.coat.color`, `p.trim.color`; the cloth hangs around the legs and lies on the knees. [examples/scenes/kazakh.ail](examples/scenes/kazakh.ail) is a whole small film: a family before their yurt (`thing("yurt", x, z, 0)`). Nothing has to be installed: the shape is in [std/human.dat](std/human.dat), 166 KB, which every program with people carries |
+| [std/town](std/town.ail) [std/shymkent](std/shymkent.ail) | **a real city to walk, drive and fly through**: `t = town(shymkent(), "Тәуке хан")` has every street and house of Shymkent where it really is, on its real hills, with its bridges, day or night; the names of shops and streets on the walls, traffic lights, one-way streets; `town_traffic(t, 40)` with the cars of Kazakhstan, `town_rush(t, true)`, `town_crowd(t, 8)`, `town_sky(t, "night", "rain")`, `town_map(t)` (small map with street names; M opens the whole city, a click travels there), `town_go(t, x, z)`, `town_height`, `town_somewhere`, `town_goal`. A game to start from: `ail new city3d`. Map data: © OpenStreetMap contributors (ODbL), heights: NASA SRTM |
+| [std/menu](std/menu.ail) | the menu of a game in a few lines: play, choices, pages, exit, for mouse and keys; Esc holds the game; `loading("GAME", "wait", 0.3)` while it gets ready |
+| [std/city](std/city.ail) | the map itself: streets, houses, names, how high the ground is; `city_map` draws it as a picture |
+| [std/bird](std/bird.ail) [std/bicycle](std/bicycle.ail) | birds with real feathers that walk, swim, take off, come out of the sky and land (`bird_come(b, x, z, 90)`), fly alone or in a flock, and ride a bicycle whose chain, pedals and wheels turn. Real physics: it jumps, falls, hits things, sinks; who rides it is thrown off and gets up again |
+| [std/animal](std/animal.ail) | one word makes a wolf, a dog, a sheep, a camel: `animal("wolf")`, `animal("dog black")`, `animal("nar")`; bodies, long hair, wool and every step are calculated, no file is needed; they walk, trot, gallop, graze, lie, bark, howl, bleat; `herd("sheep", 12, x, z, 6)` grazes by itself, `ride_animal(p, a)` on a camel |
+| [std/horse](std/horse.ail) [std/snake](std/snake.ail) | one word makes a horse: `horse("bay")`, `saddle(h, "kazakh")`; body, coat, mane and steps are calculated, no file is needed; it walks, trots, gallops, rears, carries a rider (`ride(p, h)`), can talk, and `save_horse` writes it as a .glb; snakes that crawl, rise like a cobra and look at somebody |
+| [std/glb](std/glb.ail) | models made elsewhere (Blender, Meshy, Mixamo): `load_glb("yurt.glb")`, with bones and movements `rig("wolf.glb")`; `person_from("man.glb", "man")` of std/person makes one of them walk and talk like any person. **Saves your own, without any other program:** `save_glb(m, "chair.glb")`, a movement with `glb_move("spin", 2, spin)`, people with bones, face and movements `save_person(p, "aidar.glb", "stand walk wave")`; `ail new model` is a whole program |
+| [std/nature](std/nature.ail) | wild and magic places: rocks, cliffs, caves, crystals, shining mushrooms, huge old trees, rivers, ground of any shape |
+| [std/sound](std/sound.ail) | sound without any files: `play("coin")`, `loop("rain", 0.5)`, `music("calm", 0.5)`; in 3D scenes steps, motors, blows, rain and fire sound by themselves, from where they are |
+| [std/voice](std/voice.ail) | people speak Kazakh aloud with feeling, the lips follow: `speak(p, "Сәлем!", "happy")`; the voice, [KazEmoTTS](https://github.com/IS2AI/KazEmoTTS) of ISSAI, is not part of this repository: without it the lips move silently |
+| [std/car](std/car.ail) | cars whose doors, hood, windows, wheels, wipers and lights move; they drive by themselves or by keys, and get dents |
+| [std/physics](std/physics.ail) | things that fall, roll, hit, float, hang on ropes and hinges; cloth, explosions, vehicles |
+| [std/png](std/png.ail) | pictures as .png files, really packed; `save_picture("a.png")` of std/3d uses it; `gunzip` unpacks .gz files |
+| [std/os](std/os.ail) | screen and keys of a computer without Windows |
+
+**Any Windows function:** `extern Beep "kernel32.dll" (i32, i32) i32`, or under another name: `extern copy "msvcrt.dll" "memcpy" (ptr, ptr, i32) ptr`.
+Machine code: `extern ticks "code" "0F 31 48 C1 E2 20 48 09 D0 C3" () i64`.
+
+## If you know another language
+
+These all work: `x: i32 = 5`, `:=`, `fn f(a: i32) -> i32`, `return`, `else if`, `elsif`, `then` and `do` at the end of a line, `i++`, `&& || !`,
+`True`, `None`, `nil`, `//` before a comment on its own line, `;` at the end of a line, `xs.append(x)`, `xs.length`, `s.contains(t)`,
+`for i in range(n)`, `for i, x in enumerate(xs)`, `math.sqrt(x)`, `input("Name: ")`.
+
+These do not, and the error says what to write:
+
+| Instead of | Write |
+|---|---|
+| `{ }` or indentation alone | `end` after every block |
+| `def f(x):`, `function f(x)` | `fn f(x i32) i32` |
+| `var x = 5`, `int x = 5` | `x = 5` |
+| `'text'` | `"text"`; `'a'` is the number of one byte |
+| `c ? a : b` | `a if c else b` |
+| `{"a": 1}` | `use "std/map"`, `m = new_map<str, i32>()`, `m.set("a", 1)` |
+| `class`, methods inside | `struct`, then functions `fn show(p Item)`, called `p.show()` |
+| `x => x + 1`, `lambda` | a function with a name, passed by its name |
+| `try`, `throw` | a test of the result: `if text == null: ...` |
+| `import math` | nothing; other modules: `use "std/time"` |
+| default and named arguments | every argument, in order |
+
+## Commands
+
+```
+.\ail new game my.ail      write a program that works, to change it; without words: the list of them
+.\ail help window          how to use a module, or find a word; without words: the language
+.\ail prog.ail             compile and run
+.\ail check prog.ail       list errors
+.\ail test prog.ail        run its tests, and those of the files it uses; a folder or nothing: of all files there
+.\ail build prog.ail -o a.exe
+```
+
+Each error is one line with its position and a fix, and several are reported at once. A program that crashes, or that `--timeout SECONDS`
+stops, reports why and the lines it was in, innermost first; the EXE needs nothing extra for this:
+
+```
+runtime error: array index out of range
+  shop.ail:9 in total: sum += xs[i]
+  shop.ail:14 in main: print(total(prices, 4))
+```
+
+`--json` gives all this as data, with the output and exit code of a run.
+
+**Tests** stand beside the code. Only `ail test` compiles them, so the EXE stays as small:
+
+```
+fn add(a, b) = a + b
+test add(2, 3) == 5
+
+test "a list grows"
+  xs = [1]
+  push(xs, 2)
+  assert len(xs) == 2
+end
+```
+
+Only failures are shown, with both values (`5 == 6 is false`) or the reason and lines of a crash; the other tests still run.
+Each test starts with fresh global variables. Elsewhere `assert x > 0` ends the program if it is false.
+
+## Security
+
+- **Memory:** indexes, null and array sizes are checked in every program, and memory lives as long as something uses it.
+  Only what works with addresses (`ptr`, `bytes`, `alloc`, `load`, `store`, `pointer`) and `extern` goes around this.
+- **`--safe`** refuses exactly those, and all that reaches outside: files, network, other programs, unusual calls to Windows.
+  Windows and drawing stay possible. `--allow files,net,run,windows` gives back what a program needs. Use it for code you have not read:
+  `ail stranger.ail --safe --allow files`. The compiler makes these checks, so run the source, not an EXE that someone built.
+- **The EXE** has a random address, no memory that is both writable and executable, unwind data, and loads DLLs only from the Windows folder,
+  so a planted DLL beside it is not used.
+- **Modules** do the careful thing by default: `std/crypto` uses the functions of Windows (AES-256-GCM, PBKDF2 with 600000 rounds),
+  `std/net` checks certificates, `std/sql` keeps values apart from the command (`?`), `std/server` answers only this computer unless `serve_network`
+  is used, refuses requests from other sites and paths outside its folder, `std/share` lets in only those with the code, and nobody before the person
+  at the computer opened it; `std/staff` refuses on the side of the program whatever a role does not allow, also when a request is made by hand, limits
+  wrong PINs and keeps only hashes of them; `escape(text)` is for text put into HTML, `quoted(text)` for commands.
+
+## Without Windows
+
+A program that uses `std/os` starts by itself on a 64-bit computer with UEFI (made after about 2012), without any system. `ail new os my.ail` is a small
+one with a desktop, a calculator, notes and a game.
+
+```
+.\ail my.ail                             try it in a window (an imitation of such a computer)
+.\ail build my.ail -o my.img notes.txt   a disk: write it to a USB stick; files after it go along
+.\ail build my.ail -o my.vhd             a disk for a virtual machine (Hyper-V generation 2, VirtualBox with EFI)
+.\ail build my.ail -o my.efi             only the program
+```
+
+`--os` does the same with a program that does not use `std/os`: `print`, `input`, files, text and maths all work there. For tests,
+`--keys "abc{enter}{esc}" --picture screen.png --timeout 3` types keys and saves the screen. Secure Boot has to be off, since the program is not signed.
+A mistake (a null value, an index out of range, division by zero, endless recursion, bad memory) stops the program with its reason on the screen; the
+imitation also names the line. This was tried on a virtual computer (QEMU with UEFI firmware; IDE, USB, NVMe and VHD disks), not on a real one yet.
+The firmware's services do the work, so there is one program at a time and no driver but those of the firmware;
+`port_in`, `port_out` and machine code reach further.
+
+## Large projects
+
+Split code into files and join them with `use`; each file is loaded once, and circular `use` is fine. Only the main file has
+statements outside functions. Every function is cached on its own (in the `ail-cache` temp folder), so an edit recompiles just that function
+and those that depend on a changed signature. This works for functions that start with `fn` and end with `end` in the first column.
+
+## Folders
+
+| | |
+|---|---|
+| `ail.py` `ail.cmd` | the command |
+| `compiler/` | makes programs out of AIL code: x64 for Windows, RISC-V for chips |
+| `runtime/` | what every program can use without `use`: for Windows, for computers without it, for chips |
+| `std/` | the modules: `use "std/window"` |
+| `templates/` | the programs of `ail new` |
+| `examples/` | the two programs above |
+
+## Changing the compiler
+
+`ail.py` is the command, `compiler/ailc02.py` the driver. The steps are `function_parser.py` → `checker.py` → `function_codegen.py` →
+`pe64_compact.py`. `crash.py` runs a program and finds the lines of a crash; `testing.py` is `ail test`, `guide.py` is `ail new` and
+`ail help`, `habits.py` has the advice for words of other languages, `firmware.py` imitates a computer without Windows, `disk.py` makes a disk.
+Built-ins are AIL code in `runtime/prelude.ail` and, without Windows, `runtime/uefi.ail`; modules are in `std/`, programs of `ail new` in `templates/`.
+The people of `std/person` are calculated from `std/human.dat`; it was made once from the human shape of
+[MakeHuman](http://www.makehumancommunity.org), which its authors gave to everybody (CC0). Programs do not need MakeHuman.
+
+The older prefix form (`set x (add a b)`, `(call f a b)`) still compiles.

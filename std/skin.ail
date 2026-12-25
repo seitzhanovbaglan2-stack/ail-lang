@@ -1,0 +1,515 @@
+# Human skin, painted by the graphics card: color, pores, wrinkles, lips, brows, stubble, nails, teeth. Your program uses "std/person" instead.
+use "std/3d"
+use "std/human"
+
+extern _get "opengl32.dll" "glGetIntegerv" (i32, ptr)
+extern _is_on "opengl32.dll" "glIsEnabled" (i32) i32
+extern _on "opengl32.dll" "glEnable" (i32)
+extern _off "opengl32.dll" "glDisable" (i32)
+extern _view "opengl32.dll" "glViewport" (i32, i32, i32, i32)
+extern _wipe "opengl32.dll" "glClear" (i32)
+extern _mask "opengl32.dll" "glColorMask" (i32, i32, i32, i32)
+extern _wipe_color "opengl32.dll" "glClearColor" (f32, f32, f32, f32)
+extern _new_textures "opengl32.dll" "glGenTextures" (i32, ptr)
+extern _old_textures "opengl32.dll" "glDeleteTextures" (i32, ptr)
+extern _texture "opengl32.dll" "glBindTexture" (i32, i32)
+extern _texture_of "opengl32.dll" "glTexImage2D" (i32, i32, i32, i32, i32, i32, i32, i32, ptr)
+extern _texture_as "opengl32.dll" "glTexParameteri" (i32, i32, i32)
+extern _texture_by "opengl32.dll" "glTexParameterf" (i32, i32, f32)
+extern _gl_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32)
+extern _gl_ii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32)
+extern _gl_ip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, ptr)
+extern _gl_ifff "opengl32.dll" "wglGetProcAddress" (str) fn(i32, f32, f32, f32)
+extern _gl_iip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, ptr)
+extern _gl_is_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32, str) i32
+extern _gl_iiiii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, i32, i32)
+
+struct SkinLook3d               # how it looks
+  tone i32
+  lips i32
+  brows i32                 # color of the brows and of stubble
+  hair i32                  # of the roots of the hair on the head
+  man f64                   # 0 .. 1
+  aged f64                  # 0 child and young .. 1 old
+  child f64
+  rosy f64                  # how red cheeks, nose, ears are; 1 normal
+  stubble f64               # 0 none .. 1 a dark shadow
+  roots f64                 # 0 a bald head .. 1 hair begins there
+  brow f64                  # how thick the brows are, 1 normal
+  freckles f64
+  made_up f64               # 0 .. 1
+  number f64                # makes each one a little different
+end
+
+const _PLAIN = ("#version 120\n" +
+  "float hash(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}" +
+  "float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);vec2 o=vec2(0.,1.);" +
+  "return mix(mix(mix(hash(i),hash(i+o.yxx),f.x),mix(hash(i+o.xyx),hash(i+o.yyx),f.x),f.y)," +
+  "mix(mix(hash(i+o.xxy),hash(i+o.yxy),f.x),mix(hash(i+o.xyy),hash(i+o.yyy),f.x),f.y),f.z);}" +
+  "float fbm(vec3 p){float a=.5,s=0.;for(int i=0;i<4;i++){s+=a*noise(p);p=p*2.03+7.1;a*=.5;}return s/.9375;}")
+const _NOISE = (_PLAIN +
+  "vec3 cells(vec3 p){vec3 i=floor(p),f=fract(p);float a=9.,b=9.,w=0.;for(int x=-1;x<2;x++)for(int y=-1;y<2;y++)for(int z=-1;z<2;z++){vec3 g=vec3(x,y,z),j=i+g;float t=hash(j+17.);" +
+  "vec3 r=g+vec3(t,fract(t*91.7),fract(t*413.3))-f;float d=dot(r,r);if(d<a){b=a;a=d;w=t;}else if(d<b)b=d;}return vec3(sqrt(a),sqrt(b),w);}")
+
+const _FLAT_VERTEX = ("#version 120\nattribute vec3 p,n,t;varying vec3 P,M,g;void main(){P=p;M=n;g=t;gl_Position=vec4(t.xy*2.-1.,0.,1.);}")
+
+# P: a place of the body in decimeters, as in human.dat, always the left half. M: lip or nail, rim of the eye, how open. g.z: which part.
+const _SKIN = (_NOISE + "varying vec3 P,M,g;uniform vec3 tone,lips,brows,hair,who,how,more,kind;uniform vec3 J[20];uniform vec3 K[15];uniform vec3 palm;" +
+  "float G(vec3 c,vec3 r){vec3 d=(P-c)/r;return exp(-dot(d,d));}" +
+  "float line(float d,float w){return exp(-d*d/(w*w));}" +
+  "float S(float a,float b,float x){return smoothstep(a,b,x);}" +
+  # where the hair of the head begins, and where a beard grows
+  "float scalp(){float z=P.z;return P.y-(5.58+.62*S(.24,.32,z)-(.05+.20*who.x)*S(.58,.62,z)+.47*S(.70,.80,z)+(.12+.09*who.x)*S(.80,1.,z)+(.05+.06*who.x)*S(1.,1.25,z));}" +
+  "float beard(){float z=P.z,x=P.x,y=P.y,t=5.97-.37*S(.70,1.,z)-.10*S(1.,1.2,z);float a=S(-.02,.05,t-y)*S(.52,.66,z)*S(4.80,5.05,y),b=S(5.68,5.63,y+x*x*.5)*S(5.42,5.47,y)*S(.30,.25,x)*S(1.15,1.25,z);" +
+  "vec2 q=vec2(x/.235,(y-5.462)/.088);return max(a,b)*S(.92,1.12,length(q))*(1.-.75*G(vec3(.13,5.335,1.35),vec3(.07,.03,.2)));}" +
+  "void main(){float man=who.x,aged=who.y,child=who.z,rosy=how.x,stub=how.y,roots=how.z,part=g.z,N=kind.x;vec3 c=mix(tone,vec3(dot(tone,vec3(.333))),.22*S(.55,.15,dot(tone,vec3(.333))))*vec3(.86,.845,.835);float H=0.,R=.50,A=1.,open=clamp(M.z/31.,0.,1.);" +
+  "float m1=fbm(P*5.+N),m2=fbm(P*17.+N),m3=noise(P*70.),pore=0.;vec3 Q=P;" +
+  "if(part>3.5&&part<4.5){" +                                                                                       # lashes: thin hairs, close together at the root, thinner to the tip
+  "vec2 q=vec2((g.x-.57)/.13,0.);float up=step(.93,1.-g.y),t=up>.5?(1.-g.y-.935)/.05:(1.-g.y-.878)/.05;t=clamp(t,0.,1.);float a=0.,few=1.-.30*aged;for(int k=0;k<3;k++){float F=(up>.5?19.:11.)+float(k)*5.,x=q.x*F+t*t*(.8-1.6*q.x)*(up>.5?1.1:.5)+float(k)*.37,i=floor(x),h=hash(vec3(i,float(k),up+3.)),L=((up>.5?.56:.20)+.36*h)*(1.-.18*man)*few;" +
+  "float d=abs(fract(x)-.5+(h-.5)*.5*t),w=(up>.5?.105:.060)*(1.-t/L*.8);a=max(a,S(w+.09,w*.4,d)*S(L+.03,L-.10,t)*(up>.5?1.:.62));}" +
+  "gl_FragData[0]=vec4(mix(brows*.35,vec3(.03,.025,.02),.7),a*.5*S(-.01,.02,t)*S(0.,.06,q.x)*S(1.,.95,q.x));gl_FragData[1]=vec4(0.,1.,1.,.6);return;}" +
+  "if(part>4.5&&part<5.5){float a=atan(P.x,max(P.z-.86,.001))/1.5708,up=step(5.535,P.y),n=a*8.2,i=floor(n),f=abs(fract(n)-.5);float gum=up>.5?S(5.615,5.64,P.y+.012*cos(6.283*n)):S(5.43,5.40,P.y-.010*cos(6.283*n));" +   # teeth
+  "vec3 e=vec3(.86,.82,.72)*(1.-.12*aged)*vec3(1.,1.-.03*aged,1.-.14*aged);e*=.90+.10*hash(vec3(i,up,2.));float gap=S(.40,.5,f)*S(.0,.3,a+1.);e*=1.-.62*gap*gap;e=mix(e,vec3(.62,.32,.30),gum);" +
+  "e*=1.-.55*S(.45,1.,a);H=-.006*gap*gap;c=e;R=.22;open=1.;}" +
+  "else if(part>5.5&&part<6.5){c=vec3(.66,.33,.31)*(.85+.2*m2);c*=1.-.25*line(P.x,.012);H=.0016*noise(P*160.);R=.33;open=.8*S(.65,1.2,P.z);}" +                       # tongue
+  "else if(part<1.5||part>1.5&&part<3.5){" +
+  "float lip=S(.12,.85,M.x/3.),rim=S(.35,1.,M.y/3.),ear=S(.655,.73,P.x)*S(5.62,5.70,P.y)*S(6.22,6.14,P.y),front=S(.9,1.15,P.z);" +
+  "c*=.945+.09*m1+.05*m2-.02*m3;c*=mix(vec3(1.),vec3(1.045,.965,.94),(m2-.45)*1.6*(.5+aged));" +
+  "float red=.62*G(vec3(.40,5.86,1.2),vec3(.17,.15,.35))+.58*G(vec3(.05,5.77,1.5),vec3(.13,.09,.2))+.28*G(vec3(0.,5.2,1.38),vec3(.14,.09,.2))+.60*ear+.18*G(vec3(0.,6.3,1.4),vec3(.09,.12,.2));" +
+  "red*=(.75+.5*m2)*mix(.30,1.,S(.12,.55,dot(tone,vec3(.333))));c*=mix(vec3(1.),vec3(1.035,.835,.80),clamp(red*rosy,0.,1.5));c*=mix(vec3(1.),vec3(1.03,1.012,.955),G(vec3(0.,6.6,1.3),vec3(.5,.22,.5)));" +
+  # around the eyes the skin is thin: darker, a little violet
+  "float ec=G(vec3(.285,6.125,1.3),vec3(.165,.075,.3)),bag=G(vec3(.26,6.005,1.3),vec3(.12,.036,.3));c*=mix(vec3(1.),vec3(.885,.79,.775),ec*(.55+.35*aged)*(1.-.6*child));c*=mix(vec3(1.),vec3(.90,.84,.87),bag*(.35+.6*aged)*(1.-child));" +
+  "c*=mix(vec3(1.),vec3(.90,.80,.77),.5*line(P.x-.165-(5.80-P.y)*.18,.03)*S(5.82,5.72,P.y)*S(5.48,5.6,P.y)*front);" +
+  # pores: largest beside the nose
+  "float big=.45+.9*G(vec3(.14,5.82,1.4),vec3(.20,.16,.3))+.4*G(vec3(0.,6.5,1.4),vec3(.3,.2,.3));big*=(1.-.75*child)*(1.-lip)*(1.-rim)*(1.-.8*ec);vec3 q3=cells(P*72.+m2*2.);pore=S(.42,.05,q3.x)*step(.25,q3.z);" +
+  "H-=pore*.0011*big;c*=1.-.07*pore*big;vec3 q4=cells(P*vec3(150.,190.,150.)+m3);H+=(q4.y-q4.x)*.00055*(.5+.5*aged+.3*man)*(1.-lip)*(1.-.5*child);H+=(m2-.5)*.0016*(.6+aged)+(m1-.5)*.004*(.4+aged);" +
+  # wrinkles of the forehead, between the brows, beside and below the eyes, of the neck
+  "float wo=(fbm(vec3(P.x*4.,P.y*3.,N))-.5)*.10,ag=max(aged,.10*(1.-child)),w=0.;for(int k=0;k<4;k++){float y0=6.44+float(k)*.082+.02*sin(float(k)*2.7+N)+.035*S(.1,.5,P.x);w+=line(P.y-y0-wo,.008+.005*aged)*S(.52,.30,P.x)*S(.22,.62,noise(vec3(P.x*4.5,float(k)*3.+.5,N)))*(1.-.18*float(k));}w*=S(1.,1.15,P.z)*.75;" +
+  "w+=.9*line(P.x-.055-(P.y-6.27)*.10-wo*.3,.010+.006*aged)*S(6.18,6.23,P.y)*S(6.42,6.34,P.y)*front;" +
+  "vec2 e2=P.xy-vec2(.385,6.09);float el=length(e2),ea=atan(e2.y,e2.x);w+=.9*pow(.5+.5*sin(ea*11.+N+noise(P*13.)*2.),4.)*S(.035,.075,el)*S(.24,.12,el)*S(1.0,.55,abs(ea));" +
+  "vec2 e3=(P.xy-vec2(.28,6.13))/vec2(1.45,1.);float e4=length(e3);w+=(.8*line(e4-.115-wo*.15,.007)+.7*line(e4-.150-wo*.2,.009))*S(6.10,6.05,P.y)*front*(.4+.6*S(.1,.3,P.x));" +
+  "if(part>2.5)w+=.8*(line(P.y-4.86+.10*P.z-wo*.7,.014)+line(P.y-4.50+.10*P.z+wo*.7,.016)+.6*line(P.y-4.18+.1*P.z+wo,.018))*S(-.1,.4,P.z);" +
+  "w+=.45*aged*pow(.5+.5*sin(P.x*62.+noise(P*9.)*3.),3.)*S(5.545,5.575,P.y)*S(5.66,5.60,P.y)*S(.24,.16,P.x)*front;" +
+  "H-=w*(.0008+.0060*aged)*(ag>.05?1.:0.)*(1.-child)*(1.-lip);c*=1.-w*(.015+.050*aged)*(1.-child)*vec3(.8,1.,1.05);" +
+  # lips: fine lines from top to bottom, dark where they meet
+  "if(lip>0.){float l1=noise(vec3(P.x*95.+noise(P*20.)*2.,P.y*9.,N)),l2=noise(vec3(P.x*230.,P.y*16.,N+4.));vec3 lc=mix(lips,c*vec3(1.,.72,.70),.22*(1.-kind.z))*(.90+.16*l1+.06*m2);lc*=1.-.30*G(vec3(.05,5.476,1.4),vec3(.4,.016,.3));" +
+  "c=mix(c,lc,lip*(.88+.1*kind.z));H+=lip*((l1-.5)*.0034+(l2-.5)*.0012);R=mix(R,.36-.08*kind.z,lip);}" +
+  "R=mix(R,.40,clamp(G(vec3(0.,5.85,1.5),vec3(.13,.18,.3))+.6*G(vec3(0.,6.55,1.4),vec3(.3,.2,.3)),0.,1.)*(1.-.4*child));R+=(m2-.5)*.10+.06*pore;" +
+  # freckles, spots of age, a few moles
+  "vec3 f1=cells(P*24.+3.);float fr=S(.34,.12,f1.x)*step(1.-.55*kind.y,f1.z)*(G(vec3(.22,5.92,1.4),vec3(.33,.16,.4))+.25);c*=1.-fr*vec3(.10,.20,.28)*S(0.,.05,kind.y)*(.6+.6*m2);" +
+  "vec3 f2=cells(P*8.+N+m2*1.1+m3*.10);c*=1.-aged*S(.25+.12*m3,.06,f2.x)*step(.80,f2.z)*vec3(.11,.17,.20)*(.4+m2)*(1.-front*.5*S(.2,.0,P.x));vec3 f3=cells(P*4.7+N*3.1);float mole=S(.060,.040,f3.x)*step(.80,f3.z)*(1.-child)*(1.-lip);c=mix(c,vec3(.24,.13,.09),mole*.8);H+=mole*.0012;" +
+  # stubble: many dark points under the skin
+  "float B=beard()*stub;if(B>0.){vec3 b1=cells(P*115.),b2=cells(P*160.+9.);float d=max(S(.36,.10,b1.x),.8*S(.34,.10,b2.x));float n=S(0.,.6,B+(m2-.5)*.5);c*=mix(vec3(1.),vec3(.80,.835,.88),n*min(B*1.1,1.));c=mix(c,brows*.75,d*n*min(B,1.)*.62);H+=d*n*.0011;R+=.06*n;}" +
+  # brows: hairs that go up at the nose and lie down to the outside
+  "if(front>0.&&P.y>6.12&&P.y<6.46){float th=more.x*(.030+.007*man),u=(P.x-.095)/.385,yb=6.268+.052*S(-.05,.70,u)-.062*S(.62,1.10,u),r=(P.y-yb)/(th*(1.10-.70*u*u)),an=mix(1.15,-.42,S(-.05,.75,u)),ca=cos(an),sa=sin(an);vec2 q2=vec2(P.x*ca+P.y*sa,P.y*ca-P.x*sa);" +
+  "float s1=noise(vec3(q2.x*17.,q2.y*250.,N)),s2=noise(vec3(q2.x*21.+5.,q2.y*330.,N+7.)),ed=S(1.25,.35,abs(r)+(s1-.5)*.9)*S(-.05,.10,u+(s2-.5)*.12)*S(1.06,.86,u+(s1-.5)*.12);" +
+  "float hs=max(S(.40,.72,s1),S(.46,.74,s2));c=mix(c,mix(c,brows,.55),ed*.60);c=mix(c,brows*(.55+.5*s2),ed*hs*.92);H+=ed*hs*.0022;R=mix(R,.55,ed*hs);}" +
+  # roots of the hair
+  "float sc=scalp();if(part<.5&&roots>0.&&sc>-.12){vec3 k=P-vec3(0.,6.72,.10);float an=atan(k.x,k.z),s1=noise(vec3(an*130.,P.y*7.+P.z*5.,N)),s2=noise(vec3(P.x*200.+P.z*200.,P.y*30.,N));float b=S(-.03,.075,sc+(s1-.5)*.10+(m2-.5)*.05)*(1.-ear)*roots;" +
+  "c=mix(c,mix(hair*.38,hair*.68,s1),b*.95);H+=b*(s1-.5)*.003;R=mix(R,.62,b);}" +
+  # wet and red where the lids meet the eye; nose and mouth are dark inside
+  "c=mix(c,c*vec3(1.,.70,.66)+vec3(.05,0.,0.),rim*.55);R=mix(R,.24,rim*.9);" +
+  "if(part>.5&&part<1.5){float in_=S(1.36,1.18,P.z);c=mix(c,vec3(.50,.20,.18)*(.8+.3*m2),max(1.-lip,in_));R=.28;open=mix(open,.12,S(1.30,.95,P.z));}" +
+  "if(part>1.5&&part<2.5){c=vec3(.62,.36,.33);R=.25;}" +
+  "float dk=S(.0,.62,open);if(ear>0.)dk=mix(dk,S(-.35,.5,open),ear);c*=mix(vec3(.30,.13,.11),vec3(1.),dk);A=mix(.25,1.,dk);}" +
+  "else{" +                                                                                                                                   # arms, hands, legs, feet
+  "c*=.94+.09*m1+.06*m2-.02*m3;c*=mix(vec3(1.),vec3(1.05,.95,.92),(m2-.45)*1.5);vec3 q4=cells(P*vec3(95.)+m3);H+=(q4.y-q4.x)*.0010*(.6+.8*aged)*(1.-.6*child)+(m2-.5)*.0016;R=.55+(m2-.5)*.1;" +
+  "if(part>7.5&&part<8.5){vec3 nn=cross(dFdx(P),dFdy(P));float in_=S(-.35,.45,dot(normalize(nn+1e-12),palm)),nail=0.,rimn=0.,nb=0.,near=9.,al=0.,cr=0.,kn=0.,tip=9.;" +
+  "for(int f=0;f<5;f++){vec3 a5=normalize(J[f*4+3]-J[f*4+2]),d5=P-K[f*3],l5=normalize(cross(a5,K[f*3+1]));float x5=dot(d5,l5)/K[f*3+2].x,y5=dot(d5,a5)/K[f*3+2].y,s5=pow(abs(x5),3.)+pow(abs(y5),y5<0.?2.2:4.);if(dot(d5,K[f*3+1])>-.045&&length(d5)<.2){nail=max(nail,S(1.04,.90,s5));rimn=max(rimn,S(1.7,1.05,s5)*(1.-S(1.04,.90,s5)));nb=max(nb,y5);}}" +
+  "for(int f=0;f<5;f++){for(int i=0;i<4;i++){vec3 j=J[f*4+i];vec3 ax=normalize(i<3?J[f*4+i+1]-j:j-J[f*4+i-1]);vec3 d=P-j;float l=dot(d,ax),r=length(d-ax*l);" +
+  "if(i==3){tip=min(tip,length(d));continue;}float k=S(.16,.10,r)*S(.16,.04,abs(l));if(i>0){float wv=(noise(P*38.+float(f))-.5)*.018;cr+=k*(line(l+wv,.0075)+.75*line(l-.022-wv,.006)+.75*line(l+.024+wv,.006)+.4*line(l-.042+wv,.005));}kn=max(kn,k*(i==0?.7:1.));}}" +
+  "c*=mix(vec3(1.),vec3(1.02,.84,.80),kn*.55*(1.-in_)+S(.16,.03,tip)*.45);c=mix(c,mix(c,vec3(.86,.66,.58),.45)*vec3(1.04,.95,.92),in_*.85);" +
+  "H-=cr*(.0040+.004*aged)*(1.-.4*child);c*=1.-cr*.13*vec3(.7,1.,1.);" +
+  # lines of the palm and veins on the back of the hand
+  "vec3 b0=normalize(J[8]-J[4]*0.-(J[4]+J[16])*.5+1e-5);float pl=pow(1.-abs(2.*noise(P*3.4+N*.3)-1.),22.)*in_;H-=pl*.004;c*=1.-pl*.10;float v=pow(1.-abs(2.*noise(P*vec3(6.,6.,6.)+N*2.)-1.),6.)*(1.-in_)*(1.-kn)*(.25+.5*man+.8*aged)*(1.-child);H+=v*.0075;c*=mix(vec3(1.),vec3(.90,.965,.99),v*.6);" +
+  "c*=1.-.16*rimn;H-=rimn*.0025;if(nail>0.){float t=S(.66,.80,nb);c=mix(c,mix(mix(tone,vec3(1.),.30)*vec3(.95,.76,.72),vec3(.84,.79,.71),t*.8),nail);H=H*(1.-nail)+nail*.0035;R=mix(R,.30,nail);}}" +
+  "if(part>8.5&&M.x>1.5){c=mix(c,vec3(.86,.70,.62)*tone*1.2,.8);R=.3;}" +
+  "float dk=S(.0,.55,open);c*=mix(vec3(.62,.50,.48),vec3(1.),dk);A=mix(.5,1.,dk);}" +
+  "gl_FragData[0]=vec4(clamp(c,0.,1.),.5+.5*clamp(A,0.,1.));gl_FragData[1]=vec4(H,max(length(dFdx(P)),1e-5),max(length(dFdy(P)),1e-5),clamp(R,.06,1.));}")
+
+# Fills the space between the parts with what lies nearest, and makes slopes out of heights.
+const _LAST_VERTEX = "#version 120\nattribute vec3 p;varying vec2 u;void main(){u=p.xy*.5+.5;gl_Position=vec4(p.xy,0.,1.);}"
+const _LAST = ("#version 120\nvarying vec2 u;uniform sampler2D a,b;uniform vec3 one;" +
+  "void main(){vec2 q=u;vec4 h=texture2D(b,q);if(h.w<=0.){for(int r=1;r<11;r++){if(h.w>0.)break;for(int k=0;k<8;k++){float t=float(k)*.7854+float(r)*.4;vec2 x=u+vec2(cos(t),sin(t))*float(r)*one.x;vec4 y=texture2D(b,x);if(y.w>0.){q=x;h=y;break;}}}}" +
+  "if(one.y<.5){vec4 c=texture2D(a,q);gl_FragColor=h.w>0.?c:vec4(one.zzz,1.);return;}if(h.w<=0.){gl_FragColor=vec4(.5,.5,1.,.5);return;}" +
+  "vec4 l=texture2D(b,q-vec2(one.x,0.)),r=texture2D(b,q+vec2(one.x,0.)),d=texture2D(b,q-vec2(0.,one.x)),t=texture2D(b,q+vec2(0.,one.x));if(l.w<=0.)l=h;if(r.w<=0.)r=h;if(d.w<=0.)d=h;if(t.w<=0.)t=h;" +
+  "vec2 s=vec2((r.x-l.x)/(2.*h.y),(t.x-d.x)/(2.*h.z));s=clamp(s,-1.5,1.5);vec3 n=normalize(vec3(-s.x,s.y,1.));gl_FragColor=vec4(n*.5+.5,h.w);}")
+
+global _program = 0
+global _last = 0
+global _flat Model
+global _cover3 Model
+
+fn _color(program, name str, c)
+  where = _gl_is_i("glGetUniformLocation")
+  three = _gl_ifff("glUniform3f")
+  three(where(program, name), (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+end
+
+fn _numbers(program, name str, x f64, y f64, z f64)
+  where = _gl_is_i("glGetUniformLocation")
+  three = _gl_ifff("glUniform3f")
+  three(where(program, name), x, y, z)
+end
+
+# All of the skin laid flat: the picture is drawn with it.
+fn _flat_body() Model
+  h = human_data3d()
+  points = new f32[h.corners * 6]
+  at = new f32[h.corners * 3]
+  for part in 11
+    for f in h.parts[part] * 4..h.parts[part + 1] * 4
+      c = h.faces[f]
+      at[c * 3] = h.uv[c * 2]
+      at[c * 3 + 1] = 1 - h.uv[c * 2 + 1]
+      at[c * 3 + 2] = part
+    end
+  end
+  for c in h.corners
+    i = h.of[c]
+    a = (i if i < h.head_places else i + h.joints_a) * 3
+    for e in 3
+      points[c * 6 + e] = h.mean[a + e]
+      points[c * 6 + 3 + e] = h.marks[i * 4 + e + (1 if e == 2 else 0)]
+    end
+    if h.marks[i * 4 + 2] > 0: points[c * 6 + 3] = h.marks[i * 4 + 2]
+  end
+  order = new i32[0]
+  for f in h.parts[11]
+    for j in [0, 1, 2, 0, 2, 3]: push(order, h.faces[f * 4 + j])
+  end
+  ret painted3d(points, at, order, new Paint3d)
+end
+
+fn _empty_texture(width, height, kind, smooth bool) i32
+  let id i32[1]
+  _new_textures(1, id)
+  _texture(0x0DE1, id[0])
+  _texture_of(0x0DE1, 0, kind, width, height, 0, 0x1908, 0x1401, null)
+  _texture_as(0x0DE1, 0x2801, 0x2601 if smooth else 0x2600)
+  _texture_as(0x0DE1, 0x2800, 0x2601 if smooth else 0x2600)
+  _texture_as(0x0DE1, 0x2802, 0x812F)
+  _texture_as(0x0DE1, 0x2803, 0x812F)
+  ret id[0]
+end
+
+# Paints a skin into two pictures: colors, and slopes with roughness. Both are square.
+fn paint_skin3d(s SkinLook3d, color Picture3d, bumps Picture3d)
+  size = color.width
+  h = human_data3d()
+  before = _begin_painting()
+  if _program == 0
+    _program = program3d(_FLAT_VERTEX, _SKIN)
+    _last = program3d(_LAST_VERTEX, _LAST)
+    _flat = _flat_body()
+    _cover3 = triangles([-1, -1, 0, 3, -1, 0, -1, 3, 0], 0)
+  end
+  bind_frame = _gl_ii("glBindFramebuffer")
+  attach = _gl_iiiii("glFramebufferTexture2D")
+  frames = _gl_ip("glGenFramebuffers")
+  no_frames = _gl_ip("glDeleteFramebuffers")
+  buffers = _gl_ip("glDrawBuffers")
+  use_program = _gl_i("glUseProgram")
+  unit = _gl_i("glActiveTexture")
+  set_i = _gl_ii("glUniform1i")
+  where = _gl_is_i("glGetUniformLocation")
+  smaller = _gl_i("glGenerateMipmap")
+  let frame i32[1]
+  frames(1, frame)
+  bind_frame(0x8D40, frame[0])
+  unit(0x84C0)
+  first = _empty_texture(size, size, 0x8058, false)
+  second = _empty_texture(size, size, 0x881A, false)
+  attach(0x8D40, 0x8CE0, 0x0DE1, first, 0)
+  attach(0x8D40, 0x8CE1, 0x0DE1, second, 0)
+  let both i32[2]
+  both[0] = 0x8CE0
+  both[1] = 0x8CE1
+  buffers(2, both)
+  _view(0, 0, size, size)
+  _wipe_color(0, 0, 0, 0)
+  _wipe(0x4000)
+  p = _program
+  use_program(p)
+  _color(p, "tone", s.tone)
+  _color(p, "lips", s.lips)
+  _color(p, "brows", s.brows)
+  _color(p, "hair", s.hair)
+  _numbers(p, "who", s.man, s.aged, s.child)
+  _numbers(p, "how", s.rosy, s.stubble, s.roots)
+  _numbers(p, "more", s.brow, 0, 0)
+  _numbers(p, "kind", s.number, s.freckles, s.made_up)
+  let j f32[] = new f32[60]
+  a = (h.places + h.joints_a) * 3
+  for i in 60: j[i] = h.mean[a + 30 + i]
+  threes = _gl_iip("glUniform3fv")
+  threes(where(p, "J"), 20, j)
+  threes(where(p, "K"), 15, _nails(h, j))
+  u = _way(j, 1 * 12, -1)
+  v = _way(j, 4 * 12, -1)
+  k = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+  l = sqrt(k[0] * k[0] + k[1] * k[1] + k[2] * k[2])
+  _numbers(p, "palm", k[0] / l, k[1] / l, k[2] / l)
+  bind3d(_flat)
+  draw3d(_flat)
+
+  use_program(_last)
+  set_i(where(_last, "a"), 0)
+  set_i(where(_last, "b"), 1)
+  buffers(1, both)
+  attach(0x8D40, 0x8CE1, 0x0DE1, 0, 0)
+  for step_, to in [color, bumps]
+    if to.id == 0: to.id = _empty_texture(size, size, 0x8058, true)
+    attach(0x8D40, 0x8CE0, 0x0DE1, to.id, 0)
+    unit(0x84C1)
+    _texture(0x0DE1, second)
+    unit(0x84C0)
+    _texture(0x0DE1, first)
+    _numbers(_last, "one", 1.0 / size, step_, 0.5)
+    bind3d(_cover3)
+    draw3d(_cover3)
+  end
+  _end_painting(before)
+  no_frames(1, frame)
+  let gone i32[2]
+  gone[0] = first
+  gone[1] = second
+  _old_textures(2, gone)
+  for to in [color, bumps]
+    _texture(0x0DE1, to.id)
+    smaller(0x0DE1)
+    _texture_as(0x0DE1, 0x2801, 0x2703)
+    _texture_by(0x0DE1, 0x84FE, 8)
+  end
+  _texture(0x0DE1, 0)
+end
+
+const _NAIL = 2             # which of the marks
+# For each finger: the middle of its nail, where the nail looks, half its width and length.
+fn _nails(h HumanData, j f32[]) f32[]
+  r = new f32[45]
+  for q in 5
+    tip = q * 12 + 9
+    ax = [j[tip] - j[tip - 3] + 0.0, j[tip + 1] - j[tip - 2], j[tip + 2] - j[tip - 1]]
+    l = sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2])
+    for e in 3: ax[e] = ax[e] / l
+    sum = [0.0, 0, 0]
+    look_ = [0.0, 0, 0]
+    many = 0.0
+    for again in 2
+      for f in h.parts[8]..h.parts[9]
+        let at i32[] = new i32[4]
+        good = true
+        for e in 4
+          at[e] = h.of[h.faces[f * 4 + e]]
+          m = at[e] * 3
+          x = h.mean[m] - j[tip]
+          y = h.mean[m + 1] - j[tip + 1]
+          z = h.mean[m + 2] - j[tip + 2]
+          if h.marks[at[e] * 4 + _NAIL] < 2 or x * x + y * y + z * z > 0.03: good = false
+        end
+        if not good: continue
+        if again == 0
+          for e in 3
+            for i in at: sum[e] = sum[e] + h.mean[i * 3 + e] / 4
+          end
+          many += 1
+          let a f64[] = new f64[3]
+          let b f64[] = new f64[3]
+          for e in 3
+            a[e] = h.mean[at[2] * 3 + e] - h.mean[at[0] * 3 + e]
+            b[e] = h.mean[at[3] * 3 + e] - h.mean[at[1] * 3 + e]
+          end
+          look_[0] = look_[0] + a[1] * b[2] - a[2] * b[1]
+          look_[1] = look_[1] + a[2] * b[0] - a[0] * b[2]
+          look_[2] = look_[2] + a[0] * b[1] - a[1] * b[0]
+        else
+          side = [ax[1] * look_[2] - ax[2] * look_[1], ax[2] * look_[0] - ax[0] * look_[2], ax[0] * look_[1] - ax[1] * look_[0]]
+          l = sqrt(side[0] * side[0] + side[1] * side[1] + side[2] * side[2])
+          for i in at
+            x = 0.0
+            y = 0.0
+            for e in 3
+              x += (h.mean[i * 3 + e] - sum[e]) * side[e] / l
+              y += (h.mean[i * 3 + e] - sum[e]) * ax[e]
+            end
+            r[q * 9 + 6] = max(r[q * 9 + 6], abs(x))
+            r[q * 9 + 7] = max(r[q * 9 + 7], abs(y))
+          end
+        end
+      end
+      if again == 0
+        l = max(sqrt(look_[0] * look_[0] + look_[1] * look_[1] + look_[2] * look_[2]), 0.000001)
+        for e in 3
+          sum[e] = sum[e] / max(many, 1.0)
+          look_[e] = look_[e] / l
+          r[q * 9 + e] = sum[e]
+          r[q * 9 + 3 + e] = look_[e]
+        end
+      end
+    end
+  end
+  ret r
+end
+
+# A picture made by a program for the graphics card: `u` is the place on it, 0 .. 1 from above to below; hash, noise, fbm and cells are there.
+fn paint_flat3d(p Picture3d, pixel str)
+  before = _begin_painting()
+  bind_frame = _gl_ii("glBindFramebuffer")
+  attach = _gl_iiiii("glFramebufferTexture2D")
+  frames = _gl_ip("glGenFramebuffers")
+  no_frames = _gl_ip("glDeleteFramebuffers")
+  use_program = _gl_i("glUseProgram")
+  smaller = _gl_i("glGenerateMipmap")
+  let frame i32[1]
+  frames(1, frame)
+  bind_frame(0x8D40, frame[0])
+  p.id = _empty_texture(p.width, p.height, 0x8058, true)
+  attach(0x8D40, 0x8CE0, 0x0DE1, p.id, 0)
+  _view(0, 0, p.width, p.height)
+  use_program(program3d(_LAST_VERTEX, _NOISE + "varying vec2 u;" + pixel))
+  if _cover3 == null: _cover3 = triangles([-1, -1, 0, 3, -1, 0, -1, 3, 0], 0)
+  bind3d(_cover3)
+  draw3d(_cover3)
+  _end_painting(before)
+  no_frames(1, frame)
+  _texture(0x0DE1, p.id)
+  smaller(0x0DE1)
+  _texture_as(0x0DE1, 0x2801, 0x2703)
+  _texture_by(0x0DE1, 0x84FE, 8)
+  _texture(0x0DE1, 0)
+end
+
+# The colors of a coat on a picture. m: a model whose corners are places on the picture (x y 0 .. 1), with the direction, and as `at` the place on the body.
+const _MESH_VERTEX = "#version 120\nattribute vec3 p,n,t;varying vec3 P,M;void main(){P=t;M=n;gl_Position=vec4(p.xy*2.-1.,0.,1.);}"
+const _WIDER = ("#version 120\nvarying vec2 u;uniform sampler2D a;uniform vec3 one;void main(){vec4 h=texture2D(a,u);if(h.a<.5){for(int r=1;r<9;r++){if(h.a>.5)break;for(int k=0;k<8;k++){float t=float(k)*.7854+float(r)*.4;" +
+  "vec4 y=texture2D(a,u+vec2(cos(t),sin(t))*float(r)*one.x);if(y.a>.5){h=y;break;}}}}gl_FragColor=vec4(h.rgb,1.);}")
+fn paint_coat3d(p Picture3d, m Model, pixel str, coat f64[], tint)
+  before = _begin_painting()
+  bind_frame = _gl_ii("glBindFramebuffer")
+  attach = _gl_iiiii("glFramebufferTexture2D")
+  frames = _gl_ip("glGenFramebuffers")
+  no_frames = _gl_ip("glDeleteFramebuffers")
+  use_program = _gl_i("glUseProgram")
+  unit = _gl_i("glActiveTexture")
+  set_i = _gl_ii("glUniform1i")
+  where = _gl_is_i("glGetUniformLocation")
+  let frame i32[1]
+  frames(1, frame)
+  bind_frame(0x8D40, frame[0])
+  unit(0x84C0)
+  first = _empty_texture(p.width, p.height, 0x8058, false)
+  p.id = _empty_texture(p.width, p.height, 0x8058, true)
+  attach(0x8D40, 0x8CE0, 0x0DE1, first, 0)
+  _view(0, 0, p.width, p.height)
+  _wipe_color(0, 0, 0, 0)
+  _wipe(0x4000)
+  a = program3d(_MESH_VERTEX, _PLAIN + pixel)
+  use_program(a)
+  _color(a, "color", tint)
+  for i in 8: _numbers(a, f"coat[{i}]", coat[i * 3], coat[i * 3 + 1], coat[i * 3 + 2])
+  bind3d(m)
+  draw3d(m)
+  attach(0x8D40, 0x8CE0, 0x0DE1, p.id, 0)
+  a = program3d(_LAST_VERTEX, _WIDER)
+  use_program(a)
+  set_i(where(a, "a"), 0)
+  _numbers(a, "one", 1.0 / p.width, 0, 0)
+  _texture(0x0DE1, first)
+  if _cover3 == null: _cover3 = triangles([-1, -1, 0, 3, -1, 0, -1, 3, 0], 0)
+  bind3d(_cover3)
+  draw3d(_cover3)
+  _end_painting(before)
+  no_frames(1, frame)
+  _texture(0x0DE1, 0)
+  let old i32[1]
+  old[0] = first
+  _old_textures(1, old)
+end
+
+fn repeat_picture3d(p Picture3d)                # it goes on beyond its edges
+  _texture(0x0DE1, p.id)
+  _texture_as(0x0DE1, 0x2802, 0x2901)
+  _texture_as(0x0DE1, 0x2803, 0x2901)
+  _texture(0x0DE1, 0)
+end
+
+struct _State               # of the graphics card before something was painted in between
+  program i32
+  frame i32
+  view i32[]
+  on i32[]
+  mask i32[]                # which colors are written: none while only distances are drawn
+end
+
+fn _begin_painting() _State
+  s = new _State
+  let was i32[4]
+  _get(0x8B8D, was)
+  s.program = was[0]
+  _get(0x8CA6, was)
+  s.frame = was[0]
+  s.view = new i32[4]
+  _get(0x0BA2, s.view)
+  s.mask = new i32[4]
+  _get(0x0C23, s.mask)
+  _mask(1, 1, 1, 1)
+
+  s.on = new i32[0]
+  for x in [0x0B71, 0x0B44, 0x0BE2]
+    if _is_on(x) != 0: push(s.on, x)
+    _off(x)
+  end
+  ret s
+end
+
+fn _end_painting(s _State)
+  bind_frame = _gl_ii("glBindFramebuffer")
+  use_program = _gl_i("glUseProgram")
+  bind_frame(0x8D40, s.frame)
+  use_program(s.program)
+  _view(s.view[0], s.view[1], s.view[2], s.view[3])
+  _mask(s.mask[0], s.mask[1], s.mask[2], s.mask[3])
+  for x in s.on: _on(x)
+end
+
+struct _Wish
+  skin SkinLook3d
+  paint Paint3d
+end
+global _wishes _Wish[]
+
+# This skin on this paint: painted at once if it is seen already, else when it is needed.
+fn ask_skin3d(s SkinLook3d, paint Paint3d, size)
+  if _wishes == null: _wishes = new _Wish[0]
+  if paint.color != null and paint.color.id != 0 and paint.color.width == size
+    paint_skin3d(s, paint.color, paint.bumps)
+    ret
+  end
+  for w in _wishes
+    if w.paint == paint
+      w.skin = s
+      ret
+    end
+  end
+  paint.color = new Picture3d
+  paint.bumps = new Picture3d
+  for k in [paint.color, paint.bumps]
+    k.width = size
+    k.height = size
+    k.make = _now
+  end
+  push(_wishes, _Wish(s, paint))
+end
+
+fn _now(p Picture3d)
+  for w in _wishes
+    if w.paint.color == p or w.paint.bumps == p: paint_skin3d(w.skin, w.paint.color, w.paint.bumps)
+  end
+end
+
+fn _way(j f32[], at, wrist) f64[]
+  h = human_data3d()
+  a = (h.places + h.joints_a + 9) * 3
+  ret [j[at] - h.mean[a], j[at + 1] - h.mean[a + 1], j[at + 2] - h.mean[a + 2]]
+end

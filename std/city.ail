@@ -1,0 +1,798 @@
+# A real city out of one small file: streets, houses, parks, water, names. Your program uses "std/shymkent", which holds the city of Shymkent.
+#   c = read_city(data)                    data: what tools/make_city.ail made of open map data
+#   write_file("map.png", city_map(c, x, z, 2000, 1600, 1200, true))    a map 2000 m wide around x,z, in 1600 x 1200 points, true: with names
+#   p = city_place(c, "Тәуке хан")         where something of that name is: p[0], p[1] are x and z; null if there is none. Part of it is enough, "Тауке хан" does too
+#   street_at(c, x, z)                     the name of the street there, "" for none
+#   ground_high(c, x, z)                   how high the ground is there, metres above the sea
+# x goes to the east, z to the south, in metres. The map data is from OpenStreetMap: show CITY_THANKS in every game, film and map made of it
+use "std/3d"
+use "std/png"
+
+const CITY_THANKS = "© OpenStreetMap contributors"
+
+struct City
+  names str[]                        # from 1 on
+  line_kind i32[]                    # 0 trunk 1 primary 2 secondary 3 tertiary 4 residential 5 service 6 living 7 track 8 foot 9 cycle 10 path 11 steps 12 unclassified
+  line_wide f64[]                    #   13 pedestrian 14 construction 15 rail 16 tram 17 river 18 canal 19 stream 20 fence 21 wall 22 hedge 23 trees 24 runway 25 taxiway
+  line_flags i32[]                   # 1 one way, 2 bridge, 4 tunnel, 8 not paved, 16 a link between roads
+  line_name i32[]
+  line_from i32[]                    # its first place in points; one more at the end
+  points f64[]                       # x z x z ...
+  joints f64[]                       # std/town: the same before it moved the two ways of an avenue apart; streets meet there
+  area_kind i32[]                    # 1 homes 2 grass 3 trees 4 water 5 industry 6 trade 7 cemetery 8 sport 9 field 10 school 11 bare 12 farm 13 parking 14 square
+  area_name i32[]
+  area_from i32[]                    # its first ring
+  ring_from i32[]                    # its first place in area_points
+  area_points f64[]
+  spot_kind i32[]                    # 1 lights 2 crossing 3 bus stop 4 quarter 5 monument 6 tree 7 shop, 8 cafe restaurant fast_food bar bank atm pharmacy fuel hospital clinic
+  spot_name i32[]                    #   doctors school kindergarten university police post_office place_of_worship theatre cinema marketplace, 28 hotel
+  spot_x f64[]
+  spot_z f64[]
+  house_kind i32[]                   # 0 home 1 flats 2 trade 3 industry 4 public 5 mosque 6 shed 7 roof on posts 8 being built
+  house_floors i32[]
+  house_name i32[]
+  house_x f64[]
+  house_z f64[]
+  house_turn i32[]                   # half degrees: this way it is `long` metres, across it `wide`
+  house_long f64[]
+  house_wide f64[]
+  house_shape f64[][]                # its corners, null for a rectangle
+  ground Heights                     # how high the ground is; null: flat
+  around Heights                     # the same for the land far around
+  over_line i32[]                    # bridges that go over something: which line,
+  over_at f64[]                      #   how many metres from its beginning,
+  over_rail i32[]                    #   0 over a road, 1 over a rail
+end
+
+struct Heights
+  x f64                              # of the first one, then to the east, row after row
+  z f64
+  step f64                           # metres from one to the next
+  wide i32
+  many i32                           # rows
+  h f32[]                            # metres above the sea
+end
+
+# --- reading: each bit is guessed from the bits before it, as .7z files do ---
+global _data str
+global _at = 0
+global _range i64 = 0
+global _code i64 = 0
+global _chance i32[]
+const _LETTERS = 6144
+
+fn _bit(c) i32
+  p = _chance[c]
+  bound = (_range >> 12) * p
+  r = 0
+  if _code < bound
+    _range = bound
+    _chance[c] = p + ((4096 - p) >> 5)
+  else
+    _code -= bound
+    _range -= bound
+    _chance[c] = p - (p >> 5)
+    r = 1
+  end
+  while _range < 16777216
+    _range = _range << 8
+    _code = _code << 8 | (int(_data[_at]) if _at < len(_data) else 0)
+    _at += 1
+  end
+  ret r
+end
+
+fn _half() i32
+  _range = _range >> 1
+  r = 0
+  if _code >= _range
+    _code -= _range
+    r = 1
+  end
+  while _range < 16777216
+    _range = _range << 8
+    _code = _code << 8 | (int(_data[_at]) if _at < len(_data) else 0)
+    _at += 1
+  end
+  ret r
+end
+
+fn _get(group) i32
+  g = group * 48
+  if _bit(g) == 0: ret 0
+  minus = _bit(g + 1)
+  k = 0
+  while _bit(g + 2 + k) == 1: k += 1
+  v = 1
+  for i in k: v = v * 2 + (_bit(g + 24 + k) if i == 0 else _half())
+  ret -v if minus == 1 else v
+end
+
+fn _get_text() str
+  let s bytes[1000]
+  n = 0
+  a = 0
+  b = 0
+  while true
+    base = _LETTERS + ((a * 37 + b * 5 & 4095) << 8)
+    node = 1
+    for k in 8: node = node * 2 + _bit(base + node)
+    c = node & 255
+    if c == 0: break
+    if n < 1000
+      s[n] = c
+      n += 1
+    end
+    a = b
+    b = c
+  end
+  ret str_from(s, n)
+end
+
+global _px = 0.0
+global _pz = 0.0
+fn _get_line(to f64[], group, unit f64)
+  n = _get(group)
+  ax = 1.0
+  az = 0.0
+  for i in n
+    if i == 0
+      _px += _get(group + 1) * unit
+      _pz += _get(group + 2) * unit
+    else
+      u = _get(group + 3 if i == 1 else group + 5)
+      v = _get(group + 4 if i == 1 else group + 6)
+      sx = (u * ax - v * az) * unit
+      sz = (u * az + v * ax) * unit
+      _px += sx
+      _pz += sz
+      l = sqrt(sx * sx + sz * sz)
+      if l > 0.0
+        ax = sx / l
+        az = sz / l
+      end
+    end
+    push(to, _px)
+    push(to, _pz)
+  end
+end
+
+fn _get_heights() Heights
+  g = new Heights
+  g.x = _get(60)
+  g.z = _get(60)
+  g.step = _get(60)
+  w = _get(60)
+  g.wide = w
+  g.many = _get(60)
+  unit = _get(60) * 0.01
+  was = new i32[w * g.many]
+  g.h = new f32[w * g.many]
+  near = 0
+  for i in w * g.many
+    b = was[i - w] if i >= w else was[i - 1] if i > 0 else 0
+    d = _get(61 + min(near, 5))
+    was[i] = d + (was[i - 1] + b - (was[i - w - 1] if i >= w else b) if i % w > 0 else b)
+    near = (near + abs(d) + 1) / 2
+    g.h[i] = was[i] * unit
+  end
+  ret g
+end
+
+# Between the known heights a soft line, not a bend at each of them.
+fn _soft(g Heights, x f64, z f64) f64
+  u = max(min((x - g.x) / g.step, g.wide - 1.001), 0.0)
+  v = max(min((z - g.z) / g.step, g.many - 1.001), 0.0)
+  i = int(u)
+  k = int(v)
+  u -= i
+  v -= k
+  sum = 0.0
+  for a in 4
+    q = (1 - v) * (1 - v) * (1 - v) if a == 0 else 3 * v * v * v - 6 * v * v + 4 if a == 1 else 3 * v + 3 * v * v - 3 * v * v * v + 1 if a == 2 else v * v * v
+    row = max(min(k + a - 1, g.many - 1), 0) * g.wide
+    for b in 4
+      p = (1 - u) * (1 - u) * (1 - u) if b == 0 else 3 * u * u * u - 6 * u * u + 4 if b == 1 else 3 * u + 3 * u * u - 3 * u * u * u + 1 if b == 2 else u * u * u
+      sum += g.h[row + max(min(i + b - 1, g.wide - 1), 0)] * p * q
+    end
+  end
+  ret sum / 36
+end
+
+fn ground_high(c City, x f64, z f64) f64
+  g = c.ground
+  if g == null: ret 0
+  in_ = min(min(x - g.x, z - g.z), min(g.x + (g.wide - 1) * g.step - x, g.z + (g.many - 1) * g.step - z)) / 600      # 0 at the edge of what is known well
+  if in_ >= 1.0: ret _soft(g, x, z)
+  far = _soft(c.around, x, z)
+  ret far if in_ <= 0.0 else far + (_soft(g, x, z) - far) * in_
+end
+
+fn read_city(data str) City
+  _data = data
+  _chance = new i32[_LETTERS + 4096 * 256]
+  for i in len(_chance): _chance[i] = 2048
+  _range = 0xFFFFFFFF & 4294967295
+  _code = 0
+  _at = 1
+  _px = 0
+  _pz = 0
+  for i in 4
+    _code = _code << 8 | int(_data[_at])
+    _at += 1
+  end
+  form = _get(0)
+  if form < 1 or form > 2
+    print("this is not a city of std/city, or one of a newer AIL")
+    exit(1)
+  end
+  c = new City
+  c.names = [""]
+  for _ in _get(0): push(c.names, _get_text())
+
+  n = _get(0)
+  c.line_kind = new i32[n]
+  c.line_wide = new f64[n]
+  c.line_flags = new i32[n]
+  c.line_name = new i32[n]
+  c.line_from = new i32[n + 1]
+  c.points = new f64[0]
+  for i in n
+    k = _get(1)
+    c.line_kind[i] = k
+    c.line_wide[i] = _get(2) * 0.5
+    c.line_flags[i] = _get(3)
+    c.line_name[i] = _get(4)
+    c.line_from[i] = len(c.points)
+    _get_line(c.points, 5 if k < 4 else 12 if k < 8 else 19, 0.5)
+  end
+  c.line_from[n] = len(c.points)
+
+  n = _get(0)
+  c.area_kind = new i32[n]
+  c.area_name = new i32[n]
+  c.area_from = new i32[n + 1]
+  c.ring_from = new i32[0]
+  c.area_points = new f64[0]
+  for i in n
+    c.area_kind[i] = _get(26)
+    c.area_name[i] = _get(27)
+    c.area_from[i] = len(c.ring_from)
+    for _ in _get(28)
+      push(c.ring_from, len(c.area_points))
+      _get_line(c.area_points, 29, 0.5)
+    end
+  end
+  c.area_from[n] = len(c.ring_from)
+  push(c.ring_from, len(c.area_points))
+
+  n = _get(0)
+  c.spot_kind = new i32[n]
+  c.spot_name = new i32[n]
+  c.spot_x = new f64[n]
+  c.spot_z = new f64[n]
+  for i in n
+    c.spot_kind[i] = _get(36)
+    c.spot_name[i] = _get(37)
+    _px += _get(38) * 0.5
+    _pz += _get(39) * 0.5
+    c.spot_x[i] = _px
+    c.spot_z[i] = _pz
+  end
+
+  n = _get(0)
+  c.house_kind = new i32[n]
+  c.house_floors = new i32[n]
+  c.house_name = new i32[n]
+  c.house_x = new f64[n]
+  c.house_z = new f64[n]
+  c.house_turn = new i32[n]
+  c.house_long = new f64[n]
+  c.house_wide = new f64[n]
+  c.house_shape = new f64[][n]
+  turn = 0
+  long_ = 0
+  wide = 0
+  kind = 0
+  for i in n
+    a = cos(turn * 0.00872664626)
+    b = sin(turn * 0.00872664626)
+    u = _get(40)
+    v = _get(41)
+    _px += (u * a - v * b) * 0.25
+    _pz += (u * b + v * a) * 0.25
+    kind = _get(42 if kind == 0 else 50)
+    c.house_kind[i] = kind
+    c.house_floors[i] = _get(43) + 1
+    c.house_name[i] = _get(44)
+    turn = (turn + _get(45) + 360) % 180
+    long_ += _get(46)
+    wide += _get(47)
+    c.house_x[i] = _px
+    c.house_z[i] = _pz
+    c.house_turn[i] = turn
+    c.house_long[i] = long_ * 0.25
+    c.house_wide[i] = wide * 0.25
+    if _get(48) == 1
+      x = _px
+      z = _pz
+      s = new f64[0]
+      _get_line(s, 52, 0.25)
+      c.house_shape[i] = s
+      _px = x
+      _pz = z
+    end
+  end
+  if form == 2
+    c.ground = _get_heights()
+    c.around = _get_heights()
+    n = _get(0)
+    c.over_line = new i32[n]
+    c.over_at = new f64[n]
+    c.over_rail = new i32[n]
+    line = 0
+    for i in n
+      line += _get(66)
+      c.over_line[i] = line
+      c.over_at[i] = _get(67)
+      c.over_rail[i] = _get(68)
+    end
+  end
+  _data = null
+  _chance = null
+  ret c
+end
+
+# The corners of a house: x z x z ...
+fn house_corners(c City, i) f64[]
+  if c.house_shape[i] != null: ret c.house_shape[i]
+  a = cos(c.house_turn[i] * 0.00872664626)
+  b = sin(c.house_turn[i] * 0.00872664626)
+  l = c.house_long[i] / 2
+  w = c.house_wide[i] / 2
+  r = new f64[8]
+  for k in 4
+    u = [-l, l, l, -l][k]
+    v = [-w, -w, w, w][k]
+    r[k * 2] = c.house_x[i] + u * a - v * b
+    r[k * 2 + 1] = c.house_z[i] + u * b + v * a
+  end
+  ret r
+end
+
+# --- names ---
+fn _small(s str) str                 # small letters, Kazakh and Russian ones too
+  t = new bytes[len(s) + 1]
+  i = 0
+  while i < len(s)
+    a = int(s[i])
+    if a >= 'A' and a <= 'Z': a += 32
+    if (a == 0xD0 or a == 0xD2 or a == 0xD3) and i + 1 < len(s)
+      b = int(s[i + 1])
+      if a == 0xD0 and b == 0x86                       # І
+        a = 0xD1
+        b = 0x96
+      elif a == 0xD0 and b >= 0x90 and b < 0xA0: b += 0x20
+      elif a == 0xD0 and b >= 0xA0 and b < 0xB0
+        a = 0xD1
+        b -= 0x20
+      elif a == 0xD2 and b % 2 == 0: b += 1            # Ғ Қ Ң Ү Ұ Һ
+      elif a == 0xD3 and b % 2 == 0: b += 1            # Ә Ө
+      t[i] = a
+      t[i + 1] = b
+      i += 2
+      continue
+    end
+    t[i] = a
+    i += 1
+  end
+  ret str_from(t, len(s))
+end
+
+# The same with letters that people write one for another: Нұрсат is found as нурсат, Тәуке as тауке
+fn _plain(s str) str
+  t = _small(s)
+  # ұ ү қ ғ ң ә ө і ё һ  and what they become:  у у к г н а о и е х
+  from = [0xD2B1, 0xD2AF, 0xD29B, 0xD293, 0xD2A3, 0xD399, 0xD3A9, 0xD196, 0xD191, 0xD2BB]
+  into = [0xD183, 0xD183, 0xD0BA, 0xD0B3, 0xD0BD, 0xD0B0, 0xD0BE, 0xD0B8, 0xD0B5, 0xD185]
+  r = new bytes[len(t) + 1]
+  i = 0
+  while i < len(t)
+    r[i] = t[i]
+    if i + 1 < len(t) and int(t[i]) >= 0xD0 and int(t[i]) < 0xD4
+      k = -1
+      for q, l in from: if l == int(t[i]) * 256 + int(t[i + 1]): k = q
+      r[i + 1] = t[i + 1]
+      if k >= 0
+        r[i] = into[k] / 256
+        r[i + 1] = into[k] % 256
+      end
+      i += 1
+    end
+    i += 1
+  end
+  ret str_from(r, len(t))
+end
+
+# Where something of that name is: a quarter, a building, a park, the middle of a street. Part of the name is enough.
+fn city_place(c City, name str) f64[]
+  s = _small(name)
+  e = _plain(name)
+  if s == "": ret null
+  fits = new i32[len(c.names)]
+  for i, n in c.names
+    if i == 0: continue
+    k = _small(n)
+    m = _plain(n)
+    if k == s: fits[i] = 3
+    elif m == e: fits[i] = 2
+    elif find(m, e) >= 0: fits[i] = 1
+  end
+  for want in [3, 2, 1]
+    for i, k in c.spot_name
+      if fits[k] == want and c.spot_kind[i] in [4, 5]: ret [c.spot_x[i], c.spot_z[i]]
+    end
+    for i, k in c.house_name
+      if fits[k] == want: ret [c.house_x[i], c.house_z[i]]
+    end
+    for i, k in c.area_name
+      if fits[k] == want
+        a = c.ring_from[c.area_from[i]]
+        b = c.ring_from[c.area_from[i] + 1]
+        x = 0.0
+        z = 0.0
+        for j in (b - a) / 2
+          x += c.area_points[a + j * 2]
+          z += c.area_points[a + j * 2 + 1]
+        end
+        ret [x * 2 / (b - a), z * 2 / (b - a)]
+      end
+    end
+    best = -1                                           # a street: where it is nearest to the middle of the city
+    near = 1.0e18
+    for i, k in c.line_name
+      if fits[k] != want or c.line_kind[i] > 14: continue
+      for q in (c.line_from[i + 1] - c.line_from[i]) / 2
+        a = c.line_from[i] + q * 2
+        d = c.points[a] * c.points[a] + c.points[a + 1] * c.points[a + 1]
+        if d < near
+          near = d
+          best = a
+        end
+      end
+    end
+    if best >= 0: ret [c.points[best], c.points[best + 1]]
+    for i, k in c.spot_name
+      if fits[k] == want: ret [c.spot_x[i], c.spot_z[i]]
+    end
+  end
+  ret null
+end
+
+# For a name that is not in the city: the longest of its words that is, without such words as street or quarter; "" if there is none
+fn city_like(c City, name str) str
+  best = ""
+  for w in split(name, " ")
+    if len(w) < 8 or len(w) <= len(best): continue
+    if _plain(w) in ["каласы", "кошеси", "дангылы", "ауданы", "молтек", "улица", "проспект", "район", "микрорайон", "город", "шымкент", "мечеть", "базары"]: continue
+    if city_place(c, w) != null: best = w
+  end
+  ret best
+end
+
+# Names of some quarters, to choose from
+fn city_quarters(c City, many) str
+  r = ""
+  for i, k in c.spot_kind
+    if k != 4 or c.spot_name[i] == 0 or many <= 0: continue
+    if find(r, c.names[c.spot_name[i]]) >= 0: continue
+    r += (", " if r != "" else "") + c.names[c.spot_name[i]]
+    many -= 1
+  end
+  ret r
+end
+
+fn street_at(c City, x f64, z f64) str
+  best = 0
+  far = 30.0
+  for i, k in c.line_name
+    if k == 0 or c.line_kind[i] > 14: continue
+    a = c.line_from[i]
+    n = (c.line_from[i + 1] - a) / 2
+    for j in n - 1
+      o = a + j * 2
+      if abs(c.points[o] - x) > 600.0 or abs(c.points[o + 1] - z) > 600.0: continue
+      d = _beside(c.points[o], c.points[o + 1], c.points[o + 2], c.points[o + 3], x, z) - c.line_wide[i] / 2
+      if d < far
+        far = d
+        best = k
+      end
+    end
+  end
+  ret c.names[best]
+end
+
+fn _beside(ax f64, az f64, bx f64, bz f64, x f64, z f64) f64
+  dx = bx - ax
+  dz = bz - az
+  l = dx * dx + dz * dz
+  t = max(min(((x - ax) * dx + (z - az) * dz) / l, 1.0), 0.0) if l > 0.0 else 0.0
+  ex = ax + dx * t - x
+  ez = az + dz * t - z
+  ret sqrt(ex * ex + ez * ez)
+end
+
+# --- drawing from above: smooth edges, any size ---
+struct Sheet3d
+  points ptr                         # blue green red and one more, a byte each, row after row from above
+  width i32
+  height i32
+  x f64                              # what its left upper corner shows
+  z f64
+  scale f64                          # points in a metre
+  cover f32[]                        # of one row
+  cuts f64[]
+end
+
+fn new_sheet3d(width, height, x f64, z f64, scale f64, color) Sheet3d
+  p = pixels(width * height * 4)
+  for i in width * height: store(p + i * 4, color)
+  ret Sheet3d(p, width, height, x, z, scale, new f32[width + 2], new f64[0])
+end
+
+# Fill what the rings of points between `from` and `to` enclose; rings: where each of them begins, one more at the end.
+fn sheet_fill3d(s Sheet3d, r f64[], rings i32[], from, to, color, much f64)
+  let low f64 = 1000000000
+  let high f64 = -1000000000
+  let left f64 = 1000000000
+  let right f64 = -1000000000
+  for i in rings[from] / 2..rings[to] / 2
+    x = (r[i * 2] - s.x) * s.scale
+    z = (r[i * 2 + 1] - s.z) * s.scale
+    low = min(low, z)
+    high = max(high, z)
+    left = min(left, x)
+    right = max(right, x)
+  end
+  if right < 0.0 or left > s.width or high < 0.0 or low > s.height: ret
+  first = max(int(left), 0)
+  last = min(int(right) + 1, s.width - 1)
+  cuts = s.cuts
+  cover = s.cover
+  # only the edges that cross the picture, then for each row only those that cross it
+  edges = new f64[0]
+  for ring in from..to
+    a = rings[ring] / 2
+    b = rings[ring + 1] / 2
+    px = (r[b * 2 - 2] - s.x) * s.scale
+    pz = (r[b * 2 - 1] - s.z) * s.scale
+    for i in a..b
+      x = (r[i * 2] - s.x) * s.scale
+      z = (r[i * 2 + 1] - s.z) * s.scale
+      if pz != z and max(pz, z) >= 0.0 and min(pz, z) <= s.height
+        push(edges, min(pz, z))
+        push(edges, max(pz, z))
+        push(edges, px)
+        push(edges, pz)
+        push(edges, (x - px) / (z - pz))
+      end
+      px = x
+      pz = z
+    end
+  end
+  here = new i32[len(edges) / 5]
+  for y in max(int(low), 0)..min(int(high) + 1, s.height)
+    some = false
+    n = 0
+    for i in len(edges) / 5
+      if edges[i * 5] <= y + 1 and edges[i * 5 + 1] >= y
+        here[n] = i * 5
+        n += 1
+      end
+    end
+    for sub in 4
+      at = y + (sub + 0.5) / 4
+      m = 0
+      for i in n
+        o = here[i]
+        if edges[o] <= at and edges[o + 1] > at
+          v = edges[o + 2] + (at - edges[o + 3]) * edges[o + 4]
+          if m == len(cuts): push(cuts, 0)
+          k = m
+          while k > 0 and cuts[k - 1] > v
+            cuts[k] = cuts[k - 1]
+            k -= 1
+          end
+          cuts[k] = v
+          m += 1
+        end
+      end
+      for k in m / 2
+        a = max(cuts[k * 2], 0.0)
+        b = min(cuts[k * 2 + 1], float(s.width))
+        if b <= a: continue
+        some = true
+        i = int(a)
+        j = int(b)
+        if i == j: cover[i] = cover[i] + (b - a) * 0.25
+        else
+          cover[i] = cover[i] + (i + 1 - a) * 0.25
+          for q in i + 1..j: cover[q] = cover[q] + 0.25
+          cover[j] = cover[j] + (b - j) * 0.25
+        end
+      end
+    end
+    if not some: continue
+    row = s.points + y * s.width * 4
+    for x in first..last + 1
+      c = cover[x]
+      if c > 0.0
+        _lay(row + x * 4, color, min(c, 1.0) * much)
+        cover[x] = 0
+      end
+    end
+    cover[last + 1] = 0
+  end
+end
+
+fn _lay(p ptr, color, a f64)
+  f = int(a * 256)
+  for k in 3: p[k] = p[k] + ((color >> k * 8 & 255) - p[k]) * f / 256
+end
+
+# A line of this many metres, its corners round.
+fn sheet_line3d(s Sheet3d, r f64[], from, to, wide f64, color, much f64)
+  let q f64[8]
+  let e i32[2]
+  half = wide / 2
+  n = (to - from) / 2
+  for i in n - 1
+    o = from + i * 2
+    ax = r[o]
+    az = r[o + 1]
+    bx = r[o + 2]
+    bz = r[o + 3]
+    l = sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az))
+    if l < 0.01: continue
+    ux = (bx - ax) / l * half
+    uz = (bz - az) / l * half
+    if max(ax, bx) + half < s.x or min(ax, bx) - half > s.x + s.width / s.scale or max(az, bz) + half < s.z or min(az, bz) - half > s.z + s.height / s.scale: continue
+    c = [ax - uz, az + ux, bx - uz, bz + ux, bx + ux * 0.5 - uz * 0.86, bz + uz * 0.5 + ux * 0.86, bx + ux, bz + uz, bx + ux * 0.5 + uz * 0.86, bz + uz * 0.5 - ux * 0.86, bx + uz, bz - ux, ax + uz, az - ux]
+    sheet_fill3d(s, c, [0, 14], 0, 1, color, much)
+  end
+end
+
+const _GROUND = 0xEDE9E0
+fn _line_color(k, flags) i32
+  if k > 14: ret 0
+  ret [0xF2A65A, 0xF7BE6B, 0xFBDD84, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xDCCFB4, 0xE6D3C4, 0xD5DDF0, 0xE2D6C0, 0xE0C0B0, 0xFFFFFF, 0xF0EADC, 0xE4E0DA][k]
+end
+
+# The map as a .png: `wide` metres around x,z in width x height points.
+fn city_map(c City, x f64, z f64, wide f64, width, height, named bool) str
+  s = city_sheet(c, x, z, wide, width, height, named)
+  ret png(s.points, width, height, true, true)
+end
+
+fn city_sheet(c City, x f64, z f64, wide f64, width, height, named bool) Sheet3d
+  scale = width / wide
+  s = new_sheet3d(width, height, x - wide / 2, z - height / scale / 2, scale, _GROUND)
+  colors = [0, 0xE8E3D9, 0xC5E3AE, 0xA9D397, 0x9CCBE8, 0xE4DDE6, 0xF3E3DC, 0xC9DCBF, 0xB5E3C6, 0xEDEBCB, 0xF0E6D2, 0xDED2BC, 0xE7DDC3, 0xE6E6EA, 0xF0EADC]
+  for i, k in c.area_kind: sheet_fill3d(s, c.area_points, c.ring_from, c.area_from[i], c.area_from[i + 1], colors[k], 1)
+  for i, k in c.line_kind                      # water, rails, rows of trees
+    a = c.line_from[i]
+    b = c.line_from[i + 1]
+    if k >= 17 and k <= 19: sheet_line3d(s, c.points, a, b, max(c.line_wide[i], (2.2 if k == 17 else 1.4) / scale), 0x9CCBE8, 1)
+    elif k == 23: sheet_line3d(s, c.points, a, b, 5, 0xA9D397, 1)
+    elif k == 24 or k == 25: sheet_line3d(s, c.points, a, b, c.line_wide[i], 0xB9B6C4, 1)
+    elif k in [20, 21, 22] and scale > 0.4: sheet_line3d(s, c.points, a, b, 0.8, 0xB8AEA0, 1)
+  end
+  order = [10, 8, 11, 9, 7, 14, 5, 6, 13, 12, 4, 3, 2, 1, 0]
+  if scale > 0.12
+    for pass in 2                              # first a dark edge, then the roads themselves
+      for k in order
+        if k in [8, 9, 10, 11] and scale < 0.4 or k == 5 and scale < 0.2: continue
+        for i, q in c.line_kind
+          if q != k or (c.line_flags[i] & 4) > 0: continue
+          w = max(c.line_wide[i], (1.0 if k > 3 else 2.4 - k * 0.3) / scale)
+          if pass == 0
+            if k in [7, 8, 9, 10, 11]: continue
+            sheet_line3d(s, c.points, c.line_from[i], c.line_from[i + 1], w + 1.6 / scale, 0xC9B79C if k < 3 else 0xCFC9BE, 1)
+          else: sheet_line3d(s, c.points, c.line_from[i], c.line_from[i + 1], w, _line_color(k, 0), 1)
+        end
+      end
+    end
+  end
+  let e i32[] = [0, 0]
+  walls = [0xD3C8B8, 0xC3A58F, 0xD9A98A, 0xB9B3C6, 0xE0C07C, 0x7FB59A, 0xCFC8BC, 0xD0C6D4, 0xD8D0C0]
+  half = wide * max(1.0, height / float(width)) / 2 + 200
+  for i, k in c.house_kind
+    if abs(c.house_x[i] - x) > half or abs(c.house_z[i] - z) > half: continue
+    r = house_corners(c, i)
+    e[1] = len(r)
+    sheet_fill3d(s, r, e, 0, 1, walls[k], 1.0 if scale > 0.2 else 0.8)
+  end
+  if scale <= 0.12
+    for k in [3, 2, 1, 0]
+      for i, q in c.line_kind
+        if q == k: sheet_line3d(s, c.points, c.line_from[i], c.line_from[i + 1], max(c.line_wide[i], (3.4 - k * 0.6) / scale), [0xE8894A, 0xF0A850, 0xF4C766, 0xFFFFFF][k], 1)
+      end
+    end
+  end
+  for i, k in c.line_kind
+    if k == 15: sheet_line3d(s, c.points, c.line_from[i], c.line_from[i + 1], max(1.6, 1.0 / scale), 0x8A8790, 1)
+  end
+  if named: _put_names(c, s)
+  ret s
+end
+
+# --- names on the map: the important ones first, none over another ---
+global _taken i32[]
+fn _name_on(s Sheet3d, text str, x f64, z f64, size, color, max_wide f64) bool
+  c = new_caption3d(text, size, color)
+  w = caption_width3d(c)
+  h = caption_height3d(c)
+  if max_wide > 0.0 and w > max_wide: ret false
+  left = int((x - s.x) * s.scale) - w / 2
+  top = int((z - s.z) * s.scale) - h / 2
+  if left < 4 or top < 4 or left + w + 4 > s.width or top + h + 4 > s.height: ret false
+  for i in len(_taken) / 4
+    if left < _taken[i * 4 + 2] + 6 and left + w + 6 > _taken[i * 4] and top < _taken[i * 4 + 3] + 2 and top + h + 2 > _taken[i * 4 + 1]: ret false
+  end
+  for v in [left, top, left + w, top + h]: push(_taken, v)
+  p = caption_points3d(c)
+  for pass in 2                                # a light edge around the letters
+    for y in h
+      for q in w
+        a = int(p[((h - 1 - y) * w + q) * 4 + 3])
+        if a < 8: continue
+        if pass == 1: _lay(s.points + ((top + y) * s.width + left + q) * 4, color, a / 255.0)
+        else
+          for dy in 5
+            for dx in 5: _lay(s.points + ((top + y + dy - 2) * s.width + left + q + dx - 2) * 4, 0xFFFFFF, a / 255.0 * 0.30)
+          end
+        end
+      end
+    end
+  end
+  ret true
+end
+
+fn _put_names(c City, s Sheet3d)
+  _taken = new i32[0]
+  big = 1.0 if s.width < 1400 else s.width / 1400.0
+  for i, k in c.spot_kind
+    if k == 4 and c.spot_name[i] > 0: _name_on(s, c.names[c.spot_name[i]], c.spot_x[i], c.spot_z[i], int(17 * big), 0x5A4A6A, 0)
+  end
+  for i in len(c.area_kind)
+    k = c.area_kind[i]
+    if c.area_name[i] == 0 or k in [1, 10, 13] and s.scale < 0.5: continue
+    a = c.ring_from[c.area_from[i]]
+    b = c.ring_from[c.area_from[i] + 1]
+    let e f64[] = [1000000.0, -1000000, 1000000, -1000000]
+    for j in (b - a) / 2
+      e[0] = min(e[0], c.area_points[a + j * 2])
+      e[1] = max(e[1], c.area_points[a + j * 2])
+      e[2] = min(e[2], c.area_points[a + j * 2 + 1])
+      e[3] = max(e[3], c.area_points[a + j * 2 + 1])
+    end
+    if (e[1] - e[0]) * s.scale < 50.0: continue
+    _name_on(s, c.names[c.area_name[i]], (e[0] + e[1]) / 2, (e[2] + e[3]) / 2, int(13 * big), 0x35683A if k in [2, 3, 7, 8] else 0x2F6690 if k == 4 else 0x6A6270, (e[1] - e[0]) * s.scale * 1.5)
+  end
+  for i, k in c.house_name
+    if k > 0 and s.scale > 0.25 and c.house_kind[i] != 0: _name_on(s, c.names[k], c.house_x[i], c.house_z[i], int(12 * big), 0x7A3E2A, 0)
+  end
+  said = new i32[len(c.names)]
+  for kind in 5                                # streets: at the middle of a piece, each name a few times
+    for i, k in c.line_kind
+      m = c.line_name[i]
+      if k != kind or m == 0 or said[m] >= (1 if kind > 2 else 2) or kind > 2 and s.scale < 0.25: continue
+      a = c.line_from[i]
+      j = a + (c.line_from[i + 1] - a) / 4 * 2
+      if _name_on(s, c.names[m], c.points[j], c.points[j + 1], int((15 - kind) * big), 0x4A3A28, 0): said[m] = said[m] + 1
+    end
+  end
+  c2 = new_caption3d(CITY_THANKS, int(12 * big), 0x505050)
+  _taken = new i32[0]
+  _name_on(s, CITY_THANKS, s.x + (s.width - caption_width3d(c2) / 2 - 10) / s.scale, s.z + (s.height - caption_height3d(c2) / 2 - 7) / s.scale, int(12 * big), 0x505050, 0)
+end

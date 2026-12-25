@@ -1,0 +1,45 @@
+# data: reads JSON from the internet, picks values out of it and keeps them in a file.  ail data.ail [ADDRESS]
+use "std/json"
+use "std/net"
+use "std/map"
+use "std/sort"
+
+const ADDRESS = "https://api.github.com/repos/python/cpython/languages"
+
+struct Row
+  name str
+  size f64
+end
+
+fn bigger(a Row, b Row) bool = a.size > b.size
+
+# {"Python": 5, "C": 3} -> rows, the biggest first
+fn rows_of(text str) Row[]
+  rows = new Row[0]
+  j = json_parse(text)
+  if j == null: ret rows                       # not valid JSON
+  if j.kind != JOBJ: ret rows
+  for i in len(j.items)
+    if j.items[i].kind == JNUM: push(rows, Row(j.keys[i], j.items[i].num))
+  end
+  sort_by(rows, bigger)
+  ret rows
+end
+
+address = args()[1] if len(args()) > 1 else ADDRESS
+text = http_get(address)
+if text == null
+  print("no answer from", address)
+  exit(1)
+end
+rows = rows_of(text)
+for r in rows: print(r.name, r.size)
+write_file("data.json", text)
+print(len(rows), "rows, saved in data.json")
+
+test "the biggest first"
+  rows = rows_of("{\"a\": 1, \"b\": 2, \"c\": \"text\"}")
+  assert len(rows) == 2
+  assert rows[0].name == "b"
+end
+test len(rows_of("not json")) == 0

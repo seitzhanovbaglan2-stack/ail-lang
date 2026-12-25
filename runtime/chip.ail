@@ -1,0 +1,742 @@
+# For RISC-V chips without an operating system. compiler/chip.py puts a library together from prelude.ail, whose section
+# on memory this replaces, this file, one for the board (chip_virt.ail, chip_c6.ail) and the numbers of uefi.ail.
+# Here an address has 4 bytes, and an f64 is calculated by the functions __f_... below.
+extern __bits "code" "8280" (f64) i64
+extern __number "code" "8280" (i64) f64
+# Written by hand in compiler/riscv.py:
+extern __zero "chip" (ptr, i32)
+extern __copy "chip" (ptr, ptr, i32)
+extern __product_top "chip" (i64, i64) i64      # the upper half of 128 bits, without signs; its last bit is set if anything below is lost
+extern __divide_unsigned "chip" (i32, i32) i32
+extern __rest_unsigned "chip" (i32, i32) i32
+extern __below "chip" (i32, i32) bool           # a < b without signs
+extern __leading "chip" (i64) i32               # how many zero bits it begins with
+extern __quotient "chip" (i64, i64) i64         # see __f_div
+extern __divide_wide "chip" (i32, i32, i32) i64
+
+# Filled in by the linker.
+global __free_from = 0
+global __free_to = 0
+global __stack_top = 0
+global __code_from = 0
+global __data_from = 0
+global __data_to = 0
+global __files bytes[1]        # the names of the source files, each with a 0 at its end
+
+# --- when the program stops ---
+# `at` is the address of a number that says why and where: see `trap` in riscv.py.
+fn __stopped(at, stack)
+  word = load(pointer(at))
+  why = word & 15
+  reason = "array index out of range"
+  if why == 2: reason = "assertion failed"
+  elif why == 3: reason = "null value used (null has no fields, elements or functions)"
+  elif why == 4: reason = "division by zero"
+  elif why == 5: reason = "stack overflow (endless recursion, or arrays too big for a function)"
+  let name ptr = __files
+  for i in word >> 4 & 255: name = name + (__strlen(name) + 1)
+  __print_text("\nruntime error: ")
+  __print_text(reason)
+  if name[0] != 0
+    __print_text("\n  ")
+    __print_str(name)
+    __print_text(":")
+    __print_int(word >> 12 & 0xFFFFF)
+  end
+  __print_text("\n")
+  __show_calls(stack)
+  __board_stop(1)
+end
+
+# The processor could not do something at `at`.
+fn __faulted(cause, at, value, stack)
+  __print_text("\nruntime error: ")
+  if cause == 2: __print_text("this is not code")
+  else
+    __print_text("invalid memory access (null value, freed memory or bad pointer) at address ")
+    __print_hex(value)
+  end
+  __print_text("\n  calls")
+  __print_hex(at)
+  __print_text("\n")
+  __show_calls(stack)
+  __board_stop(1)
+end
+
+fn __print_hex(n)
+  let b bytes[9]
+  b[0] = ' '
+  for i in 8: b[i + 1] = "0123456789abcdef"[n >> 28 - i * 4 & 15]
+  __write(b, 9)
+end
+
+# The addresses in the stack that may be those of calls. `ail` turns them into names and lines.
+fn __show_calls(stack)
+  __print_text("  calls")
+  at = stack
+  n = 0
+  while at < __stack_top and n < 24
+    v = load(pointer(at))
+    if v & 1 == 0 and v > __code_from and v < __data_from
+      __print_hex(v)
+      n += 1
+    end
+    at += 4
+  end
+  __print_text("\n")
+end
+
+fn __os_ExitProcess(code): __board_stop(code)
+
+# --- memory ---
+# The heap is a row of blocks. Each begins with 4 bytes: its size, a multiple of 8, and in the lowest bits whether it is
+# in use (1), the round in which it was found in use (2) and whether it holds no addresses (4); the highest bit says that
+# it is still to be looked through. A bit for every 8 bytes says where blocks begin, so that an address into the middle
+# of one finds it. New blocks are taken from __next on; whatever is not in use there joins the free room. When the end is
+# reached, __collect marks what variables and other blocks in use point to, and it starts again from the beginning.
+global __heap = 0
+global __end = 0
+global __starts = 0
+global __next = 0
+global __round = 0
+global __waiting = 0
+global __todo i32[64]
+global __missed = false
+
+fn __no_memory()
+  __print_text("out of memory\n")
+  __board_stop(3)
+end
+
+# Say that a block begins here, or no longer does.
+fn __turn(at)
+  k = at - __heap >> 3
+  let w ptr = pointer(__starts + (k >> 5 << 2))
+  store(w, load(w) ^ 1 << (k & 31))
+end
+
+# The next room of this size (with its first 4 bytes), or 0.
+fn __find(size) i32
+  at = __next
+  end_ = __end
+  used = 1 | __round
+  run = 0
+  room = 0
+  while at < end_
+    head = load(pointer(at))
+    here = head & 0x7FFFFFF8
+    if head & 3 == used
+      if run != 0: store(pointer(run), room)
+      run = 0
+    else
+      if run == 0
+        run = at
+        room = 0
+      else: __turn(at)
+      room += here
+      if room >= size
+        rest = room - size
+        __next = run + size
+        if rest > 0
+          store(pointer(run + size), rest)
+          __turn(run + size)
+        end
+        ret run
+      end
+    end
+    at += here
+  end
+  if run != 0: store(pointer(run), room)
+  __next = end_
+  ret 0
+end
+
+# n zeroed bytes. plain = 1 promises that no addresses will be stored there.
+fn __get(n, plain) ptr
+  if n < 0 or n > 0xFFFFFF: __no_memory()
+  if __heap == 0
+    bits = (__free_to - __free_from) / 256 + 2 << 2
+    __starts = __free_from
+    __zero(pointer(__starts), bits)
+    __heap = __free_from + bits + 7 & -8
+    __end = __free_to & -8
+    __next = __heap
+    if __heap >= __end: __no_memory()
+    store(pointer(__heap), __end - __heap)
+    __turn(__heap)
+  end
+  size = n + 11 & -8
+  at = __find(size)
+  if at == 0
+    __collect()
+    at = __find(size)
+    if at == 0: __no_memory()
+  end
+  store(pointer(at), size | plain << 2 | __round | 1)
+  __zero(pointer(at + 4), size - 4)
+  ret pointer(at + 4)
+end
+
+# `at` may point anywhere into a block.
+fn __mark(address_)
+  at = address_
+  while true
+    k = at - __heap >> 3
+    let w ptr = pointer(__starts + (k >> 5 << 2))
+    bits = load(w) & (2 << (k & 31)) - 1
+    while bits == 0
+      w = w + -4
+      bits = load(w)
+    end
+    k = (int(address(w)) - __starts << 3) + 63 - __leading(i64(bits) & 0xFFFFFFFF)
+    at = __heap + (k << 3)
+    head = load(pointer(at))
+    if head & 3 != 3 ^ __round: ret              # free, or already found
+    head = head ^ 2
+    if head & 4 == 0
+      if __waiting < 64
+        __todo[__waiting] = at
+        __waiting += 1
+      else
+        head = head | -2147483648
+        __missed = true
+      end
+    end
+    store(pointer(at), head)
+    if head & 0x7FFFFFF8 < 16 or load(pointer(at + 4)) != 0 or load(pointer(at + 8)) >= 0: ret
+    at = load(pointer(at + 8)) << 3              # perhaps an array that moved: keep its new place
+    if at < __heap or at >= __end: ret
+  end
+end
+
+fn __scan(from, to)
+  low = __heap
+  high = __end
+  at = from
+  while at < to
+    v = load(pointer(at))
+    if v >= low and v < high: __mark(v)
+    at += 4
+  end
+end
+
+fn __look_through()
+  while __waiting > 0
+    __waiting -= 1
+    at = __todo[__waiting]
+    __scan(at + 4, at + (load(pointer(at)) & 0x7FFFFFF8))
+  end
+end
+
+fn __collect()
+  let low = 0
+  if __next < __end: __find(0x7FFFFFF8)          # what the last round found unused
+  __round = __round ^ 2
+  __scan(int(address(addr(low))), __stack_top)
+  __scan(__data_from, __data_to)
+  __look_through()
+  while __missed
+    __missed = false
+    at = __heap
+    while at < __end
+      head = load(pointer(at))
+      if head < 0
+        store(pointer(at), head & 0x7FFFFFFF)
+        __scan(at + 4, at + (head & 0x7FFFFFF8))
+        __look_through()
+      end
+      at += head & 0x7FFFFFF8
+    end
+  end
+  __next = __heap
+end
+
+fn __alloc(n i32) ptr = __get(n, 0)
+
+# Zeroed raw memory.
+fn alloc(n i32) ptr = __get(n, 0)
+
+# The same for pictures and sounds: no addresses are looked for in it, so none may be kept there.
+fn pixels(n i32) ptr = __get(n, 1)
+
+# Give memory back early. Anything that is not the start of a block in use is ignored.
+fn __free(p ptr)
+  at = int(address(p)) - 4
+  if __heap == 0 or at < __heap or at >= __end or at & 7 != 0: ret
+  k = at - __heap >> 3
+  if load(pointer(__starts + (k >> 5 << 2))) >> (k & 31) & 1 == 0: ret
+  head = load(pointer(at))
+  if head & 1 == 0: ret
+  size = head & 0x7FFFFFF8
+  store(pointer(at), size)
+  if at + size == __next: __next = at
+end
+
+fn __free_array(p ptr)
+  if p != null: __free(__fresh(p) + -8)
+end
+
+# Arrays keep their length 8 bytes and their capacity 4 bytes before the first element. A size below 4 says that the
+# elements hold no addresses.
+fn __new_array(count i32, size i32) ptr
+  each = abs(size)
+  if count < 0 or count > 0xFFFFFF / each: __no_memory()
+  p = __get(count * each + 8, int(size < 4)) + 8
+  store(p + -8, count)
+  store(p + -4, count)
+  ret p
+end
+
+# For a fixed array that another function gets and may keep. Capacity 0 refuses to grow, as for those on the stack.
+fn __fixed_array(count i32, size i32) ptr
+  p = __new_array(count, size)
+  store(p + -4, 0)
+  ret p
+end
+
+fn __array_len(p ptr) i32
+  if p == null: ret 0
+  n = load(p + -8)
+  if n == 0
+    if load(p + -4) < 0: ret load(__fresh(p) + -8)
+  end
+  ret n
+end
+
+# Where an array is now. One that moved to grow leaves length 0 and, as a negative capacity, its new place in units
+# of 8 bytes. Checked indexing finds it the same way (`moved` in riscv.py).
+fn __fresh(p ptr) ptr
+  if p == null: ret p
+  q = p
+  while load(q + -8) == 0 and load(q + -4) < 0: q = pointer((load(q + -4) << 3) + 4)
+  if address(q) != address(p): __forward(p, q)
+  ret q
+end
+
+fn __forward(p ptr, q ptr)
+  store(p + -8, 0)
+  store(p + -4, int(address(q)) >> 3 | -2147483648)
+end
+
+# Add one element's room. A full array moves and leaves a note where to.
+fn __grow(old ptr, size i32) ptr
+  p = __fresh(old)
+  n = 0
+  room = 0
+  if p != null
+    n = load(p + -8)
+    room = load(p + -4)
+    if n < room
+      store(p + -8, n + 1)
+      ret p
+    end
+    at = int(address(p))
+    if room < n or at < __heap or at >= __end
+      __print_text("push: this array has a fixed size\n")
+      __board_stop(3)
+    end
+  end
+  q = __new_array(n + (n >> 1) + 4, size)
+  if p != null: __copy(q, p, n * abs(size))
+  store(q + -8, n + 1)
+  if p != null: __forward(p, q)
+  ret q
+end
+
+# Shorten by one and return the address of the removed element.
+fn __pop(old ptr, size i32) ptr
+  p = __fresh(old)
+  n = __array_len(p) - 1
+  if n < 0
+    let empty bytes[1]
+    empty[n] = 0
+  end
+  store(p + -8, n)
+  ret p + n * size
+end
+
+fn __os_RtlZeroMemory(p ptr, n i64): __zero(p, int(n))
+fn __os_RtlMoveMemory(to ptr, from ptr, n i64): __copy(to, from, int(n))
+fn __copy_down(to ptr, from ptr, n i64): __copy(to, from, int(n))
+
+# --- console and time ---
+fn __os_GetStdHandle(n) ptr = pointer(i64(n))
+fn __os_SetConsoleOutputCP(n) i32 = 1
+
+fn __os_WriteFile(h ptr, p ptr, n, done ptr, unused ptr) i32
+  for i in n: __board_put(p[i])
+  store(done, n)
+  ret 1
+end
+
+global __ended = false
+
+# Waits for a line. Ctrl+D is the end of all input.
+fn __os_ReadFile(h ptr, p ptr, n, done ptr, unused ptr) i32
+  i = 0
+  while i < n and not __ended
+    c = __board_get()
+    if c == 4: __ended = true
+    elif c == 8 or c == 127
+      if i > 0: i -= 1                           # typed wrong
+    elif c >= 0
+      p[i] = c
+      i += 1
+      if c == '\n' or c == '\r': break
+    end
+  end
+  store(done, i)
+  ret 1
+end
+
+fn time_us() i64 = __board_time()
+fn __os_GetTickCount() i32 = int(__board_time() / 1000)
+
+fn __os_Sleep(ms)
+  until = __board_time() + i64(ms) * 1000
+  while __board_time() < until: __board_wait()
+end
+
+# --- division of i64 ---
+global __rest i64
+
+fn __divide_positive(a i64, b i64) i64
+  high = int(a >> 32)
+  low = int(a)
+  if int(b >> 32) == 0
+    n = int(b)
+    q = 0
+    if high != 0
+      q = __divide_unsigned(high, n)
+      high = __rest_unsigned(high, n)
+    end
+    if high == 0
+      __rest = i64(__rest_unsigned(low, n)) & 0xFFFFFFFF
+      ret i64(q) << 32 | i64(__divide_unsigned(low, n)) & 0xFFFFFFFF
+    end
+    if n > 0 and n < 65536                       # in two steps of 16 bits
+      part = high << 16 | low >> 16 & 65535
+      last = __rest_unsigned(part, n) << 16 | low & 65535
+      __rest = i64(__rest_unsigned(last, n))
+      ret i64(q) << 32 | i64(__divide_unsigned(part, n) << 16 | __divide_unsigned(last, n)) & 0xFFFFFFFF
+    end
+    both = __divide_wide(low, high, n)           # quotient and rest
+    __rest = both >> 32 & 0xFFFFFFFF
+    ret i64(q) << 32 | both & 0xFFFFFFFF
+  end
+  if a >= 0 and (b < 0 or a < b)
+    __rest = a
+    ret 0
+  end
+  shift = __leading(b) - __leading(a)            # both have more than 32 bits, so the quotient has less
+  let r i64 = a
+  let d i64 = b << shift
+  q = 0
+  while shift >= 0
+    q = q << 1
+    if not __less(r, d)
+      r = r - d
+      q = q | 1
+    end
+    d = d >> 1 & 0x7FFFFFFFFFFFFFFF
+    shift -= 1
+  end
+  __rest = r
+  ret i64(q) & 0xFFFFFFFF
+end
+
+fn __less(a i64, b i64) bool = a ^ __SIGN < b ^ __SIGN     # without signs
+
+fn __divide_long(a i64, b i64) i64
+  let x i64 = a
+  let y i64 = b
+  if a < 0: x = -a
+  if b < 0: y = -b
+  q = __divide_positive(x, y)
+  if a ^ b < 0: ret -q
+  ret q
+end
+
+fn __rest_long(a i64, b i64) i64
+  let x i64 = a
+  let y i64 = b
+  if a < 0: x = -a
+  if b < 0: y = -b
+  __divide_positive(x, y)
+  if a < 0: ret -__rest
+  ret __rest
+end
+
+# --- f64 with whole numbers ---
+# A number is a sign bit, 11 bits of power (1023 for 1 to 2) and 52 bits behind the point; the 1 before it is not stored.
+# In between, a value is kept with 3 more bits, the last of them set if anything beyond is not 0: then rounding is exact.
+const __INFINITE = 0x7FF0000000000000
+const __WRONG = 0x7FF8000000000000
+const __FRACTION = 0xFFFFFFFFFFFFF
+const __ONE = 0x10000000000000
+const __SIZE = 0x7FFFFFFFFFFFFFFF
+const __SIGN = 0x8000000000000000
+
+fn __lower(m i64, d) i64
+  if d > 62: ret 1
+  r = m >> d
+  if r << d != m: ret r | 1
+  ret r
+end
+
+# m is 1.55 bits, or less if the power is 1 or below.
+fn __pack(sign i64, power, m i64) f64
+  e = power
+  let r i64 = m
+  if e < 1
+    r = __lower(r, 1 - e)
+    e = 1
+  end
+  low = int(r) & 7
+  r = r >> 3
+  if low > 4 or low == 4 and int(r) & 1 != 0: r += 1
+  r += i64(e - 1) << 52                          # the 1 before the point raises the power
+  if e > 2046 or r > __INFINITE: r = __INFINITE
+  ret __number(r | sign & __SIGN)
+end
+
+fn __f_add(a f64, b f64) f64
+  let x i64 = __bits(a)
+  let y i64 = __bits(b)
+  p = x & __SIZE
+  q = y & __SIZE
+  if p < q                                       # the larger first
+    t = x
+    x = y
+    y = t
+    t = p
+    p = q
+    q = t
+  end
+  e = int(p >> 52)
+  if e == 2047
+    if p > __INFINITE or q == __INFINITE and x ^ y < 0: ret __number(__WRONG)
+    ret __number(x)
+  end
+  if q == 0
+    if p == 0: ret __number(x & y)
+    ret __number(x)
+  end
+  f = int(q >> 52)
+  if e > 0: p = p & __FRACTION | __ONE
+  else: e = 1
+  if f > 0: q = q & __FRACTION | __ONE
+  else: f = 1
+  p = p << 3
+  q = q << 3
+  if e > f: q = __lower(q, e - f)
+  if x ^ y >= 0
+    p += q
+    if p >> 56 != 0
+      p = p >> 1 | p & 1
+      e += 1
+    end
+  else
+    p -= q
+    if p == 0: ret 0
+    z = __leading(p) - 8
+    if z >= e: z = e - 1
+    p = p << z
+    e -= z
+  end
+  ret __pack(x, e, p)
+end
+
+fn __f_sub(a f64, b f64) f64 = __f_add(a, -b)
+
+fn __f_mul(a f64, b f64) f64
+  x = __bits(a)
+  y = __bits(b)
+  sign = x ^ y
+  e = int(x >> 52) & 2047
+  f = int(y >> 52) & 2047
+  let m i64 = x & __FRACTION
+  let n i64 = y & __FRACTION
+  if e == 2047 or f == 2047
+    if x & __SIZE == 0 or y & __SIZE == 0 or e == 2047 and m != 0 or f == 2047 and n != 0: ret __number(__WRONG)
+    ret __number(sign & __SIGN | __INFINITE)
+  end
+  if e == 0
+    if m == 0: ret __number(sign & __SIGN)
+    e = 12 - __leading(m)
+    m = m << 1 - e
+  else: m = m | __ONE
+  if f == 0
+    if n == 0: ret __number(sign & __SIGN)
+    f = 12 - __leading(n)
+    n = n << 1 - f
+  else: n = n | __ONE
+  e += f - 1023
+  p = __product_top(m << 10, n << 5)
+  if p >> 56 != 0
+    p = p >> 1 | p & 1
+    e += 1
+  end
+  ret __pack(sign, e, p)
+end
+
+fn __f_div(a f64, b f64) f64
+  x = __bits(a)
+  y = __bits(b)
+  sign = x ^ y
+  e = int(x >> 52) & 2047
+  f = int(y >> 52) & 2047
+  let m i64 = x & __FRACTION
+  let n i64 = y & __FRACTION
+  if e == 2047
+    if m != 0 or f == 2047: ret __number(__WRONG)
+    ret __number(sign & __SIGN | __INFINITE)
+  end
+  if f == 2047
+    if n != 0: ret __number(__WRONG)
+    ret __number(sign & __SIGN)
+  end
+  if f == 0
+    if n == 0
+      if x & __SIZE == 0: ret __number(__WRONG)
+      ret __number(sign & __SIGN | __INFINITE)
+    end
+    f = 12 - __leading(n)
+    n = n << 1 - f
+  else: n = n | __ONE
+  if e == 0
+    if m == 0: ret __number(sign & __SIGN)
+    e = 12 - __leading(m)
+    m = m << 1 - e
+  else: m = m | __ONE
+  e += 1023 - f
+  if m < n
+    m = m << 1
+    e -= 1
+  end
+  ret __pack(sign, e, __quotient(m, n))          # 56 bits, the last also set if there is a rest
+end
+
+# -1, 0 or 1, and 2 if one of them is not a number.
+fn __f_cmp(a f64, b f64) i32
+  x = __bits(a)
+  y = __bits(b)
+  if x & __SIZE > __INFINITE or y & __SIZE > __INFINITE: ret 2
+  if x == y or (x | y) & __SIZE == 0: ret 0
+  if x < 0 and y < 0
+    if x > y: ret -1
+    ret 1
+  end
+  if x < y: ret -1
+  ret 1
+end
+
+fn __f_of_int(n) f64
+  if n == 0: ret 0
+  let m i64 = n
+  if n < 0: m = -m
+  z = __leading(m) - 11
+  ret __number((m << z) + (i64(1074 - z) << 52) | i64(n) & __SIGN)
+end
+
+fn __f_of_long(n i64) f64
+  if n == 0: ret 0
+  if n == __SIGN: ret __number(0xC3E0000000000000)
+  let m i64 = n
+  if n < 0: m = -m
+  z = __leading(m)
+  if z >= 8: m = m << z - 8
+  else: m = __lower(m, 8 - z)
+  ret __pack(n, 1086 - z, m)
+end
+
+fn __f_to_int(a f64) i32
+  x = __bits(a)
+  e = (int(x >> 52) & 2047) - 1023
+  if e < 0: ret 0
+  if e > 30: ret -2147483648
+  n = int((x & __FRACTION | __ONE) >> 52 - e)
+  if x < 0: ret -n
+  ret n
+end
+
+fn __f_to_long(a f64) i64
+  x = __bits(a)
+  e = (int(x >> 52) & 2047) - 1023
+  if e < 0: ret 0
+  if e > 62: ret __SIGN
+  let n i64 = x & __FRACTION | __ONE
+  if e <= 52: n = n >> 52 - e
+  else: n = n << e - 52
+  if x < 0: ret -n
+  ret n
+end
+
+fn __f_narrow(a f64) i32
+  x = __bits(a)
+  sign = int(x >> 32) & -2147483648
+  p = x & __SIZE
+  e = int(p >> 52)
+  if p > __INFINITE: ret sign | 0x7FC00000
+  if e > 1150: ret sign | 0x7F800000
+  if e < 870: ret sign
+  e -= 896
+  let m = int((p & __FRACTION | __ONE) >> 26)    # 1.26 bits, the last 3 for rounding
+  if int(p) & 0x3FFFFFF != 0: m = m | 1
+  if e < 1
+    d = 1 - e
+    r = m >> d
+    if r << d != m: r = r | 1
+    m = r
+    e = 1
+  end
+  low = m & 7
+  m = m >> 3
+  if low > 4 or low == 4 and m & 1 != 0: m += 1
+  ret sign | (e - 1 << 23) + m
+end
+
+fn __f_widen(a i32) f64
+  let sign i64 = i64(a) & __SIGN
+  p = a & 0x7FFFFFFF
+  if p == 0: ret __number(sign)
+  e = p >> 23
+  let m i64 = p & 0x7FFFFF
+  if e == 255: ret __number(sign | __INFINITE | m << 29)
+  if e == 0
+    e = 41 - __leading(m)
+    m = m << 1 - e & 0x7FFFFF
+  end
+  ret __number(sign | i64(e + 896) << 52 | m << 29)
+end
+
+# Bit by bit, as on paper.
+fn __root(a f64) f64
+  x = __bits(a)
+  e = int(x >> 52) & 2047
+  let m i64 = x & __FRACTION
+  if x & __SIZE == 0 or x == __INFINITE: ret a
+  if x < 0 or e == 2047: ret __number(__WRONG)
+  if e == 0
+    e = 12 - __leading(m)
+    m = m << 1 - e
+  else: m = m | __ONE
+  e -= 1023
+  if e & 1 != 0: m = m << 1
+  let q i64 = 0
+  let s i64 = 0
+  let bit i64 = 0x20000000000000
+  while bit != 0
+    m = m << 1
+    t = s + bit
+    if t <= m
+      s = t + bit
+      m -= t
+      q += bit
+    end
+    bit = bit >> 1
+  end
+  if m != 0: q += q & 1
+  ret __number((q >> 1) + (i64((e >> 1) + 1022) << 52))
+end
+

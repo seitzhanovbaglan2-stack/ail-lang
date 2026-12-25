@@ -1,0 +1,214 @@
+# Encryption, passwords and random numbers, done by Windows itself (bcrypt.dll). Bytes are held in str: s[i] reads one.
+#   random_bytes(n)   random_token(n)       unpredictable bytes, and the same as 2n letters for sessions, keys and links
+#   sha256(s)   hmac_sha256(key, s)         as 64 hexadecimal letters
+#   h = password_hash(p)                    store h, never p;   password_ok(p, h) checks one later
+#   e = encrypt(password, text)             a str of letters;   decrypt(password, e) gives the text, or null if either is wrong
+#   e = encrypt_with(key, text)             the same with key = random_bytes(32), at once: the four above with a password
+#   decrypt_with(key, e)                    take about a second each on purpose, to make guessing slow
+#   hex(s)  unhex(s)  base64(s)  unbase64(s)       same_text(a, b) compares secrets without telling how much was right
+extern _random "bcrypt.dll" "BCryptGenRandom" (ptr, ptr, i32, i32) i32
+extern _hash "bcrypt.dll" "BCryptHash" (i64, ptr, i32, ptr, i32, ptr, i32) i32
+extern _derive "bcrypt.dll" "BCryptDeriveKeyPBKDF2" (i64, ptr, i32, ptr, i32, i64, ptr, i32, i32) i32
+extern _new_key "bcrypt.dll" "BCryptGenerateSymmetricKey" (i64, ptr, ptr, i32, ptr, i32, i32) i32
+extern _encrypt "bcrypt.dll" "BCryptEncrypt" (ptr, ptr, i32, _Mode, ptr, i32, ptr, i32, ptr, i32) i32
+extern _decrypt "bcrypt.dll" "BCryptDecrypt" (ptr, ptr, i32, _Mode, ptr, i32, ptr, i32, ptr, i32) i32
+extern _drop_key "bcrypt.dll" "BCryptDestroyKey" (ptr) i32
+
+const _SHA256 = 0x41             # what Windows calls these methods
+const _HMAC = 0xB1
+const _AES_GCM = 0x1E1
+const _ROUNDS = 600000           # as OWASP advises for PBKDF2 with SHA-256
+const _LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+struct _Mode                     # BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO
+  size i32
+  version i32
+  nonce ptr
+  nonce_size i64
+  open ptr
+  open_size i64
+  tag ptr
+  tag_size i64
+  context ptr
+  sizes i64
+  total i64
+  flags i64
+end
+
+fn _check(status)
+  if status != 0
+    print("Windows cannot encrypt here: error", status)
+    exit(3)
+  end
+end
+
+fn random_bytes(n) str
+  p = new bytes[n + 1]
+  _check(_random(null, p, n, 2))
+  ret str_from(p, n)
+end
+
+fn random_token(n) str = hex(random_bytes(n))
+
+fn _digest(method i64, key str, s str) str
+  p = new bytes[32]
+  let secret ptr = null
+  if len(key) > 0: secret = key
+  _check(_hash(method, secret, len(key), s, len(s), p, 32))
+  ret str_from(p, 32)
+end
+
+fn sha256(s str) str = hex(_digest(_SHA256, "", s))
+
+fn hmac_sha256(key str, s str) str = hex(_digest(_HMAC, key, s))
+
+fn _stretch(password str, salt str, rounds) str
+  p = new bytes[32]
+  _check(_derive(_HMAC, password, len(password), salt, len(salt), i64(rounds), p, 32, 0))
+  ret str_from(p, 32)
+end
+
+fn password_hash(password str) str = password_hash_in(password, _ROUNDS)
+
+# With fewer rounds, where nobody may wait for a second: 100000 are about 0.15 s. password_ok knows them.
+fn password_hash_in(password str, rounds) str
+  salt = random_bytes(16)
+  ret "pbkdf2-sha256:" + str(rounds) + ":" + hex(salt) + ":" + hex(_stretch(password, salt, rounds))
+end
+
+fn password_ok(password str, stored str) bool
+  parts = split(stored, ":")
+  if len(parts) != 4: ret false
+  rounds = int(parts[1])
+  if parts[0] != "pbkdf2-sha256" or rounds < 1 or rounds > 100000000: ret false
+  ret same_text(hex(_stretch(password, unhex(parts[2]), rounds)), parts[3])
+end
+
+fn same_text(a str, b str) bool
+  if len(a) != len(b): ret false
+  different = 0
+  for i in len(a): different = different | a[i] ^ b[i]
+  ret different == 0
+end
+
+# AES-256-GCM. `out` receives the result, `tag` 16 bytes that prove it was not changed.
+fn _cipher(seal bool, key str, nonce ptr, tag ptr, from ptr, n, to ptr) bool
+  let handle ptr = null
+  _check(_new_key(_AES_GCM, addr(handle), null, 0, key, len(key), 0))
+  mode = _Mode(88, 1, nonce, 12, null, 0, tag, 16, null, 0, 0, 0)
+  done = 0
+  status = 0
+  if seal: status = _encrypt(handle, from, n, mode, null, 0, to, n, addr(done), 0)
+  else: status = _decrypt(handle, from, n, mode, null, 0, to, n, addr(done), 0)
+  _drop_key(handle)
+  if seal: _check(status)
+  ret status == 0
+end
+
+fn _key(key str) str
+  if len(key) == 32: ret key
+  print("a key has 32 bytes: random_bytes(32)")
+  exit(3)
+  ret key
+end
+
+fn encrypt_with(key str, text str) str = base64(_seal(_key(key), text))
+
+fn decrypt_with(key str, data str) str = _open(_key(key), unbase64(data))
+
+fn encrypt(password str, text str) str
+  salt = random_bytes(16)
+  ret base64(salt + _seal(_stretch(password, salt, _ROUNDS), text))
+end
+
+fn decrypt(password str, data str) str
+  s = unbase64(data)
+  if len(s) < 44: ret null
+  ret _open(_stretch(password, substr(s, 0, 16), _ROUNDS), substr(s, 16, len(s)))
+end
+
+fn _seal(key str, text str) str
+  nonce = random_bytes(12)
+  tag = new bytes[16]
+  p = new bytes[len(text) + 1]
+  _cipher(true, key, nonce, tag, text, len(text), p)
+  ret nonce + str_from(tag, 16) + str_from(p, len(text))
+end
+
+fn _open(key str, s str) str
+  n = len(s) - 28
+  if n < 0: ret null
+  p = new bytes[n + 1]
+  if not _cipher(false, key, substr(s, 0, 12), substr(s, 12, 16), substr(s, 28, n), n, p): ret null
+  ret str_from(p, n)
+end
+
+# --- bytes as letters ---
+fn _half(c) i32
+  if c >= '0' and c <= '9': ret c - '0'
+  if c >= 'a' and c <= 'f': ret c - 'a' + 10
+  if c >= 'A' and c <= 'F': ret c - 'A' + 10
+  ret 0
+end
+
+fn hex(s str) str
+  digits = "0123456789abcdef"
+  p = new bytes[len(s) * 2 + 1]
+  for i in len(s)
+    p[i * 2] = digits[s[i] >> 4]
+    p[i * 2 + 1] = digits[s[i] & 15]
+  end
+  ret str_from(p, len(s) * 2)
+end
+
+fn unhex(s str) str
+  n = len(s) / 2
+  p = new bytes[n + 1]
+  for i in n: p[i] = _half(s[i * 2]) << 4 | _half(s[i * 2 + 1])
+  ret str_from(p, n)
+end
+
+fn base64(s str) str
+  p = new bytes[(len(s) + 2) / 3 * 4 + 1]
+  used = 0
+  i = 0
+  while i < len(s)
+    left = len(s) - i
+    three = s[i] << 16
+    if left > 1: three = three | s[i + 1] << 8
+    if left > 2: three = three | s[i + 2]
+    for k in 4
+      p[used + k] = '='
+      if k <= left: p[used + k] = _LETTERS[three >> 18 - k * 6 & 63]
+    end
+    used += 4
+    i += 3
+  end
+  ret str_from(p, used)
+end
+
+# Also takes the letters - and _ of web addresses; skips everything else.
+fn unbase64(s str) str
+  p = new bytes[len(s) / 4 * 3 + 4]
+  used = 0
+  bits = 0
+  count = 0
+  for c in s
+    v = -1
+    if c >= 'A' and c <= 'Z': v = c - 'A'
+    elif c >= 'a' and c <= 'z': v = c - 'a' + 26
+    elif c >= '0' and c <= '9': v = c - '0' + 52
+    elif c == '+' or c == '-': v = 62
+    elif c == '/' or c == '_': v = 63
+    if v >= 0
+      bits = (bits << 6 | v) & 0xFFFFFF
+      count += 6
+      if count >= 8
+        count -= 8
+        p[used] = bits >> count
+        used += 1
+      end
+    end
+  end
+  ret str_from(p, used)
+end

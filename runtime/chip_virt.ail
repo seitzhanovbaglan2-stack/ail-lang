@@ -1,0 +1,41 @@
+# The board that QEMU imitates (-M virt): for trying programs without a chip.
+fn __board_start()
+end
+
+fn __board_put(c)
+  let port ptr = pointer(0x10000000)
+  while port[5] & 32 == 0
+  end
+  port[0] = c
+end
+
+# A byte that has arrived, or -1.
+fn __board_get() i32
+  let port ptr = pointer(0x10000000)
+  if port[5] & 1 == 0: ret -1
+  ret port[0]
+end
+
+# Microseconds since the start.
+fn __board_time() i64
+  while true
+    high = load(pointer(0x200BFFC))
+    low = load(pointer(0x200BFF8))
+    if load(pointer(0x200BFFC)) == high: ret (i64(high) << 32 | i64(low) & 0xFFFFFFFF) / 10
+  end
+  ret 0
+end
+
+fn __board_wait()
+end
+
+fn __board_random() i32 = load(pointer(0x200BFF8)) * 1103515245
+
+fn board() i32 = 0
+
+fn __board_stop(code)
+  store(pointer(0x100000), 0x5555 if code == 0 else code << 16 | 0x3333)
+  while true
+  end
+end
+

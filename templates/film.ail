@@ -1,0 +1,64 @@
+# film: a short film with sound and speech: a rainy night, a woman waits, a taxi comes. `ail film.ail` plays it, `check` looks for mistakes, `ail film.ail film.mp4` saves it
+use "std/3d"
+use "std/film"
+use "std/scenes"
+use "std/sound"
+use "std/voice"
+
+window3d("Night rain", 1280, 720)
+film("night")
+weather("rain")
+world("street")                                # houses, trees, lamps, traffic lights: all at once
+traffic(5)
+crowd(8)
+
+taxi = car("taxi", 0)
+place_car(taxi, -2, -40, 0)
+taxi.lights = true
+taxi.wipers = true
+sit_in(taxi, person("man"), 0)
+
+woman = person("woman")
+hair_style(woman, "long")
+woman.shirt.color = 0xB02038
+place_person(woman, -4.9, 31, 90)
+act(woman, "cross")
+feel(woman, "sad")
+
+title("NIGHT RAIN", 1.5, 3)
+subtitles(true)
+music("sad", 0.35)                             # rain, steps, cars and doors sound by themselves
+
+action()                                       # from here on: a shot, and below it what happens during it
+s = travel(shot(5, 3, 13, 50, -1, 4, 0), 0.5, 5, 44, -3, 2, 20)      # from above the street down
+s.fade_in = 2
+wait(2)
+drive_to(taxi, -2, 31.5)
+
+s = shot_of(4, "half", woman.model)            # she waits
+s.shake = 0.15
+wait(3)
+look_to(woman, -2, 1, 20)                      # she sees it
+feel(woman, "happy")
+act(woman, "wave")
+
+shot_of(3.5, "low", taxi.model)                # the taxi comes
+
+shot_of(2.7, "close", woman.model)
+act(woman, "rest")
+look_ahead(woman)
+speak(woman, "Ақыры келдіңіз! Қатты тоңып кеттім.", "happy")      # Kazakh aloud, the lips follow
+
+shot_two(4, woman.model, taxi.model)           # she gets in
+open_part(taxi, "rear right", 68)
+go(woman, -3.5, 30.6)
+wait(2.4)
+sit_in(taxi, woman, 3)
+open_part(taxi, "rear right", 0)
+wait(1.2)
+taxi.blink = "left"
+drive_to(taxi, -2, 105)
+
+s = travel(shot(5.8, 0.6, 2.2, 22, -2, 1.2, 40), 0.6, 6, 20, -2, 2, 60)
+s.fade_out = 2
+run_film()

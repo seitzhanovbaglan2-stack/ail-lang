@@ -1,0 +1,405 @@
+# Mane, forelock and tail of a horse: ribbons with single hairs on them that hang, swing and fly. Your program uses "std/horse" instead.
+use "std/3d"
+use "std/hair"
+use "std/beast"
+use "std/steed"
+
+const _POINTS = 8           # along a ribbon
+
+# How the hair lies when the horse stands: the same for all horses.
+struct _Lie
+  p f64[]                   # places along each ribbon
+  wide f64[]                # of each ribbon
+  shade f64[]
+  bones i32[]               # what its root hangs on
+  weights f64[]
+  node i32[]                # which of the swinging ones it goes with, and how near it is to the next one
+  near f64[]
+end
+global _lie _Lie
+
+struct Mane3d
+  model Model
+  color i32
+  mane_long f64                # 1 as usual, 0.3 cut short
+  tail_long f64
+  _q f64[]                  # swinging nodes in the world: place, speed; the mane, the forelock
+  _chain f64[]              # the tail in the world: places, places before
+  ribbons f32[]             # its corners
+  _was f64[]                # where the places of the mane were
+  _begun bool
+  _wag f64
+end
+
+const _NODES = 7            # five along the neck, one at the withers' end, the last is the forelock
+const _LINKS = 9
+const _TAILS = 170
+
+global _seed = 5
+fn _r() f64
+  _seed = (_seed * 48271 + 11) & 0x7FFFFFFF
+  ret (_seed >> 7) % 65536 / 65536.0
+end
+
+fn _unit(x f64, y f64, z f64) f64[]
+  l = max(sqrt(x * x + y * y + z * z), 0.000001)
+  ret [x / l, y / l, z / l]
+end
+
+# The crest from the withers to the poll: y, z
+global _CREST f64[] = [1.572, 0.452, 1.605, 0.500, 1.655, 0.548, 1.712, 0.600, 1.772, 0.660, 1.826, 0.718, 1.876, 0.780, 1.922, 0.850, 1.960, 0.920, 1.988, 0.990, 2.002, 1.055, 1.998, 1.090]
+
+fn _grow() _Lie
+  o = new _Lie
+  o.p = new f64[0]
+  o.wide = new f64[0]
+  o.shade = new f64[0]
+  o.bones = new i32[0]
+  o.weights = new f64[0]
+  o.node = new i32[0]
+  o.near = new f64[0]
+  f = steed_flesh3d()
+  many = 400
+  lock = 50
+  short = 130                # at the crest, to the other side: no roots are seen
+  for i in many + lock + short
+    t = i / (many - 1.0)
+    if i >= many + lock: t = (i - many - lock + _r()) / short
+    let p f64[] = new f64[3]
+    let d f64[] = null
+    long_ = 0.0
+    layer = _r()
+    if i < many or i >= many + lock
+      c = min(t, 1.0) * (len(_CREST) / 2 - 1)
+      p[0] = (_r() - 0.5) * 0.026
+      p[1] = way_point3d(_CREST, 2, c, 0) - 0.004
+      p[2] = way_point3d(_CREST, 2, c, 1)
+      long_ = (0.17 + 0.23 * min(t * 3.2, 1.0) - 0.06 * max(t - 0.8, 0.0) * 5) * (0.72 + 0.42 * _r())
+      d = _unit(-0.80 - 0.5 * _r(), 0.05 + 0.28 * _r(), -0.10 + 0.25 * (_r() - 0.5))
+      if i >= many
+        long_ = 0.06 + 0.10 * _r() * _r() + (0.10 if i % 9 == 0 else 0.0)
+        d = _unit(0.75 * _r() + 0.10, 0.30, -0.15 + 0.3 * (_r() - 0.5))
+      end
+    else
+      p[0] = (_r() - 0.5) * 0.050
+      s = 0.012 + _r() * 0.035
+      p[1] = head_y3d(s, 0.004)
+      p[2] = head_z3d(s, 0.004)
+      long_ = 0.18 + 0.12 * _r()
+      d = _unit(p[0] * 8, 0.35, 0.95)
+    end
+    w = hang_of3d(p[0], p[1] - 0.01, p[2])
+    for q in 4
+      push(o.bones, int(w[q * 2]))
+      push(o.weights, w[q * 2 + 1])
+    end
+    step_ = long_ / (_POINTS - 1)
+    drift = (_r() - 0.5) * 0.16
+    for k in _POINTS
+      for e in 3: push(o.p, p[e])
+      # it falls, and lies on the neck
+      pull = 0.42 + 0.10 * k
+      d = _unit(d[0] * (1 - 0.10 * k), d[1] - pull, d[2] + drift * 0.2)
+      for e in 3: p[e] = p[e] + d[e] * step_
+      off = 0.007 + 0.022 * layer * min(k * 0.5, 1.0) + 0.004
+      for _ in 2
+        a = flesh_at3d(f, p[0], p[1], p[2])
+        if a >= off: break
+        h = 0.004
+        gx = (flesh_at3d(f, p[0] + h, p[1], p[2]) - flesh_at3d(f, p[0] - h, p[1], p[2])) / (2 * h)
+        gy = (flesh_at3d(f, p[0], p[1] + h, p[2]) - a) / h
+        gz = (flesh_at3d(f, p[0], p[1], p[2] + h) - a) / h
+        g = _unit(gx + (-0.05 if p[0] <= 0.0 else 0.05), gy, gz)
+        for e in 3: p[e] = p[e] + g[e] * (off - a)
+      end
+    end
+    push(o.wide, 0.026 + 0.016 * _r())
+    push(o.shade, 0.80 + 0.45 * _r())
+    n = 6.0
+    if i < many or i >= many + lock: n = min(t, 1.0) * 4.999
+    push(o.node, int(n))
+    push(o.near, n - int(n))
+  end
+  ret o
+end
+
+fn mane3d(color) Mane3d
+  if _lie == null: _lie = _grow()
+  m = new Mane3d
+  m.color = color
+  m.mane_long = 1
+  m.tail_long = 1
+  m._q = new f64[_NODES * 6]
+  m._chain = new f64[_LINKS * 6]
+  m._was = new f64[_NODES * 3]
+  n = len(_lie.wide)
+  all = n + _TAILS
+  m.ribbons = new f32[all * _POINTS * 12]
+  at = new f32[0]
+  order = new i32[0]
+  _seed = 9
+  for i in all
+    column = int(_r() * 8)
+    flip = _r() < 0.5
+    shade = _lie.shade[i] if i < n else 0.78 + 0.5 * _r()
+    begin_ = 0.12 if i < n else 0.16
+    for k in _POINTS
+      t = k / (_POINTS - 1.0)
+      for q in 2
+        push(at, (column + 0.02 + 0.96 * (q if not flip else 1 - q)) / 8)
+        push(at, begin_ + (1 - begin_) * t)
+        push(at, shade)
+      end
+      if k > 0
+        a = (i * _POINTS + k) * 2
+        for q in [a - 2, a - 1, a + 1, a - 2, a + 1, a]: push(order, q)
+      end
+    end
+  end
+  m.model = painted3d(m.ribbons[:], at, order, strands3d(color))
+  room3d(m.model, [-1.3, -0.5, -2.0, 1.3, 2.9, 2.1])
+  ret m
+end
+
+# Everything moves a step: b: 12 numbers of each bone, w: 9 numbers how the horse is turned and sized, then where it is, then its size.
+fn mane_step3d(m Mane3d, b f64[], w f64[], dt f64, wind f64[], lift f64, wag f64)
+  o = _lie
+  size = w[12]
+  fresh = not m._begun
+  # where the nodes would be if nothing swung
+  let root f64[] = new f64[_NODES * 3]
+  let many f64[] = new f64[_NODES]
+  let sway f64[] = new f64[_NODES * 3]
+  for i in _NODES
+    y = [1.50, 1.62, 1.74, 1.84, 1.90, 1.90, head_y3d(0.20, 0.02)][i]
+    z = [0.50, 0.58, 0.68, 0.80, 0.94, 1.04, head_z3d(0.20, 0.02)][i]
+    j = [CHEST, NECK, NECK, NECK + 1, NECK + 2, HEAD, HEAD][i] * 12
+    x = -0.10 if i < 6 else 0.0
+    px = b[j] * x + b[j + 1] * y + b[j + 2] * z + b[j + 9]
+    py = b[j + 3] * x + b[j + 4] * y + b[j + 5] * z + b[j + 10]
+    pz = b[j + 6] * x + b[j + 7] * y + b[j + 8] * z + b[j + 11]
+    a = i * 6
+    q = m._q
+    for e in 3
+      now = w[e * 3] * px + w[e * 3 + 1] * py + w[e * 3 + 2] * pz + w[9 + e]
+      if fresh or abs(q[a + e] - now) > 1.5
+        q[a + e] = now
+        q[a + 3 + e] = 0
+      else
+        if dt <= 0.0                                                      # no time went by: it goes along as it flies
+          q[a + e] = q[a + e] + now - m._was[i * 3 + e]
+        else
+          steps = 1 + int(dt / 0.012)
+          h = dt / steps
+          for _ in steps
+            q[a + 3 + e] = q[a + 3 + e] + ((now - q[a + e]) * 95 - q[a + 3 + e] * 7.5 + wind[e] * 9) * h
+            q[a + e] = q[a + e] + q[a + 3 + e] * h
+          end
+        end
+      end
+      m._was[i * 3 + e] = now
+      root[i * 3 + e] = q[a + e] - now
+    end
+    # back into the horse
+    for e in 3: sway[i * 3 + e] = (w[e] * root[i * 3] + w[3 + e] * root[i * 3 + 1] + w[6 + e] * root[i * 3 + 2]) / (size * size)
+  end
+  d = m.ribbons
+  let off f64[] = new f64[_POINTS * 3]
+  let r f64[] = new f64[12]
+  for i in len(o.wide)
+    for e in 12: r[e] = 0
+    for q in 4
+      f = o.weights[i * 4 + q]
+      if f > 0.0
+        j = o.bones[i * 4 + q] * 12
+        for e in 12: r[e] = r[e] + b[j + e] * f
+      end
+    end
+    s = i * _POINTS * 3
+    x0 = o.p[s]
+    y0 = o.p[s + 1]
+    z0 = o.p[s + 2]
+    rx = r[0] * x0 + r[1] * y0 + r[2] * z0 + r[9]
+    ry = r[3] * x0 + r[4] * y0 + r[5] * z0 + r[10]
+    rz = r[6] * x0 + r[7] * y0 + r[8] * z0 + r[11]
+    n = o.node[i]
+    f = o.near[i]
+    gx = sway[n * 3] * (1 - f) + (sway[n * 3 + 3] * f if f > 0.0 else 0.0)
+    gy = sway[n * 3 + 1] * (1 - f) + (sway[n * 3 + 4] * f if f > 0.0 else 0.0)
+    gz = sway[n * 3 + 2] * (1 - f) + (sway[n * 3 + 5] * f if f > 0.0 else 0.0)
+    trem = 0.6 + 0.8 * o.shade[i]
+    for k in _POINTS
+      a = s + k * 3
+      t = k / (_POINTS - 1.0)
+      x = (o.p[a] - x0) * m.mane_long
+      y = (o.p[a + 1] - y0) * m.mane_long
+      z = (o.p[a + 2] - z0) * m.mane_long
+      l = sqrt(x * x + y * y + z * z)
+      # turned with the neck at the root, hanging at the end
+      c = 0.75 * min(t * 1.6, 1.0)
+      vx = (r[0] * x + r[1] * y + r[2] * z) * (1 - c) + x * c
+      vy = (r[3] * x + r[4] * y + r[5] * z) * (1 - c) + y * c
+      vz = (r[6] * x + r[7] * y + r[8] * z) * (1 - c) + z * c
+      u = t * trem * 1.25
+      vx += gx * u
+      vy += gy * u + min(sqrt(gx * gx + gz * gz), 0.3) * u * 0.55
+      vz += gz * u
+      h = l / max(sqrt(vx * vx + vy * vy + vz * vz), 0.0001)
+      off[k * 3] = rx + vx * h
+      off[k * 3 + 1] = ry + vy * h
+      off[k * 3 + 2] = rz + vz * h
+    end
+    _ribbon(d, i, off, o.wide[i], -1, 0.35, 0, 0.35)
+  end
+  _tail_step(m, b, w, dt, fresh, wind, lift, wag)
+  m._begun = true
+  remesh3d(m.model, d)
+end
+
+# side: which way the ribbon is broad: across its way and this direction
+fn _ribbon(d f32[], i, p f64[], wide f64, sx f64, sy f64, sz f64, thin f64)
+  for k in _POINTS
+    a = max(k - 1, 0) * 3
+    b = min(k + 1, _POINTS - 1) * 3
+    wx = p[b] - p[a]
+    wy = p[b + 1] - p[a + 1]
+    wz = p[b + 2] - p[a + 2]
+    l = max(sqrt(wx * wx + wy * wy + wz * wz), 0.000001)
+    wx = wx / l
+    wy = wy / l
+    wz = wz / l
+    ux = wy * sz - wz * sy
+    uy = wz * sx - wx * sz
+    uz = wx * sy - wy * sx
+    l = max(sqrt(ux * ux + uy * uy + uz * uz), 0.000001)
+    t = k / (_POINTS - 1.0)
+    h = wide * 0.5 * (1 - (1 - thin) * t * t) * min(0.7 + t * 1.5, 1.0) / l
+    for q in 2
+      o = ((i * _POINTS + k) * 2 + q) * 6
+      f = -h if q == 0 else h
+      d[o] = p[k * 3] + ux * f
+      d[o + 1] = p[k * 3 + 1] + uy * f
+      d[o + 2] = p[k * 3 + 2] + uz * f
+      d[o + 3] = wx
+      d[o + 4] = wy
+      d[o + 5] = wz
+    end
+  end
+end
+
+# The tail: a chain that hangs from the last bones, with hair around it.
+fn _tail_step(m Mane3d, b f64[], w f64[], dt f64, fresh bool, wind f64[], lift f64, wag f64)
+  size = w[12]
+  c = m._chain
+  long_ = 0.146 * size * m.tail_long
+  before = [c[12], c[13], c[14]]
+  let into f64[] = new f64[_LINKS * 3]
+  for i in 3                                     # the first ones go with the bones
+    y = [1.405, 1.355, 1.255][i]
+    z = [-0.785, -0.838, -0.862][i]
+    j = (TAIL + i) * 12
+    px = b[j + 1] * y + b[j + 2] * z + b[j + 9]
+    py = b[j + 4] * y + b[j + 5] * z + b[j + 10]
+    pz = b[j + 7] * y + b[j + 8] * z + b[j + 11]
+    for e in 3
+      c[i * 6 + e] = w[e * 3] * px + w[e * 3 + 1] * py + w[e * 3 + 2] * pz + w[9 + e]
+    end
+  end
+  jump = abs(c[18] - c[12]) + abs(c[19] - c[13]) + abs(c[20] - c[14]) > 1.0
+  if dt <= 0.0
+    for i in 3.._LINKS
+      for e in 3: c[i * 6 + e] = c[i * 6 + e] + c[12 + e] - before[e]
+    end
+  end
+  if fresh or jump
+    for i in 3.._LINKS
+      for e in 3
+        c[i * 6 + e] = c[i * 6 - 6 + e] - (long_ if e == 1 else 0.0)
+        c[i * 6 + 3 + e] = 0
+      end
+    end
+  elif dt > 0.0
+    steps = 1 + int(dt / 0.010)
+    h = dt / steps
+    for _ in steps
+      for i in 3.._LINKS
+        a = i * 6
+        for e in 3
+          v = c[a + 3 + e] * (1 - 2.6 * h) + (wind[e] * 3.2 - (9.0 if e == 1 else 0.0) - c[a + 3 + e] * abs(c[a + 3 + e]) * 0.35) * h
+          c[a + 3 + e] = v
+          into[i * 3 + e] = c[a + e]
+          c[a + e] = c[a + e] + v * h
+        end
+      end
+      for _ in 2
+        for i in 3.._LINKS
+          a = i * 6
+          x = c[a] - c[a - 6]
+          y = c[a + 1] - c[a - 5]
+          z = c[a + 2] - c[a - 4]
+          # stiff near the root: it goes on as the link before
+          k = [0.0, 0, 0, 0.20, 0.10, 0.05, 0.02, 0, 0][i]
+          if k > 0.0
+            x += (c[a - 6] - c[a - 12]) * k
+            y += (c[a - 5] - c[a - 11]) * k
+            z += (c[a - 4] - c[a - 10]) * k
+          end
+          l = long_ / max(sqrt(x * x + y * y + z * z), 0.00001)
+          c[a] = c[a - 6] + x * l
+          c[a + 1] = c[a - 5] + y * l
+          c[a + 2] = c[a - 4] + z * l
+        end
+      end
+      for i in 3.._LINKS
+        for e in 3: c[i * 6 + 3 + e] = (c[i * 6 + e] - into[i * 3 + e]) / h
+      end
+    end
+  end
+  # into the horse again
+  let p f64[] = new f64[_LINKS * 3]
+  for i in _LINKS
+    x = c[i * 6] - w[9]
+    y = c[i * 6 + 1] - w[10]
+    z = c[i * 6 + 2] - w[11]
+    for e in 3: p[i * 3 + e] = (w[e] * x + w[3 + e] * y + w[6 + e] * z) / (size * size)
+  end
+  let off f64[] = new f64[_POINTS * 3]
+  n = len(_lie.wide)
+  _seed = 21
+  for i in _TAILS
+    a = _r() * 6.283185307179586
+    ring = 0.35 + 0.65 * sqrt(_r())
+    from = _r() * _r() * 2.6
+    to = from + (_LINKS - 1 - from) * (0.62 + 0.38 * _r())
+    wide = 0.032 + 0.020 * _r()
+    spread = 0.7 + 0.6 * _r()
+    ca = cos(a)
+    sa = sin(a)
+    for k in _POINTS
+      t = k / (_POINTS - 1.0)
+      s = from + (to - from) * t
+      g = min(int(s), _LINKS - 2)
+      f = s - g
+      u = s / (_LINKS - 1)
+      r = (0.026 + 0.062 * min(u * 2.0, 1.0) - 0.034 * max(u - 0.6, 0.0) * 2.2) * ring * spread
+      q = g * 3
+      # across the chain
+      vy = p[q + 4] - p[q + 1]
+      vz = p[q + 5] - p[q + 2]
+      l = max(sqrt(vy * vy + vz * vz), 0.0001)
+      for e in 3
+        h0 = p[max(q - 3, 0) + e]
+        h1 = p[q + e]
+        h2 = p[q + 3 + e]
+        h3 = p[min(q + 6, (_LINKS - 1) * 3) + e]
+        m0 = (h2 - h0) * 0.5
+        m1 = (h3 - h1) * 0.5
+        off[k * 3 + e] = h1 + f * (m0 + f * (3 * (h2 - h1) - 2 * m0 - m1 + f * (m0 + m1 - 2 * (h2 - h1))))
+      end
+      off[k * 3] = off[k * 3] + ca * r * 1.15
+      off[k * 3 + 1] = off[k * 3 + 1] + sa * r * vz / l * -0.8
+      off[k * 3 + 2] = off[k * 3 + 2] + sa * r * vy / l * 0.8
+    end
+    _ribbon(m.ribbons, n + i, off, wide, ca, 0, -sa, 0.30)
+  end
+end

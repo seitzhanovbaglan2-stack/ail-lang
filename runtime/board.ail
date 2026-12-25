@@ -1,0 +1,743 @@
+# An ESP32-C6 made of nothing but a program: `ail prog.ail` runs programs for the chip on it. It reads the same file that
+# goes into the flash memory, executes the instructions one by one, and has those devices of the chip that std/robot and
+# runtime/chip_c6.ail use, at the same addresses. Time goes by the number of instructions, so every run is the same.
+#
+# board.exe program.bin seconds fast world       seconds: 0 is no limit; fast: 1 does not wait for the real time
+# world: what happens around the chip, such as "9=0@500, 9=1@700, 5-6=30cm": pin 9 at 500 ms ...; something 30 cm before the
+# ultrasonic sensor with trigger 5 and echo 6
+extern _handle "kernel32.dll" "GetStdHandle" (i32) ptr
+extern _write_to "kernel32.dll" "WriteFile" (ptr, ptr, i32, ptr, ptr) i32
+extern _read_from "kernel32.dll" "ReadFile" (ptr, ptr, i32, ptr, ptr) i32
+extern _peek "kernel32.dll" "PeekNamedPipe" (ptr, ptr, i32, ptr, ptr, ptr) i32
+extern _kind "kernel32.dll" "GetFileType" (ptr) i32
+extern _console "kernel32.dll" "GetConsoleMode" (ptr, ptr) i32
+extern _pressed "msvcrt.dll" "_kbhit" () i32
+extern _key "msvcrt.dll" "_getch" () i32
+
+const RAM = 0x40800000
+const ROOM = 0x80000
+const DEVICES = 0x60000000
+const DEVICE_WORDS = 0x30000
+const SPEED = 100                # instructions in a microsecond
+
+# the instructions, most frequent first
+const ADDI = 1
+const LW = 2
+const SW = 3
+const ADD = 4
+const BNE = 5
+const BEQ = 6
+const JAL = 7
+const JALR = 8
+const BLT = 9
+const BGE = 10
+const BLTU = 11
+const BGEU = 12
+const LUI = 13
+const LBU = 14
+const SB = 15
+const SLLI = 16
+const SRLI = 17
+const SRAI = 18
+const ANDI = 19
+const ORI = 20
+const XORI = 21
+const SLTI = 22
+const SLTIU = 23
+const SUB = 24
+const SLL = 25
+const SLT = 26
+const SLTU = 27
+const XOR = 28
+const SRL = 29
+const SRA = 30
+const OR = 31
+const AND = 32
+const MUL = 33
+const MULH = 34
+const MULHSU = 35
+const MULHU = 36
+const DIV = 37
+const DIVU = 38
+const REM = 39
+const REMU = 40
+const AUIPC = 41
+const LB = 42
+const LH = 43
+const LHU = 44
+const SH = 45
+const CSRRW = 46
+const CSRRS = 47
+const FENCE = 48
+const WRONG = 49
+
+global ram ptr
+global devices i32[]
+global now i64                   # microseconds
+global extra i64                 # those in which nothing was done
+global begun i64
+global fast = false
+global limit i64
+global polls = 0                 # how often in a row the program has only asked for the time
+global text bytes[4096]
+global text_n = 0
+global ending = false            # byte 4 has been sent: the next one is the exit code
+global typed i32[]
+global typed_at = 0
+global input_kind = -1           # 0 ended, 1 a file, 2 the keyboard, 3 a pipe
+global shown i32[]               # for each pin what was said last
+global changes i32[]             # and how often it has changed in this second
+global second = 0
+global noise = 88172645
+global read_word = 0
+global bad = false               # the last access was to a place where nothing is
+
+struct Event
+  at i64
+  pin i32
+  level i32
+end
+struct Echo
+  trigger i32
+  pin i32
+  cm f64[]
+  from i64[]
+  rise i64
+  fall i64
+  high i64
+end
+global events Event[]
+global echoes Echo[]
+global outside i32[]             # the level others give each pin; -1: nobody
+
+fn flush_text()
+  if text_n == 0: ret
+  let done = 0
+  _write_to(_handle(-11), text, text_n, addr(done), null)
+  text_n = 0
+end
+
+fn say(s str)
+  flush_text()
+  let done = 0
+  line = s + "\n"
+  _write_to(_handle(-12), line, len(line), addr(done), null)
+end
+
+fn leave(code)
+  flush_text()
+  exit(code)
+end
+
+# --- instructions ---
+fn bits(w, low, n) i32 = w >> low & (1 << n) - 1
+
+# The 4-byte form of a 2-byte instruction, or 0.
+fn wide_form(h) i32
+  q = h & 3
+  f = h >> 13 & 7
+  a = 8 + bits(h, 7, 3)
+  b = 8 + bits(h, 2, 3)
+  rd = bits(h, 7, 5)
+  r2 = bits(h, 2, 5)
+  v = bits(h, 2, 5) - (32 if h & 0x1000 != 0 else 0)
+  if q == 0
+    u = bits(h, 10, 3) << 3 | bits(h, 6, 1) << 2 | bits(h, 5, 1) << 6
+    if f == 0
+      u = bits(h, 11, 2) << 4 | bits(h, 7, 4) << 6 | bits(h, 6, 1) << 2 | bits(h, 5, 1) << 3
+      if u == 0: ret 0
+      ret u << 20 | 2 << 15 | b << 7 | 0x13
+    end
+    if f == 2: ret u << 20 | a << 15 | 2 << 12 | b << 7 | 0x03
+    if f == 6: ret u >> 5 << 25 | b << 20 | a << 15 | 2 << 12 | (u & 31) << 7 | 0x23
+    ret 0
+  end
+  if q == 1
+    if f == 0: ret v << 20 | rd << 15 | rd << 7 | 0x13
+    if f == 1 or f == 5
+      u = bits(h, 3, 3) << 1 | bits(h, 11, 1) << 4 | bits(h, 2, 1) << 5 | bits(h, 7, 1) << 6 | bits(h, 6, 1) << 7 | bits(h, 9, 2) << 8 | bits(h, 8, 1) << 10
+      if h & 0x1000 != 0: u -= 2048
+      ret bits(u, 20, 1) << 31 | bits(u, 1, 10) << 21 | bits(u, 11, 1) << 20 | bits(u, 12, 8) << 12 | (1 if f == 1 else 0) << 7 | 0x6F
+    end
+    if f == 2: ret v << 20 | rd << 7 | 0x13
+    if f == 3
+      if rd == 2
+        u = bits(h, 6, 1) << 4 | bits(h, 2, 1) << 5 | bits(h, 5, 1) << 6 | bits(h, 3, 2) << 7
+        if h & 0x1000 != 0: u -= 512
+        ret u << 20 | 2 << 15 | 2 << 7 | 0x13
+      end
+      if v == 0: ret 0
+      ret v << 12 | rd << 7 | 0x37
+    end
+    if f == 4
+      k = bits(h, 10, 2)
+      if k == 0: ret (v & 31) << 20 | a << 15 | 5 << 12 | a << 7 | 0x13
+      if k == 1: ret 0x40000000 | (v & 31) << 20 | a << 15 | 5 << 12 | a << 7 | 0x13
+      if k == 2: ret v << 20 | a << 15 | 7 << 12 | a << 7 | 0x13
+      if h & 0x1000 != 0: ret 0
+      s = bits(h, 5, 2)
+      g = 0
+      if s > 0: g = s + 3 if s == 1 else s + 4
+      ret (0x40000000 if s == 0 else 0) | b << 20 | a << 15 | g << 12 | a << 7 | 0x33
+    end
+    u = bits(h, 3, 2) << 1 | bits(h, 10, 2) << 3 | bits(h, 2, 1) << 5 | bits(h, 5, 2) << 6
+    if h & 0x1000 != 0: u -= 256
+    ret bits(u, 12, 1) << 31 | bits(u, 5, 6) << 25 | a << 15 | (f - 6) << 12 | bits(u, 1, 4) << 8 | bits(u, 11, 1) << 7 | 0x63
+  end
+  if f == 0: ret r2 << 20 | rd << 15 | 1 << 12 | rd << 7 | 0x13
+  if f == 2: ret (bits(h, 4, 3) << 2 | bits(h, 12, 1) << 5 | bits(h, 2, 2) << 6) << 20 | 2 << 15 | 2 << 12 | rd << 7 | 0x03
+  if f == 4
+    if h & 0x1000 == 0
+      if r2 == 0: ret rd << 15 | 0x67
+      ret r2 << 20 | rd << 7 | 0x33
+    end
+    if r2 == 0 and rd == 0: ret 0x00100073
+    if r2 == 0: ret rd << 15 | 1 << 7 | 0x67
+    ret r2 << 20 | rd << 15 | rd << 7 | 0x33
+  end
+  if f == 6
+    u = bits(h, 9, 4) << 2 | bits(h, 7, 2) << 6
+    ret u >> 5 << 25 | r2 << 20 | 2 << 15 | 2 << 12 | (u & 31) << 7 | 0x23
+  end
+  ret 0
+end
+
+global kinds i32[]               # for every 2 bytes of memory the instruction there, taken apart; 0: not looked at yet
+global values i32[]
+
+fn take_apart(k)
+  let p ptr = ram + k * 2
+  w = p[0] | p[1] << 8
+  size = 2
+  if w & 3 == 3
+    w = load(p)
+    size = 4
+  else: w = wide_form(w)
+  f = bits(w, 12, 3)
+  g = bits(w, 25, 7)
+  code = w & 127
+  op = WRONG
+  v = w >> 20
+  if code == 0x13
+    op = [ADDI, SLLI, SLTI, SLTIU, XORI, SRLI, ORI, ANDI][f]
+    if f == 5 and g == 32: op = SRAI
+    if f == 1 and g != 0 or f == 5 and g != 0 and g != 32: op = WRONG
+    if f == 1 or f == 5: v = v & 31
+  elif code == 0x33
+    if g == 0: op = [ADD, SLL, SLT, SLTU, XOR, SRL, OR, AND][f]
+    elif g == 1: op = [MUL, MULH, MULHSU, MULHU, DIV, DIVU, REM, REMU][f]
+    elif g == 32 and f == 0: op = SUB
+    elif g == 32 and f == 5: op = SRA
+  elif code == 0x03: op = [LB, LH, LW, WRONG, LBU, LHU, WRONG, WRONG][f]
+  elif code == 0x23
+    op = [SB, SH, SW, WRONG, WRONG, WRONG, WRONG, WRONG][f]
+    v = w >> 25 << 5 | bits(w, 7, 5)
+  elif code == 0x63
+    op = [BEQ, BNE, WRONG, WRONG, BLT, BGE, BLTU, BGEU][f]
+    v = w >> 31 << 12 | bits(w, 7, 1) << 11 | bits(w, 25, 6) << 5 | bits(w, 8, 4) << 1
+  elif code == 0x6F
+    op = JAL
+    v = w >> 31 << 20 | bits(w, 12, 8) << 12 | bits(w, 20, 1) << 11 | bits(w, 21, 10) << 1
+  elif code == 0x67: op = JALR
+  elif code == 0x37 or code == 0x17
+    op = LUI if code == 0x37 else AUIPC
+    v = w & -4096
+  elif code == 0x0F: op = FENCE
+  elif code == 0x73
+    if f == 1: op = CSRRW
+    elif f == 2: op = CSRRS
+    v = v & 4095
+  end
+  kinds[k] = op | bits(w, 7, 5) << 8 | bits(w, 15, 5) << 13 | bits(w, 20, 5) << 18 | size << 24
+  values[k] = v
+end
+
+fn product_high(a i64, b i64) i32 = int(a * b >> 32)
+
+# --- devices ---
+fn device(at) i32 = devices[(at - DEVICES) / 4]
+
+fn time_goes(count i64)
+  now = count / SPEED + extra
+  while len(events) > 0 and events[0].at <= now
+    e = events[0]
+    outside[e.pin] = e.level
+    for i in 1..len(events): events[i - 1] = events[i]
+    pop(events)
+  end
+  if limit > 0 and now > limit
+    flush_text()
+    say(f"still running after {limit / 1000000} s")
+    exit(124)
+  end
+  if now > 2000000
+    if device(0x600B1C00) != 0 or device(0x600B1C1C) & 0x40040000 == 0 or device(0x60008048) & 0x4000 != 0
+      say("a watchdog of the chip would restart it now")
+      leave(1)
+    end
+  end
+  if not fast
+    ahead = now - (time_us() - begun)
+    if ahead > 3000
+      flush_text()
+      sleep(int(ahead / 1000))
+    end
+  end
+end
+
+# Is there something to read? Fills `typed`.
+fn listen() bool
+  if typed_at < len(typed): ret true
+  typed_at = 0
+  while len(typed) > 0: pop(typed)
+  h = _handle(-10)
+  if input_kind < 0
+    let mode = 0
+    input_kind = _kind(h) & 0xF
+    if input_kind == 2 and _console(h, addr(mode)) == 0: input_kind = 0
+    if input_kind == 0: push(typed, 4)
+  end
+  let b bytes[256]
+  let n = 0
+  if input_kind == 2
+    if _pressed() == 0: ret false
+    c = _key()
+    if c == 3: leave(130)
+    if c == '\r': c = '\n'
+    if c == 8: write("\x08 \x08")
+    else: putc(c)
+    push(typed, c)
+  elif input_kind == 3 and _peek(h, null, 0, null, addr(n), null) != 0 and n == 0: ret false
+  elif input_kind != 0
+    flush_text()
+    n = 0
+    _read_from(h, b, 256, addr(n), null)
+    for i in n: push(typed, b[i])
+    if n == 0
+      input_kind = 0
+      push(typed, 4)                             # the end
+    end
+  end
+  ret len(typed) > 0
+end
+
+# How a pin is used now: -1 not at all or as an input, 0 or 1, 1000 + parts of a thousand of the power, 10000 + microseconds of a servo.
+fn output_of(pin) i32
+  if device(0x60090004 + pin * 4) >> 12 & 7 != 1 or device(0x60091020) >> pin & 1 == 0: ret -1
+  way = device(0x60091554 + pin * 4)
+  if way & 0x200 == 0 and way & 0xFF != 128: ret -1
+  if way & 0xFF == 128: ret device(0x60091004) >> pin & 1
+  channel = way & 0xFF
+  if channel > 5: ret -1
+  at = 0x60007000 + channel * 0x14
+  setup = device(at)
+  if setup & 4 == 0 or device(0x60096034) & 3 != 1 or device(0x60096038) & 0x700000 != 0x700000: ret 0
+  timer = device(0x600070A0 + (setup & 3) * 8)
+  if timer & 0x1800000 != 0: ret 0
+  whole = 1 << (timer & 31)
+  part = device(at + 8) >> 4
+  each = i64(timer >> 5 & 0x3FFFF) * whole / 256 # of 40 in a microsecond
+  if each == 0: ret 0
+  if each > 400000: ret 10000 + int(each * part / whole / 40)
+  ret 1000 + int(i64(part) * 1000 / whole)
+end
+
+fn look_at_pins(changed)
+  if int(now / 1000000) != second
+    second = int(now / 1000000)
+    for i in 31: changes[i] = 0
+  end
+  for pin in 31
+    if changed != -1 and changed != pin: continue
+    v = output_of(pin)
+    if v == shown[pin]: continue
+    old = shown[pin]
+    shown[pin] = v
+    for e in echoes
+      if e.trigger == pin
+        if v == 1: e.high = now
+        elif old == 1 and now - e.high >= 9
+          cm = -1.0
+          for i, t in e.from: if t <= now: cm = e.cm[i]
+          if cm >= 0
+            e.rise = now + 400
+            e.fall = e.rise + i64(cm * 58)
+          end
+        end
+      end
+    end
+    changes[pin] += 1
+    if changes[pin] > 12: continue
+    s = fixed(float(int(now / 1000)) / 1000, 3)
+    while len(s) < 8: s = " " + s
+    s += f" s  pin {pin} "
+    if v == -1: s += "gives no power"
+    elif v == 0: s += "off"
+    elif v == 1: s += "on"
+    elif v >= 10000: s += f"servo {(v - 10000 - 500) * 9 / 100}"
+    else: s += f"power {(v - 1000) / 10} %"
+    if changes[pin] == 12: s += " ... (it changes quickly)"
+    say(s)
+  end
+end
+
+fn level_of(pin) i32
+  for e in echoes
+    if e.pin == pin: ret int(now >= e.rise and now < e.fall)
+  end
+  v = output_of(pin)
+  if v == 0 or v == 1: ret v
+  if outside[pin] >= 0: ret outside[pin]
+  ret device(0x60090004 + pin * 4) >> 8 & 1      # pulled up
+end
+
+fn device_load(at, count i64)
+  k = at - DEVICES
+  if k < 0 or k >= DEVICE_WORDS * 4 or k & 3 != 0
+    bad = true
+    ret
+  end
+  read_word = devices[k / 4]
+  if at == 0x6000A004
+    read_word = read_word & 0x3FFFFFFF | 1 << 29
+    ret
+  end
+  if at == 0x6000A040 or at == 0x6000A044
+    ticks = now * 16
+    read_word = int(ticks) if at == 0x6000A044 else int(ticks >> 32)
+    ret
+  end
+  if at == 0x6000F004
+    time_goes(count)
+    read_word = 2
+    if listen(): read_word = 6
+  elif at == 0x6000F000
+    read_word = 0
+    if listen()
+      read_word = typed[typed_at]
+      typed_at += 1
+    end
+  elif at == 0x600B2808
+    noise = noise * 1664525 + 1013904223
+    read_word = noise ^ noise >> 15
+  elif at == 0x6009103C
+    time_goes(count)
+    read_word = 0
+    for pin in 31: read_word = read_word | level_of(pin) << pin
+  end
+  polls = 0
+end
+
+fn device_store(at, v, count i64)
+  k = at - DEVICES
+  if k < 0 or k >= DEVICE_WORDS * 4 or k & 3 != 0
+    bad = true
+    ret
+  end
+  k = k / 4
+  if at == 0x6000A004                            # a look at the clock
+    polls += 1
+    if polls > 100: extra += 5                   # it only waits
+    time_goes(count)
+    ret
+  end
+  if at == 0x6000F004: ret
+  polls = 0
+  if at == 0x6000F000
+    c = v & 255
+    if ending: leave(c)
+    if c == 4: ending = true
+    else
+      if text_n == 4096: flush_text()
+      text[text_n] = c
+      text_n += 1
+    end
+    ret
+  end
+  if (at == 0x600B1C00 or at == 0x600B1C14) and device(0x600B1C18) != 0x50D83AA1: ret      # locked
+  if at == 0x600B1C1C and device(0x600B1C20) != 0x50D83AA1: ret
+  if at == 0x60008048 and device(0x60008064) != 0x50D83AA1: ret
+  pins = at >= 0x60090000 and at < 0x60092000
+  if at == 0x60091008 or at == 0x6009100C or at == 0x60091024 or at == 0x60091028
+    to = (0x60091004 if at < 0x60091020 else 0x60091020)
+    old = device(to)
+    v = old | v if at == 0x60091008 or at == 0x60091024 else old & ~v
+    k = (to - DEVICES) / 4
+  end
+  time_goes(count)
+  devices[k] = v
+  if at >= 0x60007000 and at < 0x60007200
+    if at >= 0x600070A0 and at < 0x600070C0: devices[k] = v & ~(1 << 26)
+    look_at_pins(-1)
+  elif at >= 0x60090004 and at < 0x60090080: look_at_pins((at - 0x60090004) / 4)
+  elif at >= 0x60091554 and at < 0x600915D0: look_at_pins((at - 0x60091554) / 4)
+  elif pins: look_at_pins(-1)
+end
+
+# --- the processor ---
+fn run(start)
+  let x i32[32]
+  let special i32[4096]
+  let r = x
+  memory = ram
+  let k_of i32[] = kinds
+  let v_of i32[] = values
+  let count i64 = 0
+  let look_at i64 = 1000000
+  pc = start
+  while true
+    here = pc - RAM
+    if here < 0 or here >= ROOM
+      say("the program left its memory")
+      leave(1)
+    end
+    k = here >> 1
+    w = k_of[k]
+    if w == 0
+      take_apart(k)
+      w = k_of[k]
+    end
+    v = v_of[k]
+    op = w & 255
+    a = r[w >> 13 & 31]
+    b = r[w >> 18 & 31]
+    d = w >> 8 & 31
+    next = pc + (w >> 24)
+    count += 1
+    if count > look_at
+      look_at = count + 1000000
+      time_goes(count)
+      flush_text()
+    end
+    trap = 0
+    about = 0
+    if op < BLT
+      if op < ADD
+        if op == ADDI: r[d] = a + v
+        else
+          at = a + v - RAM
+          if at >= 0 and at < ROOM - 3
+            if op == LW: r[d] = load(memory + at)
+            else
+              store(memory + at, b)
+              k_of[at >> 1] = 0
+              k_of[(at >> 1) + 1] = 0
+            end
+          else
+            bad = false
+            if op == LW: device_load(a + v, count)
+            else: device_store(a + v, b, count)
+            if bad
+              trap = 5 if op == LW else 7
+              about = a + v
+            elif op == LW: r[d] = read_word
+          end
+        end
+      elif op == ADD: r[d] = a + b
+      elif op == BNE
+        if a != b: next = pc + v
+      elif op == BEQ
+        if a == b: next = pc + v
+      elif op == JAL
+        r[d] = next
+        next = pc + v
+      else
+        r[d] = next
+        next = a + v & -2
+      end
+    elif op < SLLI
+      if op == BLT
+        if a < b: next = pc + v
+      elif op == BGE
+        if a >= b: next = pc + v
+      elif op == BLTU
+        if a ^ -2147483648 < b ^ -2147483648: next = pc + v
+      elif op == BGEU
+        if a ^ -2147483648 >= b ^ -2147483648: next = pc + v
+      elif op == LUI: r[d] = v
+      else
+        at = a + v - RAM
+        if at < 0 or at >= ROOM
+          trap = 5 if op == LBU else 7
+          about = a + v
+        elif op == LBU: r[d] = memory[at]
+        else
+          memory[at] = b
+          k_of[at >> 1] = 0
+        end
+      end
+    elif op < SUB
+      if op == SLLI: r[d] = a << v
+      elif op == SRLI: r[d] = int((i64(a) & 0xFFFFFFFF) >> v)
+      elif op == SRAI: r[d] = a >> v
+      elif op == ANDI: r[d] = a & v
+      elif op == ORI: r[d] = a | v
+      elif op == XORI: r[d] = a ^ v
+      elif op == SLTI: r[d] = int(a < v)
+      else: r[d] = int(a ^ -2147483648 < v ^ -2147483648)
+    elif op < MUL
+      if op == SUB: r[d] = a - b
+      elif op == SLL: r[d] = a << (b & 31)
+      elif op == SLT: r[d] = int(a < b)
+      elif op == SLTU: r[d] = int(a ^ -2147483648 < b ^ -2147483648)
+      elif op == XOR: r[d] = a ^ b
+      elif op == SRL: r[d] = int((i64(a) & 0xFFFFFFFF) >> (b & 31))
+      elif op == SRA: r[d] = a >> (b & 31)
+      elif op == OR: r[d] = a | b
+      else: r[d] = a & b
+    elif op < AUIPC
+      let p i64 = i64(a) & 0xFFFFFFFF
+      let q i64 = i64(b) & 0xFFFFFFFF
+      if op == MUL: r[d] = a * b
+      elif op == MULH: r[d] = product_high(a, b)
+      elif op == MULHSU: r[d] = product_high(a, q)
+      elif op == MULHU: r[d] = product_high(p, q)
+      elif b == 0: r[d] = -1 if op == DIV or op == DIVU else a
+      elif op == DIV: r[d] = int(i64(a) / b)
+      elif op == DIVU: r[d] = int(p / q)
+      elif op == REM: r[d] = int(i64(a) % b)
+      else: r[d] = int(p % q)
+    elif op == AUIPC: r[d] = pc + v
+    elif op == CSRRW
+      old = special[v]
+      special[v] = a
+      r[d] = old
+    elif op == CSRRS
+      r[d] = special[v]
+      special[v] = special[v] | a
+    elif op == LB or op == LH or op == LHU or op == SH
+      at = a + v - RAM
+      if at < 0 or at >= ROOM - 1
+        trap = 7 if op == SH else 5
+        about = a + v
+      elif op == LB: r[d] = memory[at] << 24 >> 24
+      elif op == LH: r[d] = (memory[at] | memory[at + 1] << 8) << 16 >> 16
+      elif op == LHU: r[d] = memory[at] | memory[at + 1] << 8
+      else
+        memory[at] = b
+        memory[at + 1] = b >> 8
+        k_of[at >> 1] = 0
+      end
+    elif op != FENCE
+      trap = 2
+    end
+    if trap != 0
+      special[0x342] = trap
+      special[0x341] = pc
+      special[0x343] = about
+      next = special[0x305] & -256               # like the chip: a table at a multiple of 256
+      if next == 0
+        say("the processor stopped: no handler for a fault")
+        leave(1)
+      end
+    end
+    r[0] = 0
+    pc = next
+  end
+end
+
+# --- the program file ---
+fn word(s str, at) i32 = s[at] | s[at + 1] << 8 | s[at + 2] << 16 | s[at + 3] << 24
+
+fn wrong_file(why str)
+  say("not a program for the ESP32-C6: " + why)
+  exit(2)
+end
+
+fn main()
+  words = args()
+  s = read_file(words[1])
+  if s == null or len(s) < 32: wrong_file("no such file")
+  limit = i64(float(words[2]) * 1000000)
+  fast = words[3] == "1"
+  if s[0] != 0xE9: wrong_file("it does not begin with E9")
+  if s[12] | s[13] << 8 != 13: wrong_file("it is for another chip")
+  ram = alloc(ROOM)
+  for i in ROOM: ram[i] = i * 29 ^ i >> 7        # memory is full of garbage when a chip starts
+  devices = new i32[DEVICE_WORDS]
+  kinds = new i32[ROOM / 2 + 2]
+  values = new i32[ROOM / 2 + 2]
+  shown = new i32[31]
+  changes = new i32[31]
+  outside = new i32[31]
+  typed = new i32[0]
+  events = new Event[0]
+  echoes = new Echo[0]
+  for i in 31
+    shown[i] = -1
+    outside[i] = -1
+    devices[(0x60091554 - DEVICES) / 4 + i] = 128
+    devices[(0x60090004 - DEVICES) / 4 + i] = 0x800
+  end
+  devices[(0x600B1C00 - DEVICES) / 4] = 1 << 12  # the loader's watchdogs run
+  devices[(0x60008048 - DEVICES) / 4] = 1 << 14
+  devices[(0x60096034 - DEVICES) / 4] = 1
+  devices[(0x60096038 - DEVICES) / 4] = 1 << 22
+  for i in 4: devices[(0x600070A0 - DEVICES) / 4 + i * 2] = 1 << 24
+  at = 24
+  sum = 0xEF
+  for i in s[1]
+    to = word(s, at) - RAM
+    n = word(s, at + 4)
+    at += 8
+    if to < 0 or n < 0 or to + n > 0x7C610 or n & 3 != 0 or at + n > len(s): wrong_file("a piece of it does not fit into the memory")
+    for j in n
+      ram[to + j] = s[at + j]
+      sum = sum ^ s[at + j]
+    end
+    at += n
+  end
+  at = at | 15
+  if s[at] != sum: wrong_file("its checksum is wrong")
+  if len(s) != at + 33: wrong_file("its length is wrong")
+  if len(words) > 4: read_world(words[4])
+  begun = time_us()
+  run(word(s, 4))
+end
+
+fn read_world(s str)
+  for part in split(s, ",")
+    t = ""
+    for c in part: if c != ' ': t += chr(c)
+    if len(t) == 0: continue
+    let from i64 = 0
+    k = find(t, "@")
+    if k >= 0
+      from = i64(int(t[k + 1:])) * 1000
+      t = t[:k]
+    end
+    k = find(t, "=")
+    if k < 1
+      say(f"--world: '{part}' should be like 9=1@500 or 5-6=30cm@500")
+      exit(2)
+    end
+    name = t[:k]
+    value = t[k + 1:]
+    dash = find(name, "-")
+    if dash > 0
+      let e Echo = null
+      for x in echoes: if x.trigger == int(name[:dash]) and x.pin == int(name[dash + 1:]): e = x
+      if e == null
+        e = Echo(int(name[:dash]), int(name[dash + 1:]), [], [], 0, 0, 0)
+        push(echoes, e)
+      end
+      push(e.cm, float(value))
+      push(e.from, from)
+    else
+      pin = int(name)
+      if pin < 0 or pin > 30
+        say(f"--world: there is no pin {pin}")
+        exit(2)
+      end
+      i = len(events)
+      push(events, Event(from, pin, int(value)))
+      while i > 0
+        if events[i - 1].at <= from: break
+        x = events[i]
+        events[i] = events[i - 1]
+        events[i - 1] = x
+        i -= 1
+      end
+    end
+  end
+end

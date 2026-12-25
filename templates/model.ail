@@ -1,0 +1,33 @@
+# model: makes 3D models and saves them as .glb files for other programs, games and web pages: a windmill that turns, a person with bones who walks and waves
+use "std/3d"
+use "std/glb"
+use "std/person"
+
+# A model is a group of parts. Sizes in metres; 0, 0, 0 is the middle of its foot; y is up; it looks to +z.
+global mill = group()
+add(mill, put(tube(0.9, 0.55, 2.6, 0xE8E0D0), 0, 1.3, 0))                  # radius below, radius above, height, color
+add(mill, put(cone(0.7, 0.7, 0x9A3A2A), 0, 2.95, 0))
+door = add(mill, put(soft_box(0.5, 1, 0.1, 0.02, 1, 0x6A4326), 0, 0.5, 0.84))
+turn(door, -8, 0, 0)                                                      # degrees around x, y, z
+
+# What moves is a part of its own, and its middle is where it turns.
+global wings = add(mill, put(group(), 0, 2.5, 0.75))
+hub = add(wings, turn(cylinder(0.09, 0.25, 0x404448), 90, 0, 0))
+hub.metal = 1                                                             # shine, metal, clear (glass) and glow go into the file too
+hub.shine = 0.7
+for i in 4
+  arm = add(wings, turn(group(), 0, 0, i * 90))
+  add(arm, put(box(0.06, 1.5, 0.04, 0x6A4326), 0, 0.8, 0.08))
+  add(arm, turn(put(box(0.34, 1.1, 0.02, 0xF4EFE2), 0.2, 0.95, 0.08), 0, 12, 0))
+end
+
+# A movement: where everything is after t seconds. At its end it is as at its beginning, then it can go round and round.
+fn spin(t f64): turn(wings, 0, 0, t * 90)
+glb_move("spin", 4, spin)
+if save_glb(mill, "mill.glb"): print("mill.glb")
+
+# A person: bones, seven shapes of the face, and all movements of act() that are named.
+p = person("man")
+p.shirt.color = 0x2A5A9A
+wear(p, "hat")
+if save_person(p, "man.glb", "stand walk run sit wave talk"): print("man.glb")

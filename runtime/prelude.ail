@@ -1,0 +1,1075 @@
+# Built-in functions, written in AIL. Only the ones a program uses reach its EXE.
+# A leading __ on an extern is dropped from the imported name.
+extern __GetStdHandle "kernel32.dll" (i32) ptr
+extern __WriteFile "kernel32.dll" (ptr, ptr, i32, ptr, ptr) i32
+extern __ReadFile "kernel32.dll" (ptr, ptr, i32, ptr, ptr) i32
+extern __ExitProcess "kernel32.dll" (i32)
+extern __SetConsoleOutputCP "kernel32.dll" (i32) i32
+extern __VirtualAlloc "kernel32.dll" (ptr, i64, i32, i32) ptr
+extern __VirtualFree "kernel32.dll" (ptr, i64, i32) i32
+extern __RtlZeroMemory "kernel32.dll" (ptr, i64)
+extern __GetModuleHandleW "kernel32.dll" (ptr) ptr
+extern __GetCurrentThreadStackLimits "kernel32.dll" (ptr, ptr)
+extern __RtlMoveMemory "kernel32.dll" (ptr, ptr, i64)
+extern __CreateFileW "kernel32.dll" (ptr, i32, i32, ptr, i32, i32, ptr) ptr
+extern __GetFileSize "kernel32.dll" (ptr, ptr) i32
+extern __CloseHandle "kernel32.dll" (ptr) i32
+extern __MultiByteToWideChar "kernel32.dll" (i32, i32, ptr, i32, ptr, i32) i32
+extern __WideCharToMultiByte "kernel32.dll" (i32, i32, ptr, i32, ptr, i32, ptr, ptr) i32
+extern __GetCommandLineW "kernel32.dll" () ptr
+extern __GetTickCount "kernel32.dll" () i32
+extern __Sleep "kernel32.dll" (i32)
+extern __QueryPerformanceCounter "kernel32.dll" (ptr) i32
+extern __QueryPerformanceFrequency "kernel32.dll" (ptr) i32
+extern ___gcvt "msvcrt.dll" (f64, i32, ptr) ptr
+extern __atof "msvcrt.dll" (ptr) f64
+extern ___atoi64 "msvcrt.dll" (ptr) i64
+extern ___i64toa "msvcrt.dll" (i64, ptr, i32) ptr
+extern sqrt "msvcrt.dll" (f64) f64
+extern sin "msvcrt.dll" (f64) f64
+extern cos "msvcrt.dll" (f64) f64
+extern tan "msvcrt.dll" (f64) f64
+extern atan2 "msvcrt.dll" (f64, f64) f64
+extern exp "msvcrt.dll" (f64) f64
+extern log "msvcrt.dll" (f64) f64
+extern pow "msvcrt.dll" (f64, f64) f64
+extern fmod "msvcrt.dll" (f64, f64) f64
+extern floor "msvcrt.dll" (f64) f64
+extern ceil "msvcrt.dll" (f64) f64
+
+global __seed = 0
+
+# --- output ---
+fn __write(p ptr, n i32)
+  let done = 0
+  __WriteFile(__GetStdHandle(-11), p, n, addr(done), null)
+end
+
+fn __print_str(p ptr)
+  __write(p, __strlen(p))
+end
+
+fn __print_text(s str)
+  __write(s, len(s))
+end
+
+fn __print_bool(b bool)
+  __print_text(__str_bool(b))
+end
+
+fn __print_int(n i32)
+  let b bytes[12]
+  let i = __digits(n, b)
+  __write(b + i, 11 - i)
+end
+
+fn __print_long(n i64)
+  let b bytes[24]
+  __print_str(___i64toa(n, b, 10))
+end
+
+fn __print_float(x f64)
+  let b bytes[40]
+  __format_float(x, b)
+  __print_str(b)
+end
+
+# Write n at the end of 12 bytes and return where it starts. Works on negative
+# values so that -2147483648 is right.
+fn __digits(n i32, b ptr) i32
+  let i = 11
+  let m = n
+  if m > 0
+    m = -m
+  end
+  while true
+    i -= 1
+    b[i] = '0' - m % 10
+    m = m / 10
+    if m == 0
+      break
+    end
+  end
+  if n < 0
+    i -= 1
+    b[i] = '-'
+  end
+  ret i
+end
+
+# The shortest text that reads back as exactly x.
+fn __format_float(x f64, b ptr)
+  let digits = 15
+  while true
+    ___gcvt(x, digits, b)
+    if digits == 17 or __atof(b) == x
+      break
+    end
+    digits += 1
+  end
+  # 1. -> 1.0, 1.e+020 -> 1e+20
+  let n = 0
+  let sign = false
+  let i = 0
+  while b[i]
+    let c = b[i]
+    i += 1
+    let skip = c == '.' and b[i] == 'e' or sign and c == '0'
+    if not skip
+      b[n] = c
+      n += 1
+      sign = c == '+' or c == '-' and n > 1
+    end
+  end
+  if b[n - 1] == '.'
+    b[n] = '0'
+    n += 1
+  end
+  b[n] = 0
+end
+
+fn putc(c i32)
+  __write(addr(c), 1)
+end
+
+# --- input ---
+global __in bytes[4096]
+global __in_at = 0
+global __in_end = 0
+
+fn getc() i32
+  if __in_at == __in_end
+    __in_at = 0
+    __in_end = 0
+    __ReadFile(__GetStdHandle(-10), __in, 4096, addr(__in_end), null)
+    if __in_end == 0
+      ret -1
+    end
+  end
+  __in_at += 1
+  ret __in[__in_at - 1]
+end
+
+fn read_int() i32
+  let c = getc()
+  while c != -1 and c != '-' and (c < '0' or c > '9')
+    c = getc()
+  end
+  let neg = c == '-'
+  if neg
+    c = getc()
+  end
+  let n = 0
+  while c >= '0' and c <= '9'
+    n = n * 10 + c - '0'
+    c = getc()
+  end
+  if c == '\r'
+    getc()
+  end
+  if neg
+    ret -n
+  end
+  ret n
+end
+
+fn __read_line(p ptr, size i32) i32
+  let n = 0
+  let c = getc()
+  if c == -1
+    p[0] = 0
+    ret -1
+  end
+  while c != -1 and c != '\n'
+    if c != '\r' and n < size - 1
+      p[n] = c
+      n += 1
+    end
+    c = getc()
+  end
+  p[n] = 0
+  ret n
+end
+
+# One line of input without its newline; null at the end of input.
+fn input() str
+  let c = getc()
+  if c == -1
+    ret null
+  end
+  let size = 64
+  let p = __new_text(size)
+  let n = 0
+  while c != -1 and c != '\n'
+    if c != '\r'
+      if n == size - 1
+        let bigger = __new_text(size * 2)
+        __RtlMoveMemory(bigger, p, n)
+        __free_array(p)
+        p = bigger
+        size = size * 2
+      end
+      p[n] = c
+      n += 1
+    end
+    c = getc()
+  end
+  store(p + -8, n)
+  ret p
+end
+
+# --- memory ---
+# Everything new comes from one reserved address range, cut into chunks of 64 KB. A small object shares its
+# chunk with others of the same size; a large one takes whole chunks. When enough has been allocated,
+# __collect frees what no variable, global or other live object points to (any 64-bit value that looks
+# like an address into an object keeps it). Layout: objects, one state byte per 16 bytes of objects
+# (0 free, 1 in use, 2 found in use by the collection), chunk table, free lists, stack of objects to scan.
+# What was not found is given back a little at every later allocation, so that a game does not stop for it: chunks
+# from __swept up to __sweep_to still wait. There 1 means not found, and the new ones among them say so in `plain`.
+const __SPAN = 0x1000000000
+const __STATES = 0x1000000000
+const __TABLE = 0x1100000000
+const __LISTS = 0x1101000000
+const __TODO = 0x1101010000
+const __RESERVED = 0x1901010000
+const __LAST = 0x80000      # 32 GB: see __fresh
+global __heap i64
+global __chunks = 0        # chunks in use lie below this
+global __first = 0         # no free chunk lies below this
+global __since i64         # bytes allocated since the last collection
+global __limit i64
+global __waiting = 0       # length of the stack
+global __swept = 0
+global __sweep_to = 0
+global __live i64          # bytes in use, as far as swept
+
+struct __Chunk
+  kind i32                 # 0 free, 1 small objects, 2 start of a large object, 3 inside one
+  size i32                 # of an object
+  back i32                 # small: number of its free list; start: count of chunks; inside: distance to the start
+  plain i32                # 1: the objects hold no addresses; 2 more: new since the collection and not swept yet
+end
+
+struct __Word
+  v i64
+end
+
+fn __no_memory()
+  __print_str("out of memory\n")
+  __ExitProcess(3)
+end
+
+fn __chunk(i) __Chunk = pointer(__heap + __TABLE + i64(i) * 16)
+
+fn __commit(at i64, size i64)
+  if __VirtualAlloc(pointer(__heap + at), size, 0x1000, 4) == null: __no_memory()
+end
+
+fn __take_chunks(count) i32
+  i = __first
+  run = 0
+  while run < count
+    if i == __LAST: __no_memory()
+    if __chunk(i).kind == 0: run += 1
+    else: run = 0
+    i += 1
+  end
+  at = i - count
+  if count == 1: __first = i
+  if i > __chunks: __chunks = i
+  __commit(i64(at) << 16, i64(count) << 16)
+  __commit(__STATES + (i64(at) << 12), i64(count) << 12)
+  ret at
+end
+
+fn __release_chunks(at, count)
+  __VirtualFree(pointer(__heap + (i64(at) << 16)), i64(count) << 16, 0x4000)
+  for i in at..at + count
+    c = __chunk(i)
+    c.kind = 0
+  end
+  if at < __first: __first = at
+end
+
+# n zeroed bytes. plain = 1 promises that no addresses will be stored there.
+fn __get(n, plain) ptr
+  if n < 0: __no_memory()
+  if __heap == 0
+    __heap = address(__VirtualAlloc(null, __RESERVED, 0x2000, 4))
+    if __heap == 0: __no_memory()
+    __commit(__TABLE, __TODO - __TABLE)
+    __limit = 0x1000000
+  end
+  if __since > __limit: __collect()
+  let at i64 = 0
+  size = n
+  if n <= 8192
+    c = n + 15 >> 4
+    if c == 0: c = 1
+    size = c * 16
+    if c > 32
+      c = 33
+      size = 1024
+      while size < n
+        size = size * 2
+        c += 1
+      end
+    end
+    c = c * 2 + plain
+    let list __Word = pointer(__heap + __LISTS + i64(c) * 8)
+    if list.v == 0 and __swept < __sweep_to: __sweep(16)
+    if list.v == 0: __fill(list, c, size, plain)
+    at = list.v
+    let object __Word = pointer(at)
+    list.v = object.v
+    __RtlZeroMemory(object, size)
+  else
+    count = int(i64(n) + 65535 >> 16)
+    if __swept < __sweep_to: __sweep(count * 2 + 16)
+    first = __take_chunks(count)
+    for i in count
+      inside = __chunk(first + i)
+      inside.kind = 3
+      inside.back = i
+    end
+    start = __chunk(first)
+    start.kind = 2
+    start.size = n
+    start.back = count
+    start.plain = plain + (2 if first >= __swept and first < __sweep_to else 0)
+    at = __heap + (i64(first) << 16)
+  end
+  state = pointer(__heap + __STATES + (at - __heap >> 4))
+  state[0] = 1
+  __since += size
+  ret pointer(at)
+end
+
+# Cut a new chunk into free objects, each holding the address of the next.
+fn __fill(list __Word, number, size, plain)
+  first = __take_chunks(1)
+  c = __chunk(first)
+  c.kind = 1
+  c.size = size
+  c.back = number
+  c.plain = plain + (2 if first >= __swept and first < __sweep_to else 0)
+  at = __heap + (i64(first) << 16)
+  list.v = at
+  for i in 1..65536 / size
+    let object __Word = pointer(at)
+    at += size
+    object.v = at
+  end
+end
+
+# `offset` may point anywhere into an object.
+fn __mark(offset i64)
+  i = int(offset >> 16)
+  c = __chunk(i)
+  if c.kind == 0: ret
+  if c.kind == 3: i -= c.back
+  start = i64(i) << 16
+  if c.kind == 1: start += int(offset & 65535) / c.size * c.size
+  state = pointer(__heap + __STATES + (start >> 4))
+  if state[0] != 1: ret
+  state[0] = 2
+  if __waiting & 8191 == 0: __commit(__TODO + i64(__waiting) * 8, 65536)
+  let slot __Word = pointer(__heap + __TODO + i64(__waiting) * 8)
+  slot.v = start
+  __waiting += 1
+end
+
+fn __scan(from i64, to i64)
+  at = from + 7 & -8
+  used = i64(__chunks) << 16
+  while at + 8 <= to
+    let word __Word = pointer(at)
+    offset = word.v - __heap
+    if offset >= 0 and offset < used: __mark(offset)
+    at += 8
+  end
+end
+
+fn __collect()
+  if __swept < __sweep_to: __sweep(__sweep_to)
+  let low i64 = 0
+  let high i64 = 0
+  __GetCurrentThreadStackLimits(addr(low), addr(high))
+  __scan(address(addr(low)), high)
+  # Global variables are the second section of the program, described at 368 in its header.
+  image = __GetModuleHandleW(null)
+  data = address(image) + load(image + 380)
+  __scan(data, data + load(image + 376))
+  while __waiting > 0
+    __waiting -= 1
+    let slot __Word = pointer(__heap + __TODO + i64(__waiting) * 8)
+    c = __chunk(int(slot.v >> 16))
+    let head __Word = pointer(__heap + slot.v)
+    if head.v < 0 and int(head.v) == 0   # perhaps an array that moved: keep its new place
+      moved = (head.v >> 32 & 0x7FFFFFFF) << 4
+      if moved < i64(__chunks) << 16: __mark(moved)
+    end
+    if c.plain == 0: __scan(__heap + slot.v, __heap + slot.v + c.size)
+  end
+  __RtlZeroMemory(pointer(__heap + __LISTS), 1024)
+  __swept = 0
+  __sweep_to = __chunks
+  __live = 0
+  __since = 0
+end
+
+# Give back what was not found in use in the next chunks, at least so many if there are.
+fn __sweep(many)
+  i = __swept
+  end_ = min(i64(i) + many, i64(__sweep_to))
+  while i < end_
+    c = __chunk(i)
+    step = 1
+    if c.kind == 2: step = c.back
+    if c.plain > 1 and (c.kind == 1 or c.kind == 2): c.plain -= 2
+    elif c.kind == 1: __live += __sweep_chunk(i, c)
+    elif c.kind == 2
+      state = pointer(__heap + __STATES + (i64(i) << 12))
+      state[0] = state[0] - 1
+      if state[0] == 1: __live += c.size
+      else: __release_chunks(i, step)
+    end
+    i += step
+  end
+  __swept = i
+  if i >= __sweep_to: __limit = max(__live, 0x1000000)
+end
+
+fn __sweep_chunk(i, c __Chunk) i32
+  size = c.size
+  at = __heap + (i64(i) << 16)
+  let list __Word = pointer(__heap + __LISTS + i64(c.back) * 8)
+  next = list.v
+  state = pointer(__heap + __STATES + (i64(i) << 12))
+  used = 0
+  for k in 65536 / size
+    if state[0] == 2
+      state[0] = 1
+      used += size
+    else
+      state[0] = 0
+      let object __Word = pointer(at)
+      object.v = next
+      next = at
+    end
+    state = state + (size >> 4)
+    at += size
+  end
+  if used == 0: __release_chunks(i, 1)
+  else: list.v = next
+  ret used
+end
+
+fn __alloc(n i32) ptr = __get(n, 0)
+
+# Zeroed raw memory.
+fn alloc(n i32) ptr = __get(n, 0)
+
+# The same for pictures and sounds: no addresses are looked for in it, so none may be kept there.
+fn pixels(n i32) ptr = __get(n, 1)
+
+# Give memory back early. Anything that is not the start of an object in use is ignored.
+fn __free(p ptr)
+  offset = address(p) - __heap
+  if __heap == 0 or offset < 0 or offset >= i64(__chunks) << 16: ret
+  i = int(offset >> 16)
+  c = __chunk(i)
+  if c.kind == 0 or c.kind == 3 or c.kind == 1 and int(offset & 65535) % c.size != 0 or c.kind == 2 and offset & 65535 != 0: ret
+  state = pointer(__heap + __STATES + (offset >> 4))
+  if state[0] == 0: ret
+  __since -= c.size
+  if c.kind == 1 and i >= __swept and i < __sweep_to and c.plain < 2
+    state[0] = 1                         # the sweep will come to it
+    ret
+  end
+  state[0] = 0
+  if c.kind == 2: __release_chunks(i, c.back)
+  else
+    let list __Word = pointer(__heap + __LISTS + i64(c.back) * 8)
+    let object __Word = p
+    object.v = list.v
+    list.v = address(p)
+  end
+end
+
+fn __free_array(p ptr)
+  if p != null: __free(__fresh(p) + -8)
+end
+
+# Arrays keep their length 8 bytes and their capacity 4 bytes before the first element. The size of an f64 is given as -8:
+# as in smaller ones, no addresses are looked for in them.
+fn __new_array(count i32, size i32) ptr
+  each = abs(size)
+  if count < 0 or count > 2147483000 / each
+    ret __alloc(-1)
+  end
+  let p = __get(count * each + 8, int(size < 8)) + 8
+  store(p + -8, count)
+  store(p + -4, count)
+  ret p
+end
+
+# For a fixed array that another function gets and may keep. Capacity 0 refuses to grow, as for those on the stack.
+fn __fixed_array(count i32, size i32) ptr
+  p = __new_array(count, size)
+  store(p + -4, 0)
+  ret p
+end
+
+fn __array_len(p ptr) i32
+  if p == null
+    ret 0
+  end
+  n = load(p + -8)
+  if n == 0
+    if load(p + -4) < 0: ret load(__fresh(p) + -8)
+  end
+  ret n
+end
+
+# Where an array is now. One that moved to grow leaves length 0 and, as a negative capacity, its new place in units
+# of 16 bytes. Checked indexing finds it the same way (MOVED in function_codegen.py).
+fn __fresh(p ptr) ptr
+  if p == null: ret p
+  q = p
+  while load(q + -8) == 0 and load(q + -4) < 0: q = pointer(__heap + (i64(load(q + -4) & 0x7FFFFFFF) << 4) + 8)
+  if address(q) != address(p): __forward(p, q)
+  ret q
+end
+
+fn __forward(p ptr, q ptr)
+  store(p + -8, 0)
+  store(p + -4, int(address(q) - __heap >> 4) | -2147483648)
+end
+
+# Add one element's room. A full array moves and leaves a note where to.
+fn __grow(old ptr, size i32) ptr
+  p = __fresh(old)
+  let n = __array_len(p)
+  if p != null
+    if n < load(p + -4)
+      store(p + -8, n + 1)
+      ret p
+    end
+  end
+  let q = __new_array(n * 2 + 4, size)
+  __RtlMoveMemory(q, p, n * abs(size))
+  store(q + -8, n + 1)
+  if p != null
+    offset = address(p) - __heap
+    if load(p + -4) < n or offset < 0 or offset >= i64(__chunks) << 16
+      __print_str("push: this array has a fixed size\n")
+      __ExitProcess(3)
+    end
+    __forward(p, q)
+  end
+  ret q
+end
+
+# Shorten by one and return the address of the removed element.
+fn __pop(old ptr, size i32) ptr
+  p = __fresh(old)
+  let n = __array_len(p) - 1
+  if n < 0
+    let empty bytes[1]
+    empty[n] = 0
+  end
+  store(p + -8, n)
+  ret p + n * size
+end
+
+# --- hashing ---
+fn __hash_long(x i64) i32 = int(x * 0x9E3779B97F4A7C15 >> 32)
+
+fn __hash_text(s str) i32
+  h = 5381
+  for c in s: h = h * 33 ^ c
+  ret h ^ h >> 15
+end
+
+# --- strings ---
+# A str has its length in front, like an array, and a 0 byte at the end for C. null counts as empty.
+fn __new_text(n i32) ptr
+  if n < 0 or n > 2147483000
+    ret __alloc(-1)
+  end
+  let p = __get(n + 9, 1) + 8
+  store(p + -8, n)
+  ret p
+end
+
+# A str from C text.
+fn __text(p ptr) str
+  if p == null
+    ret null
+  end
+  let n = __strlen(p)
+  let s = __new_text(n)
+  __RtlMoveMemory(s, p, n)
+  ret s
+end
+
+# A str from n bytes of memory.
+fn str_from(p ptr, n i32) str
+  let s = __new_text(n)
+  __RtlMoveMemory(s, p, n)
+  ret s
+end
+
+fn __same(a str, b str) bool
+  let n = len(a)
+  if n != len(b)
+    ret false
+  end
+  let p ptr = a
+  let q ptr = b
+  for i in n
+    if p[i] != q[i]
+      ret false
+    end
+  end
+  ret true
+end
+
+fn __strlen(p ptr) i32
+  let n = 0
+  if p != null
+    while p[n]
+      n += 1
+    end
+  end
+  ret n
+end
+
+fn __strcmp(a str, b str) i32
+  let n = len(a)
+  let m = len(b)
+  let p ptr = a
+  let q ptr = b
+  for i in __min_i32(n, m)
+    if p[i] != q[i]
+      ret p[i] - q[i]
+    end
+  end
+  ret n - m
+end
+
+fn __concat(a str, b str) str
+  let n = len(a)
+  let m = len(b)
+  let p = __new_text(n + m)
+  __RtlMoveMemory(p, a, n)
+  __RtlMoveMemory(p + n, b, m)
+  ret p
+end
+
+fn __str_int(n i32) str
+  let b bytes[12]
+  ret __text(b + __digits(n, b))
+end
+
+fn __str_long(n i64) str
+  let b bytes[24]
+  ret __text(___i64toa(n, b, 10))
+end
+
+fn __atoi64(s ptr) i64 = ___atoi64(s)
+
+fn __str_bool(b bool) str
+  if b
+    ret "true"
+  end
+  ret "false"
+end
+
+fn __str_float(x f64) str
+  let b bytes[40]
+  __format_float(x, b)
+  ret __text(b)
+end
+
+fn __parse_int(s ptr) i32
+  let i = 0
+  let n = 0
+  while s[i] == ' '
+    i += 1
+  end
+  let neg = s[i] == '-'
+  if neg
+    i += 1
+  end
+  while s[i] >= '0' and s[i] <= '9'
+    n = n * 10 + s[i] - '0'
+    i += 1
+  end
+  if neg
+    ret -n
+  end
+  ret n
+end
+
+fn chr(c i32) str
+  let p = __new_text(1)
+  p[0] = c
+  ret p
+end
+
+fn substr(s str, start i32, count i32) str
+  let n = len(s)
+  let from = __max_i32(0, __min_i32(start, n))
+  let size = __max_i32(0, __min_i32(count, n - from))
+  let p = __new_text(size)
+  let source ptr = s
+  __RtlMoveMemory(p, source + from, size)
+  ret p
+end
+
+# Position of `part` in `s`, or -1.
+fn __part_str(s str, from i32, to i32) str
+  let n = len(s)
+  if from < 0
+    from = __max_i32(from + n, 0)
+  end
+  if to < 0
+    to = to + n
+  end
+  ret substr(s, from, __min_i32(to, n) - from)
+end
+
+fn __part_array(xs ptr, from i32, to i32, size i32) ptr
+  let n = __array_len(xs)
+  if from < 0
+    from = __max_i32(from + n, 0)
+  end
+  if to < 0
+    to = to + n
+  end
+  let count = __max_i32(__min_i32(to, n) - from, 0)
+  let p = __new_array(count, size)
+  if count > 0
+    __RtlMoveMemory(p, xs + from * abs(size), count * abs(size))
+  end
+  ret p
+end
+
+fn __has_byte(s str, c i32) bool
+  for b in s
+    if b == c: ret true
+  end
+  ret false
+end
+
+fn __has_i32(xs i32[], x i32) bool
+  for y in xs
+    if x == y: ret true
+  end
+  ret false
+end
+
+fn __has_i64(xs i64[], x i64) bool
+  for y in xs
+    if x == y: ret true
+  end
+  ret false
+end
+
+fn __has_f64(xs f64[], x f64) bool
+  for y in xs
+    if x == y: ret true
+  end
+  ret false
+end
+
+fn __has_str(xs str[], x str) bool
+  for y in xs
+    if x == y: ret true
+  end
+  ret false
+end
+
+fn __has_ptr(xs ptr[], x ptr) bool
+  for y in xs
+    if x == y: ret true
+  end
+  ret false
+end
+
+# A text with n digits after the point: fixed(2.5, 2) is "2.50".
+fn fixed(x f64, n i32) str
+  n = __max_i32(0, __min_i32(n, 15))
+  let scale = 1.0
+  for i in n
+    scale = scale * 10.0
+  end
+  let size = __abs_f64(x)
+  if not (size * scale < 9000000000000000.0)
+    ret __str_float(x)
+  end
+  let whole = i64(size)
+  let part = i64((size - float(whole)) * scale + 0.5)
+  if float(part) >= scale
+    whole = whole + i64(1)
+    part = i64(0)
+  end
+  let text = __str_long(whole)
+  if n > 0
+    let digits = __str_long(part)
+    while len(digits) < n
+      digits = "0" + digits
+    end
+    text = text + "." + digits
+  end
+  if x < 0.0 and (whole != i64(0) or part != i64(0))
+    text = "-" + text
+  end
+  ret text
+end
+
+fn __ask(question str) str
+  __print_text(question)
+  ret input()
+end
+
+fn find(s str, part str) i32 = find_from(s, part, 0)
+
+# The same, looking at `start` and after.
+fn find_from(s str, part str, start i32) i32
+  let m = len(part)
+  let p ptr = s
+  let q ptr = part
+  for i in __max_i32(start, 0)..len(s) - m + 1
+    let j = 0
+    while j < m
+      if p[i + j] != q[j]
+        break
+      end
+      j += 1
+    end
+    if j == m
+      ret i
+    end
+  end
+  ret -1
+end
+
+fn split(s str, separator str) str[]
+  let parts str[] = null
+  let step = len(separator)
+  let from = 0
+  while step > 0
+    let at = find_from(s, separator, from)
+    if at < 0
+      break
+    end
+    push(parts, substr(s, from, at - from))
+    from = at + step
+  end
+  push(parts, substr(s, from, len(s)))
+  ret parts
+end
+
+# --- numbers ---
+fn __min_i32(a i32, b i32) i32
+  if a < b
+    ret a
+  end
+  ret b
+end
+
+fn __max_i32(a i32, b i32) i32
+  if a > b
+    ret a
+  end
+  ret b
+end
+
+fn __min_f64(a f64, b f64) f64
+  if a < b
+    ret a
+  end
+  ret b
+end
+
+fn __max_f64(a f64, b f64) f64
+  if a > b
+    ret a
+  end
+  ret b
+end
+
+fn __abs_i32(a i32) i32
+  if a < 0
+    ret -a
+  end
+  ret a
+end
+
+fn __abs_f64(a f64) f64
+  if a < 0
+    ret -a
+  end
+  ret a
+end
+
+fn __min_i64(a i64, b i64) i64
+  if a < b
+    ret a
+  end
+  ret b
+end
+
+fn __max_i64(a i64, b i64) i64
+  if a > b
+    ret a
+  end
+  ret b
+end
+
+fn __abs_i64(a i64) i64
+  if a < 0
+    ret -a
+  end
+  ret a
+end
+
+# --- what other machines have instead: runtime/uefi.ail without Windows, runtime/chip_c6.ail on a chip ---
+fn firmware() ptr = null
+fn firmware_service(low i64, high i64) ptr = null
+fn firmware_key(wait bool) i32 = -1
+
+# 0: not a chip.
+fn board() i32 = 0
+
+# Microseconds, for short times. Only differences mean something.
+fn time_us() i64
+  let n i64 = 0
+  let each i64 = 1
+  __QueryPerformanceCounter(addr(n))
+  __QueryPerformanceFrequency(addr(each))
+  ret n / each * 1000000 + n % each * 1000000 / each
+end
+
+# --- system ---
+# A number from 0 to n - 1.
+fn random(n i32) i32
+  if __seed == 0
+    __seed = __GetTickCount() | 1
+  end
+  __seed = __seed ^ __seed << 13
+  __seed = __seed ^ (__seed >> 17 & 32767)
+  __seed = __seed ^ __seed << 5
+  ret (__seed & 2147483647) % n
+end
+
+fn exit(code i32)
+  __ExitProcess(code)
+end
+
+fn time_ms() i32
+  ret __GetTickCount()
+end
+
+fn sleep(ms i32)
+  __Sleep(ms)
+end
+
+# Text for Windows functions whose names end in W, and back. free() what wide returns.
+fn from_wide(w ptr) str
+  let n = __WideCharToMultiByte(65001, 0, w, -1, null, 0, null, null)
+  let s = __new_text(n - 1)
+  __WideCharToMultiByte(65001, 0, w, -1, s, n, null, null)
+  ret s
+end
+
+fn wide(s str) ptr
+  if s == null
+    s = ""
+  end
+  let n = __MultiByteToWideChar(65001, 0, s, -1, null, 0)
+  let w = __alloc(n * 2)
+  __MultiByteToWideChar(65001, 0, s, -1, w, n)
+  ret w
+end
+
+fn __open(path ptr, access i32, share i32, mode i32) ptr
+  let w = wide(path)
+  let h = __CreateFileW(w, access, share, null, mode, 128, null)
+  free(w)
+  if h == null + -1
+    ret null
+  end
+  ret h
+end
+
+# The whole file as text, or null if it cannot be opened.
+fn read_file(path str) str
+  let h = __open(path, 0x80000000, 1, 3)
+  if h == null
+    ret null
+  end
+  let n = __GetFileSize(h, null)
+  let p = __new_text(n)
+  let done = 0
+  __ReadFile(h, p, n, addr(done), null)
+  __CloseHandle(h)
+  store(p + -8, done)
+  ret p
+end
+
+# Replace the file's contents; false if it cannot be written.
+fn write_file(path str, text str) bool
+  let h = __open(path, 0x40000000, 0, 2)
+  if h == null
+    ret false
+  end
+  let n = len(text)
+  let done = 0
+  __WriteFile(h, text, n, addr(done), null)
+  __CloseHandle(h)
+  ret done == n
+end
+
+# Command-line arguments; element 0 is the program.
+fn args() str[]
+  let w = __GetCommandLineW()
+  let n = __WideCharToMultiByte(65001, 0, w, -1, null, 0, null, null)
+  let line = __alloc(n)
+  __WideCharToMultiByte(65001, 0, w, -1, line, n, null, null)
+  let list str[] = null
+  let i = 0
+  while true
+    while line[i] == ' '
+      i += 1
+    end
+    if line[i] == 0
+      break
+    end
+    let word = __new_text(n)
+    let size = 0
+    let quoted = false
+    while line[i] != 0 and (quoted or line[i] != ' ')
+      if line[i] == '"'
+        quoted = not quoted
+      else
+        let j = i
+        while line[j] == '\\'
+          j += 1
+        end
+        if j > i and line[j] == '"'  # \" is a quote and \\" a backslash that ends a quoted word
+          i += 1
+        end
+        word[size] = line[i]
+        size += 1
+      end
+      i += 1
+    end
+    store(word + -8, size)
+    push(list, word)
+  end
+  ret list
+end

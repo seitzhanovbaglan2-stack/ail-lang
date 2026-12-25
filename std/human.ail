@@ -1,0 +1,1793 @@
+# The shape of people for std/person: bodies and faces of all ages and looks, how a face moves, skin. Your program uses "std/person" instead.
+# The numbers in human.dat come from the free (CC0) human shape of the MakeHuman community; tools/make_human.py packed them. No other program is needed.
+use "std/3d"
+
+const _DATA = embed("human.dat")
+
+struct HumanData            # what all people have in common; lengths in decimeters
+  corners i32               # of the left half: places with a spot on the picture
+  places i32
+  head_places i32           # the first of them
+  faces i32[]               # four corners each
+  parts i32[]               # where each part begins among the faces: head mouth eye neck lash teeth tongue arm hand leg foot suit
+  of i32[]                  # the place of each corner
+  uv f64[]
+  mean f64[]                # places, then joints: of the head, of the body
+  shapes_a f64[][]          # what the numbers of a person move: the head
+  shapes_b f64[][]          # and the body
+  named f64[][]             # for each named look: numbers for shapes_a, then for shapes_b
+  whom i32[][]              # how a face moves: which places
+  far f64[][]
+  part_whom i32[][]         # one feature of a face: a wide nose, a high forehead ...
+  part_far f64[][]
+  bones i32[]               # 4 for each place
+  weights f64[]
+  marks i32[]               # lips, rims of the eyes, nails (0 .. 3), how open a place is (0 .. 31)
+  joints_a i32
+  joints_b i32
+  mirror i32[]              # the place on the right side; itself in the middle
+  full i32                  # places of both sides
+end
+
+global _h HumanData
+
+# --- reading the numbers: each bit is guessed from the bits before it, as .7z files do ---
+global _at = 0
+global _range i64 = 0
+global _code i64 = 0
+global _chance i32[]
+
+fn _bit(c) i32
+  p = _chance[c]
+  bound = (_range >> 12) * p
+  r = 0
+  if _code < bound
+    _range = bound
+    _chance[c] = p + ((4096 - p) >> 5)
+  else
+    _code -= bound
+    _range -= bound
+    _chance[c] = p - (p >> 5)
+    r = 1
+  end
+  while _range < 16777216
+    _range = _range << 8
+    _code = _code << 8 | int(_DATA[_at])
+    _at += 1
+  end
+  ret r
+end
+
+fn _half() i32
+  _range = _range >> 1
+  r = 0
+  if _code >= _range
+    _code -= _range
+    r = 1
+  end
+  while _range < 16777216
+    _range = _range << 8
+    _code = _code << 8 | int(_DATA[_at])
+    _at += 1
+  end
+  ret r
+end
+
+fn _get(group) i32
+  g = group * 48
+  if _bit(g) == 0: ret 0
+  minus = _bit(g + 1)
+  k = 0
+  while _bit(g + 2 + k) == 1: k += 1
+  v = 1
+  for i in k: v = v * 2 + (_bit(g + 24 + k) if i == 0 else _half())
+  ret -v if minus == 1 else v
+end
+
+# n places with three numbers each, then joints. from: the first place.
+fn _field(n, joints, from, near i32[], group, step f64) f64[]
+  m = new i32[(n + joints) * 3]
+  last = [0, 0, 0]
+  for i in n + joints
+    for e in 3
+      g = 0
+      ctx = 2
+      if i < n
+        a = near[(from + i) * 3] - from
+        b = near[(from + i) * 3 + 1] - from
+        c = near[(from + i) * 3 + 2] - from
+        if a >= 0 and b >= 0 and c >= 0: g = m[a * 3 + e] + m[c * 3 + e] - m[b * 3 + e]
+        elif i > 0: g = m[i * 3 - 3 + e]
+        if i > 0: ctx = min(2, abs(last[e]))
+      end
+      r = _get(group + ctx)
+      last[e] = r
+      m[i * 3 + e] = g + r
+    end
+  end
+  r = new f64[len(m)]
+  for i in len(m): r[i] = m[i] * step
+  ret r
+end
+
+fn human_data3d() HumanData
+  if _h != null: ret _h
+  h = new HumanData
+  _chance = new i32[920 * 48]
+  for i in len(_chance): _chance[i] = 2048
+  _range = 0xFFFFFFFF & 4294967295
+  _code = 0
+  _at = 1
+  for i in 4
+    _code = _code << 8 | int(_DATA[_at])
+    _at += 1
+  end
+  n = new i32[0]
+  for i in 12: push(n, _get(0))
+  h.corners = n[0]
+  h.places = n[1]
+  h.head_places = n[2]
+  h.joints_a = n[9]
+  h.joints_b = n[10]
+  h.parts = [0]
+  for i in n[4]: push(h.parts, h.parts[i] + _get(0))
+  _read_faces(h, n[3])
+  near = _near
+  # places and their spots
+  from = new i32[h.places * 3]
+  h.of = new i32[h.corners]
+  top = 0
+  for c in h.corners
+    v = top - _get(10)
+    h.of[c] = v
+    if v == top
+      for e in 3: from[v * 3 + e] = h.of[near[c * 3 + e]] if near[c * 3] >= 0 else -1
+      top += 1
+    end
+  end
+  spots = new i32[h.corners * 2]
+  h.uv = new f64[h.corners * 2]
+  for c in h.corners
+    for e in 2
+      g = 0
+      if near[c * 3] >= 0: g = spots[near[c * 3] * 2 + e] + spots[near[c * 3 + 2] * 2 + e] - spots[near[c * 3 + 1] * 2 + e]
+      spots[c * 2 + e] = g + _get(11 + e)
+      h.uv[c * 2 + e] = spots[c * 2 + e] / 8191.0
+    end
+  end
+  nh = h.head_places
+  nb = h.places - nh
+  a = _field(nh, h.joints_a, 0, from, 20, 0.0005)
+  b = _field(nb, h.joints_b, nh, from, 23, 0.001)
+  h.mean = new f64[0]
+  for v in a: push(h.mean, v)
+  for v in b: push(h.mean, v)
+  # some parts were written coarser than others
+  rough_ = new f64[h.places]
+  how = [1, 1, 1, 2, 1, 2, 3, 2, 1, 3, 5, 2]
+  for part in n[4]
+    for f in h.parts[part] * 4..h.parts[part + 1] * 4
+      v = h.of[h.faces[f]]
+      if rough_[v] == 0.0: rough_[v] = how[part]
+    end
+  end
+  g = 30
+  h.shapes_a = new f64[][0]
+  h.shapes_b = new f64[][0]
+  for k in n[5]
+    s = _field(nh, h.joints_a, 0, from, g, 0.001)
+    for i in nh * 3: s[i] = s[i] * rough_[i / 3]
+    push(h.shapes_a, s)
+    g += 3
+  end
+  for k in n[6]
+    s = _field(nb, h.joints_b, nh, from, g, 0.0022)
+    for i in nb * 3: s[i] = s[i] * rough_[nh + i / 3]
+    push(h.shapes_b, s)
+    g += 3
+  end
+  h.named = new f64[][n[7]]
+  for i in n[7]: h.named[i] = new f64[n[5] + n[6]]
+  for i in n[7]
+    for k in n[5]: h.named[i][k] = _get(g) / 512.0
+  end
+  for i in n[7]
+    for k in n[6]: h.named[i][n[5] + k] = _get(g + 1) / 512.0
+  end
+  g += 2
+  h.whom = new i32[][0]
+  h.far = new f64[][0]
+  _sparse(h, n[8], g, 0.0012, from, h.whom, h.far)
+  g += 3
+  h.part_whom = new i32[][0]
+  h.part_far = new f64[][0]
+  _sparse(h, n[11], g, 0.0025, from, h.part_whom, h.part_far)
+  g += 3
+  # which bones each place follows
+  h.bones = new i32[h.places * 4]
+  h.weights = new f64[h.places * 4]
+  much = new i32[h.places * 4]
+  many = new i32[h.places]
+  for i in h.places
+    p = from[i * 3]
+    if _bit(905 * 48) == 0
+      many[i] = many[p]
+      for q in many[i]: h.bones[i * 4 + q] = h.bones[p * 4 + q]
+      left = 63
+      for q in many[i] - 1
+        much[i * 4 + q] = much[p * 4 + q] + _get(g + 2)
+        left -= much[i * 4 + q]
+      end
+      much[i * 4 + many[i] - 1] = left
+    else
+      many[i] = _get(g)
+      l = 0
+      for q in many[i]
+        l += _get(g + 1)
+        h.bones[i * 4 + q] = l
+      end
+      left = 63
+      for q in many[i] - 1
+        much[i * 4 + q] = _get(g + 3)
+        left -= much[i * 4 + q]
+      end
+      much[i * 4 + many[i] - 1] = left
+    end
+    for q in 4: h.weights[i * 4 + q] = much[i * 4 + q] / 63.0
+  end
+  g += 4
+  h.marks = new i32[h.places * 4]
+  for i in h.places
+    for e in 4: h.marks[i * 4 + e] = _get(g + e) + (h.marks[from[i * 3] * 4 + e] if from[i * 3] >= 0 else 0)
+  end
+  # the right half
+  h.mirror = new i32[h.places]
+  h.full = h.places
+  for i in h.places
+    x = h.mean[(i if i < nh else i + h.joints_a) * 3]
+    h.mirror[i] = i
+    if abs(x) > 0.0011
+      h.mirror[i] = h.full
+      h.full += 1
+    end
+  end
+  _h = h
+  ret h
+end
+
+global _near i32[]          # for each corner three others from which its place is guessed
+
+fn _read_faces(h HumanData, many)
+  h.faces = new i32[many * 4]
+  near = new i32[h.corners * 3]
+  known = new bool[h.corners]
+  was_new = [1, 1, 1, 1]
+  last = new i32[8]
+  seen = 0
+  q = [0, 0, 0, 0]
+  for n in many
+    how = _get(1)
+    old = q[:]
+    if how < 4
+      q[1] = old[how]
+      q[0] = old[(how + 1) % 4]
+    end
+    for j in 4
+      if how < 4 and j < 2: continue
+      w = _bit((906 + j) * 48 + (0 if how == 4 else 1) + 2 * was_new[j])
+      was_new[j] = w
+      if w == 1
+        q[j] = seen
+        seen += 1
+      else
+        k = _bit((910 + j) * 48)
+        q[j] = last[j * 2 + k] + _get(2 + j + 4 * k)
+      end
+      last[j * 2 + 1] = last[j * 2]
+      last[j * 2] = q[j]
+    end
+    for j in 4
+      c = q[j]
+      h.faces[n * 4 + j] = c
+      if known[c]: continue
+      a = q[(j + 1) % 4]
+      b = q[(j + 2) % 4]
+      d = q[(j + 3) % 4]
+      if known[a] and known[b] and known[d]: _three(near, c, a, b, d)
+      elif known[a]: _three(near, c, a, a, a)
+      elif known[d]: _three(near, c, d, d, d)
+      elif c > 0: _three(near, c, c - 1, c - 1, c - 1)
+      else: _three(near, c, -1, -1, -1)
+      known[c] = true
+    end
+  end
+  _near = near
+end
+
+fn _three(near i32[], c, x, y, z)
+  near[c * 3] = x
+  near[c * 3 + 1] = y
+  near[c * 3 + 2] = z
+end
+
+fn _sparse(h HumanData, many, group, step f64, from i32[], whom i32[][], far f64[][])
+  n = h.head_places + h.joints_a
+  for k in many
+    m = new i32[n * 3]
+    who = new i32[0]
+    by = new f64[0]
+    was = 0
+    for i in n
+      a = from[i * 3] if i < h.head_places else -1
+      near = was
+      if a >= 0: near = 1 if m[a * 3] != 0 or m[a * 3 + 1] != 0 or m[a * 3 + 2] != 0 else 0
+      was = _bit((900 + near) * 48)
+      if was == 1
+        push(who, i)
+        for e in 3
+          g = m[a * 3 + e] + m[from[i * 3 + 2] * 3 + e] - m[from[i * 3 + 1] * 3 + e] if a >= 0 else 0
+          m[i * 3 + e] = g + _get(group + e)
+          push(by, m[i * 3 + e] * step)
+        end
+      end
+    end
+    push(whom, who)
+    push(far, by)
+  end
+end
+
+# --- one human ---
+struct Human3d
+  man f64                   # 0 a woman .. 1 a man
+  look f64[]                # how much of each shape
+  features f64[]            # of the face: -1 .. 1 for each
+  races f64[]
+  p f64[]                   # x y z of all places, both sides, as they were made; decimeters
+  d f64[]                   # and the direction of the surface there
+  still f64[]               # the places of the head without any feeling
+  joints f64[]              # of the head, then of the body: left side and middle
+  to f64[]                  # 12 for each of the 51 joints of a person: from the place as it was made to the joint
+  wide f64                  # what std/person needs to know: half the width of the shoulders, 1 = 0.176
+  hip f64
+  shoulder f64[]            # height and depth above the chest
+  neck f64[]
+  head f64[]
+  big f64                   # size of the head
+  eyes f64[]                # x y z of the left eye in the head, then its radius
+  fingers f64[]             # 6 for each: root x y z, three lengths
+  k f64                     # meters in a decimeter
+  middle f64[]              # what lies at 0, 0.92, 0
+  moved f64[]               # the feelings that are drawn now: left and right for each
+end
+
+# Numbers for a look. man 0 .. 1, age 0 child 1 young 2 old, then how much of three origins, fat -1 .. 1, strong 0 .. 1
+fn human_look3d(man f64, age f64, east f64, west f64, south f64, fat f64, strong f64) f64[]
+  h = human_data3d()
+  r = new f64[len(h.named[0])]
+  sum = max(east + west + south, 0.001)
+  for g in 2
+    a = man if g == 0 else 1 - man
+    for y in 3
+      b = max(1 - abs(age - y), 0.0)
+      for o in 3
+        c = [east, west, south][o] / sum
+        _more_of(r, h.named[g * 9 + y * 3 + o], a * b * c)
+      end
+    end
+    grown = 1.0 if age > 0.5 else 0.6
+    _more_of(r, h.named[18 + g * 3], a * max(-fat, 0.0) * grown)
+    _more_of(r, h.named[19 + g * 3], a * max(fat, 0.0) * grown)
+    _more_of(r, h.named[20 + g * 3], a * strong * grown)
+  end
+  ret r
+end
+
+fn _more_of(r f64[], a f64[], k f64)
+  if k == 0.0: ret
+  for i in len(r): r[i] = r[i] + a[i] * k
+end
+
+fn feature_names3d() str[] = ["nose wide", "nose long", "nose out", "nose hump", "nose flaring", "nose up", "nose high", "nose bridge", "nose wings", "nose big", "mouth wide", "lip upper", "lip lower", "lip upper high", "lip lower high", "mouth high", "mouth corners", "cupid", "chin wide", "chin high", "chin out", "jaw low", "jaw", "jaw out", "cheekbones", "cheeks", "cheeks inner", "eyes big", "eyes apart", "eyes open", "eyes slanted", "eyefold", "epicanthus", "eye bags", "brows high", "brows angle", "brows out", "forehead high", "forehead out", "temples", "forehead round", "face fat", "head wide", "head long", "oval", "round", "square", "triangular", "aged", "back of head", "ears big", "ears out", "ear lobes", "neck wide", "double chin"]
+
+fn human3d(look f64[], features f64[], races f64[]) Human3d
+  h = human_data3d()
+  o = new Human3d
+  o.look = look
+  o.features = features
+  o.races = races
+  n = h.places
+  nh = h.head_places
+  o.p = new f64[h.full * 3]
+  o.joints = new f64[(h.joints_a + h.joints_b) * 3]
+  a = new f64[(nh + h.joints_a) * 3]
+  for i in len(a): a[i] = h.mean[i]
+  for k, s in h.shapes_a: _more_of(a, s, look[k])
+  for k, v in features
+    if v == 0.0: continue
+    by = h.part_far[k]
+    for q, i in h.part_whom[k]
+      for e in 3: a[i * 3 + e] = a[i * 3 + e] + by[q * 3 + e] * v
+    end
+  end
+  b = h.mean[len(a):]
+  for k, s in h.shapes_b: _more_of(b, s, look[len(h.shapes_a) + k])
+  for i in nh * 3: o.p[i] = a[i]
+  for i in (n - nh) * 3: o.p[nh * 3 + i] = b[i]
+  for i in h.joints_a * 3: o.joints[i] = a[nh * 3 + i]
+  for i in h.joints_b * 3: o.joints[h.joints_a * 3 + i] = b[(n - nh) * 3 + i]
+  for i in n
+    m = h.mirror[i]
+    if m == i: o.p[i * 3] = 0
+    else
+      o.p[m * 3] = -o.p[i * 3]
+      o.p[m * 3 + 1] = o.p[i * 3 + 1]
+      o.p[m * 3 + 2] = o.p[i * 3 + 2]
+    end
+  end
+  o.still = o.p[:]
+  o.d = new f64[len(o.p)]
+  directions3d(o, 0, len(h.faces) / 4)
+  o.moved = new f64[len(h.whom) * 2]
+  _fit(o)
+  ret o
+end
+
+# The direction of the surface at all places of these faces.
+fn directions3d(o Human3d, from, to)
+  h = _h
+  p = o.p
+  d = o.d
+  for f in from * 4..to * 4
+    i = h.of[h.faces[f]]
+    m = h.mirror[i]
+    for e in 3
+      d[i * 3 + e] = 0
+      d[m * 3 + e] = 0
+    end
+  end
+  for f in from..to
+    a = h.of[h.faces[f * 4]]
+    b = h.of[h.faces[f * 4 + 1]]
+    c = h.of[h.faces[f * 4 + 2]]
+    e = h.of[h.faces[f * 4 + 3]]
+    _across(p, d, a, b, c, e)
+    _across(p, d, h.mirror[e], h.mirror[c], h.mirror[b], h.mirror[a])
+  end
+  for f in from * 4..to * 4
+    i = h.of[h.faces[f]]
+    _one_long(d, i)
+    _one_long(d, h.mirror[i])
+  end
+end
+
+fn _across(p f64[], d f64[], a, b, c, e)
+  x = p[c * 3] - p[a * 3]
+  y = p[c * 3 + 1] - p[a * 3 + 1]
+  z = p[c * 3 + 2] - p[a * 3 + 2]
+  u = p[e * 3] - p[b * 3]
+  v = p[e * 3 + 1] - p[b * 3 + 1]
+  w = p[e * 3 + 2] - p[b * 3 + 2]
+  nx = y * w - z * v
+  ny = z * u - x * w
+  nz = x * v - y * u
+  k = 1 / sqrt(nx * nx + ny * ny + nz * nz + 1.0e-12)      # small faces count as much as large ones: they are where the form is
+  k = k * (0.3 + 0.7 * min(1.0, 0.02 / k))
+  for i in [a, b, c, e]
+    d[i * 3] = d[i * 3] + nx * k
+    d[i * 3 + 1] = d[i * 3 + 1] + ny * k
+    d[i * 3 + 2] = d[i * 3 + 2] + nz * k
+  end
+end
+
+fn _one_long(d f64[], i)
+  k = 1 / sqrt(d[i * 3] * d[i * 3] + d[i * 3 + 1] * d[i * 3 + 1] + d[i * 3 + 2] * d[i * 3 + 2] + 1.0e-18)
+  for e in 3: d[i * 3 + e] = d[i * 3 + e] * k
+end
+
+# --- how it hangs together with the joints of std/person ---
+# joints: 0 head 1 eye 2 front of the eye 3 jaw | 4 neck 5 pelvis 6 .. 9 spine 10 clavicle 11 shoulder 12 elbow 13 hand 14 .. 33 fingers 34 leg 35 knee 36 ankle 37 foot 38 39 toe 40 ground
+fn joint_at3d(o Human3d, j) f64[] = o.joints[j * 3:j * 3 + 3]
+
+fn _minus(a f64[], b f64[]) f64[] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+fn _long(a f64[]) f64 = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+fn _unit(a f64[]) f64[]
+  k = 1 / max(_long(a), 0.000001)
+  ret [a[0] * k, a[1] * k, a[2] * k]
+end
+fn _dot(a f64[], b f64[]) f64 = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+fn _cross(a f64[], b f64[]) f64[] = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+fn _apply(m f64[], v f64[]) f64[] = [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]]
+
+# A turning that makes d point straight down and h, as far as it can, to the front.
+fn _hang_down(d f64[], h f64[]) f64[]
+  d = _unit(d)
+  y = [-d[0], -d[1], -d[2]]
+  k = _dot(h, d)
+  z = _unit([h[0] - d[0] * k, h[1] - d[1] * k, h[2] - d[2] * k])
+  x = _cross(y, z)
+  ret [x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2]]
+end
+
+fn _shortest(d f64[]) f64[]                      # the same without a front: the shortest way
+  d = _unit(d)
+  x = d[0]
+  z = d[2]
+  c = 1 / max(1 - d[1], 0.0001)
+  ret [1 - x * x * c, x, -x * z * c, -x, 1 - (x * x + z * z) * c, -z, -x * z * c, z, 1 - z * z * c]
+end
+
+fn _after(a f64[], b f64[]) f64[]                # a after b
+  r = new f64[9]
+  for i in 3
+    for j in 3: r[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j]
+  end
+  ret r
+end
+
+fn _give(o Human3d, j, m f64[], sx f64, sy f64, sz f64, about f64[])
+  t = j * 12
+  for c in 3
+    o.to[t + c] = m[c] * sx
+    o.to[t + 3 + c] = m[3 + c] * sy
+    o.to[t + 6 + c] = m[6 + c] * sz
+  end
+  for r in 3: o.to[t + 9 + r] = -(o.to[t + r * 3] * about[0] + o.to[t + r * 3 + 1] * about[1] + o.to[t + r * 3 + 2] * about[2])
+end
+
+fn _fit(o Human3d)
+  o.to = new f64[51 * 12]
+  eye = joint_at3d(o, 1)
+  leg = joint_at3d(o, 34)
+  k = (1.637 - 0.92) / (eye[1] - leg[1])
+  o.k = k
+  o.middle = [0.0, leg[1], leg[2]]
+  o.hip = leg[0] * k
+  one = [1.0, 0, 0, 0, 1, 0, 0, 0, 1]
+  arm = joint_at3d(o, 11)
+  o.wide = arm[0] * k / 0.176
+  o.shoulder = [(arm[1] - leg[1]) * k + 0.92 - 1.20, (arm[2] - leg[2]) * k]
+  n = joint_at3d(o, 4)
+  o.neck = [(n[1] - leg[1]) * k + 0.92 - 1.20, (n[2] - leg[2]) * k]
+  o.big = eye[0] * k / 0.0315
+  ez = (eye[2] - leg[2]) * k - 0.0693 * o.big
+  ey = 1.637 - 0.052 * o.big
+  o.head = [ey - 1.20 - o.neck[0], ez - o.neck[1]]
+  front = joint_at3d(o, 2)
+  o.eyes = [0.0315, 0.052, 0.0693, _long(_minus(front, eye)) * k / o.big]
+  # the trunk: as it is, but women and children are narrower than the shapes make them
+  soft = 0.0 if len(o.races) < 5 else (1 - o.races[3]) * (1 - o.races[4])
+  young = 0.0 if len(o.races) < 5 else o.races[4]
+  slim = [1 - 0.05 * young, 1 - 0.080 * soft - 0.05 * young, 1 - 0.045 * soft - 0.07 * young, 1, 1, 1 - 0.055 * soft - 0.11 * young]
+  rest = [0, 0.95, 0, 0, 1.05, 0, 0, 1.20, 0, 0, 1.20 + o.neck[0], o.neck[1], 0, ey, ez, 0.03, 1.20 + o.shoulder[0], o.shoulder[1]]
+  for j in 6
+    about = [rest[j * 3] / k, leg[1] + (rest[j * 3 + 1] - 0.92) / k, leg[2] + rest[j * 3 + 2] / k]
+    if j < 5: _give(o, j, one, k * slim[j], k, k, [about[0] / slim[j], about[1], about[2]])
+    else
+      # arms that hang pull the shoulders down
+      low = 7.5 * 0.0174533
+      far = arm[0] * k * slim[5] - 0.03
+      about[0] = 0.03 / (k * slim[5])
+      drop = far * sin(low)
+      o.wide = (0.03 + far * cos(low)) / 0.176
+      o.shoulder[0] = o.shoulder[0] - drop
+      about[0] = about[0] + sin(low) * -drop / k
+      about[1] = about[1] - cos(low) * drop / k
+      _give(o, j, _after(_about_z(-7.5), [slim[5], 0, 0, 0, 1, 0, 0, 0, 1]), k, k, k, about)
+    end
+  end
+  # the arm: in the plane in which the elbow bends
+  elbow = joint_at3d(o, 12)
+  hand = joint_at3d(o, 13)
+  u = _minus(elbow, arm)
+  f = _minus(hand, elbow)
+  thin = 1 - 0.05 * soft - 0.08 * young
+  _give(o, 6, _hang_down(u, f), k * thin, 0.29 / _long(u), k * thin, arm)
+  thumb_side = _minus(joint_at3d(o, 18), joint_at3d(o, 30))
+  _give(o, 7, _hang_down(f, thumb_side), k, 0.26 / _long(f), k, elbow)
+  palm = _hang_down(_minus(joint_at3d(o, 22), hand), thumb_side)
+  _give(o, 8, palm, k, k, k, hand)
+  # fingers: the way they lie in the hand, then straight down
+  o.fingers = new f64[30]
+  for q in 5
+    base = palm
+    if q == 0: base = _after(_turn_back(-40.0, 40.0, -13.0), palm)
+    for i in 3
+      a = joint_at3d(o, 14 + q * 4 + i)
+      way = _minus(joint_at3d(o, 15 + q * 4 + i), a)
+      m = _after(_shortest(_apply(base, way)), base)
+      _give(o, 21 + q * 3 + i, m, k, k, k, a)
+      o.fingers[q * 6 + 3 + i] = _long(way) * k
+      if i == 0
+        r = _apply(palm, _minus(a, hand))
+        for e in 3: o.fingers[q * 6 + e] = r[e] * k
+      end
+    end
+  end
+  # the leg and the foot
+  knee = joint_at3d(o, 35)
+  ankle = joint_at3d(o, 36)
+  t = _minus(knee, leg)
+  _give(o, 13, _shortest(t), k, 0.42 / _long(t), k, leg)
+  t = _minus(ankle, knee)
+  _give(o, 14, _shortest(t), k, 0.415 / _long(t), k, knee)
+  toe = _minus(joint_at3d(o, 38), ankle)
+  z = _unit([toe[0], 0.0, toe[2]])
+  foot = [z[2], 0.0, -z[0], 0, 1, 0, z[0], 0, z[2]]
+  high = 0.085 / max(ankle[1] - o.joints[40 * 3 + 1], 0.1)
+  _give(o, 15, foot, k, high, k, ankle)
+  for c in 12: o.to[16 * 12 + c] = o.to[15 * 12 + c]
+  o.to[16 * 12 + 11] = o.to[16 * 12 + 11] - 0.13
+  # the right side
+  for j in [5, 6, 7, 8, 13, 14, 15, 16, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
+    b = (j + 4 if j < 21 else j + 15) * 12
+    for c in 12: o.to[b + c] = o.to[j * 12 + c] * [1, -1, -1, -1, 1, 1, -1, 1, 1, -1, 1, 1][c]
+  end
+end
+
+# The other way round of std/person's turning of the thumb: first x, then y and z.
+fn _turn_back(x f64, y f64, z f64) f64[]
+  m = _after(_about_x(x), _after(_about_y(y), _about_z(z)))
+  ret [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]
+end
+fn _about_x(a f64) f64[]
+  a = a * 0.017453292519943295
+  ret [1.0, 0, 0, 0, cos(a), -sin(a), 0, sin(a), cos(a)]
+end
+fn _about_y(a f64) f64[]
+  a = a * 0.017453292519943295
+  ret [cos(a), 0.0, sin(a), 0, 1, 0, -sin(a), 0, cos(a)]
+end
+fn _about_z(a f64) f64[]
+  a = a * 0.017453292519943295
+  ret [cos(a), -sin(a), 0.0, sin(a), cos(a), 0, 0, 0, 1]
+end
+
+# --- a surface that follows the joints ---
+struct Skinned3d
+  model Model
+  shape Model               # with the same form, when another model wears it
+  p f64[]                   # places as made, and directions
+  d f64[]
+  bones i32[]
+  weights f64[]
+  who i32[]                 # the place of each corner; null: one corner for each place
+  now f64[]
+  used i32[]                # the places it needs
+  out f32[]
+  order i32[]               # corners of its triangles
+  back f64[]                # how far each place draws back under a cloth, or null
+  loose i32[]               # places that hang free around the legs: these push them away; or null
+  freely f64[]              # how free each of them is, 0 .. 1
+  thick f64                 # and how much is worn below it
+end
+
+# What pushes hanging cloth away: thighs and shins, 8 numbers each: from, to, how thick at both ends. And how low the ground is.
+global legs3d f64[]
+global ground3d = -1000.0
+fn _pushed_away(s Skinned3d)
+  r = s.now
+  t = legs3d
+  flat = 1.0                                   # both thighs lie: the cloth falls on them by its weight
+  for k in [0, 16]
+    dx = t[k + 3] - t[k]
+    dy = t[k + 4] - t[k + 1]
+    dz = t[k + 5] - t[k + 2]
+    flat = min(flat, _soft(0.45, 0.80, 1 - abs(dy) / max(sqrt(dx * dx + dy * dy + dz * dz), 0.001)))
+  end
+  for i, at_ in s.loose
+    a = at_ * 6
+    x = r[a]
+    y = r[a + 1]
+    z = r[a + 2]
+    if flat > 0.01
+      over = -9.0
+      under_ = -9.0
+      for k in [0, 16]
+        ux = t[k + 3] - t[k]
+        uz = t[k + 5] - t[k + 2]
+        e = ((x - t[k]) * ux + (z - t[k + 2]) * uz) / (ux * ux + uz * uz)
+        if e < -0.3 or e > 1.25: continue
+        e = max(0.0, min(1.0, e))
+        dx = x - t[k] - ux * e
+        dz = z - t[k + 2] - uz * e
+        h = sqrt(dx * dx + dz * dz)
+        far = t[k + 6] + (t[k + 7] - t[k + 6]) * e + s.thick
+        at = t[k + 1] + (t[k + 4] - t[k + 1]) * e
+        over = max(over, at + (sqrt(far * far - h * h) if h < far * 0.8 else max(far * 0.6 - (h - far * 0.8) * 1.3, -far)))
+        if h < far * 1.4: under_ = max(under_, at - far)
+      end
+      if over > -5.0 and y > over + 0.006: y += (over + 0.006 - y) * flat
+      if under_ > -5.0 and y < under_: y += (under_ - y) * flat
+    end
+    for again in 2
+      for k in len(t) / 8
+        b = k * 8
+        ux = t[b + 3] - t[b]
+        uy = t[b + 4] - t[b + 1]
+        uz = t[b + 5] - t[b + 2]
+        e = ((x - t[b]) * ux + (y - t[b + 1]) * uy + (z - t[b + 2]) * uz) / (ux * ux + uy * uy + uz * uz)
+        e = max(0.0, min(1.0, e))
+        vx = x - t[b] - ux * e
+        vy = y - t[b + 1] - uy * e
+        vz = z - t[b + 2] - uz * e
+        far = t[b + 6] + (t[b + 7] - t[b + 6]) * e
+        d = vx * vx + vy * vy + vz * vz
+        if d >= far * far: continue
+        d = max(sqrt(d), 0.0001)
+        push_ = (far - d) / d
+        x += vx * push_
+        y += vy * push_
+        z += vz * push_
+        w = s.freely[i] * 0.5
+        for q in 3: r[a + 3 + q] = r[a + 3 + q] * (1 - w) + [vx, vy, vz][q] / d * w
+      end
+    end
+    w = s.freely[i]
+    r[a] = r[a] + (x - r[a]) * w
+    r[a + 1] = r[a + 1] + (max(y, ground3d + 0.012) - r[a + 1]) * w
+    r[a + 2] = r[a + 2] + (z - r[a + 2]) * w
+  end
+end
+
+# These parts of the body, both sides, as one model: arms below the height `arms` (when they hang down) and legs below `legs`.
+fn skinned3d(o Human3d, parts i32[], arms f64, legs f64, paint Paint3d) Skinned3d
+  s = _corners_of(o, parts, 0, arms, legs, paint)
+  h = _h
+  s.bones = new i32[h.full * 4]
+  s.weights = new f64[h.full * 4]
+  for i in h.places
+    m = h.mirror[i]
+    for q in 4
+      b = h.bones[i * 4 + q]
+      w = h.weights[i * 4 + q]
+      s.bones[i * 4 + q] = b
+      s.weights[i * 4 + q] = w
+      if m != i
+        s.bones[m * 4 + q] = other_side3d(b)
+        s.weights[m * 4 + q] = w
+      end
+    end
+  end
+  s.now = new f64[h.full * 6]
+  s.used = new i32[0]
+  seen = new bool[h.full]
+  for i in s.who
+    if not seen[i]: push(s.used, i)
+    seen[i] = true
+  end
+  ret s
+end
+
+# which: 0 what the neck bends, 1 what is as stiff as the skull
+fn _corners_of(o Human3d, parts i32[], which, arms f64, legs f64, paint Paint3d) Skinned3d
+  h = _h
+  s = new Skinned3d
+  s.p = o.p
+  s.d = o.d
+  s.who = new i32[0]
+  at = new f32[0]
+  order = new i32[0]
+  number = new i32[h.corners * 2]
+  for i in len(number): number[i] = -1
+  for part in parts
+    for f in h.parts[part]..h.parts[part + 1]
+      if part < 7 and part != 3 and _stiff(h, f) != (which == 1): continue
+      if part == 7 and _face_height(o, f, 0) > arms or part == 9 and _face_height(o, f, 0) > legs: continue
+      if part == 3 and _face_height(o, f, 0.30) < 1.43: continue        # under the collar
+      for side in 2
+        q = [0, 0, 0, 0]
+        for j in 4
+          c = h.faces[f * 4 + (j if side == 0 else 3 - j)]
+          if number[c * 2 + side] < 0
+            number[c * 2 + side] = len(s.who)
+            push(s.who, h.of[c] if side == 0 else h.mirror[h.of[c]])
+            push(at, h.uv[c * 2])
+            push(at, 1 - h.uv[c * 2 + 1])
+            push(at, 1)
+          end
+          q[j] = number[c * 2 + side]
+        end
+        for j in [0, 1, 2, 0, 2, 3]: push(order, q[j])
+      end
+    end
+  end
+  s.out = new f32[len(s.who) * 6]
+  s.order = order
+  s.model = painted3d(new f32[len(s.who) * 6], at, order, paint)
+  ret s
+end
+
+fn other_side3d(b) i32
+  if b >= 36: ret b - 15
+  if b >= 21: ret b + 15
+  if b >= 17: ret b - 4
+  if b >= 13: ret b + 4
+  if b >= 9: ret b - 4
+  if b >= 5: ret b + 4
+  ret b
+end
+
+fn _face_height(o Human3d, f, slope f64) f64             # when the person stands straight
+  s = 0.0
+  for j in 4
+    q = _rest_of(o, o.p, _h.bones, _h.weights, _h.of[_h.faces[f * 4 + j]])
+    s += (q[1] + slope * q[2]) / 4
+  end
+  ret s
+end
+
+# m: 12 numbers for each joint, from the place as it was made to where it is.
+fn bend3d(s Skinned3d, m f64[])
+  p = s.p
+  d = s.d
+  b = s.bones
+  w = s.weights
+  r = s.now
+  for i in s.used
+    u = d[i * 3]
+    v = d[i * 3 + 1]
+    t = d[i * 3 + 2]
+    k = 0.0 if s.back == null else s.back[i]
+    x = p[i * 3] - u * k
+    y = p[i * 3 + 1] - v * k
+    z = p[i * 3 + 2] - t * k
+    ax = 0.0
+    ay = 0.0
+    az = 0.0
+    bx = 0.0
+    by = 0.0
+    bz = 0.0
+    for q in 4
+      f = w[i * 4 + q]
+      if f <= 0.0: continue
+      j = b[i * 4 + q] * 12
+      ax += f * (m[j] * x + m[j + 1] * y + m[j + 2] * z + m[j + 9])
+      ay += f * (m[j + 3] * x + m[j + 4] * y + m[j + 5] * z + m[j + 10])
+      az += f * (m[j + 6] * x + m[j + 7] * y + m[j + 8] * z + m[j + 11])
+      bx += f * (m[j] * u + m[j + 1] * v + m[j + 2] * t)
+      by += f * (m[j + 3] * u + m[j + 4] * v + m[j + 5] * t)
+      bz += f * (m[j + 6] * u + m[j + 7] * v + m[j + 8] * t)
+    end
+    r[i * 6] = ax
+    r[i * 6 + 1] = ay
+    r[i * 6 + 2] = az
+    r[i * 6 + 3] = bx
+    r[i * 6 + 4] = by
+    r[i * 6 + 5] = bz
+  end
+  if s.loose != null: _pushed_away(s)
+  if s.who == null
+    for i in len(r): s.out[i] = r[i]
+  else
+    for c, i in s.who
+      for e in 6: s.out[c * 6 + e] = r[i * 6 + e]
+    end
+  end
+  remesh3d(s.model, s.out)
+end
+
+# --- moving the face ---
+# much: for each feeling of the data, left then right. Gives back whether something changed.
+fn move_face3d(o Human3d, much f64[]) bool
+  h = _h
+  change = false
+  for i, v in much
+    if abs(v - o.moved[i]) > 0.003: change = true
+  end
+  if not change: ret false
+  nh = h.head_places
+  p = o.p
+  for i in nh
+    m = h.mirror[i]
+    for e in 3
+      p[i * 3 + e] = o.still[i * 3 + e]
+      p[m * 3 + e] = o.still[m * 3 + e]
+    end
+  end
+  for k in len(h.whom)
+    l = much[k * 2]
+    r = much[k * 2 + 1]
+    o.moved[k * 2] = l
+    o.moved[k * 2 + 1] = r
+    if l == 0.0 and r == 0.0: continue
+    by = h.far[k]
+    for q, i in h.whom[k]
+      if i >= nh: continue
+      m = h.mirror[i]
+      if m == i
+        p[i * 3 + 1] = p[i * 3 + 1] + by[q * 3 + 1] * (l + r) * 0.5
+        p[i * 3 + 2] = p[i * 3 + 2] + by[q * 3 + 2] * (l + r) * 0.5
+        continue
+      end
+      p[i * 3] = p[i * 3] + by[q * 3] * l
+      p[m * 3] = p[m * 3] - by[q * 3] * r
+      for e in 1..3
+        p[i * 3 + e] = p[i * 3 + e] + by[q * 3 + e] * l
+        p[m * 3 + e] = p[m * 3 + e] + by[q * 3 + e] * r
+      end
+    end
+  end
+  directions3d(o, 0, h.parts[4])
+  ret true
+end
+
+# --- the head without the neck: it is as stiff as a skull, only feelings move it ---
+struct Face3d
+  model Model
+  who i32[]
+  out f32[]
+  order i32[]
+end
+
+fn _stiff(h HumanData, f) bool
+  for j in 4
+    i = h.of[h.faces[f * 4 + j]]
+    if h.bones[i * 4] != 4 or h.weights[i * 4] < 0.999: ret false
+  end
+  ret true
+end
+
+fn face3d(o Human3d, paint Paint3d) Face3d
+  s = _corners_of(o, [0, 1, 2, 4, 5, 6], 1, 9, 9, paint)
+  r = new Face3d
+  r.model = s.model
+  r.who = s.who
+  r.out = s.out
+  r.order = s.order
+  face_step3d(o, r)
+  ret r
+end
+
+fn face_step3d(o Human3d, r Face3d)              # after move_face3d
+  t = 4 * 12
+  k = o.k / o.big
+  x = o.to[t + 9] / o.big
+  y = o.to[t + 10] / o.big
+  z = o.to[t + 11] / o.big
+  for c, i in r.who
+    r.out[c * 6] = o.p[i * 3] * k + x
+    r.out[c * 6 + 1] = o.p[i * 3 + 1] * k + y
+    r.out[c * 6 + 2] = o.p[i * 3 + 2] * k + z
+    for e in 3: r.out[c * 6 + 3 + e] = o.d[i * 3 + e]
+  end
+  remesh3d(r.model, r.out)
+end
+
+# --- clothes: a surface around the body, drawn tight, then smooth like cloth ---
+struct Cloth3d
+  p f64[]
+  d f64[]
+  rest f64[]                # where each place is when the person stands straight, in meters
+  bones i32[]
+  weights f64[]
+  quads i32[]
+  body f64[]                # the body below it: place and direction
+  at f64[]                  # where each place lies on a picture, or null
+  hem i32                   # places from this number on are its turned edges; 0 none yet
+  fold f64                  # what the light of std/film makes of it: 0 a pullover or trousers, 10 heavy cloth that hangs, 20 silk, 30 leather
+end
+
+fn _places(c Cloth3d) i32 = len(c.p) / 3
+
+# Where a place is when all joints are straight and the arms hang down.
+fn _rest_of(o Human3d, p f64[], bones i32[], weights f64[], i) f64[]
+  r = [0.0, 0, 0]
+  for q in 4
+    w = weights[i * 4 + q]
+    if w <= 0.0: continue
+    b = bones[i * 4 + q]
+    t = b * 12
+    a = joint_rest3d(o, b)
+    for e in 3: r[e] = r[e] + w * (o.to[t + e * 3] * p[i * 3] + o.to[t + e * 3 + 1] * p[i * 3 + 1] + o.to[t + e * 3 + 2] * p[i * 3 + 2] + o.to[t + 9 + e] + a[e])
+  end
+  ret r
+end
+
+fn joint_rest3d(o Human3d, j) f64[]
+  s = 1.0
+  if j >= 36 or j >= 17 and j < 21 or j >= 9 and j < 13
+    s = -1
+    j = other_side3d(j)
+  end
+  if j == 0: ret [0.0, 0.95, 0]
+  if j == 1: ret [0.0, 1.05, 0]
+  if j == 2: ret [0.0, 1.20, 0]
+  if j == 3: ret [0.0, 1.20 + o.neck[0], o.neck[1]]
+  if j == 4: ret [0.0, 1.20 + o.neck[0] + o.head[0], o.neck[1] + o.head[1]]
+  y = 1.20 + o.shoulder[0]
+  z = o.shoulder[1]
+  if j == 5: ret [0.03 * s, y, z]
+  x = 0.176 * o.wide * s
+  if j == 6: ret [x, y, z]
+  if j == 7: ret [x, y - 0.29, z]
+  if j == 8: ret [x, y - 0.55, z]
+  if j == 13: ret [o.hip * s, 0.92, 0]
+  if j == 14: ret [o.hip * s, 0.50, 0]
+  if j == 15: ret [o.hip * s, 0.085, 0]
+  if j == 16: ret [o.hip * s, 0.085, 0.13]
+  q = (j - 21) / 3
+  i = (j - 21) % 3
+  f = o.fingers
+  down = 0.0
+  for e in i: down += f[q * 6 + 3 + e]
+  ret [x + f[q * 6] * s, y - 0.55 + f[q * 6 + 1] - down, z + f[q * 6 + 2]]
+end
+
+fn _arm_much(bones i32[], weights f64[], i) f64
+  s = 0.0
+  for q in 4
+    b = bones[i * 4 + q]
+    if b >= 6 and b < 9 or b >= 10 and b < 13 or b > 20: s += weights[i * 4 + q]
+  end
+  ret s
+end
+
+# All of the body between two heights; sleeves down to a height, 9 for none.
+# top 9: up to a round collar at the neck.
+fn cloth3d(o Human3d, top f64, bottom f64, sleeve f64) Cloth3d
+  h = _h
+  c = new Cloth3d
+  c.p = new f64[0]
+  c.rest = new f64[0]
+  c.bones = new i32[0]
+  c.weights = new f64[0]
+  c.quads = new i32[0]
+  c.body = new f64[0]
+  number = new i32[h.full]
+  for i in h.full: number[i] = -1
+  let one_b i32[] = new i32[4]
+  let one_w f64[] = new f64[4]
+  for f in h.parts[11]..h.parts[12]
+    for side in 2
+      y = 0.0
+      x = 0.0
+      z = 0.0
+      arm = 0.0
+      q = [0, 0, 0, 0]
+      for j in 4
+        i = h.of[h.faces[f * 4 + (j if side == 0 else 3 - j)]]
+        if side == 1: i = h.mirror[i]
+        q[j] = i
+      end
+      for j in 4
+        i = h.of[h.faces[f * 4 + (j if side == 0 else 3 - j)]]
+        for e in 4
+          one_b[e] = h.bones[i * 4 + e] if side == 0 else other_side3d(h.bones[i * 4 + e])
+          one_w[e] = h.weights[i * 4 + e]
+        end
+        arm += _arm_much(one_b, one_w, 0) / 4
+        at = _rest_of(o, o.p[q[j] * 3:q[j] * 3 + 3], one_b, one_w, 0)
+        x += at[0] / 4
+        y += at[1] / 4
+        z += at[2] / 4
+      end
+      if arm > 0.5
+        if y < sleeve: continue
+      elif y > top or y < bottom or top > 8 and _collar(x, y, z) > 0.0: continue
+      for j in 4
+        i = q[j]
+        if number[i] < 0
+          number[i] = len(c.p) / 3
+          l = h.of[h.faces[f * 4 + (j if side == 0 else 3 - j)]]
+          for e in 3: push(c.p, o.p[i * 3 + e])
+          for e in 4
+            push(c.bones, h.bones[l * 4 + e] if i == l else other_side3d(h.bones[l * 4 + e]))
+            push(c.weights, h.weights[l * 4 + e])
+          end
+        end
+        push(c.quads, number[i])
+      end
+    end
+  end
+  _directions(c)
+  for i in _places(c)
+    for e in 3: push(c.body, c.p[i * 3 + e])
+    for e in 3: push(c.body, c.d[i * 3 + e])
+  end
+  _find_rest(o, c)
+  ret c
+end
+
+fn _find_rest(o Human3d, c Cloth3d)
+  c.rest = new f64[0]
+  for i in _places(c)
+    for v in _rest_of(o, c.p, c.bones, c.weights, i): push(c.rest, v)
+  end
+end
+
+fn _directions(c Cloth3d)
+  c.d = new f64[len(c.p)]
+  for f in len(c.quads) / 4: _across(c.p, c.d, c.quads[f * 4], c.quads[f * 4 + 1], c.quads[f * 4 + 2], c.quads[f * 4 + 3])
+  for i in _places(c): _one_long(c.d, i)
+end
+
+global _edge_first i32[]     # edges by their lower place, in chains
+global _edge_next i32[]
+global _edge_a i32[]
+global _edge_b i32[]
+global _edge_f i32[]         # the two faces, -1 none
+global _edge_g i32[]
+
+fn _find_edges(quads i32[], n)
+  _edge_first = new i32[n]
+  for i in n: _edge_first[i] = -1
+  _edge_next = new i32[0]
+  _edge_a = new i32[0]
+  _edge_b = new i32[0]
+  _edge_f = new i32[0]
+  _edge_g = new i32[0]
+  for f in len(quads) / 4
+    for j in 4
+      e = _edge_no(quads[f * 4 + j], quads[f * 4 + (j + 1) % 4], true)
+      if _edge_f[e] < 0: _edge_f[e] = f
+      else: _edge_g[e] = f
+    end
+  end
+end
+
+fn _edge_no(a, b, new_ bool) i32
+  if a > b
+    c = a
+    a = b
+    b = c
+  end
+  e = _edge_first[a]
+  while e >= 0
+    if _edge_b[e] == b: ret e
+    e = _edge_next[e]
+  end
+  if not new_: ret -1
+  push(_edge_next, _edge_first[a])
+  push(_edge_a, a)
+  push(_edge_b, b)
+  push(_edge_f, -1)
+  push(_edge_g, -1)
+  _edge_first[a] = len(_edge_a) - 1
+  ret len(_edge_a) - 1
+end
+
+# After places were moved: directions, and where all is when the person stands straight.
+fn settle3d(o Human3d, c Cloth3d)
+  _directions(c)
+  _find_rest(o, c)
+end
+
+fn on_arm3d(c Cloth3d, i) f64 = _arm_much(c.bones, c.weights, i)
+
+# The edges of a cloth: rows of places, each closed, with the cloth on the left side as one looks at it from outside.
+fn rims3d(c Cloth3d) i32[][]
+  n = _places(c)
+  _find_edges(c.quads, n)
+  next = new i32[n]
+  for i in n: next[i] = -1
+  for f in len(c.quads) / 4
+    for j in 4
+      a = c.quads[f * 4 + j]
+      b = c.quads[f * 4 + (j + 1) % 4]
+      if _edge_g[_edge_no(a, b, false)] < 0: next[a] = b
+    end
+  end
+  all = new i32[][0]
+  for i in n
+    if next[i] < 0: continue
+    row = new i32[0]
+    k = i
+    while k >= 0
+      push(row, k)
+      m = next[k]
+      next[k] = -1
+      k = m if m >= 0 and next[m] >= 0 else -1
+    end
+    push(all, row)
+  end
+  ret all
+end
+
+# Loose by some millimeters, then pulled smooth; never into the body. loose: how far from the skin at a place of the standing person.
+fn drape3d(o Human3d, c Cloth3d, loose fn(f64, f64, f64, f64) f64, times)
+  n = _places(c)
+  _find_edges(c.quads, n)
+  rim = new bool[n]
+  for e in len(_edge_a)
+    if _edge_g[e] < 0
+      rim[_edge_a[e]] = true
+      rim[_edge_b[e]] = true
+    end
+  end
+  far = new f64[n]
+  for i in n
+    far[i] = loose(c.rest[i * 3], c.rest[i * 3 + 1], c.rest[i * 3 + 2], _arm_much(c.bones, c.weights, i)) / o.k
+    for e in 3: c.p[i * 3 + e] = c.body[i * 6 + e] + c.body[i * 6 + 3 + e] * far[i]
+  end
+  for t in times
+    sum = new f64[n * 3]
+    many = new f64[n]
+    for e in len(_edge_a)
+      a = _edge_a[e]
+      b = _edge_b[e]
+      edge = _edge_g[e] < 0
+      if edge or not rim[a]
+        for q in 3: sum[a * 3 + q] = sum[a * 3 + q] + c.p[b * 3 + q]
+        many[a] = many[a] + 1
+      end
+      if edge or not rim[b]
+        for q in 3: sum[b * 3 + q] = sum[b * 3 + q] + c.p[a * 3 + q]
+        many[b] = many[b] + 1
+      end
+    end
+    for i in n
+      if many[i] < 1.0: continue
+      for q in 3: c.p[i * 3 + q] = c.p[i * 3 + q] * 0.45 + sum[i * 3 + q] / many[i] * 0.55
+      out = 0.0
+      for q in 3: out += (c.p[i * 3 + q] - c.body[i * 6 + q]) * c.body[i * 6 + 3 + q]
+      if out < far[i] * 0.8
+        for q in 3: c.p[i * 3 + q] = c.p[i * 3 + q] + c.body[i * 6 + 3 + q] * (far[i] * 0.8 - out)
+      end
+    end
+  end
+end
+
+# Above 0: on the neck, where a collar has ended.
+fn _collar(x f64, y f64, z f64) f64
+  a = x / 0.100
+  b = (z - 0.024) / 0.088
+  if a * a + b * b > 1.0: ret -1
+  ret y - 1.462 - (0.095 - z) * 0.30
+end
+
+# An edge that is round and even: all between these heights comes to height + slope * z, that far from the skin.
+fn round_edge3d(o Human3d, c Cloth3d, from f64, to f64, height f64, slope f64, far f64)
+  n = _places(c)
+  _find_edges(c.quads, n)
+  rim = new bool[n]
+  for e in len(_edge_a)
+    if _edge_g[e] >= 0: continue
+    for i in [_edge_a[e], _edge_b[e]]: rim[i] = c.rest[i * 3 + 1] > from and c.rest[i * 3 + 1] < to
+  end
+  for t in 26
+    sum = new f64[n * 3]
+    for e in len(_edge_a)
+      a = _edge_a[e]
+      b = _edge_b[e]
+      if _edge_g[e] >= 0 or not rim[a] or not rim[b]: continue
+      for q in 3
+        sum[a * 3 + q] = sum[a * 3 + q] + c.p[b * 3 + q] * 0.5
+        sum[b * 3 + q] = sum[b * 3 + q] + c.p[a * 3 + q] * 0.5
+      end
+    end
+    for i in n
+      if not rim[i]: continue
+      if t < 3: sum[i * 3 + 1] = sum[i * 3 + 1] + (height + slope * c.rest[i * 3 + 2] - c.rest[i * 3 + 1]) / o.k * 0.3
+      out = 0.0
+      for q in 3
+        c.p[i * 3 + q] = c.p[i * 3 + q] * 0.4 + sum[i * 3 + q] * 0.6
+        out += (c.p[i * 3 + q] - c.body[i * 6 + q]) * c.body[i * 6 + 3 + q]
+      end
+      if t > 20 and height < 0.2: continue                 # in the end only even
+      for q in 3: c.p[i * 3 + q] = c.p[i * 3 + q] + c.body[i * 6 + 3 + q] * (far / o.k - out) * (1.0 if out < far / o.k else 0.5)
+    end
+  end
+  if height > 1.3: _bridged(c, rim)
+  _find_rest(o, c)
+end
+
+# A collar does not follow the hollow between the collarbones: it stays one round line, and the cloth below comes evenly to it.
+fn _bridged(c Cloth3d, rim bool[])
+  n = _places(c)
+  mid = [0.0, 0, 0]
+  many = 0
+  for i in n
+    if not rim[i]: continue
+    many += 1
+    for q in 3: mid[q] = mid[q] + c.p[i * 3 + q]
+  end
+  if many == 0: ret
+  for q in 3: mid[q] = mid[q] / many
+  wide = _mean_far(c, rim, mid)
+  low = 1e9
+  for i in n
+    if rim[i]: low = min(low, c.p[i * 3 + 1])
+  end
+  reach_ = wide * 1.55
+  for t in 22
+    ring = t < 12
+    sum = new f64[n * 3]
+    count = new i32[n]
+    for e in len(_edge_a)
+      a = _edge_a[e]
+      b = _edge_b[e]
+      if ring and (_edge_g[e] >= 0 or not rim[a] or not rim[b]): continue
+      count[a] = count[a] + 1
+      count[b] = count[b] + 1
+      for q in 3
+        sum[a * 3 + q] = sum[a * 3 + q] + c.p[b * 3 + q]
+        sum[b * 3 + q] = sum[b * 3 + q] + c.p[a * 3 + q]
+      end
+    end
+    for i in n
+      if rim[i] != ring or count[i] == 0: continue
+      much = 0.6
+      if not ring
+        x = c.p[i * 3] - mid[0]
+        z = c.p[i * 3 + 2] - mid[2]
+        much = 0.5 * _soft(reach_, wide, sqrt(x * x + z * z)) * _soft(low - wide * 0.6, low - wide * 0.1, c.p[i * 3 + 1])
+      end
+      for q in 3: c.p[i * 3 + q] = c.p[i * 3 + q] * (1 - much) + sum[i * 3 + q] / count[i] * much
+    end
+    if ring
+      k = wide / max(_mean_far(c, rim, mid), 1e-9)
+      for i in n
+        if rim[i]
+          for q in 3: c.p[i * 3 + q] = mid[q] + (c.p[i * 3 + q] - mid[q]) * k
+        end
+      end
+    end
+  end
+end
+
+fn _mean_far(c Cloth3d, rim bool[], mid f64[]) f64
+  sum = 0.0
+  many = 0
+  for i in _places(c)
+    if not rim[i]: continue
+    x = c.p[i * 3] - mid[0]
+    z = c.p[i * 3 + 2] - mid[2]
+    sum += sqrt(x * x + z * z)
+    many += 1
+  end
+  ret sum / max(many, 1)
+end
+
+const _JOINTS = 51
+# The four joints that count most, out of a row with all of them.
+fn _best_four(c Cloth3d, i, all f64[], at)
+  sum = 0.0
+  for e in 4
+    best = 0
+    for b in _JOINTS
+      if all[at + b] > all[at + best]: best = b
+    end
+    c.bones[i * 4 + e] = best
+    c.weights[i * 4 + e] = all[at + best]
+    sum += all[at + best]
+    all[at + best] = 0
+  end
+  for e in 4: c.weights[i * 4 + e] = c.weights[i * 4 + e] / max(sum, 0.0001)
+end
+
+# Where a cloth bends, it bends softly: no corner far from its neighbours.
+fn soften3d(c Cloth3d, times)
+  n = _places(c)
+  _find_edges(c.quads, n)
+  all = new f64[n * _JOINTS]
+  many = new i32[n]
+  for i in n * 4: all[i / 4 * _JOINTS + c.bones[i]] = all[i / 4 * _JOINTS + c.bones[i]] + c.weights[i]
+  for e in len(_edge_a)
+    many[_edge_a[e]] = many[_edge_a[e]] + 1
+    many[_edge_b[e]] = many[_edge_b[e]] + 1
+  end
+  for _ in times
+    sum = new f64[n * _JOINTS]
+    for e in len(_edge_a)
+      a = _edge_a[e] * _JOINTS
+      b = _edge_b[e] * _JOINTS
+      for k in 21                              # no fingers here
+        sum[a + k] = sum[a + k] + all[b + k]
+        sum[b + k] = sum[b + k] + all[a + k]
+      end
+    end
+    for i in n
+      for k in 21: all[i * _JOINTS + k] = all[i * _JOINTS + k] * 0.4 + sum[i * _JOINTS + k] / max(many[i], 1) * 0.6
+    end
+  end
+  for i in n: _best_four(c, i, all, i * _JOINTS)
+end
+
+# What lies around the neck goes with the skin under it, however the arms and the head move.
+fn collar3d(o Human3d, c Cloth3d, from f64)
+  h = _h
+  let who i32[] = new i32[0]
+  seen = new bool[h.full]
+  for f in h.parts[3]..h.parts[4]
+    for j in 4
+      i = h.of[h.faces[f * 4 + j]]
+      if not seen[i]: push(who, i)
+      seen[i] = true
+    end
+  end
+  all = new f64[_JOINTS]
+  for i in _places(c)
+    much = _soft(from, from + 0.045, c.rest[i * 3 + 1] + 0.3 * c.rest[i * 3 + 2])
+    if much < 0.01: continue
+    side = 1.0 if c.p[i * 3] >= 0.0 else -1.0
+    best = 1e9
+    at = 0
+    for v in who
+      x = o.p[v * 3] - c.p[i * 3] * side
+      y = o.p[v * 3 + 1] - c.p[i * 3 + 1]
+      z = o.p[v * 3 + 2] - c.p[i * 3 + 2]
+      d = x * x + y * y + z * z
+      if d < best
+        best = d
+        at = v
+      end
+    end
+    for k in _JOINTS: all[k] = 0
+    for e in 4
+      b = c.bones[i * 4 + e]
+      all[b] = all[b] + c.weights[i * 4 + e] * (1 - much)
+      b = h.bones[at * 4 + e] if side > 0.0 else other_side3d(h.bones[at * 4 + e])
+      all[b] = all[b] + h.weights[at * 4 + e] * much
+    end
+    _best_four(c, i, all, 0)
+  end
+end
+
+# Skin of the neck under a cloth draws back, so that it never comes through; at the edge of the cloth it stays.
+fn drawn_back3d(o Human3d, s Skinned3d, c Cloth3d)
+  h = _h
+  s.back = new f64[h.full]
+  n = _places(c)
+  _find_edges(c.quads, n)
+  let near i32[] = new i32[0]
+  for i in n
+    if c.rest[i * 3 + 1] > 1.38 and abs(c.rest[i * 3]) < 0.22: push(near, i)
+  end
+  rim = new bool[n]
+  for e in len(_edge_a)
+    if _edge_g[e] >= 0: continue
+    rim[_edge_a[e]] = true
+    rim[_edge_b[e]] = true
+  end
+  seen = new bool[h.full]
+  for f in h.parts[3]..h.parts[4]
+    for j in 4
+      i = h.of[h.faces[f * 4 + j]]
+      if seen[i]: continue
+      seen[i] = true
+      any = 1e9
+      edge = 1e9
+      for v in near
+        x = o.p[i * 3] - c.p[v * 3]
+        y = o.p[i * 3 + 1] - c.p[v * 3 + 1]
+        z = o.p[i * 3 + 2] - c.p[v * 3 + 2]
+        g = x * x + y * y + z * z
+        if rim[v]: edge = min(edge, g)
+        else: any = min(any, g)
+      end
+      if any >= edge: continue
+      s.back[i] = min(0.014 / o.k, sqrt(edge) * 0.6)
+      s.back[h.mirror[i]] = s.back[i]
+    end
+  end
+end
+
+# The foot of a cloth becomes a shoe: a flat sole that stands out a little, room for the toes.
+fn shoe3d(o Human3d, c Cloth3d)
+  _directions(c)
+  _find_rest(o, c)
+  up = o.to[15 * 12 + 4]
+  for i in _places(c)
+    y = c.rest[i * 3 + 1]
+    z = c.rest[i * 3 + 2]
+    want = y
+    if y < 0.013: want = 0.0
+    elif y < 0.030: want = 0.004 + (y - 0.013) * 1.5
+    toe = _soft(0.09, 0.15, z)
+    want += 0.007 * toe * _soft(0.015, 0.03, y)
+    c.p[i * 3 + 1] = c.p[i * 3 + 1] + (want - y) / up
+    x = c.d[i * 3]
+    w = c.d[i * 3 + 2]
+    l = max(sqrt(x * x + w * w), 0.25)
+    far = (0.0045 * _soft(0.040, 0.020, y) + 0.004 * toe) / o.k
+    c.p[i * 3] = c.p[i * 3] + x / l * far
+    c.p[i * 3 + 2] = c.p[i * 3 + 2] + w / l * far
+  end
+  _find_rest(o, c)
+end
+
+fn _soft(a f64, b f64, x f64) f64
+  t = max(0.0, min(1.0, (x - a) / (b - a)))
+  ret t * t * (3 - 2 * t)
+end
+
+# The edge of a cloth at an even height: sleeve and hem.
+fn even_edge3d(o Human3d, c Cloth3d, height f64, arms bool)
+  n = _places(c)
+  _find_edges(c.quads, n)
+  done = new bool[n]
+  for e in len(_edge_a)
+    if _edge_g[e] >= 0: continue
+    for i in [_edge_a[e], _edge_b[e]]
+      if done[i]: continue
+      if abs(c.rest[i * 3 + 1] - height) > 0.07 or (_arm_much(c.bones, c.weights, i) > 0.5) != arms: continue
+      done[i] = true
+      down = [0.0, -1, 0]
+      if arms
+        s = 1.0 if c.p[i * 3] > 0.0 else -1.0
+        down = _unit(_minus(joint_at3d(o, 13), joint_at3d(o, 12))) if height < 1.14 else _unit(_minus(joint_at3d(o, 12), joint_at3d(o, 11)))
+        down[0] = down[0] * s
+      end
+      for q in 3: c.p[i * 3 + q] = c.p[i * 3 + q] + down[q] * (c.rest[i * 3 + 1] - height) / o.k
+    end
+  end
+  _find_rest(o, c)
+end
+
+# Four small faces for each: rounder, and folds have room.
+fn finer3d(c Cloth3d)
+  n = _places(c)
+  f = len(c.quads) / 4
+  _find_edges(c.quads, n)
+  m = len(_edge_a)
+  p = new f64[(n + m + f) * 3]
+  bones = new i32[(n + m + f) * 4]
+  weights = new f64[(n + m + f) * 4]
+  for i in f                                   # the middle of each face
+    for j in 4
+      a = c.quads[i * 4 + j]
+      for e in 3: p[(n + m + i) * 3 + e] = p[(n + m + i) * 3 + e] + c.p[a * 3 + e] * 0.25
+    end
+    _mix_bones(c, bones, weights, n + m + i, c.quads[i * 4:i * 4 + 4])
+  end
+  many = new f64[n]
+  sum = new f64[n * 3]
+  rim = new f64[n]
+  side = new f64[n * 3]
+  for e in m
+    a = _edge_a[e]
+    b = _edge_b[e]
+    at = n + e
+    if _edge_g[e] >= 0
+      for q in 3: p[at * 3 + q] = (c.p[a * 3 + q] + c.p[b * 3 + q]) * 0.25 + (p[(n + m + _edge_f[e]) * 3 + q] + p[(n + m + _edge_g[e]) * 3 + q]) * 0.25
+    else
+      for q in 3: p[at * 3 + q] = (c.p[a * 3 + q] + c.p[b * 3 + q]) * 0.5
+      for i in [a, b]
+        rim[i] = rim[i] + 1
+        for q in 3: side[i * 3 + q] = side[i * 3 + q] + c.p[(a + b - i) * 3 + q]
+      end
+    end
+    for i in [a, b]
+      many[i] = many[i] + 1
+      for q in 3: sum[i * 3 + q] = sum[i * 3 + q] + (c.p[a * 3 + q] + c.p[b * 3 + q]) * 0.5
+    end
+    _mix_bones(c, bones, weights, at, [a, b])
+  end
+  faces = new f64[n]
+  mid = new f64[n * 3]
+  for i in f
+    for j in 4
+      a = c.quads[i * 4 + j]
+      faces[a] = faces[a] + 1
+      for q in 3: mid[a * 3 + q] = mid[a * 3 + q] + p[(n + m + i) * 3 + q]
+    end
+  end
+  for i in n
+    for q in 3
+      v = c.p[i * 3 + q]
+      if rim[i] > 0.0: p[i * 3 + q] = v * 0.75 + side[i * 3 + q] / rim[i] * 0.25
+      elif many[i] > 0.0
+        k = many[i]
+        p[i * 3 + q] = (mid[i * 3 + q] / faces[i] + 2 * sum[i * 3 + q] / k + (k - 3) * v) / k
+      end
+    end
+    for q in 4
+      bones[i * 4 + q] = c.bones[i * 4 + q]
+      weights[i * 4 + q] = c.weights[i * 4 + q]
+    end
+  end
+  quads = new i32[0]
+  for i in f
+    for j in 4
+      a = c.quads[i * 4 + j]
+      push(quads, a)
+      push(quads, n + _edge_no(a, c.quads[i * 4 + (j + 1) % 4], false))
+      push(quads, n + m + i)
+      push(quads, n + _edge_no(a, c.quads[i * 4 + (j + 3) % 4], false))
+    end
+  end
+  c.p = p
+  c.bones = bones
+  c.weights = weights
+  c.quads = quads
+end
+
+# The bones of several places together: the four strongest.
+fn _mix_bones(c Cloth3d, bones i32[], weights f64[], at, from i32[])
+  who = new i32[0]
+  much = new f64[0]
+  for i in from
+    for q in 4
+      w = c.weights[i * 4 + q]
+      if w <= 0.0: continue
+      found = false
+      for k in len(who)
+        if who[k] == c.bones[i * 4 + q]
+          much[k] = much[k] + w
+          found = true
+        end
+      end
+      if not found
+        push(who, c.bones[i * 4 + q])
+        push(much, w)
+      end
+    end
+  end
+  sum = 0.0
+  for q in min(4, len(who))
+    best = 0
+    for k in len(who)
+      if much[k] > much[best]: best = k
+    end
+    bones[at * 4 + q] = who[best]
+    weights[at * 4 + q] = much[best]
+    sum += much[best]
+    much[best] = 0
+  end
+  for q in 4: weights[at * 4 + q] = weights[at * 4 + q] / sum
+end
+
+# Edges get a thickness: the cloth is turned in.
+fn hem3d(c Cloth3d, thick f64)
+  _directions(c)
+  n = _places(c)
+  _find_edges(c.quads, n)
+  if c.hem == 0: c.hem = n
+  inner = new i32[n]
+  deep = new i32[n]
+  many = len(c.quads) / 4
+  for f in many
+    for j in 4
+      a = c.quads[f * 4 + j]
+      b = c.quads[f * 4 + (j + 1) % 4]
+      if _edge_g[_edge_no(a, b, false)] >= 0: continue
+      beside = [c.quads[f * 4 + (j + 3) % 4], c.quads[f * 4 + (j + 2) % 4]]
+      for i, k in [a, b]
+        if inner[k] == 0                       # round the edge, and some way back inside, so that one can look in
+          inner[k] = len(c.p) / 3
+          for e in 3: push(c.p, c.p[k * 3 + e] - c.d[k * 3 + e] * thick)
+          deep[k] = inner[k] + 1
+          for e in 3: push(c.p, c.p[k * 3 + e] - c.d[k * 3 + e] * thick * 1.4 + (c.p[beside[i] * 3 + e] - c.p[k * 3 + e]) * 2.2)
+          for q in 8
+            push(c.bones, c.bones[k * 4 + q % 4])
+            push(c.weights, c.weights[k * 4 + q % 4])
+          end
+        end
+      end
+      for q in [b, a, inner[a], inner[b], inner[b], inner[a], deep[a], deep[b]]: push(c.quads, q)
+    end
+  end
+end
+
+# A skirt from the height `high` to `low`, as wide as the hips and both legs together and wider below.
+fn skirt3d(o Human3d, high f64, low f64) Cloth3d
+  about = cloth3d(o, high + 0.05, low - 0.05, 9)
+  rows = 13
+  m = 60
+  c = new Cloth3d
+  c.p = new f64[0]
+  c.rest = new f64[0]
+  c.bones = new i32[0]
+  c.weights = new f64[0]
+  c.quads = new i32[0]
+  far = new f64[m]
+  before = new f64[m]
+  for i in rows
+    t = i / (rows - 1.0)
+    y = high + (low - high) * t
+    for k in m: far[k] = 0
+    for q in _places(about)
+      if abs(about.rest[q * 3 + 1] - y) > 0.035: continue
+      for k in m
+        a = k * 6.283185307179586 / m
+        far[k] = max(far[k], about.rest[q * 3] * sin(a) + (about.rest[q * 3 + 2] + 0.01) * cos(a))
+      end
+    end
+    for k in m
+      a = k * 6.283185307179586 / m
+      l = 9.0
+      for q in 21                              # the narrowest of what holds everything
+        e = (q - 10) * 6.283185307179586 / m
+        l = min(l, far[(k + q - 10 + m) % m] / cos(e))
+      end
+      l = max(l, before[k] - 0.004)            # never narrower than above
+      before[k] = l
+      l += 0.002 + 0.040 * t * sqrt(t) + (0.004 + 0.012 * t) * t * cos(a * 11 + 0.7 * sin(a * 3))
+      x = sin(a) * l
+      z = cos(a) * l - 0.01
+      up = _soft(0.78, 0.97, y)
+      left = _soft(-0.13, 0.13, x)
+      bones = [0, 1, 13, 17]
+      belly = _soft(0.96, 1.05, y) * 0.6
+      weights = [up * (1 - belly), up * belly, (1 - up) * left, (1 - up) * (1 - left)]
+      for v in bones: push(c.bones, v)
+      for v in weights: push(c.weights, v)
+      for v in made_from3d(o, [x, y, z], bones, weights): push(c.p, v)
+    end
+    if i == 0: continue
+    for k in m
+      a = (i - 1) * m
+      b = (k + 1) % m
+      for q in [a + m + k, a + m + b, a + b, a + k]: push(c.quads, q)
+    end
+  end
+  _directions(c)
+  _find_rest(o, c)
+  ret c
+end
+
+# The place in the body as it was made that is here when the person stands straight.
+fn made_from3d(o Human3d, at f64[], bones i32[], weights f64[]) f64[]
+  m = new f64[9]
+  b = at[:]
+  for i, w in weights
+    if w <= 0.0: continue
+    t = bones[i] * 12
+    a = joint_rest3d(o, bones[i])
+    for e in 9: m[e] = m[e] + w * o.to[t + e]
+    for e in 3: b[e] = b[e] - w * (o.to[t + 9 + e] + a[e])
+  end
+  c = new f64[9]
+  c[0] = m[4] * m[8] - m[5] * m[7]
+  c[1] = m[2] * m[7] - m[1] * m[8]
+  c[2] = m[1] * m[5] - m[2] * m[4]
+  c[3] = m[5] * m[6] - m[3] * m[8]
+  c[4] = m[0] * m[8] - m[2] * m[6]
+  c[5] = m[2] * m[3] - m[0] * m[5]
+  c[6] = m[3] * m[7] - m[4] * m[6]
+  c[7] = m[1] * m[6] - m[0] * m[7]
+  c[8] = m[0] * m[4] - m[1] * m[3]
+  k = 1 / (m[0] * c[0] + m[1] * c[3] + m[2] * c[6])
+  ret [(c[0] * b[0] + c[1] * b[1] + c[2] * b[2]) * k, (c[3] * b[0] + c[4] * b[1] + c[5] * b[2]) * k, (c[6] * b[0] + c[7] * b[1] + c[8] * b[2]) * k]
+end
+
+# Ready to be worn.
+fn sewn3d(o Human3d, c Cloth3d, color) Skinned3d
+  _directions(c)
+  _find_rest(o, c)
+  s = new Skinned3d
+  if c.fold == 10 or c.fold == 20 or c.at != null
+    s.loose = new i32[0]
+    s.freely = new f64[0]
+    s.thick = 0.004 if c.fold == 20 else 0.034
+    for i in _places(c)
+      w = 0.0
+      for q in 4
+        if c.bones[i * 4 + q] > 12: w += c.weights[i * 4 + q]
+      end
+      if w < 0.15: continue
+      push(s.loose, i)
+      push(s.freely, _soft(0.15, 0.60, w))
+    end
+    if len(s.loose) == 0: s.loose = null
+  end
+  s.p = c.p
+  s.d = c.d
+  s.bones = c.bones
+  s.weights = c.weights
+  n = _places(c)
+  s.now = new f64[n * 6]
+  s.out = new f32[n * 6]
+  s.used = new i32[n]
+  for i in n: s.used[i] = i
+  at = new f32[n * 3]
+  for i in n * 3: at[i] = c.rest[i] + (c.fold if i % 3 == 1 else 0.0)
+  if c.at != null
+    for i in n
+      at[i * 3] = c.at[i * 2]
+      at[i * 3 + 1] = c.at[i * 2 + 1]
+      at[i * 3 + 2] = 0
+    end
+  end
+  order = new i32[0]
+  for f in len(c.quads) / 4
+    for j in [0, 1, 2, 0, 2, 3]: push(order, c.quads[f * 4 + j])
+  end
+  s.order = order
+  s.model = painted3d(new f32[n * 6], at, order, new Paint3d)
+  s.model.paint = null
+  s.model.color = color
+  s.model.pattern = 11
+  s.model.shine = 0.05
+  ret s
+end

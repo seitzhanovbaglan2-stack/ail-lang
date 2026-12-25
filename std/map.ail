@@ -1,0 +1,81 @@
+# Hash map. Keys are text or whole numbers, values anything; a new_map() without types goes from text to i32.
+#   m = new_map()  or  new Map<str, f64>  or  new Map<i32, Item>       write its type as Map<str, f64>
+#   map_set(m, "a", 1)  map_get(m, "a", 0) (the last is for absent keys)  map_has(m, "a")  map_remove(m, "a")
+#   for k in m.keys: ...   len(m.keys)   m.values[i] belongs to m.keys[i]; the order is that of adding, until something is removed
+struct Map<K = str, V = i32>
+  keys K[]
+  values V[]
+  slots i32[]               # position + 1 in the arrays above, 0 if empty
+end
+
+fn new_map<K = str, V = i32>() Map<K, V> = new Map<K, V>
+
+# The slot holding `key`, or the empty slot where it belongs.
+fn _slot<K, V>(m Map<K, V>, key K) i32
+  if len(m.slots) == 0: m.slots = new i32[16]
+  mask = len(m.slots) - 1
+  i = hash(key) & mask
+  while m.slots[i] != 0
+    if m.keys[m.slots[i] - 1] == key: break
+    i = i + 1 & mask
+  end
+  ret i
+end
+
+# The key's position + 1, or 0.
+fn _find<K, V>(m Map<K, V>, key K) i32
+  i = _slot(m, key)         # first, because it may create the slots
+  ret m.slots[i]
+end
+
+fn map_has<K, V>(m Map<K, V>, key K) bool = _find(m, key) != 0
+
+fn map_get<K, V>(m Map<K, V>, key K, default V) V
+  at = _find(m, key)
+  if at == 0: ret default
+  ret m.values[at - 1]
+end
+
+fn map_set<K, V>(m Map<K, V>, key K, value V)
+  i = _slot(m, key)
+  at = m.slots[i]
+  if at != 0
+    m.values[at - 1] = value
+    ret
+  end
+  push(m.keys, key)
+  push(m.values, value)
+  m.slots[i] = len(m.keys)
+  if len(m.keys) * 2 > len(m.slots)
+    old = m.slots
+    m.slots = new i32[len(old) * 2]
+    free(old)
+    for k in len(m.keys): m.slots[_slot(m, m.keys[k])] = k + 1
+  end
+end
+
+# The last key takes the place of the removed one. False if there was none.
+fn map_remove<K, V>(m Map<K, V>, key K) bool
+  i = _slot(m, key)
+  at = m.slots[i]
+  if at == 0: ret false
+  last = len(m.keys)
+  m.slots[_slot(m, m.keys[last - 1])] = at
+  m.keys[at - 1] = m.keys[last - 1]
+  m.values[at - 1] = m.values[last - 1]
+  # Close the gap, so that a search never stops too early.
+  mask = len(m.slots) - 1
+  j = i + 1 & mask
+  while m.slots[j] != 0
+    home = hash(m.keys[m.slots[j] - 1]) & mask
+    if (j - home & mask) >= (j - i & mask)
+      m.slots[i] = m.slots[j]
+      i = j
+    end
+    j = j + 1 & mask
+  end
+  m.slots[i] = 0
+  pop(m.keys)
+  pop(m.values)
+  ret true
+end

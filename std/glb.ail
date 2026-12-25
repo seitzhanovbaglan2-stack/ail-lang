@@ -1,0 +1,1793 @@
+# 3D models as .glb files, with pictures, bones, faces and movements: those made elsewhere (Blender, Meshy, Mixamo, Sketchfab), and saving your own. No other program is needed.
+#   m = load_glb("yurt.glb")              a Model like any other: put(m, 2, 0, 0)   scale(m, 2, 2, 2)
+#   r = rig("horse.glb")                  one with bones; r.model is its Model.  rig() of the same file again costs little: crowds
+#   play_clip(r, "Walk")                  goes over into this movement and repeats it; "" for none. r.clips: their names
+#   play_once(r, "Jump")                  and back to the one before.  r.speed = 1.5: faster
+#   turn_bone(r, "Head", 10, 0, 0)        more on top of the movement, in degrees
+#   shape(r, "Smile", 0.8)                a shape of its face, 0 .. 1. r.shapes: their names
+#   paint_glb(m, 0xC0D0FF)                mixes a color into its pictures
+#   show_glb("horse.glb")                 prints what is in a file
+#   save_glb(m, "chair.glb")              saves a model of std/3d with all its parts, colors, glass, metal, light and pictures (not the patterns of surface()). `ail new model` is a whole program
+#   glb_move("spin", 2, spin)             before it: a movement of 2 seconds. fn spin(t f64) puts and turns the parts as they are after t seconds
+#   save_person(p, "aidar.glb", "stand walk wave")     of std/person: with bones, face and these movements of act()
+# A person of std/person that looks like the model of a file, walks, talks and does all the others do: p = person_from("man.glb") in std/person
+use "std/3d"
+use "std/json"
+extern _copy "kernel32.dll" "RtlMoveMemory" (ptr, ptr, i64)
+
+struct Rig
+  model Model
+  path str
+  clips str[]
+  shapes str[]
+  speed f64
+  driven bool               # somebody else moves its bones
+  _file _Glb
+  skins Skin3d[]
+  _weights f64[]            # of the shapes, and as they are drawn
+  _drawn f64[]
+  _clip i32
+  _old i32
+  _back i32                 # after play_once
+  _time f64
+  _old_time f64
+  _mix f64
+  _more f64[]               # of each node: degrees added
+  _any_more bool
+  _pose f64[]               # 10 numbers of each node: place, turning, size
+  _places f64[]             # 12 of each node: turned and sized, place
+  blown f64[]               # where loose hair is moved to, x y z in the model, and how much it trembles
+  _last f64
+  _time_hair f64
+end
+
+struct _Glb                 # what all models of one file have in common
+  path str
+  data str
+  start i32
+  j Json
+  names str[]
+  parent i32[]
+  order i32[]               # parents first
+  rest f64[]
+  places f64[]              # where each node is then
+  boned bool
+  skins Skin3d[]
+  still Model               # all without bones
+  clips str[]
+  length f64[]
+  speeds f64[]              # metres a second of the ground under it, if the file tells ("speed" in the extras)
+  tracks _Track[][]
+  shapes str[]
+  pictures Picture3d[]
+end
+
+struct _Track
+  node i32
+  kind i32                  # 0 place, 1 turning, 2 size, 3 shapes
+  step bool
+  smooth bool
+  times f32[]
+  values f32[]
+end
+
+struct Skin3d
+  model Model
+  points f32[]              # 6 numbers for each corner as it was made
+  shaped f32[]              # the same with its face
+  now f32[]
+  bones i32[]               # 4 for each corner
+  weights f32[]
+  joints i32[]              # nodes
+  back f64[]                # 12 for each joint: from the model to the joint
+  moved_ i32[][]            # of each shape: which corners move
+  by f32[][]                # and how far
+  skin f32[]                # how much each corner is living skin
+  loose f32[]               # hair: how far each corner is from where it grows, 0 .. 1 (_LOOSE in the file); null for none
+end
+
+global _files _Glb[]
+global _rigs Rig[]
+
+fn _bad(path str, why str)
+  print(path + ":", why)
+  exit(3)
+end
+
+fn _wide(d str, at) i32 = int(d[at]) | int(d[at + 1]) << 8 | int(d[at + 2]) << 16 | int(d[at + 3]) << 24
+
+fn _whole(j Json, key str, none) i32
+  v = json_get(j, key)
+  ret none if v == null else int(v.num)
+end
+
+fn _items(j Json, key str) Json[]
+  v = json_get(j, key)
+  ret new Json[0] if v == null else v.items
+end
+
+fn _word(j Json, key str) str
+  v = json_get(j, key)
+  ret "" if v == null else v.text
+end
+
+fn _open(path str) _Glb
+  if _files == null: _files = new _Glb[0]
+  for f in _files
+    if f.path == path: ret f
+  end
+  d = read_file(path)
+  if d == null: _bad(path, "cannot be read; the path starts at the folder the program runs in")
+  if len(d) < 20 or d[:4] != "glTF": _bad(path, "is not a .glb file: save it as glTF binary")
+  n = _wide(d, 12)
+  j = json_parse(d[20:20 + n])
+  if j == null: _bad(path, "is damaged")
+  g = new _Glb
+  g.path = path
+  g.data = d
+  g.start = 28 + n
+  g.j = j
+  g.pictures = new Picture3d[len(_items(j, "images"))]
+  g.names = new str[0]
+  nodes = _items(j, "nodes")
+  g.parent = new i32[len(nodes)]
+  for i in len(nodes): g.parent[i] = -1
+  g.rest = new f64[len(nodes) * 10]
+  for i, v in nodes
+    push(g.names, _word(v, "name"))
+    for c in _items(v, "children"): g.parent[int(c.num)] = i
+    _rest_of(v, g.rest, i * 10)
+  end
+  g.order = new i32[0]
+  done = new bool[len(nodes)]
+  while len(g.order) < len(nodes)
+    before = len(g.order)
+    for i in len(nodes)
+      if not done[i] and (g.parent[i] < 0 or done[g.parent[i]])
+        done[i] = true
+        push(g.order, i)
+      end
+    end
+    if len(g.order) == before: break
+  end
+  g.shapes = new str[0]
+  _read_clips(g)
+  _read_meshes(g)
+  g.data = null                  # what is needed was taken out of it
+  g.j = null
+  push(_files, g)
+  ret g
+end
+
+fn _rest_of(v Json, r f64[], o)
+  r[o + 6] = 1
+  for k in 3: r[o + 7 + k] = 1
+  t = _items(v, "translation")
+  for k in len(t): r[o + k] = t[k].num
+  t = _items(v, "rotation")
+  for k in len(t): r[o + 3 + k] = t[k].num
+  t = _items(v, "scale")
+  for k in len(t): r[o + 7 + k] = t[k].num
+  t = _items(v, "matrix")                      # column after column
+  if len(t) < 16: ret
+  for k in 3
+    r[o + k] = t[12 + k].num
+    r[o + 7 + k] = sqrt(t[k * 4].num * t[k * 4].num + t[k * 4 + 1].num * t[k * 4 + 1].num + t[k * 4 + 2].num * t[k * 4 + 2].num)
+  end
+  a = t[0].num / r[o + 7]
+  b = t[4].num / r[o + 8]
+  c = t[8].num / r[o + 9]
+  d = t[1].num / r[o + 7]
+  e = t[5].num / r[o + 8]
+  f = t[9].num / r[o + 9]
+  g = t[2].num / r[o + 7]
+  h = t[6].num / r[o + 8]
+  i = t[10].num / r[o + 9]
+  w = sqrt(max(1 + a + e + i, 0.0)) / 2
+  x = sqrt(max(1 + a - e - i, 0.0)) / 2
+  y = sqrt(max(1 - a + e - i, 0.0)) / 2
+  z = sqrt(max(1 - a - e + i, 0.0)) / 2
+  if h < f: x = -x
+  if c < g: y = -y
+  if d < b: z = -z
+  r[o + 3] = x
+  r[o + 4] = y
+  r[o + 5] = z
+  r[o + 6] = w
+end
+
+# Nine numbers of a turning (row after row) as the four of a file, at r[o].
+fn quaternion3d(m f64[], i, r f64[], o)
+  a = m[i] + 0.0
+  e = m[i + 4] + 0.0
+  k = m[i + 8] + 0.0
+  w = 1 + a + e + k                            # the largest of the four first: nothing is lost
+  x = 1 + a - e - k
+  y = 1 - a + e - k
+  z = 1 - a - e + k
+  most = max(max(w, x), max(y, z))
+  s = 0.5 / sqrt(most)
+  if most == w
+    w = most * s
+    x = (m[i + 7] - m[i + 5]) * s
+    y = (m[i + 2] - m[i + 6]) * s
+    z = (m[i + 3] - m[i + 1]) * s
+  elif most == x
+    x = most * s
+    w = (m[i + 7] - m[i + 5]) * s
+    y = (m[i + 1] + m[i + 3]) * s
+    z = (m[i + 2] + m[i + 6]) * s
+  elif most == y
+    y = most * s
+    w = (m[i + 2] - m[i + 6]) * s
+    x = (m[i + 1] + m[i + 3]) * s
+    z = (m[i + 5] + m[i + 7]) * s
+  else
+    z = most * s
+    w = (m[i + 3] - m[i + 1]) * s
+    x = (m[i + 2] + m[i + 6]) * s
+    y = (m[i + 5] + m[i + 7]) * s
+  end
+  r[o] = x
+  r[o + 1] = y
+  r[o + 2] = z
+  r[o + 3] = w
+end
+
+# --- numbers out of the file ---
+fn _width_of(kind) i32 = 1 if kind == 5120 or kind == 5121 else 2 if kind == 5122 or kind == 5123 else 4
+
+fn _many(name str) i32
+  if name == "SCALAR": ret 1
+  if name == "VEC2": ret 2
+  if name == "VEC3": ret 3
+  if name == "MAT4": ret 16
+  ret 4
+end
+
+# All numbers of an accessor, whatever kind they are written in; those of colors and weights in whole numbers become 0 .. 1.
+fn _numbers(g _Glb, which) f32[]
+  a = _items(g.j, "accessors")[which]
+  count = _whole(a, "count", 0)
+  m = _many(_word(a, "type"))
+  kind = _whole(a, "componentType", 5126)
+  out = new f32[count * m]
+  n = json_get(a, "normalized")
+  even = n != null and n.num != 0.0
+  v = _whole(a, "bufferView", -1)
+  if v >= 0: _fill(g, v, _whole(a, "byteOffset", 0), kind, m, count, even, out, null)
+  s = json_get(a, "sparse")                    # only the ones that differ
+  if s != null
+    k = _whole(s, "count", 0)
+    p = json_get(s, "indices")
+    let places f32[] = new f32[k]
+    _fill(g, _whole(p, "bufferView", 0), _whole(p, "byteOffset", 0), _whole(p, "componentType", 5125), 1, k, false, places, null)
+    q = json_get(s, "values")
+    _fill(g, _whole(q, "bufferView", 0), _whole(q, "byteOffset", 0), kind, m, k, even, out, places)
+  end
+  ret out
+end
+
+fn _fill(g _Glb, view, more, kind, m, count, even bool, out f32[], places f32[])
+  b = _items(g.j, "bufferViews")[view]
+  at = g.start + _whole(b, "byteOffset", 0) + more
+  size = _width_of(kind)
+  step = _whole(b, "byteStride", 0)
+  if step == 0: step = size * m
+  d = g.data
+  if at + (count - 1) * step + size * m > len(d): _bad(g.path, "ends too early")
+  let raw ptr = d
+  if kind == 5126 and step == size * m and places == null
+    if count > 0: _copy(out, raw + at, i64(count * m * 4))
+    ret
+  end
+  let one f32[1]
+  for i in count
+    o = (i if places == null else int(places[i])) * m
+    for k in m
+      p = at + i * step + k * size
+      if kind == 5126
+        _copy(one, raw + p, 4)
+        out[o + k] = one[0]
+      elif kind == 5121: out[o + k] = d[p] / 255.0 if even else float(d[p])
+      elif kind == 5123
+        x = int(d[p]) | int(d[p + 1]) << 8
+        out[o + k] = x / 65535.0 if even else float(x)
+      elif kind == 5125: out[o + k] = float(_wide(d, p))
+      elif kind == 5120
+        x = int(d[p])
+        if x > 127: x -= 256
+        out[o + k] = max(x / 127.0, -1.0) if even else float(x)
+      else
+        x = int(d[p]) | int(d[p + 1]) << 8
+        if x > 32767: x -= 65536
+        out[o + k] = max(x / 32767.0, -1.0) if even else float(x)
+      end
+    end
+  end
+end
+
+fn _order_of(g _Glb, which, count) i32[]
+  if which < 0
+    r = new i32[count]
+    for i in count: r[i] = i
+    ret r
+  end
+  a = _items(g.j, "accessors")[which]
+  n = _whole(a, "count", 0)
+  kind = _whole(a, "componentType", 5123)
+  b = _items(g.j, "bufferViews")[_whole(a, "bufferView", 0)]
+  at = g.start + _whole(b, "byteOffset", 0) + _whole(a, "byteOffset", 0)
+  d = g.data
+  r = new i32[n]
+  for i in n
+    if kind == 5125: r[i] = _wide(d, at + i * 4)
+    elif kind == 5123: r[i] = int(d[at + i * 2]) | int(d[at + i * 2 + 1]) << 8
+    else: r[i] = int(d[at + i])
+  end
+  ret r
+end
+
+# --- pictures ---
+fn _picture(g _Glb, texture Json) Picture3d
+  if texture == null: ret null
+  t = _items(g.j, "textures")[_whole(texture, "index", 0)]
+  i = _whole(t, "source", -1)
+  if i < 0
+    print("a picture in", g.path, "is neither .png nor .jpg: left out")
+    ret null
+  end
+  if g.pictures[i] != null: ret g.pictures[i]
+  image = _items(g.j, "images")[i]
+  v = _whole(image, "bufferView", -1)
+  if v < 0: _bad(g.path, "has its pictures in other files: save it with everything inside")
+  b = _items(g.j, "bufferViews")[v]
+  at = g.start + _whole(b, "byteOffset", 0)
+  p = new Picture3d
+  p.file = g.data[at:at + _whole(b, "byteLength", 0)]
+  g.pictures[i] = p
+  ret p
+end
+
+global _white Picture3d
+fn _plain() Picture3d
+  if _white == null
+    _white = new Picture3d
+    _white.width = 1
+    _white.height = 1
+    _white.points = "\xFF\xFF\xFF\xFF"
+  end
+  ret _white
+end
+
+fn _paint_of(g _Glb, which) Paint3d
+  k = new Paint3d
+  k.strong = 1
+  k.tint = 0xFFFFFF
+  k.color = _plain()
+  if which < 0: ret k
+  m = _items(g.j, "materials")[which]
+  p = json_get(m, "pbrMetallicRoughness")
+  c = _picture(g, json_get(p, "baseColorTexture"))
+  if c != null: k.color = c
+  f = _items(p, "baseColorFactor")
+  if len(f) > 2                                # as light; colors are written as the eye sees them
+    k.tint = 0
+    for i in 3: k.tint = k.tint << 8 | int(pow(max(min(f[i].num, 1.0), 0.0), 0.4545) * 255 + 0.5)
+  end
+  k.bumps = _picture(g, json_get(m, "normalTexture"))
+  k.rough = _picture(g, json_get(p, "metallicRoughnessTexture"))
+  glow = _items(m, "emissiveFactor")
+  t = json_get(m, "emissiveTexture")
+  if t != null and len(glow) > 0 and glow[0].num > 0.0
+    k.shines = _picture(g, t)
+    if k.shines == k.color: k.shines = null    # some programs write the same picture once more: it is no lamp
+  end
+  if _word(m, "alphaMode") == "MASK" or _word(m, "alphaMode") == "BLEND": k.cut = 0.5
+  both = json_get(m, "doubleSided")
+  k.both = both != null and both.num != 0.0
+  ret k
+end
+
+fn _number(j Json, key str, none f64) f64
+  v = json_get(j, key)
+  ret none if v == null else v.num
+end
+
+# What the file says without pictures: how smooth, metal, glass, light.
+fn _look_of(g _Glb, which, m Model) Model
+  if which < 0: ret m
+  j = _items(g.j, "materials")[which]
+  p = json_get(j, "pbrMetallicRoughness")
+  if m.paint.rough == null
+    m.shine = 1 - _number(p, "roughnessFactor", 0.7)
+    m.metal = _number(p, "metallicFactor", 0)
+  end
+  f = _items(p, "baseColorFactor")
+  if len(f) > 3 and _word(j, "alphaMode") == "BLEND": m.clear = min((1 - f[3].num) / 0.9, 1.0)
+  e = _items(j, "emissiveFactor")
+  if len(e) > 2 and json_get(j, "emissiveTexture") == null
+    most = max(max(e[0].num, e[1].num), e[2].num)
+    base = max(max(f[0].num, f[1].num), f[2].num) if len(f) > 2 else 1.0
+    much = _number(json_get(json_get(j, "extensions"), "KHR_materials_emissive_strength"), "emissiveStrength", 1)
+    if most > 0.0
+      m.glow = most / max(base, 0.02) * much
+      if base < 0.02                           # a lamp that is black without its light
+        m.glow = much
+        c = 0
+        for i in 3: c = c << 8 | int(pow(max(min(e[i].num, 1.0), 0.0), 0.4545) * 255 + 0.5)
+        m.paint.tint = c
+      end
+    end
+  end
+  ret m
+end
+
+# --- meshes ---
+fn _read_meshes(g _Glb)
+  g.skins = new Skin3d[0]
+  g.still = group()
+  g.places = new f64[len(g.names) * 12]
+  _places_of(g, g.rest, null, g.places)
+  g.boned = len(_items(g.j, "skins")) > 0 or len(g.clips) > 0
+  meshes = _items(g.j, "meshes")
+  for i, v in _items(g.j, "nodes")
+    which = _whole(v, "mesh", -1)
+    if which < 0: continue
+    k = _whole(v, "skin", -1)
+    names = json_get(json_get(meshes[which], "extras"), "targetNames")
+    if names != null and len(g.shapes) == 0
+      for n in names.items: push(g.shapes, n.text)
+    end
+    for p in _items(meshes[which], "primitives"): _read_part(g, p, i, k)
+  end
+end
+
+fn _read_part(g _Glb, p Json, node, which)
+  if _whole(p, "mode", 4) != 4: ret
+  a = json_get(p, "attributes")
+  points = _numbers(g, _whole(a, "POSITION", 0))
+  n = len(points) / 3
+  order = _order_of(g, _whole(p, "indices", -1), n)
+  t = _whole(a, "TEXCOORD_0", -1)
+  at = new f32[n * 3]
+  if t >= 0
+    uv = _numbers(g, t)
+    for i in n
+      at[i * 3] = uv[i * 2]
+      at[i * 3 + 1] = uv[i * 2 + 1]
+    end
+  end
+  let arrows f32[] = null
+  t = _whole(a, "NORMAL", -1)
+  if t >= 0: arrows = _numbers(g, t)
+  else: arrows = _arrows(points, order)
+  all = new f32[n * 6]
+  for i in n
+    for k in 3
+      all[i * 6 + k] = points[i * 3 + k]
+      all[i * 6 + 3 + k] = arrows[i * 3 + k]
+    end
+  end
+  paint = _paint_of(g, _whole(p, "material", -1))
+  if which < 0 and not g.boned
+    m = g.places
+    o = node * 12
+    s = new f32[n * 6]
+    for i in n
+      for r in 3
+        s[i * 6 + r] = m[o + r * 3] * all[i * 6] + m[o + r * 3 + 1] * all[i * 6 + 1] + m[o + r * 3 + 2] * all[i * 6 + 2] + m[o + 9 + r]
+        s[i * 6 + 3 + r] = m[o + r * 3] * all[i * 6 + 3] + m[o + r * 3 + 1] * all[i * 6 + 4] + m[o + r * 3 + 2] * all[i * 6 + 5]
+      end
+    end
+    add(g.still, _look_of(g, _whole(p, "material", -1), painted3d(s, at, order, paint)))
+    ret
+  end
+  _smooth_out(all)
+  s = new Skin3d
+  s.points = all
+  s.shaped = all
+  let b f32[] = null
+  if which >= 0
+    s.weights = _numbers(g, _whole(a, "WEIGHTS_0", 0))
+    b = _numbers(g, _whole(a, "JOINTS_0", 0))
+  else                                         # hangs on a bone as a whole
+    s.weights = new f32[n * 4]
+    b = new f32[n * 4]
+  end
+  s.bones = new i32[len(b)]
+  for i in len(b): s.bones[i] = int(b[i])
+  for i in n                                   # together exactly 1
+    x = s.weights[i * 4] + s.weights[i * 4 + 1] + s.weights[i * 4 + 2] + s.weights[i * 4 + 3]
+    for k in 4: s.weights[i * 4 + k] = s.weights[i * 4 + k] / x if x > 0.0 else 1.0 - min(k, 1)
+  end
+  s.joints = new i32[0]
+  let back f32[] = null
+  if which >= 0
+    k = _items(g.j, "skins")[which]
+    for v in _items(k, "joints"): push(s.joints, int(v.num))
+    back = _numbers(g, _whole(k, "inverseBindMatrices", 0))
+  else
+    push(s.joints, node)
+    back = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    _on_a_bone(g, s, node, back)
+  end
+  s.back = new f64[len(s.joints) * 12]
+  for i in len(s.joints)
+    for r in 3
+      for c in 3: s.back[i * 12 + r * 3 + c] = back[i * 16 + c * 4 + r]
+      s.back[i * 12 + 9 + r] = back[i * 16 + 12 + r]
+    end
+  end
+  s.moved_ = new i32[][0]
+  s.by = new f32[][0]
+  for v in _items(p, "targets")
+    q = _whole(v, "POSITION", -1)
+    whom = new i32[0]
+    far = new f32[0]
+    if q >= 0
+      d = _numbers(g, q)
+      for i in n
+        if abs(d[i * 3]) + abs(d[i * 3 + 1]) + abs(d[i * 3 + 2]) > 0.00001
+          push(whom, i)
+          for c in 3: push(far, d[i * 3 + c])
+        end
+      end
+    end
+    push(s.moved_, whom)
+    push(s.by, far)
+  end
+  k = _whole(a, "_LOOSE", -1)
+  if k >= 0: s.loose = _numbers(g, k)
+  _living(g, s, at)
+  s.model = _look_of(g, _whole(p, "material", -1), painted3d(new f32[len(all)], at, order, paint))
+  push(g.skins, s)
+end
+
+# A thing without bones that hangs on one, a sword in a hand: its corners become some of that bone's, so that it goes along also with a person made of the file.
+fn _on_a_bone(g _Glb, s Skin3d, node, back f32[])
+  way = new i32[0]
+  i = node
+  while i >= 0
+    for k in _items(g.j, "skins")
+      for at, v in _items(k, "joints")
+        if int(v.num) != i: continue
+        b = _numbers(g, _whole(k, "inverseBindMatrices", 0))
+        made = new f64[12]                     # from the bone back to the model
+        let t f64[12]
+        for r in 3
+          for c in 3: t[r * 3 + c] = b[at * 16 + c * 4 + r]
+          t[9 + r] = b[at * 16 + 12 + r]
+        end
+        _undone(t, made)
+        one = new f64[12]
+        for n in len(way)                      # and from the thing to the bone
+          _place_alone(g, way[len(way) - 1 - n], one)
+          m = new f64[12]
+          joint_times3d(made, 0, one, 0, m, 0)
+          made = m
+        end
+        p = s.points
+        for c in len(p) / 6
+          a = c * 6
+          x = p[a] + 0.0
+          y = p[a + 1] + 0.0
+          z = p[a + 2] + 0.0
+          nx = p[a + 3] + 0.0
+          ny = p[a + 4] + 0.0
+          nz = p[a + 5] + 0.0
+          for r in 3
+            p[a + r] = made[r * 3] * x + made[r * 3 + 1] * y + made[r * 3 + 2] * z + made[9 + r]
+            p[a + 3 + r] = made[r * 3] * nx + made[r * 3 + 1] * ny + made[r * 3 + 2] * nz
+          end
+        end
+        for r in 16: back[r] = b[at * 16 + r]
+        s.joints[0] = i
+        ret
+      end
+    end
+    for all in g.tracks                        # it moves by itself: then it stays what it is
+      for t in all
+        if t.node == i: ret
+      end
+    end
+    push(way, i)
+    i = g.parent[i]
+  end
+end
+
+# The place of one node, seen from the one it hangs on.
+fn _place_alone(g _Glb, i, to f64[])
+  p = g.parent[i]
+  g.parent[i] = -1
+  all = new f64[len(g.names) * 12]
+  order = g.order
+  g.order = [i]
+  _places_of(g, g.rest, null, all)
+  g.order = order
+  g.parent[i] = p
+  for k in 12: to[k] = all[i * 12 + k]
+end
+
+fn _undone(a f64[], to f64[])
+  d = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) + a[2] * (a[3] * a[7] - a[4] * a[6])
+  if abs(d) < 0.0000000001: d = 1
+  for r in 3
+    for c in 3
+      i = (c + 1) % 3 * 3
+      j = (c + 2) % 3 * 3
+      to[r * 3 + c] = (a[i + (r + 1) % 3] * a[j + (r + 2) % 3] - a[i + (r + 2) % 3] * a[j + (r + 1) % 3]) / d
+    end
+  end
+  for r in 3: to[9 + r] = -(to[r * 3] * a[9] + to[r * 3 + 1] * a[10] + to[r * 3 + 2] * a[11])
+end
+
+# Models with few triangles look cut from wood if each has its own direction: corners at one place get one together, except at sharp edges.
+fn _smooth_out(p f32[])
+  n = len(p) / 6
+  size = 1
+  while size < n * 2: size = size * 2
+  first = new i32[size]                        # corners by their place, those of one box in a chain
+  for i in size: first[i] = -1
+  next = new i32[n]
+  for i in n
+    k = _box_of(p, i) & size - 1
+    next[i] = first[k]
+    first[k] = i
+  end
+  new_ = new f32[n * 3]
+  for i in n
+    a = i * 6
+    x = p[a + 3] + 0.0
+    y = p[a + 4] + 0.0
+    z = p[a + 5] + 0.0
+    sx = 0.0
+    sy = 0.0
+    sz = 0.0
+    j = first[_box_of(p, i) & size - 1]
+    while j >= 0
+      b = j * 6
+      if abs(p[a] - p[b]) + abs(p[a + 1] - p[b + 1]) + abs(p[a + 2] - p[b + 2]) < 0.00005 and x * p[b + 3] + y * p[b + 4] + z * p[b + 5] > 0.35
+        sx += p[b + 3]
+        sy += p[b + 4]
+        sz += p[b + 5]
+      end
+      j = next[j]
+    end
+    l = 1 / max(sqrt(sx * sx + sy * sy + sz * sz), 0.000001)
+    new_[i * 3] = sx * l
+    new_[i * 3 + 1] = sy * l
+    new_[i * 3 + 2] = sz * l
+  end
+  for i in n
+    for k in 3: p[i * 6 + 3 + k] = new_[i * 3 + k]
+  end
+end
+
+fn _box_of(p f32[], i) i32 = int(floor(p[i * 6] * 20000 + 0.5)) * 73856093 ^ int(floor(p[i * 6 + 1] * 20000 + 0.5)) * 19349663 ^ int(floor(p[i * 6 + 2] * 20000 + 0.5)) * 83492791
+
+# Of people: head and hands are skin where the picture has its color, and the eyes shine.
+fn _living(g _Glb, s Skin3d, at f32[])
+  n = len(s.joints)
+  much = new f64[n]
+  hands = false
+  for i in n
+    name = _small(g.names[s.joints[i]])
+    if "hand" in name: hands = true
+    if "hand" in name or "head" in name or "neck" in name or "finger" in name or "thumb" in name: much[i] = 1
+  end
+  if not hands: ret
+  for i in len(s.points) / 6
+    for k in 4: at[i * 3 + 2] = at[i * 3 + 2] + much[s.bones[i * 4 + k]] * s.weights[i * 4 + k]
+  end
+  for i in min(len(g.shapes), len(s.moved_))
+    if not ("blink" in _small(g.shapes[i])): continue
+    by = s.by[i]
+    far = 0.0
+    for q in len(s.moved_[i]): far = max(far, abs(by[q * 3 + 1]))
+    for q, c in s.moved_[i]
+      if abs(by[q * 3 + 1]) > far * 0.25: at[c * 3 + 2] = 2
+    end
+  end
+end
+
+# Directions of a surface without any: those of its triangles together.
+fn _arrows(p f32[], order i32[]) f32[]
+  n = new f32[len(p)]
+  for t in len(order) / 3
+    a = order[t * 3] * 3
+    b = order[t * 3 + 1] * 3
+    c = order[t * 3 + 2] * 3
+    ux = p[b] - p[a]
+    uy = p[b + 1] - p[a + 1]
+    uz = p[b + 2] - p[a + 2]
+    vx = p[c] - p[a]
+    vy = p[c + 1] - p[a + 1]
+    vz = p[c + 2] - p[a + 2]
+    for q in [a, b, c]
+      n[q] = n[q] + uy * vz - uz * vy
+      n[q + 1] = n[q + 1] + uz * vx - ux * vz
+      n[q + 2] = n[q + 2] + ux * vy - uy * vx
+    end
+  end
+  ret n
+end
+
+# --- movements ---
+fn _read_clips(g _Glb)
+  g.clips = new str[0]
+  g.length = new f64[0]
+  g.speeds = new f64[0]
+  g.tracks = new _Track[][0]
+  for i, v in _items(g.j, "animations")
+    name = _word(v, "name")
+    push(g.clips, name if name != "" else str(i))
+    all = new _Track[0]
+    long_ = 0.0
+    ways = _items(v, "samplers")
+    for c in _items(v, "channels")
+      goal = json_get(c, "target")
+      t = new _Track
+      t.node = _whole(goal, "node", -1)
+      path = _word(goal, "path")
+      t.kind = 0 if path == "translation" else 1 if path == "rotation" else 2 if path == "scale" else 3
+      if t.node < 0: continue
+      w = ways[_whole(c, "sampler", 0)]
+      t.times = _numbers(g, _whole(w, "input", 0))
+      t.values = _numbers(g, _whole(w, "output", 0))
+      t.step = _word(w, "interpolation") == "STEP"
+      t.smooth = _word(w, "interpolation") == "CUBICSPLINE"
+      if len(t.times) == 0: continue
+      long_ = max(long_, t.times[-1] + 0.0)
+      push(all, t)
+    end
+    push(g.tracks, all)
+    push(g.length, long_)
+    k = json_get(json_get(v, "extras"), "speed")
+    push(g.speeds, k.num if k != null else 0.0)
+  end
+end
+
+# One movement at a time: into the pose, or mixed with what is there.
+fn _sample(r Rig, clip, time f64, k f64)
+  g = r._file
+  p = r._pose
+  long_ = max(g.length[clip], 0.001)
+  time = time - floor(time / long_) * long_
+  let v f64[8]
+  for t in g.tracks[clip]
+    n = len(t.times)
+    i = 0
+    j = n - 1
+    while i < j                                # the last one that is not later
+      m = (i + j + 1) / 2
+      if t.times[m] <= time: i = m
+      else: j = m - 1
+    end
+    j = min(i + 1, n - 1)
+    f = 0.0
+    if j > i and not t.step: f = max(0.0, min(1.0, (time - t.times[i]) / max(t.times[j] - t.times[i], 0.000001)))
+    if t.kind == 3
+      w = len(t.values) / n
+      for q in min(w, len(r._weights)): r._weights[q] = r._weights[q] * (1 - k) + (t.values[i * w + q] * (1 - f) + t.values[j * w + q] * f) * k
+      continue
+    end
+    w = 4 if t.kind == 1 else 3
+    a = i * w
+    b = j * w
+    if t.smooth
+      a = (i * 3 + 1) * w
+      b = (j * 3 + 1) * w
+    end
+    o = t.node * 10 + (0 if t.kind == 0 else 3 if t.kind == 1 else 7)
+    if t.kind == 1
+      _between(t.values[a], t.values[a + 1], t.values[a + 2], t.values[a + 3], t.values[b], t.values[b + 1], t.values[b + 2], t.values[b + 3], f, v)
+      _between(p[o], p[o + 1], p[o + 2], p[o + 3], v[0], v[1], v[2], v[3], k, v)
+      for q in 4: p[o + q] = v[q]
+    else
+      for q in 3: p[o + q] = p[o + q] * (1 - k) + (t.values[a + q] * (1 - f) + t.values[b + q] * f) * k
+    end
+  end
+end
+
+# From one turning to another, the shorter way.
+fn _between(ax f64, ay f64, az f64, aw f64, bx f64, by f64, bz f64, bw f64, k f64, out f64[])
+  s = 1 - k
+  if ax * bx + ay * by + az * bz + aw * bw < 0.0: k = -k
+  x = ax * s + bx * k
+  y = ay * s + by * k
+  z = az * s + bz * k
+  w = aw * s + bw * k
+  l = 1 / max(sqrt(x * x + y * y + z * z + w * w), 0.000000001)
+  out[0] = x * l
+  out[1] = y * l
+  out[2] = z * l
+  out[3] = w * l
+end
+
+# Where each node is: 9 numbers of turning and size, 3 of place.
+fn _places_of(g _Glb, p f64[], more f64[], to f64[])
+  let a f64[9]
+  for i in g.order
+    o = i * 10
+    x = p[o + 3]
+    y = p[o + 4]
+    z = p[o + 5]
+    w = p[o + 6]
+    a[0] = 1 - 2 * (y * y + z * z)
+    a[1] = 2 * (x * y - z * w)
+    a[2] = 2 * (x * z + y * w)
+    a[3] = 2 * (x * y + z * w)
+    a[4] = 1 - 2 * (x * x + z * z)
+    a[5] = 2 * (y * z - x * w)
+    a[6] = 2 * (x * z - y * w)
+    a[7] = 2 * (y * z + x * w)
+    a[8] = 1 - 2 * (x * x + y * y)
+    for r in 3
+      for c in 3: a[r * 3 + c] = a[r * 3 + c] * p[o + 7 + c]
+    end
+    t = i * 12
+    u = g.parent[i]
+    if u < 0
+      for k in 9: to[t + k] = a[k]
+      for k in 3: to[t + 9 + k] = p[o + k]
+    else
+      u = u * 12
+      for r in 3
+        x = to[u + r * 3]
+        y = to[u + r * 3 + 1]
+        z = to[u + r * 3 + 2]
+        for c in 3: to[t + r * 3 + c] = x * a[c] + y * a[3 + c] + z * a[6 + c]
+        to[t + 9 + r] = x * p[o] + y * p[o + 1] + z * p[o + 2] + to[u + 9 + r]
+      end
+    end
+    if more != null and (more[i * 3] != 0.0 or more[i * 3 + 1] != 0.0 or more[i * 3 + 2] != 0.0): _turn_more(to, t, more[i * 3], more[i * 3 + 1], more[i * 3 + 2])
+  end
+end
+
+# Turned further around its own place, along the directions of the whole model: x to its left, y up, z ahead.
+fn _turn_more(m f64[], t, rx f64, ry f64, rz f64)
+  let v f64[3]
+  let c f64[3]
+  let s f64[3]
+  for i, d in [rx, ry, rz]
+    c[i] = cos(d * 0.017453292519943295)
+    s[i] = sin(d * 0.017453292519943295)
+  end
+  for k in 3
+    x = m[t + k]
+    y = m[t + 3 + k]
+    z = m[t + 6 + k]
+    q = y * c[0] - z * s[0]
+    z = y * s[0] + z * c[0]
+    y = q
+    q = x * c[1] + z * s[1]
+    z = z * c[1] - x * s[1]
+    x = q
+    q = x * c[2] - y * s[2]
+    y = x * s[2] + y * c[2]
+    m[t + k] = q
+    m[t + 3 + k] = y
+    m[t + 6 + k] = z
+  end
+end
+
+# --- for programs ---
+fn load_glb(path str) Model
+  g = _open(path)
+  if g.boned: ret rig(path).model
+  if g.still == null: ret group()
+  m = g.still
+  g.still = null
+  if m.parts == null: ret m
+  again = group()                              # so that the next one of this file is made of the same
+  for p in m.parts: add(again, p)
+  g.still = again
+  copy_ = group()
+  for p in m.parts
+    bind3d(p)
+    q = same_mesh3d(p)
+    add(copy_, q)
+  end
+  ret show(copy_)
+end
+
+fn rig(path str) Rig = rig_in(show(group()), path)
+
+# The same, but inside of another model.
+fn rig_in(m Model, path str) Rig
+  g = _open(path)
+  if len(g.skins) == 0: _bad(path, "has no bones and no movements: use load_glb")
+  r = new Rig
+  r.path = path
+  r._file = g
+  r.model = m
+  r.clips = g.clips
+  r.shapes = g.shapes
+  r.speed = 1
+  r._clip = -1
+  r._old = -1
+  r._back = -1
+  r._mix = 1
+  r._last = -1
+  r._weights = new f64[len(g.shapes)]
+  r._drawn = new f64[len(g.shapes)]
+  r._more = new f64[len(g.names) * 3]
+  r.blown = new f64[4]
+  r._pose = new f64[len(g.rest)]
+  for i in len(g.rest): r._pose[i] = g.rest[i]
+  r._places = new f64[len(g.names) * 12]
+  r.skins = new Skin3d[0]
+  for s in g.skins
+    c = new Skin3d
+    c.points = s.points
+    c.shaped = s.points
+    c.bones = s.bones
+    c.weights = s.weights
+    c.joints = s.joints
+    c.back = s.back
+    c.moved_ = s.moved_
+    c.by = s.by
+    c.skin = s.skin
+    c.loose = s.loose
+    c.now = new f32[len(s.points)]
+    c.model = add(r.model, same_paint3d(s.model, new f32[len(s.points)]))
+    push(r.skins, c)
+  end
+  if _rigs == null
+    _rigs = new Rig[0]
+    each_frame3d(_rigs_step)
+  end
+  push(_rigs, r)
+  _pose_rig(r)
+  for s in r.skins                            # room for the movements
+    b = filled3d(s.model)
+    d = max(max(b[3] - b[0], b[4] - b[1]), b[5] - b[2]) * 0.6
+    room3d(s.model, [b[0] - d, b[1] - d, b[2] - d, b[3] + d, b[4] + d, b[5] + d])
+  end
+  ret r
+end
+
+fn _clip_of(r Rig, name str) i32
+  if name == "": ret -1
+  for i in len(r.clips)
+    if r.clips[i] == name: ret i
+  end
+  for i in len(r.clips)                        # "Armature|Walk", "walk"
+    if _small(name) in _small(r.clips[i]): ret i
+  end
+  all = ""
+  for n in r.clips: all = all + " " + n
+  _bad(r.path, "has no movement " + name + "; there are:" + all)
+  ret -1
+end
+
+fn _small(s str) str
+  t = ""
+  for i in len(s): t = t + (chr(s[i] + 32) if s[i] >= 'A' and s[i] <= 'Z' else s[i:i + 1])
+  ret t
+end
+
+fn _go_over(r Rig, clip)
+  r._old = r._clip
+  r._old_time = r._time
+  r._clip = clip
+  r._time = 0
+  r._mix = 0 if r._old != clip else 1
+end
+
+fn play_clip(r Rig, name str)
+  i = _clip_of(r, name)
+  r._back = -1
+  if i != r._clip: _go_over(r, i)
+end
+
+fn play_once(r Rig, name str)
+  i = _clip_of(r, name)
+  if r._back < 0: r._back = r._clip
+  _go_over(r, i)
+end
+
+fn clip_length(r Rig, name str) f64 = r._file.length[_clip_of(r, name)]
+
+fn clip_speed(r Rig, name str) f64 = r._file.speeds[_clip_of(r, name)]          # metres a second that it goes, 0 if the file does not tell
+
+fn bone_of(r Rig, name str) i32
+  for i in len(r._file.names)
+    if r._file.names[i] == name: ret i
+  end
+  for i in len(r._file.names)
+    if _small(name) in _small(r._file.names[i]): ret i
+  end
+  ret -1
+end
+
+fn turn_bone(r Rig, name str, x f64, y f64, z f64)
+  i = bone_of(r, name)
+  if i < 0: _bad(r.path, "has no bone " + name + "; show_glb(path) prints all")
+  r._more[i * 3] = x
+  r._more[i * 3 + 1] = y
+  r._more[i * 3 + 2] = z
+end
+
+# Where a bone is inside the model.
+fn bone_place(r Rig, name str) f64[]
+  i = bone_of(r, name)
+  if i < 0: ret null
+  ret r._places[i * 12 + 9:i * 12 + 12]
+end
+
+fn shape(r Rig, name str, much f64)
+  for i in len(r.shapes)
+    if _small(r.shapes[i]) == _small(name): r._weights[i] = much
+  end
+end
+
+fn paint_glb(m Model, color)
+  if m.paint != null
+    p = m.paint
+    n = new Paint3d
+    n.color = p.color
+    n.bumps = p.bumps
+    n.rough = p.rough
+    n.shines = p.shines
+    n.strong = p.strong
+    n.cut = p.cut
+    n.both = p.both
+    n.weave = p.weave
+    n.tint = color
+    m.paint = n
+  end
+  for q in m.parts: paint_glb(q, color)
+end
+
+fn show_glb(path str)
+  g = _open(path)
+  print(path)
+  for i in g.order: print("  bone or part", g.names[i] + (" in " + g.names[g.parent[i]] if g.parent[i] >= 0 else ""))
+  for i in len(g.clips): print(f"  movement {g.clips[i]}, {g.length[i]:.2f} s")
+  for s in g.shapes: print("  shape", s)
+end
+
+# --- each picture ---
+fn _rigs_step(dt f64)
+  for r in _rigs
+    if not r.driven and r.model.visible: rig_step3d(r, dt)
+  end
+end
+
+# For modules that say themselves when (r.driven = true).
+fn rig_step3d(r Rig, dt f64)
+  r._time += dt * r.speed
+  r._time_hair += dt
+  r._old_time += dt * r.speed
+  r._mix = min(r._mix + dt / 0.3, 1.0)
+  if r._back >= 0 and r._clip >= 0 and r._time > r._file.length[r._clip] - 0.25
+    i = r._back
+    r._back = -1
+    _go_over(r, i)
+  end
+  if watched3d(): _pose_rig(r)
+end
+
+fn clip_time3d(r Rig) f64 = r._time                       # seconds since this movement began
+
+fn clip_now3d(r Rig) str = "" if r._clip < 0 else r.clips[r._clip]
+
+fn _pose_rig(r Rig)
+  g = r._file
+  for i in len(g.rest): r._pose[i] = g.rest[i]
+  if r._old >= 0 and r._mix < 1.0: _sample(r, r._old, r._old_time, 1)
+  if r._clip >= 0: _sample(r, r._clip, r._time, r._mix * r._mix * (3 - 2 * r._mix))
+  _places_of(g, r._pose, r._more, r._places)
+  draw_rig(r)
+end
+
+# After its bones were placed: the corners.
+fn draw_rig(r Rig)
+  for s in r.skins
+    n = len(s.joints)
+    m = new f64[n * 12]
+    for i in n: joint_times3d(r._places, s.joints[i] * 12, s.back, i * 12, m, i * 12)
+    bend_skin(r, s, m)
+  end
+end
+
+fn shape_no3d(r Rig, i, much f64): r._weights[i] = much
+
+# Of each joint of a skin: its name, and which joint of the skin it hangs on (-1 none).
+fn bones3d(r Rig, s Skin3d) str[]
+  names = new str[0]
+  for j in s.joints: push(names, r._file.names[j])
+  ret names
+end
+
+fn parents3d(r Rig, s Skin3d) i32[]
+  ups = new i32[0]
+  for j in s.joints
+    k = -1
+    for i in len(s.joints)
+      if s.joints[i] == r._file.parent[j]: k = i
+    end
+    push(ups, k)
+  end
+  ret ups
+end
+
+# to = a * b, all of them 9 numbers of turning and 3 of place.
+fn joint_times3d(a f64[], i, b f64[], j, to f64[], k)
+  for r in 3
+    x = a[i + r * 3]
+    y = a[i + r * 3 + 1]
+    z = a[i + r * 3 + 2]
+    for c in 3: to[k + r * 3 + c] = x * b[j + c] + y * b[j + 3 + c] + z * b[j + 6 + c]
+    to[k + 9 + r] = x * b[j + 9] + y * b[j + 10] + z * b[j + 11] + a[i + 9 + r]
+  end
+end
+
+# m: for each joint of the skin, from the corner as it was made to where it is.
+fn bend_skin(r Rig, s Skin3d, m f64[])
+  _shape_skin(r, s)
+  v = r.blown
+  hair = s.loose != null and v[3] + abs(v[0]) + abs(v[1]) + abs(v[2]) > 0.0
+  p = s.shaped
+  d = s.now
+  b = s.bones
+  w = s.weights
+  for i in len(p) / 6
+    o = i * 6
+    q = i * 4
+    x = p[o] + 0.0
+    y = p[o + 1] + 0.0
+    z = p[o + 2] + 0.0
+    nx = p[o + 3] + 0.0
+    ny = p[o + 4] + 0.0
+    nz = p[o + 5] + 0.0
+    ax = 0.0
+    ay = 0.0
+    az = 0.0
+    bx = 0.0
+    by = 0.0
+    bz = 0.0
+    for k in 4
+      f = w[q + k] + 0.0
+      if f <= 0.0: continue
+      j = b[q + k] * 12
+      ax += f * (m[j] * x + m[j + 1] * y + m[j + 2] * z + m[j + 9])
+      ay += f * (m[j + 3] * x + m[j + 4] * y + m[j + 5] * z + m[j + 10])
+      az += f * (m[j + 6] * x + m[j + 7] * y + m[j + 8] * z + m[j + 11])
+      bx += f * (m[j] * nx + m[j + 1] * ny + m[j + 2] * nz)
+      by += f * (m[j + 3] * nx + m[j + 4] * ny + m[j + 5] * nz)
+      bz += f * (m[j + 6] * nx + m[j + 7] * ny + m[j + 8] * nz)
+    end
+    if hair and s.loose[i] > 0.01
+      l = s.loose[i] + 0.0
+      k = l * sqrt(l)
+      t = r._time_hair * 7 - l * 4 + z * 9 + x * 17                      # a wave runs down the hair
+      ax += v[0] * k + sin(t) * v[3] * l
+      ay += v[1] * k + sin(t * 1.3 + 2) * v[3] * l * 0.4
+      az += v[2] * k + sin(t * 0.8 + 1) * v[3] * l * 0.8
+    end
+    d[o] = ax
+    d[o + 1] = ay
+    d[o + 2] = az
+    d[o + 3] = bx
+    d[o + 4] = by
+    d[o + 5] = bz
+  end
+  remesh3d(s.model, d)
+end
+
+fn _shape_skin(r Rig, s Skin3d)
+  n = min(len(r._weights), len(s.moved_))
+  change = false
+  for i in n
+    if abs(r._weights[i] - r._drawn[i]) > 0.004: change = true
+  end
+  if not change and s.shaped != s.points: ret
+  if not change: ret
+  if s.shaped == s.points: s.shaped = new f32[len(s.points)]
+  for i in len(s.points): s.shaped[i] = s.points[i]
+  for i in n
+    k = r._weights[i]
+    r._drawn[i] = k
+    if abs(k) < 0.002: continue
+    by = s.by[i]
+    for q, c in s.moved_[i]
+      for e in 3: s.shaped[c * 6 + e] = s.shaped[c * 6 + e] + by[q * 3 + e] * k
+    end
+  end
+end
+
+# --- saving: a .glb made here, without any other program ---
+struct GlbOut               # a file that is being made; for modules: glb_out(), glb_model() or glb_node() and glb_mesh(), glb_clip(), glb_write()
+  names str[]
+  parent i32[]
+  rest f64[]                # 10 numbers of each node: place, turning, size
+  models Model[]            # what each node was, or null
+  more str[]                # of each node: its mesh and skin
+  _raw ptr
+  _size i32
+  _room i32
+  _views str[]
+  _numbers str[]
+  _meshes str[]
+  _known i32[]              # meshes that are in it already: number of the mesh of std/3d,
+  _known_as str[]           # the look it had, and which one of the file it is
+  _known_at i32[]
+  _paints str[]
+  _pictures Picture3d[]
+  _images str[]
+  _clips str[]
+  _skins str[]
+  _times i32
+  _times_of f64[]
+  _strong bool
+  both bool                 # what is painted now is seen from both sides
+end
+
+struct _Move
+  name str
+  seconds f64
+  step fn(f64)
+end
+global _moves = new _Move[0]
+
+# Saves a model with all its parts, colors and pictures. It stands at 0, 0, 0 in the file, turned and sized as it is now.
+fn save_glb(m Model, path str) bool
+  o = glb_out()
+  x = m.x
+  y = m.y
+  z = m.z
+  put(m, 0, 0, 0)
+  glb_model(o, m, "model", -1)
+  n = len(o.names)
+  for v in _moves
+    many = max(int(v.seconds * 24 + 0.5), 1)
+    times = new f64[many + 1]
+    poses = new f64[(many + 1) * n * 10]
+    step = v.step
+    for i in many + 1
+      times[i] = v.seconds * i / many
+      step(times[i])
+      for k in n: _place_in(o.models[k], poses, (i * n + k) * 10)
+    end
+    glb_clip(o, v.name, times, poses, 0)
+    for k in n: _place_back(o.models[k], o.rest, k * 10, o._times_of)
+  end
+  _moves = new _Move[0]
+  put(m, x, y, z)
+  ret glb_write(o, path)
+end
+
+# Before save_glb: a movement for the file. step(t) puts and turns the parts as they are after t seconds, and is called for each picture of it.
+fn glb_move(name str, seconds f64, step fn(f64))
+  push(_moves, _Move(name, max(seconds, 0.04), step))
+end
+
+fn glb_out() GlbOut
+  o = new GlbOut
+  o.names = new str[0]
+  o.parent = new i32[0]
+  o.rest = new f64[0]
+  o.models = new Model[0]
+  o.more = new str[0]
+  o._room = 65536
+  o._raw = alloc(o._room)
+  o._views = new str[0]
+  o._numbers = new str[0]
+  o._meshes = new str[0]
+  o._known = new i32[0]
+  o._known_as = new str[0]
+  o._known_at = new i32[0]
+  o._paints = new str[0]
+  o._pictures = new Picture3d[0]
+  o._images = new str[0]
+  o._clips = new str[0]
+  o._skins = new str[0]
+  o._times_of = new f64[0]
+  ret o
+end
+
+fn _place_in(m Model, r f64[], o)
+  a = m.rx * 0.008726646259971648
+  b = m.ry * 0.008726646259971648
+  c = m.rz * 0.008726646259971648
+  x = cos(b) * sin(a)                          # turned by rz, then rx, then ry
+  y = sin(b) * cos(a)
+  z = -sin(b) * sin(a)
+  w = cos(b) * cos(a)
+  r[o] = m.x
+  r[o + 1] = m.y
+  r[o + 2] = m.z
+  r[o + 3] = x * cos(c) + y * sin(c)
+  r[o + 4] = y * cos(c) - x * sin(c)
+  r[o + 5] = z * cos(c) + w * sin(c)
+  r[o + 6] = w * cos(c) - z * sin(c)
+  r[o + 7] = m.sx
+  r[o + 8] = m.sy
+  r[o + 9] = m.sz
+end
+
+fn _place_back(m Model, r f64[], o, turned f64[])
+  k = o / 10 * 3
+  put(m, r[o], r[o + 1], r[o + 2])
+  turn(m, turned[k], turned[k + 1], turned[k + 2])
+  scale(m, r[o + 7], r[o + 8], r[o + 9])
+end
+
+# A place in the file that things hang on. place: 10 numbers, or null. Gives back its number.
+fn glb_node(o GlbOut, name str, parent, place f64[]) i32
+  t = ""
+  for i in len(name): t = t + ("'" if name[i] == '"' or name[i] == '\\' or name[i] < ' ' else name[i:i + 1])
+  push(o.names, t)
+  push(o.parent, parent)
+  push(o.models, null)
+  push(o.more, "")
+  for i in 10: push(o.rest, place[i] if place != null else 1.0 if i > 5 else 0.0)
+  for i in 3: push(o._times_of, 0)
+  ret len(o.names) - 1
+end
+
+fn glb_model(o GlbOut, m Model, name str, parent) i32
+  place = new f64[10]
+  _place_in(m, place, 0)
+  i = glb_node(o, name, parent, place)
+  o.models[i] = m
+  for k in 3: o._times_of[i * 3 + k] = [m.rx, m.ry, m.rz][k]
+  no = mesh_no3d(m)
+  if no >= 0
+    look_ = glb_paint(o, m)
+    at = -1
+    for k in len(o._known)
+      if o._known[k] == no and o._known_as[k] == look_: at = o._known_at[k]
+    end
+    if at < 0
+      t = _part_of(o, m, look_)
+      if t != ""
+        push(o._meshes, "{\"primitives\":[" + t + "]}")
+        at = len(o._meshes) - 1
+        push(o._known, no)
+        push(o._known_as, look_)
+        push(o._known_at, at)
+      end
+    end
+    if at >= 0: o.more[i] = f",\"mesh\":{at}"
+  end
+  for k, q in m.parts
+    if q.visible: glb_model(o, q, name + f" {k + 1}", i)
+  end
+  ret i
+end
+
+fn _part_of(o GlbOut, m Model, look_ str) str
+  d = corners3d(m)
+  if d == null or len(d) < 18: ret ""
+  at = picture_places3d(m)
+  if at == null: ret glb_part(o, d, 6, false, false, 0, look_)
+  n = len(d) / 6
+  all = new f32[n * 8]
+  for i in n
+    for k in 6: all[i * 8 + k] = d[i * 6 + k]
+    all[i * 8 + 6] = at[i * 3]
+    all[i * 8 + 7] = at[i * 3 + 1]
+  end
+  ret _primitive(o, all, 8, links3d(m), true, false, 0, look_)
+end
+
+# Triangles with one look. many numbers for each corner: x y z and the direction; with pictures the place on it (2); if they hang on bones 4 joints and 4 weights; then x y z of how far each shape moves it.
+fn glb_part(o GlbOut, d f32[], many, pictures bool, bones bool, shapes, look_ str) str
+  n = len(d) / many
+  size = 1
+  while size < n * 2: size = size * 2
+  first = new i32[size]
+  for i in size: first[i] = -1
+  next = new i32[n]
+  let raw i32[] = new i32[many]                # the same corner in several triangles is written once
+  order = new i32[n]
+  out = new f32[len(d)]
+  count = 0
+  let from ptr = d
+  for i in n
+    h = 17
+    _copy(raw, from + i * many * 4, i64(many * 4))
+    for k in many: h = h * 31 + (raw[k] ^ raw[k] >> 15 & 0x1FFFF)
+    h = h ^ h >> 13 & 0x7FFFF
+    k = first[h & size - 1]
+    while k >= 0
+      same = true
+      for q in many
+        if out[k * many + q] != d[i * many + q]
+          same = false
+          break
+        end
+      end
+      if same: break
+      k = next[k]
+    end
+    if k < 0
+      k = count
+      for q in many: out[k * many + q] = d[i * many + q]
+      next[k] = first[h & size - 1]
+      first[h & size - 1] = k
+      count += 1
+    end
+    order[i] = k
+  end
+  kept_ = new i32[0]                           # triangles without any width are nothing
+  for i in n / 3
+    a = order[i * 3]
+    b = order[i * 3 + 1]
+    c = order[i * 3 + 2]
+    if a == b or b == c or a == c: continue
+    push(kept_, a)
+    push(kept_, b)
+    push(kept_, c)
+  end
+  if len(kept_) == 0: ret ""
+  _right_way(out, many, kept_)
+  ret _primitive(o, out[:count * many], many, kept_, pictures, bones, shapes, look_)
+end
+
+# A direction that points into the thing, as at the tip of a cone: the one of its triangles instead.
+fn _right_way(d f32[], many, order i32[])
+  s = new f64[len(d) / many * 3]
+  for t in len(order) / 3
+    a = order[t * 3] * many
+    b = order[t * 3 + 1] * many
+    c = order[t * 3 + 2] * many
+    ux = d[b] - d[a]
+    uy = d[b + 1] - d[a + 1]
+    uz = d[b + 2] - d[a + 2]
+    vx = d[c] - d[a]
+    vy = d[c + 1] - d[a + 1]
+    vz = d[c + 2] - d[a + 2]
+    for k in 3
+      q = order[t * 3 + k] * 3
+      s[q] = s[q] + uy * vz - uz * vy
+      s[q + 1] = s[q + 1] + uz * vx - ux * vz
+      s[q + 2] = s[q + 2] + ux * vy - uy * vx
+    end
+  end
+  for i in len(d) / many
+    a = i * many + 3
+    q = i * 3
+    l = sqrt(s[q] * s[q] + s[q + 1] * s[q + 1] + s[q + 2] * s[q + 2])
+    if l > 0.0 and (d[a] * s[q] + d[a + 1] * s[q + 1] + d[a + 2] * s[q + 2]) / l < 0.1
+      for k in 3: d[a + k] = s[q + k] / l
+    end
+  end
+end
+
+fn _primitive(o GlbOut, d f32[], many, order i32[], pictures bool, bones bool, shapes, look_ str) str
+  n = len(d) / many
+  for i in n                                   # every direction is one long
+    a = i * many + 3
+    l = sqrt(d[a] * d[a] + d[a + 1] * d[a + 1] + d[a + 2] * d[a + 2])
+    for k in 3: d[a + k] = d[a + k] / l if l > 0.00001 else [0.0, 1, 0][k]
+  end
+  t = f"{{\"attributes\":{{\"POSITION\":{_column(o, d, many, 0, 3, true)},\"NORMAL\":{_column(o, d, many, 3, 3, false)}"
+  at = 6
+  if pictures
+    t = t + f",\"TEXCOORD_0\":{_column(o, d, many, at, 2, false)}"
+    at += 2
+  end
+  if bones
+    _room_for(o, n * 4)
+    p = o._raw + o._size
+    for i in n
+      for k in 4: p[i * 4 + k] = int(d[i * many + at + k])
+    end
+    bone = _written(o, n * 4, 34962, 5121, n, "VEC4", "")
+    t = t + f",\"JOINTS_0\":{bone},\"WEIGHTS_0\":{_column(o, d, many, at + 4, 4, false)}"
+    at += 8
+  end
+  t = t + "}"
+  _room_for(o, len(order) * 4)
+  p = o._raw + o._size
+  small_ = n < 65536
+  for i, v in order
+    if small_
+      p[i * 2] = v
+      p[i * 2 + 1] = v >> 8
+    else: store(p + i * 4, v)
+  end
+  corners = _written(o, len(order) * (2 if small_ else 4), 34963, 5123 if small_ else 5125, len(order), "SCALAR", "")
+  t = t + f",\"indices\":{corners},\"material\":{look_}"
+  if shapes > 0
+    t = t + ",\"targets\":["
+    for i in shapes: t = t + ("," if i > 0 else "") + f"{{\"POSITION\":{_column(o, d, many, at + i * 3, 3, true)}}}"
+    t = t + "]"
+  end
+  ret t + "}"
+end
+
+fn _room_for(o GlbOut, n)
+  if o._size + n + 8 <= o._room: ret
+  o._room = (o._size + n) * 2
+  p = alloc(o._room)
+  _copy(p, o._raw, i64(o._size))
+  o._raw = p
+end
+
+# What was put behind the end becomes a part of the file: gives back the number of its accessor.
+fn _written(o GlbOut, bytes, goal, kind, count, type_ str, more str) i32
+  push(o._views, f"{{\"buffer\":0,\"byteOffset\":{o._size},\"byteLength\":{bytes}" + (f",\"target\":{goal}}}" if goal > 0 else "}"))
+  o._size += bytes
+  while o._size % 4 != 0
+    o._raw[o._size] = 0
+    o._size += 1
+  end
+  if type_ == "": ret len(o._views) - 1
+  push(o._numbers, f"{{\"bufferView\":{len(o._views) - 1},\"componentType\":{kind},\"count\":{count},\"type\":\"{type_}\"{more}}}")
+  ret len(o._numbers) - 1
+end
+
+fn _type_of(wide_) str = ["SCALAR", "SCALAR", "VEC2", "VEC3", "VEC4"][wide_] if wide_ < 5 else "MAT4"
+
+fn _column(o GlbOut, d f32[], many, at, wide_, bounds bool) i32
+  n = len(d) / many
+  c = new f32[n * wide_]
+  low = new f64[wide_]
+  high = new f64[wide_]
+  for i in n
+    for k in wide_
+      v = d[i * many + at + k] + 0.0
+      c[i * wide_ + k] = v
+      if i == 0 or v < low[k]: low[k] = v
+      if i == 0 or v > high[k]: high[k] = v
+    end
+  end
+  _room_for(o, n * wide_ * 4)
+  _copy(o._raw + o._size, c, i64(n * wide_ * 4))
+  ret _written(o, n * wide_ * 4, 34962 if bounds or wide_ != 1 and wide_ != 16 else 0, 5126, n, _type_of(wide_), f",\"min\":{_list(low)},\"max\":{_list(high)}" if bounds else "")
+end
+
+# Numbers that are no corners: times, turnings, places of bones.
+fn _values(o GlbOut, c f32[], wide_, bounds bool) i32
+  n = len(c) / wide_
+  _room_for(o, len(c) * 4)
+  _copy(o._raw + o._size, c, i64(len(c) * 4))
+  ret _written(o, len(c) * 4, 0, 5126, n, _type_of(wide_), f",\"min\":[{c[0]:.6f}],\"max\":[{c[-1]:.6f}]" if bounds else "")
+end
+
+fn _list(v f64[]) str
+  t = "["
+  for i, x in v: t = t + ("," if i > 0 else "") + f"{x:.6f}"
+  ret t + "]"
+end
+
+fn _light(c, shift) f64 = pow((c >> shift & 255) / 255.0, 2.2)
+
+fn _image(o GlbOut, p Picture3d) i32
+  for i in len(o._pictures)
+    if o._pictures[i] == p: ret i
+  end
+  d = picture_file3d(p)
+  kind = "image/png" if len(d) > 3 and d[1] == 'P' and d[2] == 'N' else "image/jpeg"
+  if kind == "image/jpeg" and (int(d[0]) != 0xFF or int(d[1]) != 0xD8): ret -1
+  _room_for(o, len(d))
+  _copy(o._raw + o._size, d, i64(len(d)))
+  view = _written(o, len(d), 0, 0, 0, "", "")
+  push(o._pictures, p)
+  push(o._images, f"{{\"bufferView\":{view},\"mimeType\":\"{kind}\"}}")
+  ret len(o._images) - 1
+end
+
+fn _pictured_by(o GlbOut, name str, p Picture3d) str
+  i = -1 if p == null else _image(o, p)
+  ret "" if i < 0 else f",\"{name}\":{{\"index\":{i}}}"
+end
+
+# Skin and hair of std/person are painted by the graphics card in its own way: as a file wants them.
+fn _for_a_file(paint Paint3d) Paint3d
+  if paint == null or not paint.human and not paint.hair: ret paint
+  if paint.file != null: ret paint.file
+  k = new Paint3d
+  paint.file = k
+  k.tint = paint.tint
+  k.strong = paint.strong
+  k.both = paint.both
+  k.human = paint.human
+  k.cut = 0.4
+  half = 1 if paint.color.width >= 2048 else 0
+  c = points_of3d(paint.color, half)
+  n = (paint.color.width >> half) * (paint.color.height >> half)
+  k.color = _new_picture(paint.color, half, c)
+  if paint.hair
+    k.both = false                             # std/person gives its triangles twice
+    for i in n
+      for e in 3: c[i * 4 + e] = min(int(c[i * 4 + e]) * 140 / 100, 255)
+    end
+    ret k
+  end
+  b = points_of3d(paint.bumps, half)
+  g = alloc(n * 4)
+  for i in n
+    a = i * 4
+    open_ = max(int(c[a + 3]) * 2 - 255, 0)
+    g[a] = 0                                   # blue: no metal, green: how rough, red: how much light comes there
+    g[a + 1] = b[a + 3]
+    g[a + 2] = 255 if c[a + 3] < 120 else open_
+    g[a + 3] = 255
+    c[a + 3] = min(int(c[a + 3]) * 2, 255)
+    b[a + 3] = 255
+  end
+  k.bumps = _new_picture(paint.color, half, b)
+  k.rough = _new_picture(paint.color, half, g)
+  ret k
+end
+
+fn _new_picture(p Picture3d, half, points ptr) Picture3d
+  k = new Picture3d
+  k.width = p.width >> half
+  k.height = p.height >> half
+  k.points = str_from(points, k.width * k.height * 4)
+  ret k
+end
+
+# As glb_part, but each corner is there once and `order` tells which three make a triangle.
+fn glb_sheet(o GlbOut, d f32[], many, order i32[], pictures bool, bones bool, shapes, look_ str) str
+  if len(order) == 0: ret ""
+  ret _primitive(o, d, many, order, pictures, bones, shapes, look_)
+end
+
+# The look of a model: gives back its number in the file.
+fn glb_paint(o GlbOut, m Model) str
+  paint = _for_a_file(m.paint)
+  c = m.color if paint == null else paint.tint
+  metal = m.metal if m.pattern < 14 or paint != null or m.pattern > 16 and m.pattern < 24 else 0.0
+  rough = 1 - m.shine
+  t = f"{{\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{_light(c, 16):.5f},{_light(c, 8):.5f},{_light(c, 0):.5f},{1 - m.clear * 0.9:.3f}]"
+  if paint != null
+    if paint.rough != null
+      rough = 1
+      metal = 1
+    end
+    t = t + _pictured_by(o, "baseColorTexture", paint.color) + _pictured_by(o, "metallicRoughnessTexture", paint.rough)
+  end
+  t = t + f",\"metallicFactor\":{metal:.3f},\"roughnessFactor\":{max(min(rough, 1.0), 0.0):.3f}}}"
+  if paint != null
+    t = t + _pictured_by(o, "normalTexture", paint.bumps) + _pictured_by(o, "emissiveTexture", paint.shines)
+    if paint.shines != null: t = t + ",\"emissiveFactor\":[1,1,1]"
+    if paint.cut > 0.0: t = t + f",\"alphaMode\":\"MASK\",\"alphaCutoff\":{paint.cut:.2f}"
+    if paint.both: t = t + ",\"doubleSided\":true"
+  end
+  if m.glow > 0.0 and (paint == null or paint.shines == null)
+    k = min(m.glow, 1.0)
+    t = t + f",\"emissiveFactor\":[{_light(c, 16) * k:.5f},{_light(c, 8) * k:.5f},{_light(c, 0) * k:.5f}]"
+    if m.glow > 1.0
+      t = t + f",\"extensions\":{{\"KHR_materials_emissive_strength\":{{\"emissiveStrength\":{m.glow:.2f}}}}}"
+      o._strong = true
+    end
+  end
+  if m.clear > 0.0: t = t + ",\"alphaMode\":\"BLEND\""
+  if paint != null and paint.human and paint.rough != null: t = t + f",\"occlusionTexture\":{{\"index\":{_image(o, paint.rough)}}}"
+  if o.both or m.pattern == 15 or m.pattern == 22 or m.pattern == 23: t = t + ",\"doubleSided\":true"
+  t = t + "}"
+  for i in len(o._paints)
+    if o._paints[i] == t: ret str(i)
+  end
+  push(o._paints, t)
+  ret str(len(o._paints) - 1)
+end
+
+# A mesh of several parts, hanging on a node. skin: -1 none.  shapes: the names of its shapes, or null
+fn glb_mesh(o GlbOut, node, parts str[], skin, shapes str[])
+  t = ""
+  for p in parts
+    if p != "": t = t + ("," if t != "" else "") + p
+  end
+  if t == "": ret
+  t = "{\"primitives\":[" + t + "]"
+  if shapes != null
+    t = t + ",\"weights\":["
+    for i in len(shapes): t = t + ("," if i > 0 else "") + "0"
+    t = t + "],\"extras\":{\"targetNames\":["
+    for i, n in shapes: t = t + ("," if i > 0 else "") + "\"" + n + "\""
+    t = t + "]}"
+  end
+  push(o._meshes, t + "}")
+  o.more[node] = f",\"mesh\":{len(o._meshes) - 1}" + (f",\"skin\":{skin}" if skin >= 0 else "")
+end
+
+# Bones: the nodes from first on, so many of them; back: 16 numbers for each, from the model to the bone, column after column.
+fn glb_skin(o GlbOut, first, many, back f32[]) i32
+  t = f"{{\"skeleton\":{first},\"inverseBindMatrices\":{_values(o, back, 16, false)},\"joints\":["
+  for i in many: t = t + ("," if i > 0 else "") + str(first + i)
+  push(o._skins, t + "]}")
+  ret len(o._skins) - 1
+end
+
+# A movement: for each time 10 numbers for every node. speed: metres a second of the ground under it, 0 none.
+fn glb_clip(o GlbOut, name str, times f64[], poses f64[], speed f64)
+  n = len(o.names)
+  many = len(times)
+  time = new f32[many]
+  for i in many: time[i] = times[i]
+  at_time = _values(o, time, 1, true)
+  ways = ""
+  goals = ""
+  count = 0
+  for k in n
+    for kind in 3
+      a = [0, 3, 7][kind]
+      w = [3, 4, 3][kind]
+      moves = false
+      for i in many
+        for q in w
+          if abs(poses[(i * n + k) * 10 + a + q] - o.rest[k * 10 + a + q]) > 0.00001: moves = true
+        end
+      end
+      if not moves: continue
+      v = new f32[many * w]
+      flip = 1.0                               # the shorter way from each turning to the next
+      for i in many
+        if kind == 1 and i > 0
+          s = 0.0
+          for q in 4: s += poses[(i * n + k) * 10 + 3 + q] * flip * v[(i - 1) * 4 + q]
+          if s < 0.0: flip = -flip
+        end
+        for q in w: v[i * w + q] = poses[(i * n + k) * 10 + a + q] * (flip if kind == 1 else 1.0)
+      end
+      ways = ways + ("," if count > 0 else "") + f"{{\"input\":{at_time},\"output\":{_values(o, v, w, false)}}}"
+      goal = ["translation", "rotation", "scale"][kind]
+      goals = goals + ("," if count > 0 else "") + f"{{\"sampler\":{count},\"target\":{{\"node\":{k},\"path\":\"{goal}\"}}}}"
+      count += 1
+    end
+  end
+  if count == 0
+    print("glb: nothing moves in", name)
+    ret
+  end
+  push(o._clips, f"{{\"name\":\"{name}\",\"samplers\":[{ways}],\"channels\":[{goals}]" + (f",\"extras\":{{\"speed\":{speed:.3f}}}}}" if speed > 0.0 else "}"))
+end
+
+fn _several(name str, all str[]) str
+  if len(all) == 0: ret ""
+  t = ",\"" + name + "\":["
+  for i, s in all: t = t + ("," if i > 0 else "") + s
+  ret t + "]"
+end
+
+fn glb_write(o GlbOut, path str) bool
+  nodes = new str[0]
+  for i in len(o.names)
+    r = o.rest[i * 10:i * 10 + 10]
+    t = f"{{\"name\":\"{o.names[i]}\",\"translation\":{_list(r[:3])},\"rotation\":{_list(r[3:7])},\"scale\":{_list(r[7:])}" + o.more[i]
+    c = ""
+    for k in len(o.names)
+      if o.parent[k] == i: c = c + ("," if c != "" else "") + str(k)
+    end
+    push(nodes, t + (",\"children\":[" + c + "]}" if c != "" else "}"))
+  end
+  top = ""
+  for i in len(o.names)
+    if o.parent[i] < 0: top = top + ("," if top != "" else "") + str(i)
+  end
+  textures = new str[0]
+  for i in len(o._images): push(textures, f"{{\"source\":{i}}}")
+  j = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"AIL\"},\"scene\":0,\"scenes\":[{\"nodes\":[" + top + "]}]"
+  if o._strong: j = j + ",\"extensionsUsed\":[\"KHR_materials_emissive_strength\"]"
+  j = j + _several("nodes", nodes) + _several("meshes", o._meshes) + _several("materials", o._paints) + _several("textures", textures) + _several("images", o._images)
+  j = j + _several("skins", o._skins) + _several("animations", o._clips) + _several("accessors", o._numbers) + _several("bufferViews", o._views)
+  if o._size > 0: j = j + f",\"buffers\":[{{\"byteLength\":{o._size}}}]"
+  j = j + "}"
+  while len(j) % 4 != 0: j = j + " "
+  all = 20 + len(j) + (8 + o._size if o._size > 0 else 0)
+  p = alloc(all)
+  store(p, 0x46546C67)
+  store(p + 4, 2)
+  store(p + 8, all)
+  store(p + 12, len(j))
+  store(p + 16, 0x4E4F534A)
+  _copy(p + 20, j, i64(len(j)))
+  if o._size > 0
+    store(p + 20 + len(j), o._size)
+    store(p + 24 + len(j), 0x004E4942)
+    _copy(p + 28 + len(j), o._raw, i64(o._size))
+  end
+  if write_file(path, str_from(p, all)): ret true
+  print("cannot write", path)
+  ret false
+end

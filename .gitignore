@@ -1,0 +1,33 @@
+__pycache__/
+*.pyc
+
+# built by AIL
+*.exe
+*.efi
+*.img
+*.vhd
+*.bin
+*.mp4
+build/
+
+# databases of programs, and secrets
+*.db
+.env
+
+# not ours to publish: the voice, and speech made with it
+*.gguf
+voices/
+
+# kept on the author's computer only
+/tests/
+/tools/
+/voice/
+/films/
+/archive/
+/examples/*
+!/examples/programs/
+!/examples/scenes/
+/examples/programs/*
+!/examples/programs/shop.ail
+/examples/scenes/*
+!/examples/scenes/kazakh.ail

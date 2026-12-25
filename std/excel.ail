@@ -1,0 +1,339 @@
+# Tables as Excel files (.xlsx) and as .csv, without Excel.
+#   save_excel("goods.xlsx", "Goods", ["Name", "Price: money", "Count: number", "Day: day"], rows)     rows str[][];  false if the file cannot be written
+#       kinds after the colon as in std/app: text number money day yes. Numbers and days are real ones, one can count with them
+#   rows = read_excel("goods.xlsx")           the first sheet, its first row too; days as "2026-12-25"; null if it is no such file
+#   save_csv("goods.csv", rows)               rows = read_csv("goods.csv")     finds out by itself whether , or ; or tabs divide it
+use "std/zip"
+use "std/text"
+use "std/time"
+use "std/file"
+
+fn _xml(s str) str
+  if find(s, "&") < 0 and find(s, "<") < 0 and find(s, ">") < 0 and find(s, "\"") < 0: ret _clean(s)
+  ret _clean(replace(replace(replace(replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;"))
+end
+
+fn _clean(s str) str                 # signs that no such file may have
+  bad = false
+  for c in s: if int(c) < 32 and c != '\n' and c != '\t' and c != '\r': bad = true
+  if not bad: ret s
+  t = new_text()
+  for c in s: if int(c) >= 32 or c == '\n' or c == '\t': add_byte(t, int(c))
+  ret text_str(t)
+end
+
+# 0 A, 25 Z, 26 AA
+fn _column(i) str = (_column(i / 26 - 1) if i > 25 else "") + chr('A' + i % 26)
+
+fn _is_number(s str) bool
+  digits = 0
+  points = 0
+  for i, c in s
+    if c >= '0' and c <= '9': digits += 1
+    elif c == '.' and points == 0: points += 1
+    elif c == '-' and i == 0: continue
+    else: ret false
+  end
+  ret digits > 0
+end
+
+# Days since the end of 1899, as Excel counts.
+fn _excel_day(s str) i32
+  t = parse_time(s)
+  if t == null or t.year < 1901: ret -1
+  ret int(seconds_of(t) / 86400) + 25569
+end
+
+const _TOP = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+
+fn save_excel(path str, sheet str, heads str[], rows str[][]) bool
+  names = new str[0]
+  kinds = new str[0]
+  wide_ = new i32[0]
+  for h in heads
+    n = split(h, ":")
+    push(names, trim(n[0]))
+    push(kinds, (trim(n[1]) if trim(n[1]) != "price" else "money") if len(n) > 1 else "text")
+    push(wide_, _letters(trim(n[0])) + 4)
+  end
+  t = new_text()
+  add(t, _TOP + "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>")
+  for r in rows
+    for i in min(len(r), len(names)): if r[i] != null: wide_[i] = max(wide_[i], min(_letters(r[i]) + (5 if kinds[i] == "money" else 2), 60))
+  end
+  parts = new bool[len(names)]                 # is there money with a point in this column
+  for r in rows: for i in min(len(r), len(names)): if kinds[i] == "money" and r[i] != null and find(r[i], ".") >= 0: parts[i] = true
+  for i, w in wide_: add(t, f"<col min=\"{i + 1}\" max=\"{i + 1}\" width=\"{w}\" customWidth=\"1\"/>")
+  add(t, "</cols><sheetData><row r=\"1\">")
+  for i, name in names: add(t, f"<c r=\"{_column(i)}1\" s=\"1\" t=\"inlineStr\"><is><t>{_xml(name)}</t></is></c>")
+  add(t, "</row>")
+  for k, r in rows
+    add(t, f"<row r=\"{k + 2}\">")
+    for i in min(len(r), len(names))
+      s = r[i]
+      if s == null or s == "": continue
+      at = f"{_column(i)}{k + 2}"
+      d = _excel_day(s) if kinds[i] == "day" else -1
+      if d >= 0: add(t, f"<c r=\"{at}\" s=\"3\"><v>{d}</v></c>")
+      elif (kinds[i] == "number" or kinds[i] == "money") and _is_number(s)
+        style = 0 if kinds[i] != "money" else 4 if parts[i] else 2
+        add(t, f"<c r=\"{at}\" s=\"{style}\"><v>{s}</v></c>")
+      else
+        if kinds[i] == "yes": s = "+" if s != "0" else ""
+        if s != "": add(t, f"<c r=\"{at}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{_xml(s)}</t></is></c>")
+      end
+    end
+    add(t, "</row>")
+  end
+  add(t, "</sheetData>")
+  if len(names) > 0: add(t, f"<autoFilter ref=\"A1:{_column(len(names) - 1)}{len(rows) + 1}\"/>")
+  add(t, "</worksheet>")
+  title = _xml(sheet)
+  for c in ["\\", "/", "?", "*", "[", "]", ":"]: title = replace(title, c, " ")
+  while _letters(title) > 31: title = substr(title, 0, len(title) - 2)
+  main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  kind = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+  ret write_file(path, zip(["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml", "xl/worksheets/sheet1.xml"], [
+    f"{_TOP}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{kind}sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"{kind}worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"{kind}styles+xml\"/></Types>",
+    f"{_TOP}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{office}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>",
+    f"{_TOP}<workbook xmlns=\"{main}\" xmlns:r=\"{office}\"><sheets><sheet name=\"{title}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
+    f"{_TOP}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{office}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"{office}/styles\" Target=\"styles.xml\"/></Relationships>",
+    f"{_TOP}<styleSheet xmlns=\"{main}\"><numFmts count=\"1\"><numFmt numFmtId=\"165\" formatCode=\"dd\\.mm\\.yyyy\"/></numFmts><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"3\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFE3EDFB\"/></patternFill></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"5\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\"/><xf numFmtId=\"3\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/><xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/><xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/></cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>",
+    text_str(t)]))
+end
+
+fn _letters(s str) i32               # how many letters, not bytes
+  n = 0
+  for c in s: if int(c) & 0xC0 != 0x80: n += 1
+  ret n
+end
+
+# --- reading ---
+fn _plain(s str) str
+  if find(s, "&") < 0: ret s
+  t = new_text()
+  i = 0
+  while i < len(s)
+    if s[i] == '&'
+      end_ = find_from(s, ";", i)
+      if end_ > i and end_ - i < 12
+        name = substr(s, i + 1, end_ - i - 1)
+        i = end_ + 1
+        if name == "amp": add(t, "&")
+        elif name == "lt": add(t, "<")
+        elif name == "gt": add(t, ">")
+        elif name == "quot": add(t, "\"")
+        elif name == "apos": add(t, "'")
+        elif starts(name, "#x"): add_char(t, _hex(substr(name, 2, 8)))
+        elif starts(name, "#"): add_char(t, int(substr(name, 1, 8)))
+        continue
+      end
+    end
+    add_byte(t, int(s[i]))
+    i += 1
+  end
+  ret text_str(t)
+end
+
+fn _hex(s str) i32
+  n = 0
+  for c in lower(s): n = n * 16 + (int(c) - '0' if c <= '9' else int(c) - 'a' + 10)
+  ret n
+end
+
+# What stands in x="..." of a tag.
+fn _of(tag str, name str) str
+  i = find(tag, " " + name + "=\"")
+  if i < 0: ret ""
+  i += len(name) + 3
+  ret substr(tag, i, find_from(tag, "\"", i) - i)
+end
+
+# All text between <t> and </t> in this piece.
+fn _texts(s str) str
+  out = ""
+  at = 0
+  while true
+    i = find_from(s, "<t", at)
+    if i < 0: ret _plain(out)
+    if i + 2 < len(s) and s[i + 2] != '>' and s[i + 2] != ' ' and s[i + 2] != '/'
+      at = i + 2
+      continue
+    end
+    from = find_from(s, ">", i) + 1
+    if from == 0: ret _plain(out)
+    at = from
+    if s[from - 2] == '/': continue
+    to = find_from(s, "</t>", from)
+    if to < 0: ret _plain(out)
+    out += substr(s, from, to - from)
+    at = to
+  end
+  ret out
+end
+
+# Which styles are days: the number of each style that is one.
+fn _day_styles(s str) bool[]
+  out = new bool[0]
+  if s == null: ret out
+  own = new i32[0]
+  at = find(s, "<numFmt ")
+  while at >= 0
+    tag = substr(s, at, find_from(s, ">", at) - at)
+    code = lower(_of(tag, "formatCode"))
+    if find(code, "yy") >= 0 or find(code, "dd") >= 0: push(own, int(_of(tag, "numFmtId")))
+    at = find_from(s, "<numFmt ", at + 5)
+  end
+  at = find(s, "<cellXfs")
+  stop = find(s, "</cellXfs>")
+  if at < 0: ret out
+  at = find_from(s, "<xf ", at)
+  while at >= 0 and at < stop
+    n = int(_of(substr(s, at, find_from(s, ">", at) - at), "numFmtId"))
+    push(out, n >= 14 and n <= 17 or n == 22 or n in own)
+    at = find_from(s, "<xf ", at + 3)
+  end
+  ret out
+end
+
+fn read_excel(path str) str[][]
+  data = read_file(path)
+  names = zip_names(data) if data != null else null
+  if names == null: ret null
+  sheet = ""
+  for n in names: if starts(n, "xl/worksheets/") and ends(n, ".xml") and (sheet == "" or len(n) < len(sheet) or len(n) == len(sheet) and n < sheet): sheet = n
+  if sheet == "": ret null
+  s = unzip(data, sheet)
+  if s == null: ret null
+  shared = new str[0]
+  strings = unzip(data, "xl/sharedStrings.xml")
+  if strings != null
+    parts = split(strings, "<si>")
+    for i in 1..len(parts): push(shared, _texts(parts[i]))
+  end
+  days = _day_styles(unzip(data, "xl/styles.xml"))
+  rows = new str[][0]
+  at = find(s, "<row")
+  while at >= 0
+    stop = find_from(s, "</row>", at)
+    open_ = find_from(s, ">", at)
+    if open_ < 0: break
+    if s[open_ - 1] == '/' or stop < 0
+      at = find_from(s, "<row", open_)
+      continue
+    end
+    number = int(_of(substr(s, at, open_ - at), "r"))
+    if number > 0 and number < 1100000: while len(rows) < number - 1: push(rows, new str[0])
+    row = new str[0]
+    c = find_from(s, "<c ", open_)
+    while c >= 0 and c < stop
+      e = find_from(s, ">", c)
+      tag = substr(s, c, e - c)
+      place = _of(tag, "r")
+      column = 0
+      for b in place: if b >= 'A' and b <= 'Z': column = column * 26 + int(b) - 'A' + 1
+      if column == 0: column = len(row) + 1
+      if column > 16384: break
+      while len(row) < column: push(row, "")
+      if s[e - 1] != '/'
+        close = find_from(s, "</c>", e)
+        if close < 0: break
+        inside = substr(s, e + 1, close - e - 1)
+        kind = _of(tag, "t")
+        if kind == "inlineStr": row[column - 1] = _texts(inside)
+        else
+          v = find(inside, "<v>")
+          value = _plain(substr(inside, v + 3, find_from(inside, "</v>", v) - v - 3)) if v >= 0 else ""
+          style = int(_of(tag, "s"))
+          if kind == "s": value = shared[int(value)] if int(value) < len(shared) else ""
+          elif kind in ["", "n"] and value != "" and style < len(days) and days[style]: value = date_text(time_of(i64(int(float(value)) - 25569) * 86400))
+          elif kind in ["", "n"] and (find(value, "E") >= 0 or find(value, "e") >= 0 or len(value) > 14): value = _number(float(value))
+          row[column - 1] = value
+        end
+        e = close
+      end
+      c = find_from(s, "<c ", e)
+    end
+    push(rows, row)
+    at = find_from(s, "<row", stop)
+  end
+  ret rows
+end
+
+fn _number(x f64) str
+  s = fixed(x, 6)
+  while ends(s, "0"): s = substr(s, 0, len(s) - 1)
+  ret substr(s, 0, len(s) - 1) if ends(s, ".") else s
+end
+
+# --- csv ---
+fn save_csv(path str, rows str[][]) bool
+  t = new_text()
+  add(t, "\xEF\xBB\xBF")                         # so that Excel knows the letters
+  for r in rows
+    for i, s in r
+      if i > 0: add(t, ";")
+      if s == null: continue
+      if find(s, ";") >= 0 or find(s, "\"") >= 0 or find(s, "\n") >= 0: add(t, "\"" + replace(s, "\"", "\"\"") + "\"")
+      else: add(t, s)
+    end
+    add(t, "\r\n")
+  end
+  ret write_file(path, text_str(t))
+end
+
+fn read_csv(path str) str[][]
+  s = read_file(path)
+  if s == null: ret null
+  if starts(s, "\xEF\xBB\xBF"): s = substr(s, 3, len(s) - 3)
+  first = split(s, "\n")[0]
+  by = ';'
+  if len(split(first, ",")) > len(split(first, ";")): by = ','
+  if len(split(first, "\t")) > len(split(first, chr(int(by)))): by = '\t'
+  rows = new str[][0]
+  row = new str[0]
+  t = new_text()
+  inside = false
+  i = 0
+  while i < len(s)
+    c = s[i]
+    if inside
+      if c == '"' and i + 1 < len(s) and s[i + 1] == '"'
+        add_byte(t, '"')
+        i += 1
+      elif c == '"': inside = false
+      else: add_byte(t, int(c))
+    elif c == '"' and t.size == 0: inside = true
+    elif c == by or c == '\n'
+      push(row, text_str(t))
+      t = new_text()
+      if c == '\n'
+        push(rows, row)
+        row = new str[0]
+      end
+    elif c != '\r': add_byte(t, int(c))
+    i += 1
+  end
+  if t.size > 0 or len(row) > 0
+    push(row, text_str(t))
+    push(rows, row)
+  end
+  ret rows
+end
+
+test "a table comes back as it went"
+  rows = [["Tea <&> \"x\"", "450.5", "24", "2026-12-20"], ["005", "", "-3", "2027-01-01"]]
+  assert save_excel("ail-test.xlsx", "Goods: 1/2", ["Name", "Price: money", "Count: number", "Day: day"], rows)
+  back = read_excel("ail-test.xlsx")
+  assert len(back) == 3
+  assert back[0][1] == "Price"
+  assert back[1][0] == rows[0][0] and back[1][1] == "450.5" and back[1][3] == "2026-12-20"
+  assert back[2][0] == "005" and back[2][1] == "" and back[2][2] == "-3"
+  assert save_csv("ail-test.csv", [["a;b", "say \"no\""], ["1", "2\n3"]])
+  back = read_csv("ail-test.csv")
+  assert back[0][0] == "a;b" and back[0][1] == "say \"no\"" and back[1][1] == "2\n3"
+  delete_file("ail-test.xlsx")
+  delete_file("ail-test.csv")
+  assert read_excel("ail-test.xlsx") == null
+end

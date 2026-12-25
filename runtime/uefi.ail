@@ -1,0 +1,930 @@
+# What the library needs from Windows, done by the firmware (UEFI) instead, for programs that start without Windows.
+# The linker replaces a call of, say, ExitProcess in kernel32.dll by one of __os_ExitProcess here.
+struct __Output                # EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL
+  reset ptr
+  print fn(__Output, ptr) i64
+  test ptr
+  query ptr
+  mode ptr
+  color fn(__Output, i64) i64
+  clear fn(__Output) i64
+  move fn(__Output, i64, i64) i64
+  cursor fn(__Output, i32) i64
+end
+
+struct __Input                 # EFI_SIMPLE_TEXT_INPUT_PROTOCOL
+  reset ptr
+  read fn(__Input, ptr) i64
+  wait ptr
+end
+
+struct __Boot                  # EFI_BOOT_SERVICES
+  header1 i64
+  header2 i64
+  header3 i64
+  raise ptr
+  restore ptr
+  take_pages fn(i32, i32, i64, ptr) i64
+  free_pages fn(i64, i64) i64
+  map ptr
+  take_pool ptr
+  free_pool fn(ptr) i64
+  create_event ptr
+  set_timer ptr
+  wait fn(i64, ptr, ptr) i64
+  signal ptr
+  close_event ptr
+  check_event ptr
+  install ptr
+  reinstall ptr
+  uninstall ptr
+  protocol fn(ptr, ptr, ptr) i64
+  reserved ptr
+  notify ptr
+  locate_handle ptr
+  locate_path ptr
+  install_table ptr
+  load_image ptr
+  start_image ptr
+  exit fn(ptr, i64, i64, ptr) i64
+  unload ptr
+  exit_boot ptr
+  count ptr
+  stall fn(i64) i64
+  watchdog fn(i64, i64, i64, ptr) i64
+  connect ptr
+  disconnect ptr
+  open_protocol ptr
+  close_protocol ptr
+  open_information ptr
+  handle_protocols ptr
+  handle_buffer ptr
+  locate fn(ptr, ptr, ptr) i64
+end
+
+struct __Runtime               # EFI_RUNTIME_SERVICES
+  header1 i64
+  header2 i64
+  header3 i64
+  time fn(ptr, ptr) i64
+  set_time ptr
+  wake ptr
+  set_wake ptr
+  address_map ptr
+  convert ptr
+  variable ptr
+  next_variable ptr
+  set_variable ptr
+  monotonic ptr
+  reset fn(i32, i64, i64, ptr)
+end
+
+struct __System                # EFI_SYSTEM_TABLE
+  header1 i64
+  header2 i64
+  header3 i64
+  vendor ptr
+  revision i64
+  input_handle ptr
+  input __Input
+  output_handle ptr
+  output __Output
+  error_handle ptr
+  error ptr
+  runtime __Runtime
+  boot __Boot
+end
+
+struct __Image                 # EFI_LOADED_IMAGE_PROTOCOL
+  revision i64
+  parent ptr
+  system ptr
+  device ptr
+  path ptr
+  reserved ptr
+  options_size i64
+  options ptr
+  base ptr
+end
+
+struct __File                  # EFI_FILE_PROTOCOL
+  revision i64
+  open fn(__File, ptr, ptr, i64, i64) i64
+  close fn(__File) i64
+  delete fn(__File) i64
+  read fn(__File, ptr, ptr) i64
+  write fn(__File, ptr, ptr) i64
+  position ptr
+  seek fn(__File, i64) i64
+  info fn(__File, ptr, ptr, ptr) i64
+end
+
+struct __Volume                # EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
+  revision i64
+  open fn(__Volume, ptr) i64
+end
+
+extern __cycles "code" "0F31 48C1E220 4809D0 C3" () i64          # RDTSC
+extern __copy_down "code" "4989F2 4989FB 4889CF 4889D6 4C89C1 F3A4 4C89D6 4C89DF C3" (ptr, ptr, i64)
+extern __fill_zero "code" "4989FB 4889CF 4889D1 31C0 F3AA 4C89DF C3" (ptr, i64)
+extern __root "code" "F20F51C0 C3" (f64) f64
+extern __bits "code" "66480F7EC0 C3" (f64) i64
+extern __number "code" "66480F6EC1 C3" (i64) f64
+
+extern __on_stack "code" "4889CC FFD2 CC" (i64, fn())             # MOV RSP, RCX; CALL RDX
+extern __table_now "code" "0F0109 C3" (ptr)                      # SIDT [RCX]
+extern __set_table "code" "0F0119 C3" (ptr)                      # LIDT [RCX]
+extern __segment "code" "8CC8 C3" () i32                         # MOV EAX, CS
+
+const __STACK = 0x800000
+global __image ptr
+global __system __System
+global __stack i64
+global __stack_end i64         # functions stop below this: room for one frame of any size, the library and the firmware
+global __line bytes[512]       # typed text that has not been read yet
+global __line_at = 0
+global __line_end = 0
+global __ticks i64             # processor cycles in a millisecond
+global __stack_before i64      # that of the firmware
+global __exit_code = 0
+global __table bytes[16]       # what the processor does at a fault: the firmware's table, and a copy with changes
+global __faults i64
+global __fault_at i64[2]       # the place and number of a fault
+global __vectors = [0, 6, 13, 14]
+global __stub = [0x08C48348, 0xB948, 0, 0x48580000, 0x41C70189, 8, 0xB84800, 0, 0x50000000, 0x24648348, 0x8348F018, 0x0818246C, 0xCF48]
+
+# The first code to run. Gives the program a bigger stack; returns its top.
+fn __os_start(image ptr, system __System, stack i64) i64
+  __stack_before = stack
+  __image = image
+  __system = system
+  system.boot.watchdog(0, 0, 0, null)            # the firmware restarts after 5 minutes otherwise
+  let at i64 = 0
+  system.boot.take_pages(0, 2, __STACK >> 12, addr(at))
+  __stack = at
+  __stack_end = at + 0x180000
+  if system.vendor != null: __watch_faults()     # it is null in the imitation of a computer
+  ret at + __STACK
+end
+
+# Everything goes back to the firmware, so that it can start the next program.
+fn __os_ExitProcess(code)
+  __exit_code = code
+  __on_stack(__stack_before, __finish)
+end
+
+fn __finish()
+  if __faults != 0
+    __set_table(__table)
+    __system.boot.free_pages(__faults, 2)
+  end
+  if __heap != 0: __system.boot.free_pages(__heap, __RESERVED + 4095 >> 12)
+  __system.boot.free_pages(__stack, __STACK >> 12)
+  __system.boot.exit(__image, i64(__exit_code), 0, null)
+end
+
+# A fault would stop the computer without a word. Make the processor go to __fault instead: a copy of the firmware's table
+# gets new entries for 0 (division), 6 (the traps of checked code), 13 and 14 (memory).
+fn __watch_faults()
+  if __system.boot.take_pages(0, 1, 2, addr(__faults)) != 0: ret
+  __table_now(__table)
+  let from __Word = __table + 2
+  __copy_down(pointer(__faults), pointer(from.v), min(i64(load(__table) & 0xFFFF) + 1, 4096))
+  let code = __faults + 4096
+  for i in 4
+    vector = __vectors[i]
+    let p = pointer(code)
+    for k in 13: store(p + k * 4, __stub[k])     # POP the place, keep it and the number, put __fault in its stead, align RSP; IRETQ
+    store(p + 21, vector)
+    let w __Word = p + 6
+    w.v = address(__fault_at)
+    w = p + 27
+    w.v = address(__fault)
+    let entry = code
+    if vector < 13: entry += 4                   # the others have a number to drop first: ADD RSP, 8
+    let gate = pointer(__faults) + vector * 16
+    store(gate, int(entry) & 0xFFFF | __segment() << 16)
+    store(gate + 4, int(entry) & 0xFFFF0000 | 0x8E00)
+    store(gate + 8, int(entry >> 32))
+    store(gate + 12, 0)
+    code += 64
+  end
+  let changed bytes[16]
+  store(changed, load(__table) & 0xFFFF)
+  let size __Word = changed + 2
+  size.v = __faults
+  __set_table(changed)
+end
+
+fn __fault()
+  __print_str("\nruntime error: ")
+  let p = pointer(__fault_at[0])
+  vector = __fault_at[1]
+  if vector == 0: __print_str("division by zero")
+  elif vector > 6: __print_str("invalid memory access")
+  elif p[1] == 0xFF: __print_str("null value used")
+  elif p[1] == 0xB9 and p[2] == 0xC1: __print_str("stack overflow (endless recursion?)")
+  elif p[1] == 0xB9: __print_str("assertion failed")
+  else: __print_str("array index out of range")
+  __print_str("\nPress a key.")
+  __key(true)
+  __os_ExitProcess(1)
+end
+
+# What the firmware offers under a GUID, given as its two halves; null if nothing.
+fn __protocol(handle ptr, low i64, high i64) ptr
+  let guid i64[2]
+  guid[0] = low
+  guid[1] = high
+  let found ptr = null
+  if handle == null: __system.boot.locate(addr(guid), null, addr(found))
+  else: __system.boot.protocol(handle, addr(guid), addr(found))
+  ret found
+end
+
+fn __loaded() __Image = __protocol(__image, 0x11D295625B1B31A1, 0x3B7269C9A0003F8E)
+
+fn __os_GetModuleHandleW(name ptr) ptr = __loaded().base
+
+fn __os_GetCurrentThreadStackLimits(low ptr, high ptr)
+  let a __Word = low
+  let b __Word = high
+  a.v = __stack
+  b.v = __stack + __STACK
+end
+
+fn __os_RtlZeroMemory(p ptr, n i64): __fill_zero(p, n)
+
+fn __os_RtlMoveMemory(to ptr, from ptr, n i64): __copy_down(to, from, n)
+
+# The heap is one block of real memory: reserving takes it, committing clears a part that is used for the first time.
+global __used bytes[__PAGES]
+
+fn __os_VirtualAlloc(p ptr, size i64, kind, access) ptr
+  if kind == 0x2000
+    let at i64 = 0
+    if __system.boot.take_pages(0, 2, size + 4095 >> 12, addr(at)) != 0: ret null
+    ret pointer(at)
+  end
+  first = int(address(p) - __heap >> 16)
+  last = int(address(p) + size - 1 - __heap >> 16)
+  for i in first..last + 1
+    if __used[i] == 0
+      __used[i] = 1
+      __fill_zero(pointer(__heap + (i64(i) << 16)), min(65536, __RESERVED - (i64(i) << 16)))
+    end
+  end
+  ret p
+end
+
+fn __os_VirtualFree(p ptr, size i64, kind) i32
+  first = int(address(p) - __heap >> 16)
+  for i in int(size >> 16): __used[first + i] = 0
+  ret 1
+end
+
+# --- console and files ---
+fn __os_GetStdHandle(n) ptr = pointer(i64(n))
+
+fn __os_SetConsoleOutputCP(n) i32 = 1
+
+fn __os_WriteFile(h ptr, p ptr, n, done ptr, unused ptr) i32
+  store(done, n)
+  if address(h) > 0 or address(h) < -16
+    let f __File = h
+    let size i64 = n
+    if f.write(f, addr(size), p) != 0: store(done, 0)
+    ret 1
+  end
+  let part bytes[260]                            # UTF-16, with a carriage return before each new line
+  i = 0
+  used = 0
+  while i < n
+    c = p[i]
+    i += 1
+    more = 0
+    if c >= 0xF0: more = 3
+    elif c >= 0xE0: more = 2
+    elif c >= 0xC0: more = 1
+    if more > 0: c = c & (0x3F >> more)
+    while more > 0 and i < n
+      c = c << 6 | p[i] & 63
+      i += 1
+      more -= 1
+    end
+    if c > 0xFFFF: c = 0xFFFD
+    if c == '\n'
+      part[used] = 13
+      part[used + 1] = 0
+      used += 2
+    end
+    part[used] = c
+    part[used + 1] = c >> 8
+    used += 2
+    if used > 250 or i == n
+      part[used] = 0
+      part[used + 1] = 0
+      __system.output.print(__system.output, part)
+      used = 0
+    end
+  end
+  ret 1
+end
+
+# The next key: a character, or 0x10000 + its scan code (1 up, 2 down, 3 right, 4 left, 23 Esc). -1 if none is waiting.
+fn __key(wait bool) i32
+  let key i32[1]
+  while true
+    if __system.input.read(__system.input, addr(key)) == 0
+      if key[0] >> 16 != 0: ret key[0] >> 16 & 0xFFFF
+      ret 0x10000 + (key[0] & 0xFFFF)
+    end
+    if not wait: ret -1
+    let event = __system.input.wait
+    let index i64 = 0
+    __system.boot.wait(1, addr(event), addr(index))
+  end
+  ret -1
+end
+
+fn __type_line()
+  __line_at = 0
+  __line_end = 0
+  while true
+    c = __key(true)
+    if c == 13
+      __print_str("\n")
+      __line[__line_end] = '\n'
+      __line_end += 1
+      ret
+    end
+    if c == 8 and __line_end > 0
+      __line_end -= 1
+      while __line_end > 0 and __line[__line_end] & 0xC0 == 0x80: __line_end -= 1
+      __print_str("\x08 \x08")
+    elif c >= 32 and c < 0x10000 and __line_end < 500
+      from = __line_end
+      if c < 0x80: __line[__line_end] = c
+      elif c < 0x800
+        __line[__line_end] = 0xC0 | c >> 6
+        __line[__line_end + 1] = 0x80 | c & 63
+        __line_end += 1
+      else
+        __line[__line_end] = 0xE0 | c >> 12
+        __line[__line_end + 1] = 0x80 | c >> 6 & 63
+        __line[__line_end + 2] = 0x80 | c & 63
+        __line_end += 2
+      end
+      __line_end += 1
+      __write(__line + from, __line_end - from)
+    end
+  end
+end
+
+fn __os_ReadFile(h ptr, p ptr, n, done ptr, unused ptr) i32
+  if address(h) > 0 or address(h) < -16
+    let f __File = h
+    let size i64 = n
+    if f.read(f, addr(size), p) != 0: size = 0
+    store(done, int(size))
+    ret 1
+  end
+  if __line_at == __line_end: __type_line()
+  count = min(n, __line_end - __line_at)
+  __RtlMoveMemory(p, __line + __line_at, count)
+  __line_at += count
+  store(done, count)
+  ret 1
+end
+
+# For std/os.
+fn firmware() ptr = __system
+fn firmware_service(low i64, high i64) ptr = __protocol(null, low, high)
+fn firmware_key(wait bool) i32 = __key(wait)
+
+# Files are on the disk the program was started from.
+fn __os_CreateFileW(name ptr, access, share, security ptr, mode, flags, template ptr) ptr
+  failed = null + -1
+  let volume __Volume = __protocol(__loaded().device, 0x11D26459964E5B22, 0x3B7269C9A000398E)
+  if volume == null: ret failed
+  let root __File = null
+  if volume.open(volume, addr(root)) != 0: ret failed
+  i = 0
+  while name[i] != 0 or name[i + 1] != 0         # a/b is a\b here
+    if name[i] == '/' and name[i + 1] == 0: name[i] = 92
+    i += 2
+  end
+  let file __File = null
+  if mode == 2                                   # replace the file
+    if root.open(root, addr(file), name, 3, 0) == 0: file.delete(file)
+    file = null
+    root.open(root, addr(file), name, 0x8000000000000003, 0)
+  else: root.open(root, addr(file), name, 1, 0)
+  root.close(root)
+  if file == null: ret failed
+  ret file
+end
+
+fn __os_GetFileSize(h ptr, high ptr) i32
+  let f __File = h
+  let guid i64[2]
+  guid[0] = 0x11D26D3F09576E92
+  guid[1] = 0x3B7269C9A000398E
+  let about bytes[1024]
+  let size i64 = 1024
+  if f.info(f, addr(guid), addr(size), about) != 0: ret 0
+  ret load(about + 8)
+end
+
+fn __os_CloseHandle(h ptr) i32
+  let f __File = h
+  f.close(f)
+  ret 1
+end
+
+fn __os_GetCommandLineW() ptr = "p\0r\0o\0g\0r\0a\0m\0\0\0"
+
+fn __os_MultiByteToWideChar(page, flags, s ptr, n, w ptr, size) i32
+  i = 0
+  used = 0
+  while true
+    c = s[i]
+    i += 1
+    more = 0
+    if c >= 0xF0: more = 3
+    elif c >= 0xE0: more = 2
+    elif c >= 0xC0: more = 1
+    if more > 0: c = c & (0x3F >> more)
+    while more > 0 and s[i] != 0
+      c = c << 6 | s[i] & 63
+      i += 1
+      more -= 1
+    end
+    pair = c > 0xFFFF
+    if w != null
+      if pair
+        high = 0xD800 + (c - 0x10000 >> 10)
+        w[used * 2] = high
+        w[used * 2 + 1] = high >> 8
+        low = 0xDC00 + (c - 0x10000 & 1023)
+        w[used * 2 + 2] = low
+        w[used * 2 + 3] = low >> 8
+      else
+        w[used * 2] = c
+        w[used * 2 + 1] = c >> 8
+      end
+    end
+    used += 1
+    if pair: used += 1
+    if c == 0: ret used
+  end
+  ret 0
+end
+
+fn __os_WideCharToMultiByte(page, flags, w ptr, n, s ptr, size, a ptr, b ptr) i32
+  i = 0
+  used = 0
+  while true
+    c = w[i] | w[i + 1] << 8
+    i += 2
+    if c >= 0xD800 and c < 0xDC00
+      c = 0x10000 + (c - 0xD800 << 10) + (w[i] | w[i + 1] << 8) - 0xDC00
+      i += 2
+    end
+    more = 0
+    first = 0
+    if c >= 0x10000
+      more = 3
+      first = 0xF0
+    elif c >= 0x800
+      more = 2
+      first = 0xE0
+    elif c >= 0x80
+      more = 1
+      first = 0xC0
+    end
+    if s != null: s[used] = first | c >> more * 6
+    used += 1
+    while more > 0
+      more -= 1
+      if s != null: s[used] = 0x80 | c >> more * 6 & 63
+      used += 1
+    end
+    if c == 0: ret used
+  end
+  ret 0
+end
+
+# --- time ---
+fn __os_Sleep(ms): __system.boot.stall(i64(ms) * 1000)
+
+fn board() i32 = 0
+fn time_us() i64 = __os_GetTickCount() * 0 + __cycles() / max(__ticks / 1000, 1)
+
+fn __os_GetTickCount() i32
+  if __ticks == 0
+    from = __cycles()
+    __system.boot.stall(10000)
+    __ticks = max((__cycles() - from) / 10, 1)
+  end
+  ret int(__cycles() / __ticks)
+end
+
+# --- numbers ---
+fn __os__i64toa(n i64, b ptr, base) ptr
+  let digits bytes[24]
+  let m = n
+  if m > 0: m = -m
+  i = 0
+  while true
+    digits[i] = '0' - int(m % 10)
+    i += 1
+    m = m / 10
+    if m == 0: break
+  end
+  k = 0
+  if n < 0
+    b[0] = '-'
+    k = 1
+  end
+  while i > 0
+    i -= 1
+    b[k] = digits[i]
+    k += 1
+  end
+  b[k] = 0
+  ret b
+end
+
+fn __os__atoi64(s ptr) i64
+  i = 0
+  while s[i] == ' ': i += 1
+  negative = s[i] == '-'
+  if negative or s[i] == '+': i += 1
+  let n i64 = 0
+  while s[i] >= '0' and s[i] <= '9'
+    n = n * 10 + (s[i] - '0')
+    i += 1
+  end
+  if negative: ret -n
+  ret n
+end
+
+# A number in two parts, for exact decimals: __hi + __lo holds about 32 digits.
+global __hi f64
+global __lo f64
+
+fn __product_error(a f64, b f64, p f64) f64      # a * b - p, exactly
+  t = 134217729.0 * a
+  a1 = t - (t - a)
+  a2 = a - a1
+  u = 134217729.0 * b
+  b1 = u - (u - b)
+  b2 = b - b1
+  ret ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
+end
+
+# Multiply __hi + __lo by 10 to the power.
+fn __scale(power)
+  n = power
+  while n != 0
+    step = 1.0
+    down = n < 0
+    count = min(abs(n), 22)                      # 1e22 is the largest exact one
+    for i in count: step = step * 10
+    if down
+      q = __hi / step
+      p = q * step
+      r = ((__hi - p) - __product_error(q, step, p) + __lo) / step
+      __hi = q + r
+      __lo = r - (__hi - q)
+      n += count
+    else
+      p = __hi * step
+      e = __product_error(__hi, step, p) + __lo * step
+      __hi = p + e
+      __lo = e - (__hi - p)
+      n -= count
+    end
+  end
+end
+
+const __BIG = 2.037035976334486e90               # 2 to the 300th
+const __SMALL = 4.909093465297727e-91
+
+# v times 10 to the power, to the nearest whole number.
+fn __whole(v f64, power) i64
+  f = 1.0
+  __hi = v
+  __lo = 0
+  if v < 1e-200
+    __hi = v * __BIG
+    f = __SMALL
+  elif v > 1e200
+    __hi = v * __SMALL
+    f = __BIG
+  end
+  __scale(power)
+  h = __hi * f
+  n = i64(h)
+  ret n + i64(__os_floor(h - float(n) + __lo * f + 0.5))
+end
+
+fn __os_atof(s ptr) f64
+  i = 0
+  while s[i] == ' ': i += 1
+  negative = s[i] == '-'
+  if negative or s[i] == '+': i += 1
+  let n i64 = 0
+  power = 0
+  point = false
+  while s[i] >= '0' and s[i] <= '9' or s[i] == '.' and not point
+    if s[i] == '.': point = true
+    else
+      if n < 100000000000000000
+        n = n * 10 + (s[i] - '0')
+        if point: power -= 1
+      elif not point: power += 1
+    end
+    i += 1
+  end
+  if s[i] == 'e' or s[i] == 'E'
+    k = i + 1
+    down = s[k] == '-'
+    if down or s[k] == '+': k += 1
+    e = 0
+    while s[k] >= '0' and s[k] <= '9' and e < 10000
+      e = e * 10 + s[k] - '0'
+      k += 1
+    end
+    if down: e = -e
+    power += e
+  end
+  x = 0.0
+  if n != 0 and power > -370
+    f = 1.0
+    if power < -200: f = __SMALL
+    elif power > 200: f = __BIG
+    __hi = float(n)
+    __lo = float(n - i64(__hi)) / f
+    __hi = __hi / f
+    __scale(min(power, 310))
+    x = __hi * f
+  end
+  if negative: ret -x
+  ret x
+end
+
+# x with so many digits, as C's %g writes it, but keeping a point at the end: 1. and 1.5e+020
+fn __os__gcvt(x f64, digits, b ptr) ptr
+  k = 0
+  v = x
+  if __bits(x) < 0
+    b[0] = '-'
+    k = 1
+    v = -x
+  end
+  if v != v or v > 1.7976931348623157e308
+    name = "inf"
+    if v != v: name = "nan"
+    for i in 4: b[k + i] = name[i]
+    ret b
+  end
+  let n i64 = 0
+  e = 0
+  if v > 0
+    e = int((float(__bits(v) >> 52) - 1023) * 0.30102999566398120)
+    limit = 1.0
+    for i in digits: limit = limit * 10
+    n = __whole(v, digits - 1 - e)
+    while float(n) >= limit
+      e += 1
+      n = __whole(v, digits - 1 - e)
+    end
+    while float(n) < limit / 10
+      e -= 1
+      n = __whole(v, digits - 1 - e)
+    end
+  end
+  let t bytes[24]
+  for i in digits
+    t[digits - 1 - i] = '0' + int(n % 10)
+    n = n / 10
+  end
+  last = digits
+  while last > 1 and t[last - 1] == '0': last -= 1
+  if e < -1 or e >= digits
+    b[k] = t[0]
+    b[k + 1] = '.'
+    k += 2
+    for i in 1..last
+      b[k] = t[i]
+      k += 1
+    end
+    b[k] = 'e'
+    b[k + 1] = '+'
+    if e < 0
+      b[k + 1] = '-'
+      e = -e
+    end
+    b[k + 2] = '0' + e / 100
+    b[k + 3] = '0' + e / 10 % 10
+    b[k + 4] = '0' + e % 10
+    b[k + 5] = 0
+    ret b
+  end
+  if e < 0
+    b[k] = '0'
+    b[k + 1] = '.'
+    k += 2
+    for i in -e - 1
+      b[k] = '0'
+      k += 1
+    end
+    for i in last
+      b[k] = t[i]
+      k += 1
+    end
+  else
+    for i in max(last, e + 1)
+      if i == e + 1
+        b[k] = '.'
+        k += 1
+      end
+      b[k] = '0'
+      if i < last: b[k] = t[i]
+      k += 1
+    end
+    if last <= e + 1
+      b[k] = '.'
+      k += 1
+    end
+  end
+  b[k] = 0
+  ret b
+end
+
+fn __os_memcpy(to ptr, from ptr, n i64) ptr
+  __copy_down(to, from, n)
+  ret to
+end
+
+fn __os_floor(x f64) f64
+  if x != x or x >= 4503599627370496.0 or x <= -4503599627370496.0: ret x
+  r = float(i64(x))
+  if r == x: ret x                               # -0.0 too
+  if r > x: ret r - 1
+  ret r
+end
+
+fn __os_ceil(x f64) f64 = -__os_floor(-x)
+
+# The rest of a division, exact: only halves, doubles and differences of near numbers.
+fn __os_fmod(x f64, y f64) f64
+  if x - x != 0 or y != y or y == 0: ret 0.0 / 0.0
+  r = -x if x < 0 else x
+  part = -y if y < 0 else y
+  if part > r: ret x
+  t = part
+  while t <= r / 2: t = t * 2
+  while true
+    if r >= t: r = r - t
+    if t == part: break
+    t = t / 2
+  end
+  ret -r if x < 0 else r
+end
+
+const __HALF_PI = 1.5707963267948966
+
+# Sine (part 0) or cosine (part 1) from the series near 0.
+fn __wave(x f64, part) f64
+  if x != x or x > 1e15 or x < -1e15: ret 0.0 / 0.0
+  turns = __os_floor(x / __HALF_PI + 0.5)
+  r = x - turns * 1.5707963267341256 - turns * 6.077100506303966e-11 - turns * 2.0222662487959506e-21
+  q = int(i64(turns) & 3) + part
+  s = r * r
+  y = 1.0
+  term = 1.0
+  odd = q & 1
+  if odd == 0
+    y = r
+    term = r
+  end
+  for i in 1..11
+    d = 2 * i - odd
+    term = -term * s / float(d * (d + 1))
+    y += term
+  end
+  if q & 2 != 0: ret -y
+  ret y
+end
+
+fn __os_sin(x f64) f64 = __wave(x, 0)
+fn __os_cos(x f64) f64 = __wave(x, 1)
+fn __os_tan(x f64) f64 = __wave(x, 0) / __wave(x, 1)
+
+fn __arc(x f64) f64
+  if x < 0: ret -__arc(-x)
+  if x > 1: ret __HALF_PI - __arc(1 / x)
+  if x > 0.2                                     # half the angle until the series is short
+    ret 2 * __arc(x / (1 + __sqrt(1 + x * x)))
+  end
+  s = x * x
+  y = 0.0
+  term = x
+  for i in 14
+    y += term / float(2 * i + 1)
+    term = -term * s
+  end
+  ret y
+end
+
+fn __os_sqrt(x f64) f64 = __root(x)
+fn __sqrt(x f64) f64 = __root(x)
+
+fn __os_atan2(y f64, x f64) f64
+  pi = 2 * __HALF_PI
+  if x == 0
+    if y == 0: ret 0
+    if y > 0: ret __HALF_PI
+    ret -__HALF_PI
+  end
+  a = __arc(y / x)
+  if x > 0: ret a
+  if y < 0: ret a - pi
+  ret a + pi
+end
+
+fn __os_exp(x f64) f64
+  if x != x: ret x
+  if x > 709.782712893384: ret 1.0 / 0.0
+  if x < -745.2: ret 0
+  n = __os_floor(x / 0.6931471805599453 + 0.5)
+  r = x - n * 0.693147180369123816490 - n * 1.90821492927058770002e-10
+  y = 1.0
+  term = 1.0
+  for i in 1..15
+    term = term * r / float(i)
+    y += term
+  end
+  k = int(n)
+  if k < -1000: ret y * __number(i64(k + 1100 + 1023) << 52) * __number(i64(1023 - 1100 + 200) << 52) * __number(i64(1023 - 200) << 52)
+  if k > 1000: ret y * __number(i64(k - 100 + 1023) << 52) * __number(i64(100 + 1023) << 52)
+  ret y * __number(i64(k + 1023) << 52)
+end
+
+fn __os_log(x f64) f64
+  if x < 0 or x != x: ret 0.0 / 0.0
+  if x == 0: ret -1.0 / 0.0
+  if x > 1.7976931348623157e308: ret x
+  e = 0
+  v = x
+  if v < 2.2250738585072014e-308
+    v = v * 18014398509481984.0
+    e = -54
+  end
+  bits = __bits(v)
+  e += int(bits >> 52) - 1023
+  m = __number(bits & 0xFFFFFFFFFFFFF | i64(1023) << 52)
+  if m > 1.4142135623730951
+    m = m / 2
+    e += 1
+  end
+  s = (m - 1) / (m + 1)
+  q = s * s
+  y = 0.0
+  term = s
+  for i in 14
+    y += term / float(2 * i + 1)
+    term = term * q
+  end
+  ret float(e) * 0.693147180369123816490 + (2 * y + float(e) * 1.90821492927058770002e-10)
+end
+
+fn __os_pow(x f64, y f64) f64
+  if y == 0 or x == 1: ret 1
+  whole = __os_floor(y) == y
+  if whole and y > -1024 and y < 1024            # exact for small whole powers
+    n = int(y)
+    if n < 0: n = -n
+    r = 1.0
+    b = x
+    while n > 0
+      if n & 1 == 1: r = r * b
+      b = b * b
+      n = n >> 1
+    end
+    if y < 0: ret 1 / r
+    ret r
+  end
+  if x == 0
+    if y > 0: ret 0
+    ret 1.0 / 0.0
+  end
+  if x > 0: ret __os_exp(y * __os_log(x))
+  if not whole: ret 0.0 / 0.0
+  r = __os_exp(y * __os_log(-x))
+  if __os_floor(y / 2) * 2 != y: ret -r
+  ret r
+end

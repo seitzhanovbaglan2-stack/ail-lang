@@ -1,0 +1,4302 @@
+# Scenes like in a film, made of the models of std/3d: light, materials, weather, camera shots, and an .mp4 file as the result.
+#   use "std/3d"
+#   use "std/film"
+#   use "std/person"
+#   use "std/sound"
+#   window3d("My film", 1280, 720)
+#   film("sunset")                       after window3d. Moods: day morning sunset night fog storm studio space
+#   show(surface(ground(0x4A6B35), "grass"))
+#   show(surface(put(box(3, 2, 3, 0xA05040), 0, 1, 0), "brick"))
+#   p = person("man")
+#   place_person(p, 0, 3, 0)
+#   sounds()                             steps, motors, rain and wind are heard by themselves
+#   music("calm", 1)
+#   action()                             everything is ready: from here on the program runs with the film
+#   shot_of(4, "full", p.model)          4 seconds of p. What stands below a shot happens during it
+#   act(p, "wave")                       ... at its first moment
+#   wait(1.5)                            ... 1.5 seconds later
+#   say(p, "Hello")
+#   cut()                                waits for the end of this shot: whoever is put somewhere else for the next one (place_person, act) comes after it
+#   shot_of(3, "close", p.model)         the next shot waits for the end of the one before
+#   run_film()                           at the very end: films the last shot to its end
+# shot_of(seconds, kind, model): the camera finds its place by the size of the model, goes along with it, keeps out of walls and looks for a side where nothing hides it
+#   far full half close eye feet    how much of it: small in the landscape, all, upper half, head, eyes, feet or wheels
+#   side front back low above over  from where; over is over its shoulder     around nearer away pass   the camera moves: around it, to it, from it; it comes by
+#   s = shot_of(...), then if you like: s.lens  s.size (part of the height of the picture)  s.angle (0 in front, 90 side, 180 behind)  s.up (degrees)  s.side = -1 (its right side)
+#   shot_two(4, a.model, b.model)       two in one picture: they talk or meet; when they come nearer to each other the camera comes nearer too
+#   shot(5, 0, 2, 12, 0, 1, 0)           by numbers, x y z twice: the camera stands at 0,2,12 and looks at 0,1,0
+#   travel(shot(6, 9, 1, 9, 0, 1, 0), 3, 4, 7, 0, 1, 0)     the camera flies to 3,4,7; more travel(s, ...) make a curve
+#   move_to(m, x, y, z, 2)               a model goes there within 2 seconds, softly;  turn_to(m, 0, 90, 0, 2) to these degrees
+#   title("MY FILM", 1, 3)               letters in the middle from second 1, for 3 seconds;  film_time() is now
+#   s = scene("night", "rain")           another place with its own light and weather: what is made, lit, set in look.* from here on belongs to it. Make all places
+#                                        before action(), then  to_scene(s)  goes there. What was shown before the first scene() is seen in all
+# ail film.ail check      LOOK FOR MISTAKES FIRST, it takes seconds: who is not in the picture, hidden, cut off, blurred, deep in the ground; a camera in a wall or under
+#   water; no sound; and check.jpg with small pictures of all shots. Correct them, then make the film
+# The finished program also makes files:  film.exe film.mp4 [width height]  with its sound    film.exe film.wav  only the sound, quickly    film.exe look.png 3.5  is the picture of second 3.5
+#   ail film.ail look.png 3.5  does it at once
+# Without action() all shots are written first, and run_film() plays them; when(9, stops)  calls  fn stops()  at second 9. Without shots run_film() is run3d() with the look of a film
+# Fields of a shot: s.lens (18 wide, 35 usual, 85 portrait)  s.focus (sharp at this distance; 0 = where it looks)  s.follow = model: the camera
+#   keeps looking at it, and of the place looked at only the height counts, above the model
+#   s.beside = model: the camera goes along with it, all numbers of the shot count from the model
+#   s.slow = 0.3 (slow motion: all that moves goes at 0.3 of its speed; wait() counts seconds of the picture)
+#   s.orbit (degrees to go around)  s.shake (0 .. 1, held in hand)  s.roll (degrees)  s.fade_in s.fade_out (seconds)  s.even = true (no soft start)
+# Movement of every frame: on_frame(step) of std/3d, fn step(dt f64), and in it  car.x = ease(-20, 5, 2, 4)  from -20 to 5, from second 2 on, for 4 seconds;
+#   shot_number() counts from 0. Move things by dt or film_time(), never by a clock
+# surface(m, name) for a model and its parts: wood stone brick water grass sand snow marble wet (asphalt with puddles) tiles cloth
+#   windows (a house of many floors, some lit) rust leaves metal gold glass skin plastic paint road (asphalt with
+#   lines) hair bark knit feather horn worn (old paint with rust), plain.  The color stays that of the model
+#   by hand: m.shine  m.metal  m.clear (0 .. 1)  m.glow (above 1 shines brightly: neon, lamps)
+# land(size, height, seed, color) of std/3d is hilly ground    water(size, color) is a lake
+# sea(size, height, color)    open water with waves of that height in metres, finest around its middle: put it where the camera is.  sea_height(m, x, z)
+# meadow(size, height, count, color)    real grass that moves in the wind: meadow(30, 0.4, 40000, 0x5A7A38)   grass(width, depth, height, count, color)
+# l = lamp(x, y, z, color, power)   spot(x, y, z, to_x, to_y, to_z, angle, color, power)   power 5 a lamp, 50 a street light, 500 a stage
+#   soft_light(x, y, z, color, power) the same, but no glow in the air: for faces, put it beside the camera (l.unseen = true)
+#   then l.x l.y l.z l.color l.power l.flicker (0 .. 1) l.holder = model (moves with it; places count from its middle). The 12 strongest near the
+#   camera are drawn; spots throw shadows (the 4 strongest)
+# weather("rain")  snow dust none, amount 0 .. 1 in  weather_power(0.5).  Rain wets the ground: puddles, rings, splashes; snow covers what lies open;
+#   under a roof it stays dry.  look.wet and look.snow (0 .. 1) without rain or snow.  wind(x, z) of std/3d moves grass, leaves, rain, smoke, cloth
+# f = fire(x, y, z, size)   smoke(x, y, z, size)   sparks(x, y, z, size)   dust_cloud(x, y, z, size, vx, vz, color)   then f.x f.y f.z f.visible f.holder;  mist(0.01, 2) thickness, height
+# burst("splash", x, y, z, vx, vy, vz, 80, 0.1)   80 bits of 0.1 m fly off with that speed; also dust smoke sparks. std/physics makes them by itself
+# mood("night") changes the light later.  look.FIELD changes one thing: exposure contrast color warm glow blur grain edges bars (2.39; 0 none)
+#   rim (light on whom a shot is about, at night; 0 none)  beams corners clouds stars sun_color sun_power sun_size sky_power  samples (pictures per frame of a saved film)  quality (0.4 .. 1: how many of the points are drawn at most; the speed of the computer decides; 2 always most of them)
+# All that a film can do on one page, with moments to copy:  ail help movie.   A long film to start from:  ail new movie
+# Whole streets, villages, houses, trees in one line: std/scenes.  People: std/person.  Cars: std/car.  Falling and breaking: std/physics
+use "std/3d"
+use "std/window"
+use "std/film_shaders"
+
+struct FilmLook
+  exposure f64              # brightness of the picture
+  contrast f64
+  color f64                 # 0 black and white, 1 as it is, 1.5 strong
+  warm f64                  # -1 cold .. 1 warm
+  glow f64                  # light that spreads around bright things
+  blur f64                  # how much is out of focus, 0 all sharp
+  grain f64
+  edges f64                 # darker corners
+  bars f64                  # width / height of the picture between black bars, 0 for none
+  beams f64                 # sunbeams and halos in the air
+  corners f64               # darker places where things meet
+  clouds f64
+  stars f64
+  mist f64                  # near the ground: thickness and height
+  mist_height f64
+  sun_color i32
+  sun_power f64
+  sky_power f64
+  sun_size f64              # of the sun or the moon in the sky, 1 is usual
+  wet f64                   # how wet rain makes everything, 0 .. 1
+  snow f64                  # how much snow lies, 0 .. 1
+  samples i32
+  quality f64
+  rim f64                   # light on whom a shot is about, at night; 0 for none
+  dust f64                  # that wheels whirl up, 0 on a clean street
+end
+
+struct FilmShot
+  seconds f64
+  points f64[]              # x y z and the place looked at, for each stop
+  lens f64
+  focus f64
+  orbit f64
+  shake f64
+  roll f64
+  fade_in f64
+  fade_out f64
+  follow Model
+  beside Model
+  even bool
+  of Model                  # these are for shot_of()
+  kind str
+  angle f64                 # where the camera stands: 0 in front of it, 90 at its side, 180 behind
+  up f64                    # degrees above it
+  size f64                  # its part of the height of the picture
+  slow f64                  # 0.3: all that moves goes at 0.3 of its speed, 0 as always
+  side f64                  # 1 its left side, -1 its right; the better one is chosen if 0
+  _with Model
+  _plan _Plan
+  _moves f64                # seconds of the movement, if the shot goes on longer
+  _scene FilmScene
+end
+
+struct FilmScene            # a place with its own light and weather
+  _no i32
+  _look FilmLook
+  _numbers f64[]            # sun, colors of the sky, fog, wind, rain
+  _weather FilmCloud
+  _splash FilmCloud
+  _cover str
+end
+
+struct FilmLamp
+  x f64
+  y f64
+  z f64
+  color i32
+  power f64
+  to_x f64                  # direction of a spot
+  to_y f64
+  to_z f64
+  angle f64                 # 0 shines everywhere
+  flicker f64
+  holder Model
+  unseen bool               # no light in the air around it: as from the lamps of the film makers
+  _no i32                   # its place, -1 for all
+  _score f64
+  _x f64
+  _y f64
+  _z f64
+  _tx f64
+  _ty f64
+  _tz f64
+end
+
+struct FilmCloud            # many small moving things: rain, smoke, fire
+  x f64
+  y f64
+  z f64
+  size f64
+  visible bool
+  holder Model
+  count i32
+  life f64                  # seconds; 0 is weather around the camera
+  _speed f64[]
+  _numbers f64[]            # area, spread, wild, first size, last size, stretch, solidity, light
+  _first i32
+  _last i32
+  _no i32
+end
+
+struct FilmTitle
+  text str
+  start f64
+  seconds f64
+  size f64                  # part of the height of the picture
+  y f64                     # 0 the bottom .. 1 the top
+  color i32
+  _drawn Caption
+  _height i32
+end
+
+struct FilmTarget           # a picture on the graphics card to draw into
+  frame i32
+  picture i32
+  width i32
+  height i32
+end
+
+global look FilmLook
+global _shots FilmShot[]
+global _lamps FilmLamp[]
+global _clouds FilmCloud[]
+global _titles FilmTitle[]
+global _weather FilmCloud
+global _splash FilmCloud    # what the drops throw up
+global _time = 0.0
+global _behind = 0.0         # how much less time went by in the world, by slow shots
+global _picture_number = 0
+global _shot = 0
+global _saving = false
+global _lens = 0.41421356237309503
+global _focus = 0.0
+global _roll = 0.0
+global _dark = 0.0          # 0 .. 1, black at the start and end of a shot
+
+extern _gl "opengl32.dll" "wglGetProcAddress" (str) ptr
+extern _gl_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32)
+extern _gl_i_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32) i32
+extern _gl_ii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32)
+extern _gl_ip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, ptr)
+extern _gl_if "opengl32.dll" "wglGetProcAddress" (str) fn(i32, f32)
+extern _gl_ifff "opengl32.dll" "wglGetProcAddress" (str) fn(i32, f32, f32, f32)
+extern _gl_iip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, ptr)
+extern _gl_is_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32, str) i32
+extern _gl_iiip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, ptr)
+extern _gl_iiiii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, i32, i32)
+extern _clear "opengl32.dll" "glClear" (i32)
+extern _clear_color "opengl32.dll" "glClearColor" (f32, f32, f32, f32)
+extern _enable "opengl32.dll" "glEnable" (i32)
+extern _disable "opengl32.dll" "glDisable" (i32)
+extern _viewport "opengl32.dll" "glViewport" (i32, i32, i32, i32)
+extern _draw_arrays "opengl32.dll" "glDrawArrays" (i32, i32, i32)
+extern _gen_textures "opengl32.dll" "glGenTextures" (i32, ptr)
+extern _delete_textures "opengl32.dll" "glDeleteTextures" (i32, ptr)
+extern _bind_texture "opengl32.dll" "glBindTexture" (i32, i32)
+extern _tex_image "opengl32.dll" "glTexImage2D" (i32, i32, i32, i32, i32, i32, i32, i32, ptr)
+extern _tex_set "opengl32.dll" "glTexParameteri" (i32, i32, i32)
+extern _draw_buffer "opengl32.dll" "glDrawBuffer" (i32)
+extern _read_buffer "opengl32.dll" "glReadBuffer" (i32)
+extern _read_pixels "opengl32.dll" "glReadPixels" (i32, i32, i32, i32, i32, i32, ptr)
+extern _blend "opengl32.dll" "glBlendFunc" (i32, i32)
+extern _depth_mask "opengl32.dll" "glDepthMask" (i32)
+extern _offset "opengl32.dll" "glPolygonOffset" (f32, f32)
+extern _color_mask "opengl32.dll" "glColorMask" (i32, i32, i32, i32)
+extern _depth_rule "opengl32.dll" "glDepthFunc" (i32)
+extern _swap "gdi32.dll" "SwapBuffers" (ptr) i32
+extern _client "user32.dll" "GetClientRect" (ptr, ptr) i32
+extern _new_title "user32.dll" "SetWindowTextW" (ptr, ptr) i32
+extern _key "user32.dll" "GetAsyncKeyState" (i32) i32
+
+const _SHADOW = 2048
+const _LAMPS = 12           # the nearest lamps that light a picture
+
+global _g_program fn(i32)
+global _g_1i fn(i32, i32)
+global _g_1f fn(i32, f32)
+global _g_3f fn(i32, f32, f32, f32)
+global _g_4fv fn(i32, i32, ptr)
+global _g_matrix fn(i32, i32, i32, ptr)
+global _g_find fn(i32, str) i32
+global _g_unit fn(i32)
+global _g_frame fn(i32, i32)
+global _g_two fn(i32, ptr)
+
+global _now = 0             # the program in use
+global _p_model = 0
+global _p_painted = 0
+global _at2 i32[] = new i32[0]
+global _painted_ones = new Model[0]
+global _p_shadow = 0
+global _p_sky = 0
+global _p_air = 0
+global _p_smooth = 0
+global _p_mix = 0
+global _p_cloud = 0
+global _p_focus = 0
+global _p_lay = 0
+global _p_down = 0
+global _p_up = 0
+global _p_copy = 0
+global _p_final = 0
+global _p_edges = 0
+global _p_who = 0
+global _p_gather = 0
+global _p_moves = 0
+global _at i32[]            # where the numbers of a model go
+global _cover Model         # one triangle over the whole picture
+global _specks Model        # corners of rain, smoke and so on
+global _drops Model         # and of splashes: 12 of them for each drop
+
+global _wide = 0            # size of the pictures below
+global _high = 0
+global _whole_wide = 0      # and of the finished one: in a window more points than are drawn for each picture
+global _whole_high = 0
+global _t_shadow FilmTarget
+global _t_lamps FilmTarget  # shadows of up to four lamps, side by side
+global _t_rain FilmTarget   # how high everything is, seen from above
+global _t_scene FilmTarget  # color; more pictures: direction of surfaces, depth
+global _normals = 0
+global _depth = 0
+global _t_mixed FilmTarget
+global _t_front FilmTarget
+global _t_sum FilmTarget
+global _t_air FilmTarget
+global _t_air2 FilmTarget
+global _t_half FilmTarget
+global _t_soft FilmTarget
+global _t_focus FilmTarget
+global _t_plain FilmTarget
+global _t_out FilmTarget
+global _t_glow FilmTarget[]
+global _t_moves FilmTarget  # how what moves by itself has moved since the picture before
+global _t_old FilmTarget[]  # what is gathered from the pictures before, and the place for the next
+
+# --- setting up ---
+fn film(name str)
+  if stage3d().window == null: window3d("Film", 1280, 720)
+  if _gl("glDrawBuffers") == null or _gl("glGenFramebuffers") == null
+    message("A film needs a graphics driver with OpenGL 3.")
+    exit(1)
+  end
+  _g_program = _gl_i("glUseProgram")
+  _g_1i = _gl_ii("glUniform1i")
+  _g_1f = _gl_if("glUniform1f")
+  _g_3f = _gl_ifff("glUniform3f")
+  _g_4fv = _gl_iip("glUniform4fv")
+  _g_matrix = _gl_iiip("glUniformMatrix4fv")
+  _g_find = _gl_is_i("glGetUniformLocation")
+  _g_unit = _gl_i("glActiveTexture")
+  _g_frame = _gl_ii("glBindFramebuffer")
+  _g_two = _gl_ip("glDrawBuffers")
+  _p_model = program3d(MODEL_VERTEX, MODEL_PIXEL)
+  _p_shadow = program3d(SHADOW_VERTEX, SHADOW_PIXEL)
+  _p_sky = program3d(COVER_VERTEX, SKY_PIXEL)
+  _p_air = program3d(COVER_VERTEX, AIR_PIXEL)
+  _p_smooth = program3d(COVER_VERTEX, SMOOTH_PIXEL)
+  _p_mix = program3d(COVER_VERTEX, MIX_PIXEL)
+  _p_cloud = program3d(CLOUD_VERTEX, CLOUD_PIXEL)
+  _p_focus = program3d(COVER_VERTEX, FOCUS_PIXEL)
+  _p_lay = program3d(COVER_VERTEX, LAY_PIXEL)
+  _p_down = program3d(COVER_VERTEX, DOWN_PIXEL)
+  _p_up = program3d(COVER_VERTEX, UP_PIXEL)
+  _p_copy = program3d(COVER_VERTEX, COPY_PIXEL)
+  _p_final = program3d(COVER_VERTEX, FINAL_PIXEL)
+  _p_edges = program3d(COVER_VERTEX, EDGES_PIXEL)
+  _p_who = program3d(WHO_VERTEX, WHO_PIXEL)
+  _at = new i32[0]
+  for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: push(_at, _g_find(_p_model, n))
+  _p_painted = program3d(MODEL_VERTEX, PAINTED_PIXEL)
+  for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "pics", "pics2"]: push(_at2, _g_find(_p_painted, n))
+  _cover = triangles([-1, -1, 0, 3, -1, 0, -1, 3, 0], 0)
+  _t_shadow = _target(_SHADOW, _SHADOW, 0x81A6)
+  _t_lamps = _target(_SHADOW, _SHADOW, 0x81A6)
+  _depth_rule(0x203)
+  look = new FilmLook
+  look.samples = 8
+  look.quality = 1
+  mood(name)
+  paint3d(_paint)
+  calm_draws3d(12)
+  on_effect3d(_burst)
+  each_frame3d(_move_bits)
+  each_frame3d(_scenes_step)
+end
+
+# --- places, each with its light ---
+global _seen_scene FilmScene
+global _cover_name = ""
+fn scene(name str, sky_ str) FilmScene
+  _end_shot()
+  _keep_scene()
+  s = new FilmScene
+  s._no = new_place3d()
+  old = look
+  look = new FilmLook
+  look.samples = old.samples
+  look.quality = old.quality
+  look.bars = old.bars
+  bars_ = old.bars
+  _weather = null
+  _splash = null
+  _raining = 0
+  _seen_scene = s
+  wind(0, 0)
+  mood(name)
+  look.bars = bars_
+  weather(sky_)
+  ret s
+end
+
+fn _keep_scene()
+  s = _seen_scene
+  if s == null: ret
+  g = stage3d()
+  w = wind3d()
+  s._look = look
+  s._numbers = [g.sun_x, g.sun_y, g.sun_z, g.sky_top, g.sky_low, g.fog, w[0], w[1], _raining]
+  s._weather = _weather
+  s._splash = _splash
+  s._cover = _cover_name
+end
+
+fn to_scene(s FilmScene)
+  _end_shot()
+  _go_scene(s)
+end
+
+fn _go_scene(s FilmScene)
+  if s == _seen_scene or s == null: ret
+  _keep_scene()
+  _seen_scene = s
+  to_place3d(s._no)
+  look = s._look
+  n = s._numbers
+  sun(n[0], n[1], n[2])
+  sky(int(n[3]), int(n[4]))
+  fog(n[5])
+  wind(n[6], n[7])
+  _raining = n[8]
+  _weather = s._weather
+  _splash = s._splash
+  _cover_name = s._cover
+  cover3d(_cover_name)
+end
+
+fn _scenes_step(dt f64)
+  if _shots == null or dt < 0.0: ret
+  s = _shots[_shot_at(_time)]
+  if s._scene != null: _go_scene(s._scene)
+end
+
+fn _shot_at(at f64) i32
+  rest = at + 0.001
+  n = 0
+  while n < len(_shots) - 1 and rest >= _shots[n].seconds
+    rest -= _shots[n].seconds
+    n += 1
+  end
+  ret n
+end
+
+fn mood(name str)
+  look.exposure = 1
+  look.contrast = 1.05
+  look.color = 1.05
+  look.warm = 0
+  look.glow = 0.6
+  look.blur = 0.5
+  look.grain = 0.35
+  look.edges = 0.5
+  look.rim = 1
+  look.dust = 1
+  look.bars = 2.39
+  look.beams = 0.5
+  look.corners = 0.8
+  look.clouds = 0.45
+  look.stars = 0
+  look.mist = 0
+  look.mist_height = 2
+  if _weather == null
+    look.wet = 0
+    look.snow = 0
+  end
+  look.sun_color = 0xFFF1DC
+  look.sun_power = 3.2
+  look.sky_power = 1
+  look.sun_size = 1
+  if name == "day"
+    sun(0.5, 0.8, 0.45)
+    sky(0x3F7CC4, 0xC4DAEC)
+    fog(500)
+  elif name == "morning"
+    sun(0.8, 0.28, 0.35)
+    sky(0x6E94C0, 0xF2D2B0)
+    fog(160)
+    look.sun_color = 0xFFC890
+    look.sun_power = 3
+    look.mist = 0.03
+    look.beams = 1
+    look.warm = 0.15
+  elif name == "sunset"
+    sun(-0.6, 0.16, -0.75)
+    sky(0x3A4F80, 0xE8A67C)
+    fog(420)
+    look.sun_color = 0xFFB570
+    look.sun_power = 3.4
+    look.beams = 1
+    look.warm = 0.15
+    look.clouds = 0.55
+    look.glow = 0.9
+  elif name == "night"
+    sun(0.45, 0.6, -0.4)
+    sky(0x0E1830, 0x24344E)
+    fog(220)
+    look.sun_color = 0xA8C4FF
+    look.sun_power = 0.28
+    look.sky_power = 0.9
+    look.exposure = 1.5
+    look.stars = 1
+    look.clouds = 0.25
+    look.warm = -0.1
+    look.glow = 1.1
+    look.beams = 0.8
+  elif name == "fog"
+    sun(0.4, 0.5, -0.5)
+    sky(0xA9B4BB, 0xC2C9CC)
+    fog(38)
+    look.sun_power = 0.9
+    look.color = 0.75
+    look.clouds = 0
+    look.beams = 0.8
+    look.warm = -0.1
+  elif name == "storm"
+    sun(0.3, 0.6, 0.5)
+    sky(0x39434E, 0x77828A)
+    fog(130)
+    look.sun_color = 0xCFDCEB
+    look.sun_power = 0.7
+    look.color = 0.8
+    look.contrast = 1.15
+    look.clouds = 1
+    look.warm = -0.2
+  elif name == "studio"
+    sun(0.5, 0.75, 0.6)
+    sky(0x2A2D33, 0x3A3E45)
+    fog(0)
+    look.sun_power = 2.6
+    look.clouds = 0
+    look.beams = 0
+  elif name == "space"
+    sun(0.8, 0.25, 0.45)
+    sky(0, 0)
+    fog(0)
+    look.sun_power = 4
+    look.sky_power = 0.15
+    look.clouds = 0
+    look.stars = 1.6
+    look.beams = 0
+  else
+    print("no mood", name + "; there are: day morning sunset night fog storm studio space")
+    exit(1)
+  end
+  if look.snow > 0.0: _snow_light()
+end
+
+# --- models ---
+fn surface(m Model, name str) Model
+  kind = -1
+  names = ["plain", "wood", "stone", "brick", "water", "grass", "sand", "snow", "marble", "wet", "tiles", "cloth", "windows", "rust", "leaves",
+    "metal", "gold", "glass", "skin", "plastic", "paint", "road", "eye", "hair", "bark", "knit", "feather", "horn", "sea", "worn", "rock", "hills", "crystal", "petal", "gilded"]
+  shines = [0.12, 0.35, 0.2, 0.15, 0.97, 0.05, 0.1, 0.3, 0.88, 0.5, 0.86, 0.05, 0.3, 0.3, 0.15, 0.72, 0.8, 0.97, 0.45, 0.6, 0.85, 0.35, 0.96, 0.5, 0.1, 0.1, 0.22, 0.5, 0.96, 0.7, 0.15, 0.05, 0.95, 0.6, 0.75]
+  for i in len(names)
+    if names[i] == name: kind = i
+  end
+  if kind < 0
+    print("no surface", name + "; there are:", _joined(names))
+    exit(1)
+  end
+  let patterns i32[] = [0, 0, 0, 17, 0, 0, 16, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31]          # of metal and the ones after it
+  _surface(m, kind if kind < 15 else patterns[kind - 15], shines[kind], 1.0 if kind == 15 or kind == 16 else 0.0, 0.75 if kind == 17 else 0.0, 0xFFC24A if kind == 16 or kind == 34 else -1)
+  if kind == 32 or kind == 33: _shines(m)
+  ret m
+end
+
+fn _shines(m Model)                             # crystals and plants that shine, if nobody said how much
+  if m.glow == 0.0: m.glow = 1
+  for part in m.parts: _shines(part)
+end
+
+fn _joined(names str[]) str
+  all = ""
+  for n in names: all = all + n + " "
+  ret all
+end
+
+fn _surface(m Model, pattern, shine f64, metal f64, clear f64, color)
+  m.pattern = pattern
+  m.shine = shine
+  m.metal = metal
+  m.clear = clear
+  if color >= 0: m.color = color
+  for part in m.parts: _surface(part, pattern, shine, metal, clear, color)
+end
+
+fn water(size f64, color) Model = surface(box(size, 0.02, size, color), "water")
+
+# Open water: a net whose holes grow with the distance from its middle.
+fn sea(size f64, height f64, color) Model
+  rows = 150
+  around = 160
+  d = new f32[0]
+  for i in rows
+    for j in around
+      for c in [0, 3, 1, 0, 2, 3]
+        r = (i + c / 2) / float(rows)
+        r = size / 2 * (0.02 * r + 0.98 * r * r * r * r)
+        a = (j + c % 2) * 6.283185307179586 / around
+        for v in [r * sin(a), 0, r * cos(a), 0, 1, 0]: push(d, v)
+      end
+    end
+  end
+  m = surface(mesh3d(d, color), "sea")
+  m.metal = height                             # not metal here: how high the waves are
+  b = bounds3d(m)
+  b[1] = -height * 2
+  b[4] = height * 3
+  if _seas == null
+    _seas = new Model[0]
+    _sea_places = new i32[0]
+  end
+  push(_seas, m)
+  push(_sea_places, place_no3d())
+  ret m
+end
+
+# How high the water stands at a place now, for boats and swimmers: the same waves as in the picture.
+global _seas Model[]
+global _sea_places i32[]
+fn sea_height(m Model, x f64, z f64) f64
+  a = 1.0
+  k = 0.23
+  t = 0.95
+  s = 0.0
+  g = 1.9
+  h = 0.0
+  for i in 9
+    dx = sin(g)
+    dz = cos(g)
+    v = (dx * x + dz * z) * k + (_time - _behind) * t + i * 1.7
+    e = exp(sin(v) - 1)
+    f = e * cos(v)
+    h += a * e
+    x = x - dx * f * a * 0.55
+    z = z - dz * f * a * 0.55
+    s += a
+    a = a * 0.79
+    k = k * 1.24
+    t = t * 1.10
+    g += 2.399 + i * 0.21
+  end
+  ret m.y + m.metal * 2.6 * (h / s - 0.36)
+end
+
+# Blades of grass: three-cornered, a little bent.
+fn meadow(size f64, height f64, count, color) Model = grass(size, size, height, count, color)
+
+fn grass(width f64, depth f64, height f64, count, color) Model
+  d = new f32[0]
+  seed = 7
+  let r f64[4]
+  for i in count
+    for k in 4
+      seed = seed * 1103515245 + 12345
+      r[k] = float(seed >> 8 & 0xFFFF) / 65536
+    end
+    x = (r[0] - 0.5) * width
+    z = (r[1] - 0.5) * depth
+    a = r[2] * 6.2832
+    c = cos(a) * height * 0.045
+    s = sin(a) * height * 0.045
+    h = height * (0.45 + 0.55 * r[3])
+    for v in [x - c, 0, z - s, s, 0.5, -c, x + c, 0, z + s, s, 0.5, -c, x + s * 4, h, z - c * 4, s, 0.5, -c]: push(d, v)
+  end
+  m = mesh3d(d, color)
+  m.pattern = 15
+  m.shine = 0.25
+  m.glow = 0
+  m.metal = height                             # not metal here: the height that sways
+  ret m
+end
+
+# --- lamps, weather, fire ---
+fn lamp(x f64, y f64, z f64, color, power f64) FilmLamp
+  l = new FilmLamp
+  l.x = x
+  l.y = y
+  l.z = z
+  l.color = color
+  l.power = power
+  l._no = place_no3d()
+  if _lamps == null: _lamps = new FilmLamp[0]
+  push(_lamps, l)
+  ret l
+end
+
+# Light on faces from beside the camera: the lamp itself is not seen.
+fn soft_light(x f64, y f64, z f64, color, power f64) FilmLamp
+  l = lamp(x, y, z, color, power)
+  l.unseen = true
+  ret l
+end
+
+fn spot(x f64, y f64, z f64, to_x f64, to_y f64, to_z f64, angle f64, color, power f64) FilmLamp
+  l = lamp(x, y, z, color, power)
+  l.to_x = to_x
+  l.to_y = to_y
+  l.to_z = to_z
+  l.angle = angle
+  ret l
+end
+
+fn _cloud(x f64, y f64, z f64, size f64, count, life f64, speed f64[], numbers f64[], first, last) FilmCloud
+  c = new FilmCloud
+  c.x = x
+  c.y = y
+  c.z = z
+  c.size = size
+  c.visible = true
+  c.count = count
+  c.life = life
+  c._speed = speed
+  c._numbers = numbers
+  c._first = first
+  c._last = last
+  c._no = place_no3d()
+  if _clouds == null: _clouds = new FilmCloud[0]
+  push(_clouds, c)
+  ret c
+end
+
+global _raining = 0.0
+
+# What is heard of the weather and of fires.
+fn _air_sounds()
+  if sounding3d() == 2: ret
+  if _raining > 0.45: hum3d("rain", null, _raining * 0.9, 1)
+  elif _raining > 0.0: hum3d("drizzle", null, 0.25 + _raining * 0.6, 1)
+  w = wind3d()
+  blow = sqrt(w[0] * w[0] + w[1] * w[1])
+  if blow > 1.0: hum3d("wind", null, min(blow / 14, 1.0) * 0.8, 0.8 + min(blow, 20.0) * 0.02)
+  if _anchors == null: ret
+  for i in len(_anchors)
+    c = _anchored[i]
+    if c.visible and (c._no < 0 or c._no == place_no3d()): hum3d("fire", _anchors[i], min(0.35 + c.size * 0.45, 1.6), 1.15 - min(c.size, 4.0) * 0.1)
+  end
+end
+
+fn weather(name str)
+  for c in [_weather, _splash]
+    if c != null: c.visible = false
+  end
+  _splash = null
+  look.wet = 0
+  look.snow = 0
+  _raining = 0
+  _cover_name = "wet" if name == "rain" else "snow" if name == "snow" else ""
+  cover3d(_cover_name)
+  if name == "rain"
+    _raining = 1
+    _weather = _cloud(0, 0, 0, 1, 5000, 0, [0.6, -13, 0.2], [20, 0, 0, 0.0065, 0.0065, 45, 0.5, 0], 0xC8D4E0, 0xC8D4E0)
+    _splash = _cloud(0, 0, 0, 1, 900, -0.3, [0, 0, 0], [17, 0, 0, 0.011, 0.0065, 0, 0.8, 0], 0xDCE6F0, 0xDCE6F0)
+    look.wet = 1
+  elif name == "snow"
+    _weather = _cloud(0, 0, 0, 1, 5000, 0, [0.3, -1.1, 0.1], [18, 0, 0.5, 0.026, 0.026, 0, 0.95, 0], 0xFFFFFF, 0xFFFFFF)
+    look.snow = 0.8
+    _snow_light()
+  elif name == "dust": _weather = _cloud(0, 0, 0, 1, 1200, 0, [0.06, 0.02, 0.03], [14, 0, 0.4, 0.008, 0.008, 0, 0.55, 0], 0xFFE8C8, 0xFFE8C8)
+  elif name != "none"
+    print("no weather", name + "; there are: rain snow dust none")
+    exit(1)
+  end
+end
+
+# Snow falls from clouds: with the bright sun of a clear day white ground would be only a white spot in the picture.
+fn _snow_light()
+  if look.sun_power < 1.5: ret
+  look.sun_power = look.sun_power * 0.42
+  look.exposure = look.exposure * 0.74
+  look.clouds = 0.9
+  look.warm = look.warm - 0.08
+end
+
+fn weather_power(amount f64)
+  k = max(0.0, min(1.0, amount))
+  if _weather != null: _weather.count = int(k * 5000)
+  if _splash != null
+    _splash.count = int(k * 900)
+    _raining = k
+    look.wet = min(1.0, k * 2)
+  end
+end
+
+fn mist(thickness f64, height f64)
+  look.mist = thickness
+  look.mist_height = max(height, 0.05)
+end
+
+fn smoke(x f64, y f64, z f64, size f64) FilmCloud
+  ret _cloud(x, y, z, size, 90, 6, [0.25, 0.75, 0.1], [0.12, 0.5, 0.25, 0.28, 1.1, 0, 0.16, 0], 0x57534F, 0x8A8886)
+end
+
+# A big cloud of dust that hangs in the air and drifts with vx, vz: after a fall, a herd, a collapse.
+fn dust_cloud(x f64, y f64, z f64, size f64, vx f64, vz f64, color) FilmCloud
+  c = _cloud(x, y, z, size, 90, 7, [vx / size, 0.10, vz / size], [0.55, 0.45, 0.16, 0.22, 0.62, 0, 0.17, 0], color, color)
+  ret c
+end
+
+fn sparks(x f64, y f64, z f64, size f64) FilmCloud
+  ret _cloud(x, y, z, size, 60, 1.8, [0, 1.9, 0], [0.2, 0.7, 0.35, 0.014, 0.004, 0, 0, 9], 0xFFB050, 0xFF5010)
+end
+
+fn fire(x f64, y f64, z f64, size f64) FilmCloud
+  c = _cloud(x, y, z, size, 110, 0.95, [0, 1.5, 0], [0.3, -0.22, 0.09, 0.30, 0.05, 0, 0.05, 2.1], 0xFF8A2A, 0xE02A06)
+  l = lamp(0, 0.6 * size, 0, 0xFF8B3D, 9 * size * size)
+  l.flicker = 0.5
+  l.holder = _anchor(c)
+  ret c
+end
+
+# A lamp follows its fire through an empty model that takes the place of the fire before each picture.
+global _anchors Model[]
+global _anchored FilmCloud[]
+fn _anchor(c FilmCloud) Model
+  if _anchors == null
+    _anchors = new Model[0]
+    _anchored = new FilmCloud[0]
+  end
+  m = show(group())
+  push(_anchors, m)
+  push(_anchored, c)
+  ret m
+end
+
+# --- time and shots ---
+fn film_time() f64 = _time
+
+# At this second of the film f() is called, once.
+global _moments f64[]
+global _moment_calls (fn())[]
+fn when(second f64, f fn())
+  if _moments == null
+    _moments = new f64[0]
+    _moment_calls = new (fn())[0]
+    each_frame3d(_moments_step)
+  end
+  push(_moments, second)
+  push(_moment_calls, f)
+end
+
+fn _moments_step(dt f64)
+  if dt < 0.0: ret
+  for i in len(_moments)
+    if _moments[i] >= 0.0 and _time >= _moments[i] - 0.0001
+      _moments[i] = -1
+      call = _moment_calls[i]
+      call()
+    end
+  end
+end
+
+fn shot_number() i32 = _shot
+
+fn ease(from f64, to f64, start f64, length f64) f64
+  k = max(0.0, min(1.0, (_time - start) / max(length, 0.000001)))
+  ret from + (to - from) * k * k * (3 - 2 * k)
+end
+
+fn shot(length f64, x f64, y f64, z f64, look_x f64, look_y f64, look_z f64) FilmShot
+  _end_shot()
+  s = new FilmShot
+  s.seconds = length
+  s.points = [x, y, z, look_x, look_y, look_z]
+  s.lens = 35
+  s._scene = _seen_scene
+  if _shots == null: _shots = new FilmShot[0]
+  push(_shots, s)
+  ret s
+end
+
+fn travel(s FilmShot, x f64, y f64, z f64, look_x f64, look_y f64, look_z f64) FilmShot
+  for v in [x, y, z, look_x, look_y, look_z]: push(s.points, v)
+  ret s
+end
+
+fn title(text str, start f64, length f64) FilmTitle
+  t = new FilmTitle
+  t.text = text
+  t.start = start
+  t.seconds = length
+  t.size = 0.075
+  t.y = 0.5
+  t.color = 0xF4F0E6
+  if _titles == null: _titles = new FilmTitle[0]
+  push(_titles, t)
+  ret t
+end
+
+fn film_length() f64
+  sum = 0.0
+  if _shots != null
+    for s in _shots: sum += s.seconds
+  end
+  ret sum
+end
+
+# Number k of the camera at `at` (0 .. 1) of a shot, on a smooth curve through all stops.
+fn _point(s FilmShot, k, at f64) f64
+  n = len(s.points) / 6
+  t = at * (n - 1)
+  i = min(int(t), max(n - 2, 0))
+  f = t - i
+  p1 = s.points[i * 6 + k]
+  if n < 2: ret p1
+  p2 = s.points[i * 6 + 6 + k]
+  p0 = s.points[i * 6 - 6 + k] if i > 0 else p1 * 2 - p2
+  p3 = s.points[i * 6 + 12 + k] if i < n - 2 else p2 * 2 - p1
+  ret p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)))
+end
+
+# The camera of the present second. `at` decides which shot it is: all samples of a frame belong to one.
+fn _go_around(degrees f64, c f64[])
+  a = degrees * 0.017453292519943295
+  dx = c[0] - c[3]
+  dz = c[2] - c[5]
+  c[0] = c[3] + dx * cos(a) + dz * sin(a)
+  c[2] = c[5] + dz * cos(a) - dx * sin(a)
+end
+
+fn _aim(at_ f64)
+  if _shots == null: ret
+  rest = at_ + 0.001
+  _shot = 0
+  while _shot < len(_shots) - 1 and rest >= _shots[_shot].seconds
+    rest -= _shots[_shot].seconds
+    _shot += 1
+  end
+  rest += _time - at_ - 0.001
+  s = _shots[_shot]
+  if s._scene != null: _go_scene(s._scene)
+  if _unplaced != null: _show_the_placed(s)
+  at = max(0.0, min(1.0, rest / max(s._moves if s._moves > 0.0 else s.seconds, 0.001)))
+  if not s.even: at = at * 0.6 + at * at * (3 - 2 * at) * 0.4
+  let c f64[6]
+  _calm = 1
+  _sharp = 0
+  if s.of != null: _by_itself(s, at, c)
+  else
+    for k in 6: c[k] = _point(s, k, at)
+  end
+  if s.beside != null
+    p = place_of3d(s.beside)
+    for k in 6: c[k] = c[k] + p[12 + k % 3]
+  end
+  if s.follow != null
+    p = place_of3d(s.follow)
+    c[3] = p[12]
+    c[4] = p[13] + c[4]
+    c[5] = p[14]
+  end
+  if s.orbit != 0.0: _go_around(s.orbit * at, c)
+  dx = c[0] - c[3]
+  dy = c[1] - c[4]
+  dz = c[2] - c[5]
+  far = sqrt(dx * dx + dy * dy + dz * dz)
+  if s.shake > 0.0
+    w = s.shake * far * 0.012
+    t = _time
+    c[3] += w * (sin(t * 1.9) + 0.6 * sin(t * 4.3 + 1) + 0.25 * sin(t * 11.1))
+    c[4] += w * (sin(t * 2.3 + 2) + 0.6 * sin(t * 5.1) + 0.25 * sin(t * 12.7 + 1))
+    c[5] += w * (sin(t * 1.7 + 4) + 0.5 * sin(t * 4.9 + 2))
+  end
+  _light_the_subject(s, c)
+  camera(c[0], c[1], c[2], c[3], c[4], c[5])
+  _lens = 12 / max(s.lens, 4.0)
+  _focus = s.focus if s.focus > 0.0 else _sharp
+  _roll = s.roll * 0.017453292519943295
+  _dark = 0
+  if s.fade_in > 0.0: _dark = max(0.0, 1 - rest / s.fade_in)
+  if s.fade_out > 0.0: _dark = max(_dark, 1 - (s.seconds - rest) / s.fade_out)
+end
+
+# As they do it in films: at night a cold light from behind draws the edge of whom the shot is about, and a weak one beside the camera shows the rest.
+global _edge_lamp FilmLamp
+global _front_lamp FilmLamp
+fn _light_the_subject(s FilmShot, c f64[])
+  if _edge_lamp != null
+    _edge_lamp.power = 0
+    _front_lamp.power = 0
+  end
+  dark_ = min((1.2 - look.sun_power) * 1.4, 1.0) * look.rim
+  if s.of == null or dark_ <= 0.0 or s.kind == "far": ret
+  if _edge_lamp == null
+    _edge_lamp = lamp(0, 0, 0, 0xA8BCE8, 0)
+    _front_lamp = lamp(0, 0, 0, 0xB8C4E0, 0)
+    _edge_lamp._no = -1
+    _front_lamp._no = -1
+  end
+  p = s._plan
+  dx = c[3] - c[0]
+  dz = c[5] - c[2]
+  far = max(sqrt(dx * dx + dz * dz), 0.01)
+  r = 1.0 + min(p.high, 3.0) * 1.1             # so far behind it
+  if p.pair != null: r = min(far * 0.4, 6.0)
+  dx = dx / far
+  dz = dz / far
+  put_ = [p.at[0] + p.mid[0] + p.soft[0], p.at[1] + p.mid[1] + p.soft[1], p.at[2] + p.mid[2] + p.soft[2]]
+  _edge_lamp.x = put_[0] + dx * r - dz * r * 0.5
+  _edge_lamp.y = put_[1] + r * 0.9
+  _edge_lamp.z = put_[2] + dz * r + dx * r * 0.5
+  _edge_lamp.power = r * r * 2.2 * dark_
+  k = min(far * 0.7, 5.0)
+  _front_lamp.x = put_[0] - dx * k + dz * k * 0.5
+  _front_lamp.y = put_[1] + k * 0.4
+  _front_lamp.z = put_[2] - dz * k - dx * k * 0.5
+  _front_lamp.power = k * k * 0.4 * dark_
+end
+
+# --- shots that find their place by themselves ---
+struct _Plan                # of a shot_of(): made when it begins
+  part Model                # what it looks at: the head, an eye or everything
+  eyes Model[]              # if it looks at these: the one on its side
+  kin Model[]               # the eyes it is sharp for
+  sharp Model               # the lens is set to this, null: to the middle
+  calm f64                  # so much of look.blur, that the whole of it is sharp
+  pull f64                  # nearer than planned, 1 not: something was in the way
+  tested f64                # when this was looked at last
+  blocked bool
+  least f64                 # never nearer: there it is inside of what it looks at
+  angle f64
+  root Model                # what moves
+  mid f64[]                 # the middle of the part from the root, at the beginning
+  heading f64
+  was f64                   # which way it looked in the picture before, and turns that happened at once
+  skip f64
+  at f64[]                  # place of the root at the beginning, then as it was seen last
+  soft f64[]                # how far the part has gone from its middle
+  far f64
+  far2 f64                  # at the end
+  side f64
+  up f64
+  stays bool                # the camera stands still and looks after it
+  eye f64[]
+  lead f64                  # so far in front of it the camera looks
+  low f64                   # not deeper than this above the ground
+  time f64
+  pair f64[]                # of shot_two(): how far each of the two goes from its place to all sides
+  turned f64                # and from where it sees them while they are far from each other: 0 from the side, 90 along the line between them
+  high f64                  # its height at the beginning, and of its head; then how much taller it has become: it stood up
+  head_at f64
+  grown f64
+  part_far f64              # so much of the distance that fits, because something is in the way
+end
+
+# lens, part of the height of the picture, angle, degrees above, what (0 all 1 upper half 2 head 3 feet), stays (1), size at the end, degrees around, metres above the ground, room in front
+fn _kind_of_shot(kind str) f64[]
+  if kind == "far": ret [30.0, 0.16, 75, 3, 0, 1, 0, 0, 0.5, 0]
+  if kind == "full": ret [40.0, 0.62, 60, 6, 0, 0, 0, 0, 0.25, 0.10]
+  if kind == "side": ret [38.0, 0.60, 90, 3, 0, 0, 0, 0, 0.25, 0.14]
+  if kind == "front": ret [55.0, 0.66, 14, 4, 0, 0, 0, 0, 0.25, 0]
+  if kind == "back": ret [35.0, 0.55, 168, 12, 0, 0, 0, 0, 0.3, 0]
+  if kind == "half": ret [50.0, 0.80, 38, 3, 1, 0, 0, 0, 0.3, 0.05]
+  if kind == "close": ret [75.0, 0.62, 48, 2, 2, 0, 0, 0, 0.2, 0.08]
+  if kind == "eye": ret [90.0, 1.45, 78, 1, 2, 0, 0, 0, 0.1, 0]
+  if kind == "feet": ret [50.0, 0.85, 80, 6, 3, 0, 0, 0, 0.08, 0]
+  if kind == "low": ret [24.0, 0.80, 35, -16, 0, 0, 0, 0, 0.12, 0]
+  if kind == "above": ret [35.0, 0.45, 60, 62, 0, 0, 0, 0, 0.3, 0]
+  if kind == "around": ret [38.0, 0.62, 25, 8, 0, 0, 0, 100, 0.3, 0]
+  if kind == "nearer": ret [42.0, 0.42, 55, 5, 0, 0, 0.95, 0, 0.25, 0]
+  if kind == "away": ret [38.0, 0.80, 50, 5, 0, 0, 0.18, 0, 0.25, 0]
+  if kind == "pass": ret [26.0, 0.75, 32, -6, 0, 1, 0, 0, 0.3, 0]
+  if kind == "over": ret [32.0, 1.0, 160, 9, 2, 0, 0, 0, 0.3, 0]
+  if kind == "two": ret [42.0, 0.62, 0, 3, 0, 0, 0, 0, 0.3, 0]
+  ret null
+end
+
+# So many seconds of somebody or something: the camera finds its place by the size of the model, goes along with it and looks for a side where nothing is in the way.
+fn shot_of(length f64, kind str, who Model) FilmShot
+  k = _kind_of_shot(kind)
+  if k == null
+    print("no shot", kind + "; there are: far full side front back half close eye feet low above around nearer away pass over")
+    exit(1)
+  end
+  s = shot(length, 0, 0, 0, 0, 0, 0)
+  s.of = who
+  s.kind = kind
+  s.lens = k[0]
+  s.size = k[1]
+  s.angle = k[2]
+  s.up = k[3]
+  s.orbit = k[7]
+  ret s
+end
+
+# Two in one picture, from the side: they talk, meet, fight.
+fn shot_two(length f64, a Model, b Model) FilmShot
+  s = shot_of(length, "two", a)
+  s._with = b
+  ret s
+end
+
+fn _is_part(m Model, of_ Model) bool
+  if m == of_: ret true
+  for p in of_.parts
+    if _is_part(m, p): ret true
+  end
+  ret false
+end
+
+fn _actor_of(m Model) Actor3d
+  for a in actors3d()                          # who sits in a car is somebody, not a part of the car
+    if a.model == m or a.head == m and m != null: ret a
+  end
+  ret _carrier_of(m)
+end
+fn _carrier_of(m Model) Actor3d                # the car, the bicycle, or itself
+  for a in actors3d()
+    if _is_part(m, a.model): ret a
+  end
+  ret null
+end
+
+# The lowest and the highest x y z in the world of all parts that are to be seen.
+fn _grow_box(m Model, b f64[])
+  if not m.visible: ret
+  if m._mesh != null and (m.paint == null or not m.paint.hair)       # hair moves: its box is far wider than it is
+    s = filled3d(m)
+    t = place_of3d(m)
+    if s != null and t != null
+      for i in 8
+        x = s[0] if i & 1 == 0 else s[3]
+        y = s[1] if i & 2 == 0 else s[4]
+        z = s[2] if i & 4 == 0 else s[5]
+        for c in 3
+          v = t[c] * x + t[4 + c] * y + t[8 + c] * z + t[12 + c]
+          b[c] = min(b[c], v)
+          b[3 + c] = max(b[3 + c], v)
+        end
+      end
+    end
+  end
+  for p in m.parts: _grow_box(p, b)
+end
+
+fn _box_of(m Model) f64[]
+  b = [1000000000.0, 1000000000.0, 1000000000.0, -1000000000.0, -1000000000.0, -1000000000.0]
+  _grow_box(m, b)
+  if b[0] > b[3]
+    t = place_of3d(m)
+    for c in 3
+      b[c] = t[12 + c] - 0.1
+      b[3 + c] = t[12 + c] + 0.1
+    end
+  end
+  ret b
+end
+
+# With those who sit in or on it.
+fn _box_with(m Model) f64[]
+  b = _box_of(m)
+  own = [b[0], b[1], b[2], b[3], b[4], b[5]]
+  for a in actors3d()
+    if a.model == m or not a.model.visible or _is_part(m, a.model): continue
+    p = place_of3d(a.model)
+    if p == null or p[12] < own[0] or p[12] > own[3] or p[14] < own[2] or p[14] > own[5]: continue
+    c = _box_of(a.model)
+    if c[1] > own[4] or c[4] < own[1] or c[4] - c[1] > 3 * (own[4] - own[1]): continue
+    for k in 3
+      b[k] = min(b[k], c[k])
+      b[3 + k] = max(b[3 + k], c[3 + k])
+    end
+  end
+  ret b
+end
+
+fn _heading_of(m Model) f64
+  t = place_of3d(m)
+  if t[8] * t[8] + t[10] * t[10] < 0.04 * (t[8] * t[8] + t[9] * t[9] + t[10] * t[10]): ret 0
+  ret atan2(t[8], t[10]) * 57.29577951308232
+end
+
+fn _plan_shot(s FilmShot)
+  if not watched3d()
+    watch3d(true)
+    step3d(0)
+  end
+  place3d()
+  k = _kind_of_shot(s.kind)
+  p = new _Plan
+  s._plan = p
+  a = _actor_of(s.of)
+  p.root = s.of if a == null else a.model
+  p.part = s.of
+  what = k[4]
+  p.pull = 1
+  p.calm = 1
+  if a != null and s.of == a.model and what == 2.0 and a.head != null: p.part = a.head
+  if a != null and a.eyes != null and len(a.eyes) == 2 and s.kind != "feet" and s.kind != "far" and s._with == null
+    p.sharp = a.eyes[0]
+    p.kin = a.eyes
+    if s.kind == "eye" and p.part == a.head
+      p.eyes = a.eyes
+      if s.angle == k[2]: s.angle = a.eyes_from
+    end
+  end
+  t = place_of3d(p.root)
+  b = _box_with(p.root) if p.part == p.root else _box_of(p.part)
+  p.heading = _heading_of(p.root)
+  p.was = p.heading
+  if s._with != null
+    c = _box_with(s._with)
+    q = place_of3d(s._with)
+    p.heading = atan2(q[12] - t[12], q[14] - t[14]) * 57.29577951308232 + 90
+    p.pair = new f64[12]
+    for i in 6
+      p.pair[i] = b[i] - t[12 + i % 3]
+      p.pair[6 + i] = c[i] - q[12 + i % 3]
+    end
+    for i in 3
+      b[i] = min(b[i], c[i])
+      b[3 + i] = max(b[3 + i], c[3 + i])
+    end
+  end
+  high = b[4] - b[1]
+  if p.part == p.root and s.kind == "over"     # no head: from behind, over the roof
+    b[1] = b[1] + high * 0.4
+    high = high * 0.6
+  elif p.part == p.root and what == 2.0        # the front of it
+    x = (b[0] + b[3]) / 2 + sin(p.heading * 0.017453292519943295) * (b[3] - b[0]) * 0.3
+    z = (b[2] + b[5]) / 2 + cos(p.heading * 0.017453292519943295) * (b[5] - b[2]) * 0.3
+    k_ = 0.12 if s.kind == "eye" else 0.24
+    b = [x - (b[3] - b[0]) * k_, b[1] + high * (0.3 if s.kind == "eye" else 0.15), z - (b[5] - b[2]) * k_, x + (b[3] - b[0]) * k_, b[4] - high * 0.35, z + (b[5] - b[2]) * k_]
+    high = b[4] - b[1]
+  elif p.part == p.root and what > 0.0         # the upper or lower part
+    if what == 3.0: b[4] = b[1] + high * 0.38
+    else: b[1] = b[4] - high * 0.55
+    high = b[4] - b[1]
+  end
+  if p.part != p.root and p.eyes == null       # small heads with some of the neck
+    x = _box_of(p.root)
+    more = ((x[4] - x[1]) * 0.24 - high) / 2
+    if more > 0.0
+      b[1] = b[1] - more
+      b[4] = b[4] + more
+      high += more * 2
+    end
+  end
+  if p.eyes != null
+    r = min(high, 0.26) * (0.3 if a.eyes_from < 45.0 else 0.6)
+    for i in 3
+      x = (b[i] + b[3 + i]) / 2
+      b[i] = x - r
+      b[3 + i] = x + r
+    end
+    high = r * 2
+  end
+  p.at = [t[12] + 0.0, t[13], t[14]]
+  p.high = high
+  if a != null and a.head != null and p.part == p.root and s.kind != "feet" and s._with == null: p.head_at = place_of3d(a.head)[13] - t[13] + 0.0001
+  p.mid = [(b[0] + b[3]) / 2 - t[12], (b[1] + b[4]) / 2 - t[13], (b[2] + b[5]) / 2 - t[14]]
+  r = place_of3d(p.part)
+  p.soft = [r[12] - t[12], r[13] - t[13], r[14] - t[14]]
+  if p.part != p.root
+    for i in 3: p.mid[i] = p.mid[i] - p.soft[i]
+  else: p.soft = [0.0, 0, 0]
+  if s.kind == "over" and p.sharp != null
+    e = place_of3d(p.sharp)
+    r = place_of3d(p.part)
+    p.mid = [0.0, e[13] - r[13], 0]
+  end
+  # how far away: so that its height and its length fit
+  fits = _fits(s)
+  tall = fits[0]
+  shape = fits[1]
+  on = _carrier_of(p.root)
+  vx = 0.0 if on == null else on.vx
+  vz = 0.0 if on == null else on.vz
+  fast = sqrt(vx * vx + vz * vz)
+  angle = s.angle * 0.017453292519943295
+  hx = (b[3] - b[0]) / 2
+  hz = (b[5] - b[2]) / 2
+  h = p.heading * 0.017453292519943295
+  dx = sin(h + angle)                          # seen from there it is so wide
+  dz = cos(h + angle)
+  broad = abs(dz) * hx + abs(dx) * hz
+  deep_ = abs(dx) * hx + abs(dz) * hz
+  p.stays = k[5] > 0.0
+  if p.stays and s.kind == "far": broad = max(broad, fast * s.seconds * 0.35 * abs(sin(angle)))
+  p.far = _fit_far(s.size, high, broad, deep_, tall, shape)
+  p.far2 = p.far
+  if k[6] > 0.0: p.far2 = _fit_far(k[6], high, broad, deep_, tall, shape)
+  if s.kind != "eye"                           # a long car is sharp from end to end
+    _keep_sharp(s, p, deep_, min(p.far, p.far2), 0.02 if s.kind == "close" else 0.009)
+  end
+  p.lead = k[9] * p.far * tall * shape * 2
+  p.low = k[8]
+  p.up = s.up
+  p.angle = s.angle
+  p.least = deep_ * 1.25 + 0.15 if p.eyes == null else 0.2
+  p.time = _time
+  if p.stays                                   # it stands where the way of the model has its middle, or a little before its end
+    m = 0.5 if s.kind == "far" else 0.62
+    p.eye = [p.at[0] + vx * s.seconds * m, p.at[1], p.at[2] + vz * s.seconds * m]
+  end
+  if p.pair != null
+    _place_for_two(s, p, b)
+    ret
+  end
+  # the side where most of it is seen, now and when it has gone on
+  first = s.side if s.side != 0.0 else _last_side
+  p.side = first
+  best = -1.0
+  best_side = first
+  best_up = p.up
+  best_far = p.far
+  best_angle = p.angle
+  far = p.far
+  own_angle = s.angle != k[2] and p.eyes == null
+  for try_ in 12
+    if s.side != 0.0 and try_ % 2 == 1 or own_angle and try_ >= 4 and try_ < 8: continue
+    _set_side(p, first if try_ % 2 == 0 or s.side != 0.0 else -first)
+    p.up = s.up + [0, 14, 0, 0, 0, 32][try_ / 2]
+    p.far = far * [1.0, 1, 1, 1, 0.6, 0.9][try_ / 2]
+    p.angle = [s.angle, s.angle, s.angle * 0.3, 180 - (180 - s.angle) * 0.3, s.angle, s.angle][try_ / 2]
+    v = _well_seen(s, 0, 0, 0)
+    if fast * s.seconds > 0.5 or p.far2 != p.far or s.orbit != 0.0
+      v = min(v, _well_seen(s, 0.5, vx * s.seconds * 0.5, vz * s.seconds * 0.5))
+      v = min(v, _well_seen(s, 1, vx * s.seconds, vz * s.seconds))
+    end
+    if v > best + 0.12
+      best = v
+      best_side = p.side
+      best_up = p.up
+      best_far = p.far
+      best_angle = p.angle
+    end
+    if v > 0.93: break
+  end
+  _set_side(p, best_side)
+  p.up = best_up
+  p.far2 = p.far2 * best_far / far
+  p.far = best_far
+  p.part_far = best_far / far
+  p.angle = best_angle
+  if s.side == 0.0: _last_side = p.side
+end
+global _last_side = 1.0
+
+# The height of the picture one metre away, and how much broader it is, between the bars
+fn _fits(s FilmShot) f64[]
+  tall = 12 / max(s.lens, 4.0)
+  shape = _picture_shape()
+  if look.bars > 0.0: tall = tall * min(shape / look.bars, 1.0)
+  if look.bars > 0.0: shape = max(look.bars, shape)
+  ret [tall, shape]
+end
+
+# From where are both seen: from one side or the other; in a street, where houses stand there, more along the line between them.
+fn _place_for_two(s FilmShot, p _Plan, b f64[])
+  p.side = 1
+  p.part_far = 1
+  best = -1.0
+  best_angle = 0.0
+  best_up = p.up
+  for i in 14
+    a = s.angle + [0.0, 180, 0, 180, 40, -40, 140, -140, 72, -72, 108, -108, 0, 180][i]
+    if s.side != 0.0 and cos(a * 0.017453292519943295) * s.side < 0.0: continue
+    p.angle = a
+    p.up = s.up + (16 if i == 2 or i == 3 else 34 if i > 11 else 0)
+    p.far = _far_for_two(s, p, b)
+    p.far2 = p.far
+    v = _both_seen(s, p)
+    if v > best + 0.12
+      best = v
+      best_angle = a
+      best_up = p.up
+    end
+    if v > 0.9: break
+  end
+  p.turned = best_angle
+  p.angle = best_angle
+  p.up = best_up
+  p.far = _far_for_two(s, p, b)
+  p.far2 = p.far
+end
+
+fn _both_seen(s FilmShot, p _Plan) f64
+  let c f64[6]
+  _camera_place(s, 0, c)
+  if _camera_inside(c[0], c[1], c[2]): ret 0
+  old = _lens
+  _lens = 12 / max(s.lens, 4.0)
+  part = 1.0
+  for m in [s.of, s._with]
+    _count_seen(m, c)
+    part = min(part, 0.5 if _all_points == 0 else float(_free_points + 3) / (_all_points + 3))     # a few points say little
+  end
+  _lens = old
+  ret part
+end
+
+fn _far_for_two(s FilmShot, p _Plan, b f64[]) f64
+  a = (p.heading + p.angle) * 0.017453292519943295
+  hx = (b[3] - b[0]) / 2
+  hz = (b[5] - b[2]) / 2
+  fits = _fits(s)
+  ret _fit_far(s.size, b[4] - b[1], abs(cos(a)) * hx + abs(sin(a)) * hz, abs(sin(a)) * hx + abs(cos(a)) * hz, fits[0], fits[1])
+end
+
+# Two come together or part: both stay in the picture, as near as it goes, and the camera stays on its side of them.
+fn _keep_both(s FilmShot, p _Plan, dt f64)
+  t = place_of3d(p.root)
+  q = place_of3d(s._with)
+  k = p.pair
+  dx = q[12] - t[12]
+  dz = q[14] - t[14]
+  away_ = sqrt(dx * dx + dz * dz)
+  side = floor((p.turned - s.angle) / 180 + 0.5) * 180 + s.angle      # near each other they are seen from the side
+  p.angle = side + (p.turned - side) * max(0.0, min((away_ - 2.5) / 6, 1.0))
+  if away_ > 0.84
+    turn_ = atan2(dx, dz) * 57.29577951308232 + 90 - p.heading
+    turn_ = turn_ - floor(turn_ / 180 + 0.5) * 180
+    p.heading += turn_ * (1 - exp(-dt / 1.1))
+  end
+  let b f64[6]
+  for i in 3
+    b[i] = min(t[12 + i] + k[i], q[12 + i] + k[6 + i])
+    b[3 + i] = max(t[12 + i] + k[3 + i], q[12 + i] + k[9 + i])
+    p.mid[i] = p.mid[i] + ((b[i] + b[3 + i]) / 2 - p.at[i] - p.mid[i]) * (1 - exp(-dt / 0.3))
+  end
+  p.far += (_far_for_two(s, p, b) - p.far) * (1 - exp(-dt / 0.5))
+  a = (p.heading + p.angle) * 0.017453292519943295
+  _keep_sharp(s, p, abs(sin(a)) * (b[3] - b[0]) / 2 + abs(cos(a)) * (b[5] - b[2]) / 2, p.far, 0.012)
+  p.far2 = p.far
+end
+
+# How far away something so high and so broad fills this part of the picture, but never more than its width
+fn _fit_far(size f64, high f64, broad f64, deep_ f64, tall f64, shape f64) f64
+  most = min(max(size * 1.25, 0.3), 0.86)
+  ret max(max(high / 2 / (size * tall), broad / (most * tall * shape)), 0.12) + deep_ * 0.5
+end
+
+# So much less blur that all of it is sharp, deep_ metres before and behind its middle.
+fn _keep_sharp(s FilmShot, p _Plan, deep_ f64, far f64, most f64)
+  near = max(far - deep_, 0.05)
+  _lens = 12 / max(s.lens, 4.0)
+  spot = 2 * (deep_ / near * look.blur * 0.012 / _lens * min(2.4 / _lens / max(near + deep_, 0.1), 2.5))
+  p.calm = min(1.0, most / max(spot, 0.0001))
+end
+
+fn _set_side(p _Plan, side f64)
+  p.side = side
+  if p.kin != null: p.sharp = p.kin[0 if side > 0.0 else 1]
+  if p.eyes == null: ret
+  p.part = p.eyes[0 if side > 0.0 else 1]
+  p.sharp = p.part
+  t = place_of3d(p.root)
+  r = place_of3d(p.part)
+  for i in 3
+    p.soft[i] = r[12 + i] - t[12 + i]
+    p.mid[i] = 0
+  end
+end
+
+fn _picture_shape() f64
+  if _t_out != null and _saving: ret float(_t_out.width) / _t_out.height
+  let area i32[4]
+  _client(stage3d().window, area)
+  ret float(max(area[2], 1)) / max(area[3], 1)
+end
+
+# The camera of the shot at a moment, into c: its place, then where it looks.
+fn _by_itself(s FilmShot, at f64, c f64[])
+  if s._plan == null: _plan_shot(s)
+  p = s._plan
+  dt = max(_time - p.time, 0.0)
+  p.time = _time
+  t = place_of3d(p.root)
+  now = _heading_of(p.root)
+  jump = now - p.was
+  jump = jump - floor(jump / 360 + 0.5) * 360
+  if abs(jump) > 40.0: p.skip += jump          # out of a car, put elsewhere: the camera does not run around it
+  p.was = now
+  turn_ = now - p.skip - p.heading if s._with == null else 0.0
+  turn_ = turn_ - floor(turn_ / 360 + 0.5) * 360
+  p.heading += turn_ * (1 - exp(-dt / 1.1))
+  if p.part != p.root
+    r = place_of3d(p.part)
+    for i in 3: p.soft[i] = p.soft[i] + (r[12 + i] - t[12 + i] - p.soft[i]) * (1 - exp(-dt / 0.35))
+  end
+  for i in 3: p.at[i] = p.at[i] + (t[12 + i] - p.at[i]) * (1 if i != 1 else 1 - exp(-dt / 0.25))
+  late = p.far * 3 / max(s.lens, 4.0)          # a hop leaves the camera where it is, but a bird that comes down stays in the picture
+  p.at[1] = max(t[13] - late, min(t[13] + late, p.at[1]))
+  if p.pair != null: _keep_both(s, p, dt)
+  if p.head_at != 0.0
+    more = max(place_of3d(_actor_of(p.root).head)[13] - t[13] - p.head_at - p.high * 0.08, 0.0)
+    p.grown += (more - p.grown) * (1 - exp(-dt / 0.4))
+  end
+  if not p.stays and _time - p.tested > 0.16   # does it go into a wall? then nearer to whom it looks at
+    was = p.pull
+    p.pull = was * 1.12
+    _camera_place(s, at, c)
+    p.blocked = _camera_inside(c[0], c[1], c[2])
+    p.pull = was
+    p.tested = _time
+  end
+  if p.blocked: p.pull = max(p.pull * exp(-dt * 1.6), 0.2)
+  else: p.pull = min(p.pull + dt * 0.25, 1.0)
+  _camera_place(s, at, c)
+  _calm = p.calm
+  if p.sharp != null
+    e = place_of3d(p.sharp)
+    x = c[3] - c[0]
+    y = c[4] - c[1]
+    z = c[5] - c[2]
+    _sharp = max((x * (e[12] - c[0]) + y * (e[13] - c[1]) + z * (e[14] - c[2])) / max(sqrt(x * x + y * y + z * z), 0.001), 0.05)
+  end
+end
+global _calm = 1.0
+global _sharp = 0.0
+
+# Whoever stands up in the shot needs more room, and what was in the way of the camera while it sat no longer is.
+fn _grown(p _Plan) f64
+  if p.grown < 0.001: ret 1
+  ret (1 + p.grown / max(p.high, 0.01)) * pow(1 / max(p.part_far, 0.1), min(p.grown / (p.high * 0.1), 1.0))
+end
+
+fn _camera_place(s FilmShot, at f64, c f64[])
+  p = s._plan
+  h = (p.heading + p.side * p.angle) * 0.017453292519943295
+  f = p.heading * 0.017453292519943295
+  up = p.up * 0.017453292519943295
+  let mid f64[3]
+  for i in 3: mid[i] = p.at[i] + p.mid[i] + p.soft[i]
+  far = max(p.far * pow(p.far2 / p.far, at) * p.pull * _grown(p), p.least)
+  mid[1] = mid[1] + p.grown / 2
+  let from f64[3]
+  for i in 3: from[i] = p.eye[i] + p.mid[i] if p.stays else mid[i]
+  c[0] = from[0] + sin(h) * cos(up) * far
+  c[1] = from[1] + sin(up) * far
+  c[2] = from[2] + cos(h) * cos(up) * far
+  c[3] = mid[0] + sin(f) * p.lead
+  c[4] = mid[1]
+  c[5] = mid[2] + cos(f) * p.lead
+  if s.kind == "over"                          # past the shoulder to where it looks
+    c[3] = mid[0] + sin(f) * p.far * 6
+    c[4] = mid[1] - p.far * 0.2
+    c[5] = mid[2] + cos(f) * p.far * 6
+  end
+  low = _ground_below(c[0], max(c[1], mid[1]), c[2]) + p.low
+  if c[1] < low: c[1] = low
+end
+
+# --- what is where: small pictures of numbers instead of colors ---
+global _who_numbers f32[]
+global _who_at i32[]
+fn _who_picture(width, height, only, without bool, both bool) f32[]
+  if _who_numbers == null or len(_who_numbers) < width * height * 4: _who_numbers = new f32[width * height * 4]
+  if _wide < width or _high < height: _resize(max(width, _wide), max(height, _high))
+  _into(_t_scene)
+  _viewport(0, 0, width, height)
+  _clear(0x4100)
+  _program(_p_who)
+  _m("view", _view)
+  _f("time", _time - _behind)
+  if _who_at == null
+    _who_at = new i32[0]
+    for n in ["place", "who", "pattern", "axis"]: push(_who_at, _g_find(_p_who, n))
+  end
+  if both: _disable(0x0B44)
+  _who_models(_s.root, 0, only, without, both)
+  if both: _enable(0x0B44)
+  _read_pixels(0, 0, width, height, 0x1908, 0x1406, _who_numbers)
+  ret _who_numbers
+end
+
+# only: this number alone, 0 for all;  without: nobody that has a number
+fn _who_models(m Model, who, only, without bool, both bool)
+  if not m.visible: ret
+  if m.who > 0 and who != _SUBJECT: who = m.who
+  if without and who > 0: ret
+  if m._mesh != null and m.clear < 0.4 and (only == 0 or who == only) and _seen(m, _planes) and not (without and (m.pattern == 14 or m.pattern == 15 or m.pattern == 24))
+    n = bind3d(m)
+    _g_matrix(_who_at[0], 1, 0, place_of3d(m))
+    _g_1f(_who_at[1], float(who))
+    _g_1f(_who_at[2], m.pattern)
+    _g_1f(_who_at[3], m.metal if m.pattern == 24 else 0.0)
+    thin = not both and (m.pattern == 22 or m.pattern == 23 or m.pattern == 15 or m.pattern == 14)
+    thin = thin or m.paint != null and m.paint.both and not both
+    if thin: _disable(0x0B44)
+    draw3d(m)
+    if thin: _enable(0x0B44)
+  end
+  for part in m.parts: _who_models(part, who, only, without, both)
+end
+const _SUBJECT = 1000       # the number of what a shot is about
+
+# From a place straight up or down: what is met first. null for nothing, else who, which side, how high, what
+fn _look_along(x f64, y f64, z f64, way f64, without bool, both bool) f32[]
+  camera(x, y, z, x, y + way, z)
+  old = _lens
+  _lens = 0.004
+  _s = stage3d()
+  _set_camera(4, 4, -1)
+  n = _who_picture(4, 4, 0, without, both)
+  _lens = old
+  if n[2 * 16 + 11] < 0.5: ret null
+  ret [n[2 * 16 + 8], n[2 * 16 + 9], n[2 * 16 + 10], n[2 * 16 + 11] - 1]
+end
+
+# How high the ground is under a place, or the sea; far below if there is nothing.
+fn _sea_at(x f64, z f64) f64
+  high = -1000000.0
+  if _seas == null: ret high
+  for i, m in _seas
+    r = bounds3d(m)[3]
+    if m.visible and (_sea_places[i] < 0 or _sea_places[i] == place_no3d()) and pow(x - m.x, 2) + pow(z - m.z, 2) < r * r: high = max(high, sea_height(m, x, z))
+  end
+  ret high
+end
+
+fn _ground_below(x f64, y f64, z f64) f64
+  low = -1000000.0
+  hit = _look_along(x, y, z, -1, true, false)
+  if hit != null: low = hit[2]
+  ret max(low, _sea_at(x, z) + 0.1)
+end
+
+# Is the camera inside of something or under the ground? Then it sees the inner side of a surface above itself.
+fn _camera_inside(x f64, y f64, z f64) bool
+  hit = _look_along(x, y, z, 1, true, true)
+  ret hit != null and hit[1] < 0.5 and hit[3] != 22 and hit[3] != 23
+end
+
+# The part of it that is seen, 0 .. 1, if it were moved by so much
+fn _well_seen(s FilmShot, at f64, dx f64, dz f64) f64
+  p = s._plan
+  let c f64[6]
+  p.at[0] = p.at[0] + dx
+  p.at[2] = p.at[2] + dz
+  _camera_place(s, at, c)
+  _go_around(s.orbit * at, c)
+  p.at[0] = p.at[0] - dx
+  p.at[2] = p.at[2] - dz
+  if _camera_inside(c[0], c[1], c[2]): ret 0
+  moved = dx != 0.0 or dz != 0.0
+  m = p.root
+  if moved
+    m.x += dx
+    m.z += dz
+    place3d()
+  end
+  old = _lens
+  _lens = 12 / max(s.lens, 4.0)
+  _count_seen(s.of, c)
+  part = 0.0 if _all_points == 0 else float(_free_points) / _all_points
+  if p.sharp != null and s.angle < 120.0       # the face counts most
+    e = place_of3d(p.sharp)
+    q = _in_picture(e[12], e[13], e[14])
+    x = int((q[0] + 1) / 2 * _LOOK_WIDE)
+    y = int((q[1] * _free_part() + 1) / 2 * _LOOK_HIGH)
+    free_ = q[2] <= 0.0 or x < 1 or y < 1 or x >= _LOOK_WIDE - 1 or y >= _LOOK_HIGH - 1
+    for i in 9
+      if free_: break
+      if _who_numbers[((y + i / 3 - 1) * _LOOK_WIDE + x + i % 3 - 1) * 4] == _SUBJECT: free_ = true
+    end
+    if not free_: part = part * 0.4
+  end
+  part -= _others_before(p, c)
+  _lens = old
+  if moved
+    m.x -= dx
+    m.z -= dz
+    place3d()
+  end
+  ret part
+end
+
+# Somebody else standing before it, between it and the camera, disturbs even if little is hidden.
+fn _others_before(p _Plan, c f64[]) f64
+  t = place_of3d(p.root)
+  far = sqrt((t[12] - c[0]) * (t[12] - c[0]) + (t[14] - c[2]) * (t[14] - c[2]))
+  before = 0
+  for a in actors3d()
+    if a.model == p.root or not a.model.visible: continue
+    q = place_of3d(a.model)
+    if q == null: continue
+    near = sqrt((q[12] - c[0]) * (q[12] - c[0]) + (q[14] - c[2]) * (q[14] - c[2]))
+    apart = sqrt((q[12] - t[12]) * (q[12] - t[12]) + (q[14] - t[14]) * (q[14] - t[14]))
+    if near > far or apart < 0.6: continue     # behind it, or riding on it
+    for y in _free_low.._free_high + 1
+      for x in _free_left.._free_right + 1
+        if _who_numbers[(y * _LOOK_WIDE + x) * 4] == a.number: before += 1
+      end
+    end
+  end
+  ret min(float(before) / max(_all_points, 1), 0.4)
+end
+global _free_low = 0        # where it is in the small picture
+global _free_high = 0
+global _free_left = 0
+global _free_right = 0
+
+global _all_points = 0      # of what the shot is about, as if it were alone
+global _free_points = 0     # and those that nothing hides
+const _LOOK_WIDE = 160
+const _LOOK_HIGH = 90
+fn _count_seen(m Model, c f64[])
+  camera(c[0], c[1], c[2], c[3], c[4], c[5])
+  _s = stage3d()
+  _set_camera(_LOOK_WIDE, _LOOK_HIGH, -1)
+  who = m.who
+  m.who = _SUBJECT
+  n = _who_picture(_LOOK_WIDE, _LOOK_HIGH, _SUBJECT, false, false)
+  _all_points = 0
+  _free_low = _LOOK_HIGH
+  _free_high = -1
+  _free_left = _LOOK_WIDE
+  _free_right = -1
+  for i in _LOOK_WIDE * _LOOK_HIGH
+    if n[i * 4] == _SUBJECT
+      _all_points += 1
+      _free_low = min(_free_low, i / _LOOK_WIDE)
+      _free_high = max(_free_high, i / _LOOK_WIDE)
+      _free_left = min(_free_left, i % _LOOK_WIDE)
+      _free_right = max(_free_right, i % _LOOK_WIDE)
+    end
+  end
+  _free_points = 0
+  n = _who_picture(_LOOK_WIDE, _LOOK_HIGH, 0, false, false)
+  for i in _LOOK_WIDE * _LOOK_HIGH                     # who rides or sits there belongs to it
+    if n[i * 4] == _SUBJECT: _free_points += 1
+  end
+  m.who = who
+end
+
+# --- pictures on the graphics card ---
+fn _new_picture(width, height, kind) i32
+  let id i32[1]
+  _gen_textures(1, id)
+  _bind_texture(0x0DE1, id[0])
+  depth = kind == 0x81A6
+  _tex_image(0x0DE1, 0, kind, width, height, 0, 0x1902 if depth else 0x1908, 0x1405 if depth else 0x1406, null)
+  _tex_set(0x0DE1, 0x2801, 0x2600 if depth else 0x2601)
+  _tex_set(0x0DE1, 0x2800, 0x2600 if depth else 0x2601)
+  _tex_set(0x0DE1, 0x2802, 0x812F)
+  _tex_set(0x0DE1, 0x2803, 0x812F)
+  ret id[0]
+end
+
+fn _new_frame() i32
+  let id i32[1]
+  make = _gl_ip("glGenFramebuffers")
+  make(1, id)
+  _g_frame(0x8D40, id[0])
+  ret id[0]
+end
+
+fn _join(place, picture)
+  attach = _gl_iiiii("glFramebufferTexture2D")
+  attach(0x8D40, place, 0x0DE1, picture, 0)
+end
+
+fn _check()
+  check = _gl_i_i("glCheckFramebufferStatus")
+  if check(0x8D40) != 0x8CD5
+    message("The graphics driver cannot draw a film.")
+    exit(1)
+  end
+end
+
+fn _target(width, height, kind) FilmTarget
+  t = FilmTarget(0, _new_picture(width, height, kind), width, height)
+  t.frame = _new_frame()
+  _join(0x8D00 if kind == 0x81A6 else 0x8CE0, t.picture)
+  if kind == 0x81A6
+    _draw_buffer(0)
+    _read_buffer(0)
+  end
+  _check()
+  ret t
+end
+
+fn _drop(t FilmTarget)
+  if t == null: ret
+  let id i32[1]
+  id[0] = t.picture
+  _delete_textures(1, id)
+  id[0] = t.frame
+  remove = _gl_ip("glDeleteFramebuffers")
+  remove(1, id)
+end
+
+fn _resize(width, height): _sizes(width, height, width, height)
+
+fn _sizes(width, height, whole_wide, whole_high)
+  if width == _wide and height == _high and whole_wide == _whole_wide and whole_high == _whole_high: ret
+  light = 0x881A                               # four 16-bit numbers with a fraction: brighter than white is possible
+  if width != _wide or height != _high
+    let id i32[2]
+    id[0] = _normals
+    id[1] = _depth
+    _delete_textures(2, id)
+    for t in [_t_scene, _t_mixed, _t_front, _t_air, _t_air2, _t_moves]: _drop(t)
+    _t_moves = null
+    _wide = width
+    _high = height
+    _t_scene = _target(width, height, light)
+    _normals = _new_picture(width, height, light)
+    _depth = _new_picture(width, height, 0x81A6)
+    _join(0x8CE1, _normals)
+    _join(0x8D00, _depth)
+    let both i32[2]
+    both[0] = 0x8CE0
+    both[1] = 0x8CE1
+    _g_two(2, both)
+    _check()
+    _t_mixed = _target(width, height, light)
+    _t_front = FilmTarget(_new_frame(), 0, width, height)
+    _join(0x8CE0, _t_mixed.picture)
+    _join(0x8D00, _depth)
+    _check()
+    _t_air = _target(max(width / 2, 1), max(height / 2, 1), light)
+    _t_air2 = _target(max(width / 2, 1), max(height / 2, 1), light)
+  end
+  if whole_wide == _whole_wide and whole_high == _whole_high: ret
+  for t in [_t_sum, _t_half, _t_soft, _t_focus, _t_plain]: _drop(t)
+  if _t_glow != null
+    for t in _t_glow: _drop(t)
+  end
+  if _t_old != null
+    for t in _t_old: _drop(t)
+  end
+  _t_old = null
+  _whole_wide = whole_wide
+  _whole_high = whole_high
+  _t_sum = _target(whole_wide, whole_high, light)
+  _t_half = _target(max(whole_wide / 2, 1), max(whole_high / 2, 1), light)
+  _t_soft = _target(max(whole_wide / 2, 1), max(whole_high / 2, 1), light)
+  _t_focus = _target(whole_wide, whole_high, light)
+  _t_plain = _target(whole_wide, whole_high, 0x8058)
+  _t_glow = new FilmTarget[0]
+  w = whole_wide / 2
+  h = whole_high / 2
+  while len(_t_glow) < 6 and w > 7 and h > 7
+    push(_t_glow, _target(w, h, light))
+    w = w / 2
+    h = h / 2
+  end
+end
+
+fn _into(t FilmTarget)
+  _g_frame(0x8D40, t.frame)
+  _viewport(0, 0, t.width, t.height)
+end
+
+fn _program(p)
+  _now = p
+  _g_program(p)
+end
+
+fn _f(name str, v f64): _g_1f(_g_find(_now, name), v)
+
+fn _v(name str, x f64, y f64, z f64): _g_3f(_g_find(_now, name), x, y, z)
+
+fn _light(name str, c, power f64)
+  _v(name, pow((c >> 16 & 255) / 255.0, 2.2) * power, pow((c >> 8 & 255) / 255.0, 2.2) * power, pow((c & 255) / 255.0, 2.2) * power)
+end
+
+fn _t(name str, unit, picture)
+  _g_unit(0x84C0 + unit)
+  _bind_texture(0x0DE1, picture)
+  _g_1i(_g_find(_now, name), unit)
+  _g_unit(0x84C0)
+end
+
+fn _m(name str, m f32[]): _g_matrix(_g_find(_now, name), 1, 0, m)
+
+fn _fill()
+  _disable(0x0B71)
+  _draw_arrays(4, 0, bind3d(_cover))
+  _enable(0x0B71)
+end
+
+# --- drawing ---
+global _s Stage3d
+global _view f32[]          # the camera and the sun's own camera
+global _still_view f32[]
+global _view_was f32[]      # of the picture before
+global _jx = 0.0
+global _jy = 0.0
+global _gather = false      # a picture in a window: few points are drawn, those of the pictures before are added
+global _shade f32[]
+global _eye f64[]
+global _ahead f64[]
+global _right f64[]
+global _above f64[]
+global _near = 0.1
+global _end = 1000.0
+global _lamp_at f32[]
+global _lamp_ray f32[]
+global _lamp_light f32[]
+global _lamp_count = 0
+global _shades = 0          # so many of them, the first ones, have shadows
+global _lamp_shade f32[]
+global _city f64[]
+global _rain_view f32[]
+global _rain_top = 0.0
+global _many = 1.0          # part of the looks at shadows and so on: less for each sample of a saved picture
+
+fn _rows(rows f64[], x f64, y f64, z f64) f32[]
+  m = new f32[16]
+  for r in 3
+    for k in 3: m[k * 4 + r] = rows[r * 3 + k]
+    m[12 + r] = -(rows[r * 3] * x + rows[r * 3 + 1] * y + rows[r * 3 + 2] * z)
+  end
+  m[15] = 1
+  ret m
+end
+
+# Where the camera is and what it sees. The picture is moved by a part of a point for each sample of a saved film.
+global _high_points = 1
+global _fur_shift = 0.0                         # the layers of hair lie a little elsewhere in each sample of a frame, so few of them are enough
+fn _set_camera(width, height, sample)
+  s = _s
+  side = s.side * 0.017453292519943295
+  up = s.up * 0.017453292519943295
+  f = [-sin(side) * cos(up), -sin(up), -cos(side) * cos(up)]
+  r = [cos(side), 0, -sin(side)]
+  u = [-r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1]]
+  if _roll != 0.0
+    a = [r[0] * cos(_roll) + u[0] * sin(_roll), u[1] * sin(_roll), r[2] * cos(_roll) + u[2] * sin(_roll)]
+    u = [u[0] * cos(_roll) - r[0] * sin(_roll), u[1] * cos(_roll), u[2] * cos(_roll) - r[2] * sin(_roll)]
+    r = a
+  end
+  _eye = [s.look_x - f[0] * s.far, s.look_y - f[1] * s.far, s.look_z - f[2] * s.far]
+  high = _lens
+  _high_points = height
+  if _gather and sample < 0: sample = _picture_number % 32
+  _fur_shift = sample * 0.618034 - floor(sample * 0.618034) if sample >= 0 else -1.0
+  wide_ = high * width / height
+  jx = 0.0
+  jy = 0.0
+  if sample >= 0
+    jx = ((sample * 0.754877666 + 0.5) - floor(sample * 0.754877666 + 0.5) - 0.5) * 2 / width
+    jy = ((sample * 0.569840291 + 0.5) - floor(sample * 0.569840291 + 0.5) - 0.5) * 2 / height
+  end
+  _near = max(s.far * 0.02, 0.03 if _sun_reach == 0.0 else 0.15)
+  if _near_most > 0.0: _near = min(_near, _near_most)
+  _end = max(s.far * 30 + 1500, _far_end)
+  _view = _rows([r[0] / wide_ + f[0] * jx, r[1] / wide_ + f[1] * jx, r[2] / wide_ + f[2] * jx,
+    u[0] / high + f[0] * jy, u[1] / high + f[1] * jy, u[2] / high + f[2] * jy, f[0], f[1], f[2]], _eye[0], _eye[1], _eye[2])
+  k = (_end + _near) / (_end - _near)
+  for c in 4
+    v = _view[c * 4 + 2]
+    _view[c * 4 + 2] = v * k
+    _view[c * 4 + 3] = v
+  end
+  _view[14] = _view[14] - 2 * _end * _near / (_end - _near)
+  _jx = jx
+  _jy = jy
+  _still_view = new f32[16]                      # the same without that part of a point
+  for i in 16: _still_view[i] = _view[i] - (jx if i % 4 == 0 else jy if i % 4 == 1 else 0.0) * _view[i / 4 * 4 + 3]
+  _ahead = [0.0, 0, 0]
+  _right = [0.0, 0, 0]
+  _above = [0.0, 0, 0]
+  for i in 3
+    _right[i] = r[i] * wide_
+    _above[i] = u[i] * high
+    _ahead[i] = f[i] - _right[i] * jx - _above[i] * jy
+  end
+
+  _planes = _planes_of(_view)
+end
+
+# The sun's camera, moved in whole points so that shadows do not tremble.
+fn _set_sun()
+  s = _s
+  size = max(max(s.far * 1.7, 7.0), _sun_reach)
+  flat = sqrt(s.sun_x * s.sun_x + s.sun_z * s.sun_z)
+  ax = 1.0
+  az = 0.0
+  if flat > 0.0001
+    ax = s.sun_z / flat
+    az = -s.sun_x / flat
+  end
+  bx = s.sun_y * az
+  by = s.sun_z * ax - s.sun_x * az
+  bz = -s.sun_y * ax
+  deep = size * 5
+  _shade = _rows([ax / size, 0, az / size, bx / size, by / size, bz / size, -s.sun_x / deep, -s.sun_y / deep, -s.sun_z / deep],
+    s.look_x, s.look_y, s.look_z)
+  for i in 2: _shade[12 + i] = floor(_shade[12 + i] * _SHADOW / 2) * 2 / _SHADOW
+end
+
+# The five sides of what a camera sees (not the far one), to skip what is outside.
+global _planes f64[]
+fn _planes_of(m f32[]) f64[]
+  p = new f64[0]
+  for side in 5
+    k = side / 2
+    turn_ = 1.0 - side % 2 * 2
+    for c in 4: push(p, m[c * 4 + 3] + turn_ * m[c * 4 + k])
+    n = max(sqrt(p[side * 4] * p[side * 4] + p[side * 4 + 1] * p[side * 4 + 1] + p[side * 4 + 2] * p[side * 4 + 2]), 0.000000001)
+    for c in 4: p[side * 4 + c] = p[side * 4 + c] / n
+  end
+  ret p
+end
+
+fn _seen(m Model, planes f64[]) bool
+  b = bounds3d(m)
+  if b == null: ret true
+  t = place_of3d(m)
+  cx = (b[0] + b[3]) / 2
+  cy = (b[1] + b[4]) / 2
+  cz = (b[2] + b[5]) / 2
+  hx = b[3] - cx
+  hy = b[4] - cy
+  hz = b[5] - cz
+  x = t[0] * cx + t[4] * cy + t[8] * cz + t[12]
+  y = t[1] * cx + t[5] * cy + t[9] * cz + t[13]
+  z = t[2] * cx + t[6] * cy + t[10] * cz + t[14]
+  for i in 5
+    a = planes[i * 4]
+    c = planes[i * 4 + 1]
+    d = planes[i * 4 + 2]
+    r = hx * abs(a * t[0] + c * t[1] + d * t[2]) + hy * abs(a * t[4] + c * t[5] + d * t[6]) + hz * abs(a * t[8] + c * t[9] + d * t[10])
+    if a * x + c * y + d * z + planes[i * 4 + 3] < -r - 0.05: ret false
+  end
+  ret true
+end
+
+# The camera of the lamp at place i: near and far, and the angle of its cone.
+fn _lamp_view(i) f32[]
+  f = [_lamp_ray[i * 4] + 0.0, _lamp_ray[i * 4 + 1], _lamp_ray[i * 4 + 2]]
+  r = [f[2], 0.0, -f[0]]
+  if abs(f[1]) > 0.99: r = [1.0, 0, 0]
+  n = sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
+  for k in 3: r[k] = r[k] / n
+  u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]]
+  c = max(_lamp_ray[i * 4 + 3] + 0.0, 0.26)
+  t = sqrt(1 - c * c) / c * 1.03
+  m = _rows([-r[0] / t, -r[1] / t, -r[2] / t, u[0] / t, u[1] / t, u[2] / t, f[0], f[1], f[2]], _lamp_at[i * 4], _lamp_at[i * 4 + 1], _lamp_at[i * 4 + 2])
+  near = 0.12
+  far = _lamp_at[i * 4 + 3] + 0.0
+  k = (far + near) / (far - near)
+  for j in 4
+    v = m[j * 4 + 2]
+    m[j * 4 + 2] = v * k
+    m[j * 4 + 3] = v
+  end
+  m[14] = m[14] - 2 * far * near / (far - near)
+  ret m
+end
+
+fn _next_score() f64
+  let top f64[_LAMPS + 1]
+  for l in _lamps
+    v = l._score
+    for i in _LAMPS + 1
+      if v > top[i]
+        other = top[i]
+        top[i] = v
+        v = other
+      end
+    end
+  end
+  ret top[_LAMPS]
+end
+
+global _borrowed FilmLamp[]
+fn _choose_lamps()
+  _lamp_count = 0
+  extra = lamps3d()                            # those of cars, houses and streets
+  if extra != null
+    if _borrowed == null: _borrowed = new FilmLamp[0]
+    while len(_borrowed) < len(extra): push(_borrowed, lamp(0, 0, 0, 0, 0))
+    for i in len(extra)
+      e = extra[i]
+      l = _borrowed[i]
+      l.holder = e.holder
+      l.x = e.x
+      l.y = e.y
+      l.z = e.z
+      l.to_x = e.to_x
+      l.to_y = e.to_y
+      l.to_z = e.to_z
+      l.angle = e.angle
+      l.color = e.color
+      l.power = e.power
+      l._no = e.no
+    end
+  end
+  if _anchors != null
+    for i in len(_anchors)
+      p = _spot_of(_anchored[i])
+      put(_anchors[i], p[0], p[1], p[2])
+      place_of3d(_anchors[i])[12] = p[0]
+      place_of3d(_anchors[i])[13] = p[1]
+      place_of3d(_anchors[i])[14] = p[2]
+    end
+  end
+  if _lamps == null: ret
+  for l in _lamps
+    l._x = l.x
+    l._y = l.y
+    l._z = l.z
+    tx = l.to_x
+    ty = l.to_y
+    tz = l.to_z
+    if l.holder != null
+      m = place_of3d(l.holder)
+      l._x = m[0] * l.x + m[4] * l.y + m[8] * l.z + m[12]
+      l._y = m[1] * l.x + m[5] * l.y + m[9] * l.z + m[13]
+      l._z = m[2] * l.x + m[6] * l.y + m[10] * l.z + m[14]
+      tx = m[0] * l.to_x + m[4] * l.to_y + m[8] * l.to_z + m[12]
+      ty = m[1] * l.to_x + m[5] * l.to_y + m[9] * l.to_z + m[13]
+      tz = m[2] * l.to_x + m[6] * l.to_y + m[10] * l.to_z + m[14]
+    end
+    tx -= l._x
+    ty -= l._y
+    tz -= l._z
+    n = max(sqrt(tx * tx + ty * ty + tz * tz), 0.000001)
+    l._tx = tx / n
+    l._ty = ty / n
+    l._tz = tz / n
+    dx = l._x - _s.look_x
+    dy = l._y - _s.look_y
+    dz = l._z - _s.look_z
+    l._score = l.power / (dx * dx + dy * dy + dz * dz + _s.far * _s.far * 0.3)
+    if l._no >= 0 and l._no != place_no3d(): l._score = 0
+  end
+  _lamp_at = new f32[_LAMPS * 4]
+  _lamp_ray = new f32[_LAMPS * 4]
+  _lamp_light = new f32[_LAMPS * 4]
+  next = _next_score()                         # a lamp fades out before another takes its place
+  _city = [0.0, 0, 0]
+  for l in _lamps                              # what all lamps together throw back from the ground and the walls
+    if l._score <= 0.0: continue
+    dx = l._x - _s.look_x
+    dz = l._z - _s.look_z
+    k = l.power / (dx * dx + dz * dz + 900) * 0.055
+    for c in 3: _city[c] = _city[c] + pow((l.color >> 16 - c * 8 & 255) / 255.0, 2.2) * k
+  end
+  _shades = 0
+  while _lamp_count < _LAMPS
+    let best FilmLamp = null
+    for l in _lamps
+      if l._score > 0.0 and (best == null or l._score > best._score): best = l
+    end
+    if best == null: break
+    i = _lamp_count * 4
+    power = best.power * min((best._score - next) / (best._score * 0.35), 1.0)
+    best._score = 0
+    if best.flicker > 0.0
+      t = _time * 7 + best.x * 3
+      power = power * (1 - best.flicker * (0.35 + 0.22 * sin(t) + 0.18 * sin(t * 2.3 + 1) + 0.25 * sin(t * 4.1 + 2)))
+    end
+    _lamp_at[i] = best._x
+    _lamp_at[i + 1] = best._y
+    _lamp_at[i + 2] = best._z
+    _lamp_at[i + 3] = sqrt(max(best.power, 0.001)) * 7            # nothing is lit beyond this
+    _lamp_ray[i] = best._tx
+    _lamp_ray[i + 1] = best._ty
+    _lamp_ray[i + 2] = best._tz
+    _lamp_ray[i + 3] = cos(best.angle * 0.008726646259971648) if best.angle > 0.0 else -2.0
+    for k in 3: _lamp_light[i + k] = pow((best.color >> 16 - k * 8 & 255) / 255.0, 2.2) * power
+    _lamp_light[i + 3] = 1.0 if best.unseen else 0.0
+    if best.angle > 0.0 and _shades < 4        # lamps with shadows come first
+      for list in [_lamp_at, _lamp_ray, _lamp_light]
+        for k in 4
+          v = list[i + k]
+          list[i + k] = list[_shades * 4 + k]
+          list[_shades * 4 + k] = v
+        end
+      end
+      _shades += 1
+    end
+    _lamp_count += 1
+  end
+end
+
+fn _world()
+  s = _s
+  _v("eye", _eye[0], _eye[1], _eye[2])
+  _v("sun", s.sun_x, s.sun_y, s.sun_z)
+  _light("sunny", look.sun_color, look.sun_power)
+  _light("top", s.sky_top, look.sky_power)
+  _light("low", s.sky_low, look.sky_power)
+  _f("time", _time - _behind)
+  _f("fog", s.fog)
+  _f("mist", look.mist)
+  _f("mist_height", look.mist_height)
+  _f("clouds", look.clouds)
+  _f("stars", look.stars)
+  _f("noisy", float(_picture_number % 64))
+  _f("lamps", float(_lamp_count))
+  _f("shades", float(_shades))
+  _f("many", _many)
+  _f("fine", float(_wide) / _whole_wide)
+  if _rain_view != null
+    _v("rain", _rain_top, 120, look.wet if look.wet > 0.0 else -look.snow)
+    _m("rain_view", _rain_view)
+  end
+  if _lamp_count > 0
+    _g_4fv(_g_find(_now, "lamp_at"), _lamp_count, _lamp_at)
+    _g_4fv(_g_find(_now, "lamp_ray"), _lamp_count, _lamp_ray)
+    _g_4fv(_g_find(_now, "lamp_light"), _lamp_count, _lamp_light)
+    if _shades > 0: _g_matrix(_g_find(_now, "lamp_shade"), _shades, 0, _lamp_shade)
+  end
+end
+
+fn _camera_of()
+  _v("ahead", _ahead[0], _ahead[1], _ahead[2])
+  _v("right", _right[0], _right[1], _right[2])
+  _v("above", _above[0], _above[1], _above[2])
+  _m("view", _view)
+  _f("near", _near)
+  _f("end", _end)
+end
+
+# What the surface needs to know about the form: the long side of wood, half the height of a house, half the width of a road.
+fn _axis(m Model) f64
+  b = bounds3d(m)
+  if b == null: ret 0
+  x = b[3] - b[0]
+  y = b[4] - b[1]
+  z = b[5] - b[2]
+  p = place_of3d(m)
+  if m.pattern == 12: ret y / 2 * sqrt(p[4] * p[4] + p[5] * p[5] + p[6] * p[6])
+  if m.pattern == 16: ret (x if z >= x else -z) / 2
+  if m.pattern == 24: ret m.metal
+  if y > x and y >= z: ret 2
+  ret 3.0 if z > x else 1.0
+end
+
+fn _models(m Model, clear bool)
+  if not m.visible: ret
+  if m.paint != null
+    if (m.clear > 0.0) == clear and _seen(m, _planes)
+      if m.paint.town: push(_town_ones, m)
+      elif m.paint.car != null: push(_fleet_ones, m)
+      elif m.paint.coat != null and len(m.paint.coat) > 30: push(_furry_ones, m)
+      elif m.paint.coat != null: push(_coated_ones, m)
+      else: push(_painted_ones, m)
+    end
+  elif m._mesh != null and m.pattern > 26
+    if (m.clear > 0.0) == clear and _seen(m, _planes): push(_nature_ones, m)
+  elif m._mesh != null and (m.clear > 0.0) == clear and _seen(m, _planes)
+    bind3d(m)
+    _g_matrix(_at[0], 1, 0, place_of3d(m))
+    c = m.color
+    _g_3f(_at[1], (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+    _g_1f(_at[2], m.shine)
+    _g_1f(_at[3], m.metal)
+    _g_1f(_at[4], m.glow)
+    _g_1f(_at[5], m.clear)
+    _g_1f(_at[6], m.pattern)
+    if m.pattern == 24: _g_1f(_at[3], 0)
+    if m.pattern == 22 or m.pattern == 23    # feathers and thin skin are seen from both sides
+      _disable(0x0B44)
+      draw3d(m)
+      _enable(0x0B44)
+    elif m.pattern == 15                       # blades of grass too
+      _g_1f(_at[3], 0)
+      _g_1f(_at[7], 1 / max(m.metal, 0.001))
+      _disable(0x0B44)
+      draw3d(m)
+      _enable(0x0B44)
+    else
+      _g_1f(_at[7], _axis(m))
+      draw3d(m)
+    end
+  end
+  for part in m.parts: _models(part, clear)
+end
+
+global _nature_ones = new Model[0]
+global _p_nature = 0
+global _at3 = new i32[0]
+# The same for rock, crystals and other surfaces of nature: their program is made when the first of them is seen.
+fn _draw_nature()
+  if len(_nature_ones) == 0: ret
+  if _p_nature == 0
+    _p_nature = program3d(MODEL_VERTEX, NATURE_PIXEL)
+    for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: push(_at3, _g_find(_p_nature, n))
+  end
+  _program(_p_nature)
+  _model_numbers()
+  for m in _nature_ones
+    bind3d(m)
+    _g_matrix(_at3[0], 1, 0, place_of3d(m))
+    c = m.color
+    _g_3f(_at3[1], (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+    _g_1f(_at3[2], m.shine)
+    _g_1f(_at3[3], m.metal)
+    _g_1f(_at3[4], m.glow)
+    _g_1f(_at3[5], m.clear)
+    _g_1f(_at3[6], m.pattern)
+    _g_1f(_at3[7], 0)
+    if m.pattern == 30: _disable(0x0B44)
+    draw3d(m)
+    if m.pattern == 30: _enable(0x0B44)
+  end
+  while len(_nature_ones) > 0: pop(_nature_ones)
+end
+
+# --- pieces of a city, for std/town ---
+global _town_ones = new Model[0]
+global _p_town = 0
+global _p_town_far = 0
+global _at6 = new i32[0]
+global _on_view fn(f64, f64, f64)
+global _sun_reach = 0.0
+fn filming3d() bool = _saving or _mode == "picture" or _mode == "check"
+fn on_view3d(f fn(f64, f64, f64)): _on_view = f     # called with the place of the camera before each picture: what it sees can be made then
+fn sun_reach3d(far f64): _sun_reach = far           # shadows up to this distance from where the camera looks
+global _far_end = 0.0
+global _near_most = 0.0
+fn near3d(most f64): _near_most = most              # what is nearer to the camera is not drawn; it may not be farther than this
+fn far_end3d(far f64): _far_end = far               # at least so far away things are drawn
+
+global _seeds = 0
+fn _seeds_picture() i32                             # random numbers for the noise of the town: green a layer, red the layer above it
+  if _seeds != 0: ret _seeds
+  p = pixels(256 * 256 * 4)
+  let g i32[65536]
+  seed = 1
+  for i in 65536
+    seed = (seed * 48271 + 11) & 0x7FFFFFFF
+    x = seed ^ seed >> 13
+    x = (x * 1540483477) & 0x7FFFFFFF
+    g[i] = (x ^ x >> 15) & 255
+  end
+  for y in 256
+    for x in 256
+      i = y * 256 + x
+      p[i * 4] = 0
+      p[i * 4 + 1] = g[i]
+      p[i * 4 + 2] = g[(y + 239 & 255) * 256 + (x + 37 & 255)]
+      p[i * 4 + 3] = 255
+    end
+  end
+  let id i32[1]
+  _gen_textures(1, id)
+  _g_unit(0x84C7)
+  _bind_texture(0x0DE1, id[0])
+  _tex_image(0x0DE1, 0, 0x8058, 256, 256, 0, 0x80E1, 0x1401, p)
+  _tex_set(0x0DE1, 0x2801, 0x2601)
+  _tex_set(0x0DE1, 0x2800, 0x2601)
+  _g_unit(0x84C0)
+  free(p)
+  _seeds = id[0]
+  ret _seeds
+end
+
+# Only the parts of a piece that can be seen; standing: without what lies on the ground, which throws no shadow.
+fn _draw_piece(m Model, planes f64[], standing bool)
+  cells = m.paint.cells
+  if cells == null
+    draw3d(m)
+    ret
+  end
+  t = place_of3d(m)
+  from = 0
+  many = 0
+  for i in len(cells) / 9
+    o = i * 9
+    first = int(cells[o])
+    n = int(cells[o + 1]) + int(cells[o + 2])
+    if standing
+      first += int(cells[o + 1])
+      n = int(cells[o + 2])
+    end
+    if n == 0: continue
+    x = cells[o + 3] + t[12]
+    y = cells[o + 4] + t[13]
+    z = cells[o + 5] + t[14]
+    seen = true
+    for k in 5
+      a = planes[k * 4]
+      b = planes[k * 4 + 1]
+      c = planes[k * 4 + 2]
+      if a * x + b * y + c * z + planes[k * 4 + 3] < -(cells[o + 6] * abs(a) + cells[o + 7] * abs(b) + cells[o + 8] * abs(c)) - 0.05
+        seen = false
+        break
+      end
+    end
+    if not seen: continue
+    if from + many == first
+      many += n
+      continue
+    end
+    if many > 0: draw_some3d(m, from, many)
+    from = first
+    many = n
+  end
+  if many > 0: draw_some3d(m, from, many)
+end
+
+fn _town_depth()                                    # how far everything is; the roads lie above each other as they do in the picture
+  if len(_town_ones) == 0: ret
+  if _p_town_far == 0: _p_town_far = program3d(TOWN_DEPTH_VERTEX, TOWN_DEPTH_PIXEL)
+  _program(_p_town_far)
+  _t("seeds", 7, _seeds_picture())
+  _m("view", _view)
+  _v("eye", _eye[0], _eye[1], _eye[2])
+  at = _g_find(_now, "place")
+  for m in _town_ones
+    bind3d(m)
+    _g_matrix(at, 1, 0, place_of3d(m))
+    _draw_piece(m, _planes, false)
+  end
+  while len(_town_ones) > 0: pop(_town_ones)
+end
+
+global _lamp_clock = 0.0
+fn lamp_clock3d(t f64): _lamp_clock = t          # for std/town: the clock of its traffic lights
+
+fn _draw_town()
+  if len(_town_ones) == 0: ret
+  if _p_town == 0
+    _p_town = program3d(TOWN_VERTEX, TOWN_PIXEL)
+    for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: push(_at6, _g_find(_p_town, n))
+  end
+  _program(_p_town)
+  _t("seeds", 7, _seeds_picture())
+  _model_numbers()
+  _g_1i(_g_find(_now, "skin"), 3)
+  _f("night", 1.0 if look.sun_power < 1.0 else 0.0)
+  _f("lamp_clock", _lamp_clock)
+  _g_3f(_at6[1], 1, 1, 1)
+  for i, x in [0.12, 0.0, 0.0, 0.0, 40, 0]: _g_1f(_at6[2 + i], x)
+  for m in _town_ones
+    bind3d(m)
+    _g_matrix(_at6[0], 1, 0, place_of3d(m))
+    if m.paint.color != null: use_picture3d(m.paint.color, 3)
+    _draw_piece(m, _planes, false)
+  end
+  while len(_town_ones) > 0: pop(_town_ones)
+end
+
+global _coated_ones = new Model[0]
+global _p_coat = 0
+global _at4 = new i32[0]
+# The coats of animals: their program is made when the first of them is seen.
+fn _draw_coats()
+  if len(_coated_ones) == 0: ret
+  if _p_coat == 0
+    _p_coat = program3d(MODEL_VERTEX, COAT_PIXEL)
+    for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: push(_at4, _g_find(_p_coat, n))
+    for i in 8: push(_at4, _g_find(_p_coat, f"coat[{i}]"))
+  end
+  _program(_p_coat)
+  _model_numbers()
+  for m in _coated_ones
+    bind3d(m)
+    _g_matrix(_at4[0], 1, 0, place_of3d(m))
+    c = m.paint.tint
+    _g_3f(_at4[1], (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+    for i, x in [m.shine, 0.0, m.glow, m.clear, 32, 0]: _g_1f(_at4[2 + i], x)
+    k = m.paint.coat
+    for i in 8: _g_3f(_at4[8 + i], k[i * 3], k[i * 3 + 1], k[i * 3 + 2])
+    _disable(0x0B44)                          # where the skin folds its other side is seen
+    draw3d(m)
+    _enable(0x0B44)
+  end
+  while len(_coated_ones) > 0: pop(_coated_ones)
+end
+
+global _furry_ones = new Model[0]
+global _p_fur = 0
+global _at5 = new i32[0]
+# Animals with long hair: their skin, and layers above it as many as their hair is points long on the picture, from the outermost to the skin.
+fn _draw_furs()
+  if len(_furry_ones) == 0: ret
+  if _p_fur == 0
+    _p_fur = program3d(FUR_VERTEX, FUR_PIXEL)
+    for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis", "level", "grain"]: push(_at5, _g_find(_p_fur, n))
+    for i in 20: push(_at5, _g_find(_p_fur, f"coat[{i}]"))
+  end
+  _program(_p_fur)
+  _model_numbers()
+  for m in _furry_ones
+    bind3d(m)
+    t = place_of3d(m)
+    _g_matrix(_at5[0], 1, 0, t)
+    c = m.paint.tint
+    _g_3f(_at5[1], (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+    for i, x in [m.shine, 0.0, m.glow, m.clear, 33, 0]: _g_1f(_at5[2 + i], x)
+    k = m.paint.coat
+    for i in 20: _g_3f(_at5[10 + i], k[i * 3], k[i * 3 + 1], k[i * 3 + 2])
+    size = sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2])
+    x = t[12] - _eye[0]
+    y = t[13] + k[3] * 0.7 * size - _eye[1]
+    z = t[14] - _eye[2]
+    far = max(sqrt(x * x + y * y + z * z) - k[3] * 0.8 * size, 0.25)
+    points = k[1] * size * _high_points / (2 * _lens * far)
+    _g_1f(_at5[9], k[1] / max(points, 0.01))
+    many = 0 if points < 0.6 else int(max(3.0, min(26.0, points * 0.75))) if _fur_shift < 0.0 else int(max(3.0, min(20.0, 1 + points * 0.42)))
+    _g_1f(_at5[8], 0)
+    _disable(0x0B44)
+    draw3d(m)
+    _enable(0x0B44)
+    for i in many
+      _g_1f(_at5[8], min((many - i - max(_fur_shift, 0.0) * 0.98) / (many + 0.0), 1.0))
+      draw3d(m)
+    end
+  end
+  while len(_furry_ones) > 0: pop(_furry_ones)
+end
+
+# Light cars of std/car: each is one mesh; its program turns the wheels and lights the lamps.
+global _fleet_ones = new Model[0]
+global _p_fleet = 0
+global _at7 = new i32[0]
+fn _draw_fleet()
+  if len(_fleet_ones) == 0: ret
+  if _p_fleet == 0
+    _p_fleet = program3d(FLEET_VERTEX, FLEET_PIXEL)
+    for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis", "wheels", "axles", "lamps_on", "plate"]: push(_at7, _g_find(_p_fleet, n))
+  end
+  _program(_p_fleet)
+  _model_numbers()
+  for i, x in [0.5, 0.0, 0.0, 0.0, 41, 0]: _g_1f(_at7[2 + i], x)
+  _g_1i(_g_find(_now, "skin"), 3)
+  use_picture3d(_fleet_ones[0].paint.color, 3)
+  for m in _fleet_ones
+    bind3d(m)
+    _g_matrix(_at7[0], 1, 0, place_of3d(m))
+    c = m.paint.tint
+    _g_3f(_at7[1], (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+    k = m.paint.car
+    _g_3f(_at7[8], k[0], k[1], k[6])
+    _g_3f(_at7[9], k[7], k[8], k[9])
+    _g_3f(_at7[10], k[2], k[3], k[4] + k[5] * 2)
+    _g_1f(_at7[11], k[10])
+    draw3d(m)
+  end
+  while len(_fleet_ones) > 0: pop(_fleet_ones)
+end
+
+# What stands in _painted_ones: it has a program of its own.
+fn _draw_painted()
+  _draw_town()
+  _draw_fleet()
+  _draw_nature()
+  _draw_coats()
+  _draw_furs()
+  if len(_painted_ones) == 0: ret
+  _program(_p_painted)
+  _model_numbers()
+  for i, name in ["skin", "skin_bumps", "skin_rough", "skin_shines"]: _g_1i(_g_find(_now, name), 3 + i)
+  _disable(0x0B44)
+  for m in _painted_ones: _painted(m)
+  _enable(0x0B44)
+  while len(_painted_ones) > 0: pop(_painted_ones)
+end
+
+# The pictures of a model made elsewhere go to the places 3 .. 6 of the graphics card.
+fn _painted(m Model)
+  k = m.paint
+  bind3d(m)
+  _g_matrix(_at2[0], 1, 0, place_of3d(m))
+  _g_1f(_at2[2], m.shine)
+  _g_1f(_at2[4], m.glow)
+  _g_1f(_at2[5], m.clear)
+  _g_1f(_at2[6], 26)
+  use_picture3d(k.color, 3)
+  c = k.tint
+  _g_3f(_at2[1], (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+  if k.bumps != null: use_picture3d(k.bumps, 4)
+  if k.rough != null: use_picture3d(k.rough, 5)
+  if k.shines != null: use_picture3d(k.shines, 6)
+  _g_3f(_at2[7], k.strong if k.bumps != null else 0.0, 1.0 if k.rough != null else 0.0, 1.0 if k.shines != null else 0.0)
+  _g_3f(_at2[8], k.cut, 0.0 if k.hair else k.weave, 1.0 if k.human else 2 + k.weave if k.hair else 0.0)
+  _g_1f(_at2[3], max(m.metal, 1.0 if k.rough != null else 0.0))
+  one_side = k.cut > 0.0 and not k.both and not k.human and not k.hair       # leaves or hair that have a back of their own
+  if one_side: _enable(0x0B44)
+  draw3d(m)
+  if one_side: _disable(0x0B44)
+end
+
+global _shadow_at = 0
+global _leaves_at = 0
+global _cut_at = 0
+global _shadow_planes f64[]
+global _bright = false      # also what shines by itself
+global _glass_too = false   # glass stops rain, not light
+fn _shadows(m Model)
+  if not m.visible: ret
+  if _bright and m.paint != null and m.paint.car != null: ret      # they are drawn once, at their turn
+  if _bright and m.paint != null and m.paint.town
+    if _seen(m, _shadow_planes): push(_town_ones, m)
+    ret
+  end
+  if m._mesh != null and (m.clear == 0.0 or _glass_too) and (m.glow < 1.0 or _bright or m.pattern > 26) and m.pattern != 15 and m.pattern != 24 and _seen(m, _shadow_planes)
+    n = bind3d(m)
+    _g_matrix(_shadow_at, 1, 0, place_of3d(m))
+    if m.pattern == 14: _g_1f(_leaves_at, 1)
+    thin = m.pattern == 22 or m.pattern == 23 or m.paint != null and (m.paint.both or m.paint.cut > 0.0)
+    if thin: _disable(0x0B44)
+    if m.paint != null and m.paint.cut > 0.0
+      use_picture3d(m.paint.color, 3)
+      _g_1f(_cut_at, m.paint.cut)
+    end
+    if m.paint != null and m.paint.town: _draw_piece(m, _shadow_planes, true)
+    else: draw3d(m)
+    if m.paint != null and m.paint.cut > 0.0: _g_1f(_cut_at, 0)
+    if thin: _enable(0x0B44)
+    if m.pattern == 14: _g_1f(_leaves_at, 0)
+  end
+  for part in m.parts: _shadows(part)
+end
+
+fn _spot_of(c FilmCloud) f64[]
+  if c.holder == null: ret [c.x, c.y, c.z]
+  m = place_of3d(c.holder)
+  ret [m[0] * c.x + m[4] * c.y + m[8] * c.z + m[12], m[1] * c.x + m[5] * c.y + m[9] * c.z + m[13], m[2] * c.x + m[6] * c.y + m[10] * c.z + m[14]]
+end
+
+# Squares at random places, `each` of them at one place: the corners, a random moment, and which of them it is.
+fn _new_specks(count, each) Model
+  d = new f32[0]
+  seed = 1
+  let r f64[4]
+  for i in count
+    if i % each == 0
+      for k in 4
+        seed = seed * 1103515245 + 12345
+        r[k] = float(seed >> 8 & 0xFFFF) / 65536
+      end
+    end
+    if each > 1: r[1] = float(i % each) / each
+    for c in [0, 1, 3, 0, 3, 2]
+      for v in [r[0], r[1], r[2], c % 2 * 2 - 1.0, c / 2 * 2 - 1.0, r[3]]: push(d, v)
+    end
+  end
+  ret mesh3d(d, 0)
+end
+
+fn _draw_clouds()
+  if _clouds == null and _spray == null: ret
+  if _clouds == null: _clouds = new FilmCloud[0]
+  if _specks == null: _specks = _new_specks(5000, 1)
+  _program(_p_cloud)
+  _world()
+  _camera_of()
+  if _t_rain != null: _t("rain_map", 0, _t_rain.picture)
+  blow = wind3d()
+  _depth_mask(0)
+  _disable(0x0B44)
+  _blend(1, 0x303)
+  for c in _clouds
+    if not c.visible or c.count == 0 or (c._no >= 0 and c._no != place_no3d()): continue
+    n = c._numbers
+    p = _spot_of(c)
+    if c.life <= 0.0
+      far = n[0] * (0.4 if c.life == 0.0 else 0.45)
+      p = [_eye[0] + _ahead[0] * far, _eye[1] + _ahead[1] * far, _eye[2] + _ahead[2] * far]
+      if c.life < 0.0 and (_t_rain == null or p[1] > 60.0): continue
+    end
+    _v("at", p[0], p[1], p[2])
+    k = c.size
+    drift = 0.0 if c.life < 0.0 else 1.0 if c.life == 0.0 else min(0.4, c.life * 0.1)
+    _v("speed", c._speed[0] * k + blow[0] * drift, c._speed[1] * k, c._speed[2] * k + blow[1] * drift)
+    _v("area", n[0] * k, n[1] * k, n[2] * k)
+    _v("size", n[3] * k, n[4] * k, n[5])
+    _v("kind", c.life, n[6], n[7])
+    _light("first", c._first, 1)
+    _light("last", c._last, 1)
+    if c.life < 0.0
+      if _drops == null: _drops = _new_specks(900 * 12, 12)
+      bind3d(_drops)
+      _draw_arrays(4, 0, min(c.count, 900) * 72)
+    else
+      bind3d(_specks)
+      _draw_arrays(4, 0, min(c.count, 5000) * 6)
+    end
+  end
+  _draw_bits()
+  _enable(0x0B44)
+  _depth_mask(1)
+end
+
+# --- bits that fly by the laws of nature: spray, splashes, dust, tyre smoke, sparks ---
+struct _Bits
+  mesh Model
+  data f32[]
+  at f64[]                  # 10 numbers each: place, speed, age, life, size, strength
+  numbers f64[]             # gravity, drag, growth, strength, life, solidity, light
+  first i32
+  water bool
+  count i32
+  rest f64
+end
+
+global _spray _Bits
+global _dust _Bits
+global _veil _Bits          # fine water in the air
+global _fumes _Bits
+global _glints _Bits
+global _chance = 7
+const _MOST_BITS = 1400
+
+fn _new_bits(numbers f64[], color, water_ bool) _Bits
+  b = new _Bits
+  b.data = new f32[_MOST_BITS * 36]
+  b.at = new f64[_MOST_BITS * 10]
+  b.mesh = mesh3d(b.data, 0)
+  b.numbers = numbers
+  b.first = color
+  b.water = water_
+  ret b
+end
+
+fn _any() f64
+  _chance = (_chance * 48271 + 11) & 0x7FFFFFFF
+  x = _chance ^ _chance >> 13
+  x = (x * 1540483477) & 0x7FFFFFFF
+  ret float(x ^ x >> 15 & 0xFFFF) / 0x7FFFFFFF
+end
+
+# many bits of a size at a place with a speed. kinds: "splash" "dust" "smoke" "sparks"; "hit" and "wheel" are dust, or water on wet ground
+fn burst(kind str, x f64, y f64, z f64, vx f64, vy f64, vz f64, many f64, size f64): _burst(kind, [x, y, z, vx, vy, vz, many, size])
+
+fn _burst(kind str, n f64[])
+  if _spray == null
+    _spray = _new_bits([9.8, 0.5, 0.6, 0.75, 0.9, 0.85, 0], 0xDCE6F0, true)
+    _veil = _new_bits([2, 2.2, 2.5, 0.2, 1.1, 0.9, 0], 0xDCE6F0, false)
+    _dust = _new_bits([0.15, 2.6, 3.5, 0.3, 1.8, 0.9, 0], 0xB8A48A, false)
+    _fumes = _new_bits([-0.5, 1.4, 4, 0.28, 2.2, 0.9, 0], 0xD8D8D8, false)
+    _glints = _new_bits([7, 0.6, -0.6, 0.95, 0.8, 0, 14], 0xFFA040, true)
+  end
+  wet = look.wet > 0.3
+  many = n[6]
+  b = _dust
+  if kind == "splash" or (wet and kind != "sparks")
+    _throw_bits(_veil, n, many * (0.5 if kind == "wheel" else 0.12))
+    many = many * (3 if kind == "wheel" else 5)
+    b = _spray
+  elif kind == "smoke": b = _fumes
+  elif kind == "sparks": b = _glints
+  elif kind == "wheel": many = many * 0.12 * look.dust
+  if kind == "wheel" and look.snow > 0.3: many = many * 5
+  _throw_bits(b, n, many)
+end
+
+fn _throw_bits(b _Bits, n f64[], many f64)
+  b.rest += many
+  power = sqrt(n[3] * n[3] + n[4] * n[4] + n[5] * n[5])
+  while b.rest >= 1.0
+    b.rest -= 1
+    at = b.count
+    if at < _MOST_BITS: b.count += 1
+    else: at = int(_any() * (_MOST_BITS - 1))
+    at = at * 10
+    turned = _any() * 6.283185307179586
+    wild = power * 0.45 * sqrt(_any())
+    p = b.at
+    k = 0.5 + _any() * 0.8
+    p[at] = n[0] + cos(turned) * n[7] * 2
+    p[at + 1] = n[1] + n[7] * 0.5
+    p[at + 2] = n[2] + sin(turned) * n[7] * 2
+    p[at + 3] = n[3] * k + cos(turned) * wild
+    p[at + 4] = n[4] * k + _any() * wild * 0.6
+    p[at + 5] = n[5] * k + sin(turned) * wild
+    p[at + 6] = 0
+    p[at + 7] = b.numbers[4] * (0.5 + _any() * 0.7)
+    p[at + 8] = min(n[7] * (0.4 + _any()) * (0.13 if b.water else 1.0), 0.045 if b.water else 0.5)
+    p[at + 9] = floor(_any() * 30)
+  end
+end
+
+fn _move_bits(dt f64)
+  if dt > 0.0: _air_sounds()
+  if _spray == null: ret
+  blow = wind3d()
+  for b in [_spray, _veil, _dust, _fumes, _glints]
+    p = b.at
+    n = b.numbers
+    slow = 1 / (1 + n[1] * dt)
+    i = 0
+    while i < b.count
+      at = i * 10
+      p[at + 6] = p[at + 6] + dt
+      if p[at + 6] >= p[at + 7]
+        b.count -= 1                           # the last one takes its place
+        for k in 10: p[at + k] = p[b.count * 10 + k]
+        continue
+      end
+      p[at + 3] = blow[0] * 0.3 + (p[at + 3] - blow[0] * 0.3) * slow
+      p[at + 4] = (p[at + 4] - n[0] * dt) * slow
+      p[at + 5] = blow[1] * 0.3 + (p[at + 5] - blow[1] * 0.3) * slow
+      for k in 3: p[at + k] = p[at + k] + p[at + 3 + k] * dt
+      i += 1
+    end
+  end
+end
+
+fn _draw_bits()
+  if _spray == null: ret
+  for b in [_spray, _veil, _dust, _fumes, _glints]
+    if b.count == 0: continue
+    p = b.at
+    d = b.data
+    o = 0
+    for i in b.count
+      at = i * 10
+      a = p[at + 6] / p[at + 7]
+      s = p[at + 8] * (1 + b.numbers[2] * a)
+      k = b.numbers[3] * (1 - a) * min(1.0, a * 12 + 0.2) + p[at + 9]
+      for c in [0, 1, 3, 0, 3, 2]
+        d[o] = p[at]
+        d[o + 1] = p[at + 1]
+        d[o + 2] = p[at + 2]
+        d[o + 3] = s if c % 2 == 1 else -s
+        d[o + 4] = s if c / 2 == 1 else -s
+        d[o + 5] = k
+        o += 6
+      end
+    end
+    remesh3d(b.mesh, d)
+    _v("size", 0, 0, 0)
+    _v("kind", -1000 if b.water else 1000, b.numbers[5], b.numbers[6])
+    _light("first", b.first, 1)
+    _light("last", b.first, 1)
+    bind3d(b.mesh)
+    _draw_arrays(4, 0, b.count * 6)
+  end
+end
+
+fn _shadow_picture(view f32[])
+  _m("view", view)
+  _shadow_planes = _planes_of(view)
+  _shadows(_s.root)
+end
+
+# Everything that is drawn from other places than the camera: from the sun, from lamps, from above.
+fn _draw_shadows()
+  _set_sun()
+  _choose_lamps()
+  _program(_p_shadow)
+  _shadow_at = _g_find(_now, "place")
+  _leaves_at = _g_find(_now, "leaves")
+  _cut_at = _g_find(_now, "cut")
+  _g_1i(_g_find(_now, "skin"), 3)
+  _f("time", _time - _behind)
+  _enable(0x8037)
+  _offset(1.5, 2)
+  _into(_t_shadow)
+  _clear(0x100)
+  _shadow_picture(_shade)
+  if _shades > 0
+    _lamp_shade = new f32[0]
+    _into(_t_lamps)
+    _clear(0x100)
+    half = _SHADOW / 2
+    for i in _shades
+      v = _lamp_view(i)
+      for x in v: push(_lamp_shade, x)
+      _viewport(i % 2 * half, i / 2 * half, half, half)
+      _shadow_picture(v)
+    end
+  end
+  _disable(0x8037)
+  if look.wet > 0.0 or look.snow > 0.0
+    if _t_rain == null: _t_rain = _target(1024, 1024, 0x81A6)
+    size = 26.0
+    _rain_top = floor(_eye[1]) + 80
+    x = floor((_eye[0] + _ahead[0] * 12) / 4) * 4
+    z = floor((_eye[2] + _ahead[2] * 12) / 4) * 4
+    _rain_view = _rows([1 / size, 0.0, 0, 0, 0, -1 / size, 0, -1.0 / 60, 0], x, _rain_top - 60, z)
+    _into(_t_rain)
+    _clear(0x100)
+    _glass_too = true
+    _shadow_picture(_rain_view)
+    _glass_too = false
+  else: _rain_view = null
+end
+
+# One picture with all light in it, not yet as the eye sees it. It ends up in _t_mixed; how far out of focus a point is, beside its color.
+fn _draw_light(width, height, sample)
+  _picture_number += 1
+  place3d()
+  _s = stage3d()
+  _set_camera(width, height, sample)
+  if _on_view != null and sample < 1
+    look_from = _on_view
+    look_from(_eye[0], _eye[1], _eye[2])
+    place3d()                                  # what was made just now
+    if _near_most > 0.0: _set_camera(width, height, sample)
+  end
+  if sample < 1 or sample % 4 == 0: _draw_shadows()
+
+  _into(_t_scene)
+  _clear(0x100)
+  _color_mask(0, 0, 0, 0)                      # first only how far everything is: then no point is painted twice
+  _program(_p_shadow)
+  _shadow_at = _g_find(_now, "place")
+  _leaves_at = _g_find(_now, "leaves")
+  _cut_at = _g_find(_now, "cut")
+  _g_1i(_g_find(_now, "skin"), 3)
+  _f("time", _time - _behind)
+  _enable(0x8037)
+  _offset(0.5, 1)
+  _bright = true
+  _shadow_picture(_view)
+  _bright = false
+  _town_depth()
+  _disable(0x8037)
+  _into(_t_scene)
+  _color_mask(1, 1, 1, 1)
+  _program(_p_model)
+  _model_numbers()
+  _models(_s.root, false)
+  _draw_painted()
+  _program(_p_sky)
+  _f("disk", look.sun_size)
+  _world()
+  _camera_of()
+  _draw_arrays(4, 0, bind3d(_cover))
+
+  _into(_t_air)
+  _program(_p_air)
+  _world()
+  _camera_of()
+  _m("shade", _shade)
+  _t("dark", 0, _t_shadow.picture)
+  _t("depth", 1, _depth)
+  _t("normals", 2, _normals)
+  _t("lamp_dark", 3, _t_lamps.picture)
+  _v("much", look.corners, look.beams, _s.far)
+  _v("points", _t_air.width, _t_air.height, 0)
+  _fill()
+  _into(_t_air2)
+  _program(_p_smooth)
+  _t("picture", 0, _t_air.picture)
+  _t("depth", 1, _depth)
+  _v("points", _t_air.width, _t_air.height, 0)
+  _f("near", _near)
+  _f("end", _end)
+  _fill()
+
+  _into(_t_mixed)
+  _program(_p_mix)
+  _world()
+  _camera_of()
+  _t("picture", 0, _t_scene.picture)
+  _t("depth", 1, _depth)
+  _t("normals", 2, _normals)
+  _t("around", 3, _t_air2.picture)
+  _v("points", width, height, 0)
+  sharp = _sharp_at()     # as with a real lens: the farther it looks and the wider it is, the more is sharp
+  _v("lens", sharp, look.blur * _calm * 0.012 / _lens * _whole_high * min(2.4 / _lens / max(sharp, 0.1), 2.5), _whole_high * 0.022)
+  _fill()
+
+  _into(_t_front)                              # what can be seen through
+  _color_mask(1, 1, 1, 0)
+  _enable(0x0BE2)
+  _blend(1, 0x303)
+  _program(_p_model)
+  _model_numbers()
+  _depth_mask(0)
+  _models(_s.root, true)
+  _draw_painted()
+  _depth_mask(1)
+  _draw_clouds()
+  _disable(0x0BE2)
+  _color_mask(1, 1, 1, 1)
+end
+
+fn _model_numbers()
+  _world()
+  _camera_of()
+  _m("shade", _shade)
+  _t("dark", 0, _t_shadow.picture)
+  _t("lamp_dark", 1, _t_lamps.picture)
+  if _t_rain != null: _t("rain_map", 2, _t_rain.picture)
+  _f("dark_size", _SHADOW)
+  if _city != null: _v("city", _city[0], _city[1], _city[2])
+end
+
+# From light to the picture on the screen or in the file `to`.
+fn _develop(from i32, to FilmTarget, width, height, saving bool)
+  source = from
+  if look.blur > 0.0
+    _into(_t_half)
+    _program(_p_copy)
+    _t("picture", 0, from)
+    _f("part", 1)
+    _fill()
+    _into(_t_soft)
+    _program(_p_focus)
+    _t("picture", 0, _t_half.picture)
+    _v("points", _t_half.width, _t_half.height, 0)
+    _v("lens", 0, 0, _whole_high * 0.022)
+    _fill()
+    _into(_t_focus)
+    _program(_p_lay)
+    _t("picture", 0, from)
+    _t("soft", 1, _t_soft.picture)
+    _v("points", _t_half.width, _t_half.height, 0)
+    _fill()
+    source = _t_focus.picture
+  end
+  _finish_picture(source, to, width, height, saving)
+end
+
+fn _finish_picture(source i32, to FilmTarget, width, height, saving bool)
+  n = len(_t_glow)
+  if look.glow > 0.0 and n > 1
+    _program(_p_down)
+    from = source
+    for i in n
+      _into(_t_glow[i])
+      _t("picture", 0, from)
+      _v("points", _whole_wide if i == 0 else _t_glow[i - 1].width, _whole_high if i == 0 else _t_glow[i - 1].height, 1.0 if i == 0 else 0.0)
+      _fill()
+      from = _t_glow[i].picture
+    end
+    _program(_p_up)
+    _enable(0x0BE2)
+    _blend(1, 1)
+    for j in n - 1
+      i = n - 2 - j
+      _into(_t_glow[i])
+      _t("picture", 0, _t_glow[i + 1].picture)
+      _v("points", _t_glow[i + 1].width, _t_glow[i + 1].height, 0)
+      _fill()
+    end
+    _disable(0x0BE2)
+  end
+  plain = saving or _gather                    # else the stairs at edges are made smooth in one more step
+  if plain: _into(to)
+  else: _into(_t_plain)
+  _program(_p_final)
+  _t("picture", 0, source)
+  _t("spread", 1, _t_glow[0].picture)
+  _v("points", _whole_wide, _whole_high, float(_picture_number % 97))
+  _v("tone", look.exposure * (1 - _dark), look.contrast, look.color)
+  _v("film", look.warm, look.grain, look.edges)
+  _v("frame", look.bars, look.glow / n, float(width) / height)
+  _f("sharper", (0.30 + 0.5 * (1 - float(_wide) / _whole_wide)) if _gather else 0.0)
+  _fill()
+  if not plain
+    _into(to)
+    _program(_p_edges)
+    _t("picture", 0, _t_plain.picture)
+    _v("points", _whole_wide, _whole_high, 0)
+    _fill()
+  end
+  _draw_titles(width, height)
+end
+
+fn _draw_titles(width, height)
+  if _titles == null: ret
+  for t in _titles
+    at = _time - t.start
+    if at < 0.0 or at > t.seconds: continue
+    size = max(int(height * t.size), 8)
+    if t._drawn == null or t._height != size or t._drawn.text != t.text
+      t._drawn = new_caption3d(t.text, size, t.color)
+      t._height = size
+    end
+    soft = min(0.7, t.seconds / 3)
+    strength = min(min(at, t.seconds - at) / soft, 1.0)
+    c = t._drawn
+    caption3d(c, max((width - caption_width3d(c)) / 2, 0), max(int(height * t.y) - c._height / 2, 0), strength * (1 - _dark))
+  end
+end
+
+# --- a picture in a window: fewer points are drawn than are shown, each time a little beside the last ones. What was seen before is moved to where it is
+# now and stays, so after a few pictures all points are there: sharp edges, and more than twice as many pictures a second. How many points are drawn
+# follows from the time a picture takes; look.quality is the most, 1 all of them.
+global _part = 0.7           # of the points along a side
+global _part_most = 1.0      # more was too slow a while ago
+global _part_until = 0.0
+global _slow = 0.0           # seconds for the last pictures, and how many of them
+global _slow_many = 0
+global _last_paint = 0.0
+global _fresh = true         # nothing to add to
+global _eye_was f64[]
+fn drawn_part3d() f64 = _part
+
+global _paint_high = 720
+fn _choose_part(now f64)
+  _slow += min(now - _last_paint, 0.035)       # one long pause says nothing
+  _slow_many += 1
+  _last_paint = now
+  if _slow_many < 20: ret
+  each = _slow / 20
+  _slow = 0
+  _slow_many = 0
+  if now < 1.5: ret
+  if now > _part_until: _part_most = 1.0
+  low = 0.8 if look.quality > 1.0 else max(0.36, min(0.5, 380.0 / max(_paint_high, 1)))     # a big screen has points enough
+  _part_most = max(_part_most, low)
+  _part = max(_part, low)
+  if each > 0.0179 and _part > low             # below 56 pictures a second
+    _part_most = _part * 0.97
+    _part_until = now + 20
+    _part = max(_part * (0.85 if each > 0.024 else 0.94), low)
+  elif each < 0.0173: _part = max(min(_part * 1.07, _part_most), _part)
+end
+
+fn _paint(width, height)
+  now = seconds()
+  _paint_high = height
+  if _shots == null: _time = now
+  _choose_part(now)
+  _aim(_time)
+  q = 1.0 if _saving else max(0.4, min(1.0, look.quality)) * _part
+  _gather = not _saving
+  _many = 0.35 if _gather else 1.0
+  _sizes(max(int(width * q), 16), max(int(height * q), 16), width, height)
+  _draw_light(_wide, _high, -1)
+  from = _t_mixed.picture
+  if _gather: from = _add_old()
+  _develop(from, FilmTarget(0, 0, width, height), width, height, false)
+  _gather = false
+  _many = 1
+  captions3d(width, height)
+end
+
+# How much each thing that moves by itself has moved in the picture: cars, people, their hands.
+fn _draw_moves()
+  if _p_moves == 0: _p_moves = program3d(MOVES_VERTEX, MOVES_PIXEL)
+  if _t_moves == null
+    _t_moves = _target(_wide, _high, 0x881A)
+    _join(0x8D00, _depth)
+    _check()
+  end
+  _into(_t_moves)
+  _clear_color(0, 0, 0, 0)
+  _clear(0x4000)
+  _program(_p_moves)
+  _m("view", _view)
+  _m("still", _still_view)
+  _m("was", _view_was)
+  _moves_at = _g_find(_now, "place")
+  _moves_from = _g_find(_now, "before")
+  _depth_mask(0)
+  _enable(0x8037)
+  _offset(-1, -2)
+  _moved(_s.root)
+  _disable(0x8037)
+  _depth_mask(1)
+end
+
+global _moves_at = 0
+global _moves_from = 0
+fn _moved(m Model)
+  if not m.visible or m.paint != null and m.paint.town: ret
+  if m._mesh != null
+    was = before3d(m)
+    if was != null
+      if _seen(m, _planes)
+        bind3d(m)
+        _g_matrix(_moves_at, 1, 0, place_of3d(m))
+        _g_matrix(_moves_from, 1, 0, was)
+        draw3d(m)
+      end
+      keep_place3d(m)
+    end
+  end
+  for part in m.parts: _moved(part)
+end
+
+fn _add_old() i32
+  if _p_gather == 0: _p_gather = program3d(COVER_VERTEX, GATHER_PIXEL)
+  if _t_old == null
+    _t_old = [_target(_whole_wide, _whole_high, 0x881A), _target(_whole_wide, _whole_high, 0x881A)]
+    _fresh = true
+  end
+  if _eye_was != null and abs(_eye[0] - _eye_was[0]) + abs(_eye[1] - _eye_was[1]) + abs(_eye[2] - _eye_was[2]) > 12.0: _fresh = true
+  if _view_was == null: _view_was = _still_view
+  _draw_moves()
+  _into(_t_old[1])
+  _program(_p_gather)
+  _camera_of()
+  _v("eye", _eye[0], _eye[1], _eye[2])
+  _t("picture", 0, _t_mixed.picture)
+  _t("depth", 1, _depth)
+  _t("old", 2, _t_old[0].picture)
+  _t("moves", 3, _t_moves.picture)
+  _m("was", _view_was)
+  _v("points", _wide, _high, 0)
+  _v("whole", _whole_wide, _whole_high, 0)
+  _v("shift", _jx, _jy, 1.0 if _fresh else 0.0)
+  _fill()
+  _fresh = false
+  _eye_was = _eye
+  _view_was = _still_view
+  t = _t_old[0]
+  _t_old[0] = _t_old[1]
+  _t_old[1] = t
+  ret _t_old[0].picture
+end
+
+# --- playing and saving ---
+# The film goes on in _run_to(): in a window, into an .mp4, a .wav, one picture, or through the checks. run_film() rolls to the end; after action() each
+# shot(...) rolls to the end of the shot before it, and the program goes on from there.
+global _mode = ""           # "" no film is running, "play" "mp4" "wav" "picture" "check"
+global _path str
+global _frame = 0           # pictures made, 24 for each second
+global _acting = false
+global _told = 0.0          # after action(): the second of the film where the program stands
+global _second = 0.0        # of the one picture
+global _file FilmFile
+global _points ptr
+global _waves i32[]
+global _shown = -1
+
+fn _open_film(mode str, path str, width, height)
+  _mode = mode
+  _path = path
+  _frame = 0
+  _shown = -1
+  _time = 0
+  _behind = 0
+  if mode != "play"
+    poll_window()
+    _saving = mode != "wav"
+    sound_mode3d(2 if mode == "picture" else 1)
+    quick3d(mode == "check")
+    if mode == "wav": _waves = new i32[0]
+    elif mode == "check": _open_check()
+    else: _t_out = _file_size(width, height)
+    if mode == "mp4"
+      _file = _new_film(path, _t_out.width, _t_out.height)
+      _points = pixels(_t_out.width * _t_out.height * 4)
+    end
+  end
+  step3d(0)
+end
+
+# What the words behind the name of the program ask for.
+fn _open_asked()
+  a = args()
+  name = a[1] if len(a) > 1 else ""
+  end_ = name[-4:]
+  if end_ == ".mp4": _open_film("mp4", name, int(a[2]) if len(a) > 3 else 0, int(a[3]) if len(a) > 3 else 0)
+  elif end_ == ".wav": _open_film("wav", name, 0, 0)
+  elif name == "check": _open_film("check", a[2] if len(a) > 2 else "check.jpg", 0, 0)
+  elif end_ == ".png" or end_ == ".bmp" or end_ == ".jpg"
+    _second = float(a[2]) if len(a) > 2 else 0.0
+    _open_film("picture", name, 0, 0)
+  else: _open_film("play", "", 0, 0)
+end
+
+fn _run_to(until f64)
+  if _acting                                   # the program has just changed things
+    watch3d(true)
+    step3d(0)
+  end
+  if _mode == "play"
+    _play(until)
+    ret
+  end
+  while _frame < int(until * 24 + 0.5) and _mode != ""
+    if _mode == "picture"
+      if _frame == int(_second * 24 + 0.5)
+        _draw_moment()
+        break
+      end
+      _aim(_time)                              # some cameras go after what they look at
+      watch3d(_frame + 2 >= int(_second * 24 + 0.5))
+      _next_moment(_frame)
+      _frame += 1
+    elif _mode == "mp4": _film_picture()
+    else
+      wave = _even(record3d(2000))
+      if _mode == "wav"
+        for i in 2000: push(_waves, wave[i] if wave != null else 0)
+      end
+      if _mode == "check": _check_picture(wave)
+      watch3d(_mode == "check" and _frame % _CHECK_EACH >= _CHECK_EACH - 2)
+      _next_moment(_frame)
+      _frame += 1
+    end
+  end
+end
+
+# A film with only steps and wind is not left too quiet: what is quiet for seconds becomes up to 4 times louder, loud things stay as they are.
+global _sensed = 0.002          # how loud it has been lately, as a square
+global _raised = 2.0
+fn _even(wave i32[]) i32[]
+  if wave == null: ret null
+  n = len(wave)
+  sum = 0.0
+  for w in wave
+    a = ((w << 16) >> 16) / 32768.0
+    b = (w >> 16) / 32768.0
+    sum += (a * a + b * b) * 0.5
+  end
+  _sensed = max(sum / n, _sensed * 0.975)
+  want = max(1.0, min(4.0, sqrt(0.008 / max(_sensed, 0.0000001))))
+  from = min(_raised, want)
+  _raised = min(want, from + 0.03)
+  if _raised < 1.001: ret wave
+  for i in n
+    k = from + (_raised - from) * i / n
+    w = wave[i]
+    a = _soft_top(((w << 16) >> 16) * k)
+    b = _soft_top((w >> 16) * k)
+    wave[i] = (a & 0xFFFF) | (b << 16)
+  end
+  ret wave
+end
+
+fn _soft_top(v f64) i32
+  if abs(v) < 24000.0: ret int(v)
+  over = (abs(v) - 24000) / 8000
+  ret int((24000 + 8000 * over / (1 + over)) * (1.0 if v > 0.0 else -1.0))
+end
+
+fn _film_picture()
+  _time = _frame / 24.0
+  _add_sound(_file, _frame)                    # from here to the next picture
+  _draw_frame(_t_out, 1.0 / 24)
+  _read_points(_t_out, _points)
+  _add_picture(_file, _points, _frame)
+  _frame += 1
+  all = max(int(film_length() * 24 + 0.5), 1)
+  done = _frame * 20 / all
+  if _acting: done = _frame / 120              # how long it becomes is not known yet
+  if done != _shown
+    _shown = done
+    text = f"{_path} {done * 5} s" if _acting else f"{_path} {done * 5}%"
+    print(text)
+    _new_title(stage3d().window, wide(text))
+  end
+  if not poll_window(): _stop_film()
+end
+
+fn _draw_moment()
+  watch3d(true)
+  step3d(0)
+  _draw_frame(_t_out, 1.0 / 24)
+  _save_picture(_path, _points_of(_t_out), _t_out.width, _t_out.height)
+  _stop_film()
+end
+
+# The world lives on until _time: slower in a slow shot.
+fn _go_on(dt f64)
+  k = 1.0
+  if _shots != null: k = _shots[_shot_at(_time - dt * 0.5)].slow
+  if k <= 0.0: k = 1
+  _behind += dt * (1 - k)
+  step3d(dt * k)
+end
+
+fn _next_moment(k)
+  _time = (k + 1) / 24.0
+  _go_on(1.0 / 24)
+  _aim(_time)
+  place3d()
+end
+
+# The film is over or was closed. After action() nothing of the program may follow a film that was closed.
+fn _stop_film()
+  _finish_film()
+  if _acting: exit(0)
+end
+
+fn _finish_film()
+  mode = _mode
+  _mode = ""
+  if mode == "mp4"
+    _close_film(_file)
+    free(_points)
+    if _acting: print(f"{_path} 100%")
+  elif mode == "wav": write_waves3d(_path, _waves)
+  elif mode == "check": _close_check()
+  if mode != "play"
+    sound_mode3d(0)
+    watch3d(true)
+    if _saving: _g_frame(0x8D40, 0)
+    _saving = false
+  end
+end
+
+fn _play(until f64)
+  stage = stage3d()
+  begin = seconds() - _time
+  last = _time
+  while last < until
+    if not poll_window()
+      _mode = ""
+      if _acting: exit(0)
+      ret
+    end
+    now = min(seconds() - begin, until)
+    dt = now - last
+    if dt > 0.25                               # the window was moved or the computer was busy: go on from there
+      begin += dt - 0.04
+      now = last + 0.04
+      dt = 0.04
+    end
+    _time = now
+    _go_on(dt)
+    last = now
+    place3d()
+    let area i32[4]
+    _client(stage.window, area)
+    if area[2] > 0 and area[3] > 0: _paint(area[2], area[3])
+    _swap(stage.dc)
+    if stage.window == _front_window() and _key(27) & 0x8000 != 0
+      _mode = ""
+      if _acting: exit(0)
+      ret
+    end
+    if seconds() - begin - now < 0.002: sleep(5)
+  end
+end
+
+fn run_film()
+  if _mode == ""
+    if _shots == null and len(args()) < 2
+      run3d()
+      ret
+    end
+    _open_asked()
+  end
+  _told = film_length()
+  _run_to(max(_told, 1.0 / 24))
+  if _mode == "picture": _draw_moment()        # its second is behind the end
+  if _mode != "": _finish_film()
+end
+
+# --- the checks ---
+# film.exe check  runs through the film without making it, looks four times a second whether everything is as it should be, and puts small pictures of all shots on one sheet.
+const _CHECK_EACH = 6
+struct _Watch               # what is known of one shot
+  no i32
+  start f64
+  shot FilmShot
+  times i32                 # looked at so many times; so many of them ...
+  gone i32
+  hidden i32
+  before i32[]              # points of it covered by each actor, and by all else
+  small i32
+  soft i32
+  headless i32
+  inside i32
+  wet i32
+  nobody i32
+  alone i32                 # the second of shot_two() was not seen
+  gone_at f64
+  gone_where str
+  head_where str
+  size f64
+  lost str                  # who is nearest if nobody is seen
+  clear_ i32[]              # for each actor: seen well, seen only as a spot
+  spot i32[]
+  low f64[]                 # how high they stood at the beginning
+  things Model[]            # what is shown in this place, and whether it was from the beginning
+  was bool[]
+  came f64[]                # the second it appeared, -1 when it has been in the picture
+  pictures i32
+  words str[]
+end
+struct _Small
+  points ptr
+  no i32
+end
+global _watch _Watch
+global _bad i32[]           # shots with something wrong
+global _smalls _Small[]
+global _said = 0
+global _loud = 0.0
+global _loud_times = 0
+global _loudest = 0
+
+fn _open_check()
+  shape = _picture_shape()
+  _t_out = _target(400, max(int(400 / shape) / 2 * 2, 16), 0x8058)
+  _smalls = new _Small[0]
+  _bad = new i32[0]
+  _watch = null
+  _said = 0
+  _loud = 0
+  _loud_times = 0
+  _loudest = 0
+end
+
+fn _check_picture(wave i32[])
+  if wave != null
+    sum = 0.0
+    for v in wave
+      a = v << 16 >> 16
+      b = v >> 16
+      sum += float(a) * a + float(b) * b
+      _loudest = max(_loudest, max(abs(a), abs(b)))
+    end
+    sum = sum / len(wave) / 2147483648.0
+    if sum > 0.00001
+      _loud += sum
+      _loud_times += 1
+    end
+  end
+  if _shots == null: ret
+  if _frame % _CHECK_EACH == 0 or _watch == null: _inspect()
+end
+
+fn _subject_of(s FilmShot) Model
+  if s.of != null: ret s.of
+  ret s.beside if s.beside != null else s.follow
+end
+
+fn _name_of(m Model) str
+  a = _actor_of(m) if m != null else null
+  if a == null: ret "what it is about"
+  ret "the " + _words_of(a.name, "_", " ") + ("'s head" if m == a.head else "")
+end
+
+fn _words_of(t str, old str, new_ str) str
+  r = ""
+  for p in split(t, old): r = r + (new_ if r != "" else "") + p
+  ret r
+end
+
+# Where a place of the world is in the picture: x and y from -1 to 1, then how far in front of the camera; high is the part of the picture between the bars.
+fn _in_picture(x f64, y f64, z f64) f64[]
+  dx = x - _eye[0]
+  dy = y - _eye[1]
+  dz = z - _eye[2]
+  deep_ = dx * _ahead[0] + dy * _ahead[1] + dz * _ahead[2]
+  let n f64[2]
+  n[0] = _right[0] * _right[0] + _right[1] * _right[1] + _right[2] * _right[2]
+  n[1] = _above[0] * _above[0] + _above[1] * _above[1] + _above[2] * _above[2]
+  k = max(abs(deep_), 0.001)
+  ret [(dx * _right[0] + dy * _right[1] + dz * _right[2]) / n[0] / k, (dx * _above[0] + dy * _above[1] + dz * _above[2]) / n[1] / k / _free_part(), deep_]
+end
+
+fn _free_part() f64
+  if look.bars <= 0.0: ret 1
+  ret min(_picture_shape() / look.bars, 1.0)
+end
+
+fn _where(p f64[]) str
+  if p[2] <= 0.0: ret "behind the camera"
+  if abs(p[0]) >= abs(p[1]): ret "to the right" if p[0] > 0.0 else "to the left"
+  ret "above" if p[1] > 0.0 else "below"
+end
+
+fn _outside(p f64[]) bool = p[2] <= 0.0 or abs(p[0]) > 1.0 or abs(p[1]) > 1.0
+
+# What is looked at has its surface a little before its middle: a face, not the inside of a head.
+fn _sharp_at() f64 = _focus if _focus > 0.0 else _s.far - min(0.13, _s.far * 0.16)
+
+# How wide the spot is that the lens makes of a point so far away, as a part of the height of the picture
+fn _spot_at(deep_ f64) f64
+  sharp = _sharp_at()
+  c = abs(deep_ - sharp) / max(deep_, 0.01) * look.blur * _calm * 0.012 / _lens * min(2.4 / _lens / max(sharp, 0.1), 2.5)
+  ret 2 * min(c, 0.022)
+end
+
+const _EYES_WIDE = 240
+const _EYES_HIGH = 136
+global _seen_rows i32[]          # of each number: points, lowest and highest row
+
+fn _count_rows(n f32[], many)
+  if _seen_rows == null or len(_seen_rows) < many * 3: _seen_rows = new i32[many * 3 + 60]
+  for i in many
+    _seen_rows[i * 3] = 0
+    _seen_rows[i * 3 + 1] = _EYES_HIGH
+    _seen_rows[i * 3 + 2] = -1
+  end
+  edge = int(_EYES_HIGH * (1 - _free_part()) / 2)
+  for y in _EYES_HIGH
+    if y < edge or y >= _EYES_HIGH - edge: continue
+    for x in _EYES_WIDE
+      who = int(n[(y * _EYES_WIDE + x) * 4])
+      if who <= 0: continue
+      if who == _SUBJECT: who = 0
+      if who >= many: continue
+      _seen_rows[who * 3] = _seen_rows[who * 3] + 1
+      _seen_rows[who * 3 + 1] = min(_seen_rows[who * 3 + 1], y)
+      _seen_rows[who * 3 + 2] = max(_seen_rows[who * 3 + 2], y)
+    end
+  end
+end
+
+fn _inspect()
+  watch3d(true)
+  step3d(0)
+  place3d()
+  _aim(_time)
+  place3d()
+  s = _shots[_shot]
+  w = _watch
+  if w == null or w.shot != s
+    if w != null: _judge(w)
+    w = new _Watch
+    w.no = _shot + 1
+    w.start = _time
+    w.shot = s
+    w.words = new str[0]
+    w.clear_ = new i32[len(actors3d())]
+    w.spot = new i32[len(actors3d())]
+    w.things = new Model[0]
+    w.was = new bool[0]
+    w.came = new f64[0]
+    _watch = w
+  end
+  first = w.times == 0
+  w.times += 1
+  _s = stage3d()
+  _set_camera(_EYES_WIDE, _EYES_HIGH, -1)
+  eye = [_eye[0], _eye[1], _eye[2]]
+  all = actors3d()
+  while len(w.clear_) < len(all)
+    push(w.clear_, 0)
+    push(w.spot, 0)
+  end
+  tall = _EYES_HIGH * _free_part()
+  m = _subject_of(s)
+  who = 0
+  points = 0
+  span = 0.0
+  if m != null
+    who = m.who
+    m.who = _SUBJECT
+    _count_rows(_who_picture(_EYES_WIDE, _EYES_HIGH, _SUBJECT, false, false), 1)
+    points = _seen_rows[0]
+    _keep_points()
+    span = (_seen_rows[2] - _seen_rows[1] + 1) / tall
+  end
+  _count_rows(_who_picture(_EYES_WIDE, _EYES_HIGH, 0, false, false), len(all) + 1)
+  if m != null: _count_before(w, len(all) + 1)
+  if m != null
+    m.who = who
+    a = _actor_of(m)
+    b = _box_of(m)
+    p = _in_picture((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
+    if points == 0 and m.visible and _is_here(m) and not _outside(p)     # less than a dot
+      w.small += 1
+      w.size = max(w.size, (b[4] - b[1]) / 2 / _lens / p[2] / _free_part())
+    elif points == 0
+      if w.gone == 0
+        w.gone_at = _time
+        w.gone_where = _where(p) if m.visible else "it is not visible"
+      end
+      w.gone += 1
+    else
+      w.size = max(w.size, span)
+      if _seen_rows[0] * 5 < points and not _is_aboard(m): w.hidden += 1         # who sits in a car may be behind its door
+      if span < 0.035 and s.kind != "far" and s.kind != "pass": w.small += 1
+      if _spot_at(p[2]) > span * 0.35: w.soft += 1
+      if a != null and a.head != null and m == a.model and s.kind != "feet" and s.kind != "eye" and s.kind != "over"
+        t = place_of3d(a.head)
+        q = _in_picture(t[12], t[13], t[14])
+        if _outside(q) and span > 0.2
+          w.headless += 1
+          w.head_where = _where(q)
+        end
+      end
+    end
+  end
+  o = _actor_of(s._with) if s._with != null else null
+  if o != null and _seen_rows[o.number * 3] == 0: w.alone += 1
+  anybody = m != null
+  near = 1000000000.0
+  if _shot_is_dark(): anybody = true
+  for i, a in all
+    if _seen_rows[(i + 1) * 3] == 0 or a.model == m: continue
+    anybody = true
+    t = place_of3d(a.model)
+    p = _in_picture(t[12], t[13], t[14])
+    part = (_seen_rows[(i + 1) * 3 + 2] - _seen_rows[(i + 1) * 3 + 1] + 1) / tall
+    if part < 0.05: continue                    # too far away to be missed
+    if _spot_at(p[2]) > part * 0.7: w.spot[i] = w.spot[i] + 1
+    else: w.clear_[i] = w.clear_[i] + 1
+  end
+  if not anybody
+    for a in all
+      if not a.model.visible or not _is_here(a.model): continue
+      t = place_of3d(a.model)
+      p = _in_picture(t[12], t[13], t[14])
+      far = sqrt(pow(t[12] - eye[0], 2) + pow(t[13] - eye[1], 2) + pow(t[14] - eye[2], 2))
+      if far < near
+        near = far
+        w.lost = f"the nearest is {_name_of(a.model)}, {far:.0f} m away, {_where(p)}"
+      end
+    end
+    if near < 1000000000.0: w.nobody += 1
+  end
+  _things_that_come(w, first)
+  rest = _time - w.start
+  picture = false
+  if s.seconds >= 4.5: picture = w.pictures == 0 and rest >= s.seconds * 0.25 or w.pictures == 1 and rest >= s.seconds * 0.75
+  else: picture = w.pictures == 0 and rest >= s.seconds * 0.5 - 0.13
+  if picture and _dark < 0.5
+    w.pictures += 1
+    _small_picture(w)
+  end
+  if first or picture and w.pictures == 1: _feet_on_ground(w, first)
+  if eye[1] < _sea_at(eye[0], eye[2]) + 0.02: w.wet += 1
+  if _camera_inside(eye[0], eye[1], eye[2]): w.inside += 1
+  _aim(_time)
+end
+
+fn _shot_is_dark() bool = _dark > 0.6
+
+# In a boat or a car, a part of it: it need not stand on the ground.
+fn _is_aboard(m Model) bool
+  for p in stage3d().root.parts
+    if p == m: ret false
+    if is_place3d(p)
+      for q in p.parts
+        if q == m: ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn _is_here(m Model) bool
+  g = stage3d().root
+  for p in g.parts
+    if p.visible and (p == m or _is_part(m, p)): ret true
+  end
+  ret false
+end
+
+# What becomes visible during a shot should be seen in it.
+fn _things_that_come(w _Watch, first bool)
+  for g in stage3d().root.parts
+    if not is_place3d(g): _thing_that_comes(w, g, first)
+    elif g.visible
+      for m in g.parts: _thing_that_comes(w, m, first)
+    end
+  end
+end
+
+fn _thing_that_comes(w _Watch, m Model, first bool)
+  k = -1
+  for i, other in w.things
+    if other == m: k = i
+  end
+  if k < 0
+    if m.visible and not first: ret            # made only now: a world, a crowd
+    push(w.things, m)
+    push(w.was, m.visible)
+    push(w.came, -1.0)
+    ret
+  end
+  if m.visible and not w.was[k]
+    w.was[k] = true
+    w.came[k] = _time
+  end
+  if w.came[k] >= 0.0 and m.visible
+    b = _box_of(m)
+    p = _in_picture((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
+    if not _outside(p): w.came[k] = -1.0
+  end
+end
+
+fn _small_picture(w _Watch)
+  _resize(max(_t_out.width, _wide), max(_t_out.height, _high))
+  if _wide != _t_out.width or _high != _t_out.height: _resize(_t_out.width, _t_out.height)
+  _aim(_time)
+  _draw_light(_wide, _high, 0)
+  _develop(_t_mixed.picture, _t_out, _t_out.width, _t_out.height, true)
+  captions3d(_t_out.width, _t_out.height)
+  edge = int(_t_out.height * (1 - _free_part()) / 2)
+  points = _points_of(_t_out)
+  if _dark < 0.1
+    white = 0
+    black = 0
+    many = 0
+    for y in _t_out.height
+      if y < edge or y >= _t_out.height - edge or y % 2 == 1: continue
+      for x in _t_out.width / 2
+        o = (y * _t_out.width + x * 2) * 4
+        low = min(min(points[o], points[o + 1]), points[o + 2])
+        high = max(max(points[o], points[o + 1]), points[o + 2])
+        many += 1
+        if low > 248: white += 1
+        if high < 14: black += 1
+      end
+    end
+    if white * 100 > many * 40: push(w.words, f"{white * 100 / max(many, 1)}% of the picture is burnt white: look.exposure = {look.exposure * 0.65:.2f} or less look.sun_power")
+    if black * 100 > many * 93: push(w.words, f"it is nearly black: look.exposure = {look.exposure * 2:.2f}, or a lamp")
+  end
+  _into(_t_out)
+  caption3d(new_caption3d(f"{w.no}   {_time:.1f} s", 15, 0xFFFFFF), 7, _t_out.height - edge - 21, 1)
+  _read_points(_t_out, points)
+  push(_smalls, _Small(points, w.no))
+end
+
+# The height of its lowest point, looked at from the side alone: exact also for wheels that turn.
+fn _lowest_of(a Actor3d, b f64[]) f64
+  x = (b[0] + b[3]) / 2
+  y = (b[1] + b[4]) / 2
+  z = (b[2] + b[5]) / 2
+  r = max(max(b[3] - b[0], b[4] - b[1]), b[5] - b[2]) * 0.55
+  camera(x + r * 10, y, z, x, y, z)
+  old = _lens
+  _lens = 0.115
+  _s = stage3d()
+  _set_camera(96, 96, -1)
+  n = _who_picture(96, 96, a.number, false, false)
+  _lens = old
+  low = 1000000.0
+  for i in 96 * 96
+    if n[i * 4] == a.number: low = min(low, n[i * 4 + 2] + 0.0)
+  end
+  ret low if low < 999999.0 else b[1]
+end
+
+# Nobody stands in the ground up to the knees, no car hangs in the air.
+fn _feet_on_ground(w _Watch, first bool)
+  if first: w.low = new f64[0]
+  tested = 0
+  for i, a in actors3d()
+    if first: push(w.low, -1000000.0)
+    if i >= len(w.low) or not a.model.visible or not _is_here(a.model) or _is_aboard(a.model): continue
+    subject = _subject_of(w.shot)
+    if _seen_rows[(i + 1) * 3] < 12 and a.model != subject: continue
+    if tested >= 6: break
+    tested += 1
+    b = _box_of(a.model)
+    b[1] = _lowest_of(a, b)
+    top = null if a.head == null else place_of3d(a.head)    # the head, not the middle between stretched arms
+    hx = (b[0] + b[3]) / 2 if top == null else top[12] + 0.0
+    hz = (b[2] + b[5]) / 2 if top == null else top[14] + 0.0
+    if not first and _camera_inside(hx, b[4], hz)
+      push(w.words, f"{_name_of(a.model)} is under the ground or inside of something: put it elsewhere")
+      continue
+    end
+    lowest = 1000000.0
+    highest = -1000000.0
+    for k in 9                                 # below it, then a little around it: a chair is not the ground
+      x = (b[0] + b[3]) / 2 + (b[3] - b[0]) * [0.0, 0.3, 0.3, -0.3, -0.3, 0.5, 0.5, -0.5, -0.5][k] + [0.0, 0, 0, 0, 0, 0.4, 0.4, -0.4, -0.4][k]
+      z = (b[2] + b[5]) / 2 + (b[5] - b[2]) * [0.0, 0.3, -0.3, 0.3, -0.3, 0.5, -0.5, 0.5, -0.5][k] + [0.0, 0, 0, 0, 0, 0.4, -0.4, 0.4, -0.4][k]
+      hit = _look_along(x, b[4], z, -1, true, false)
+      h = -1000000.0
+      if hit != null: h = hit[2]
+      lowest = min(lowest, h)
+      if k < 5: highest = max(highest, h)
+    end
+    if highest < -999999.0: continue
+    if first: w.low[i] = b[1]
+    else
+      high = b[4] - b[1]
+      if lowest - b[1] > 0.07 and lowest - b[1] > high * 0.05: push(w.words, f"{_name_of(a.model)} is {lowest - b[1]:.2f} m deep in the ground: raise its y, or lower the ground")
+      if a.heavy and b[1] - highest > 0.15 and abs(b[1] - w.low[i]) < 0.02: push(w.words, f"{_name_of(a.model)} hangs {b[1] - highest:.2f} m above the ground")
+    end
+  end
+end
+
+# Which points of the small picture belong to whom the shot is about, and what is before them.
+global _own_points bool[]
+fn _keep_points()
+  if _own_points == null: _own_points = new bool[_EYES_WIDE * _EYES_HIGH]
+  for i in _EYES_WIDE * _EYES_HIGH: _own_points[i] = _who_numbers[i * 4] == _SUBJECT
+end
+fn _count_before(w _Watch, many)
+  if w.before == null: w.before = new i32[0]
+  while len(w.before) < many: push(w.before, 0)
+  for i in _EYES_WIDE * _EYES_HIGH
+    if not _own_points[i]: continue
+    who = int(_who_numbers[i * 4])
+    if who >= 0 and who < many: w.before[who] = w.before[who] + 1
+  end
+end
+fn _what_covers(w _Watch) str
+  best = 0
+  for i in len(w.before)
+    if w.before[i] > w.before[best]: best = i
+  end
+  if best == 0: ret "something"
+  a = actors3d()[best - 1]
+  ret _name_of(a.model) + (", which was never put anywhere" if _where_it_was_made(a) else "")
+end
+
+# What was seen of a shot becomes words.
+fn _judge(w _Watch)
+  s = w.shot
+  m = _subject_of(s)
+  name = _name_of(m)
+  n = max(w.times, 1)
+  if w.wet * 5 > n: push(w.words, "the camera is under water: put it higher")
+  elif w.inside * 5 > n: push(w.words, "the camera is under the ground or inside of something: put it elsewhere, or let shot_of() find a place")
+  if w.gone == n: push(w.words, f"{name} is not in the picture: {w.gone_where}")
+  elif w.gone * 3 > n: push(w.words, f"{name} is not in the picture for {w.gone * _CHECK_EACH / 24.0:.1f} of {s.seconds:.1f} seconds, first at second {w.gone_at:.1f}: {w.gone_where}. s.follow = model, or a shorter shot")
+  elif w.hidden * 2 > n: push(w.words, f"{name} is hidden behind {_what_covers(w)}: s.side = -1 or another place for the camera")
+  elif w.headless * 2 > n: push(w.words, f"the head of {name} is cut off: it is outside {w.head_where}")
+  elif w.small * 3 > n * 2: push(w.words, f"{name} is only {w.size * 100:.1f}% of the height of the picture: go nearer, or s.lens = {s.lens * 3:.0f}")
+  elif w.soft * 2 > n: push(w.words, f"{name} is out of focus: s.focus = 0, or look.blur = {look.blur * 0.3:.2f}")
+  if w.alone * 2 > n: push(w.words, f"{_name_of(s._with)}, the second of this shot_two(), is hidden behind something: s.side = -1, or put them nearer to each other")
+  if w.nobody == n: push(w.words, f"nobody is in the picture: {w.lost}" + ("" if s.of != null else ".  shot(seconds, camera x, y, z, looks at x, y, z)"))
+  names = new str[0]
+  many = new i32[0]
+  for i, a in actors3d()
+    if i >= len(w.spot) or w.spot[i] * 3 < n or w.clear_[i] > 0: continue
+    k = -1
+    for j, other in names
+      if other == a.name: k = j
+    end
+    if k < 0
+      push(names, a.name)
+      push(many, 1)
+    else: many[k] = many[k] + 1
+  end
+  for j, other in names: push(w.words, f"{many[j]} x {other} in the background only as a blurred spot; if they should be seen: look.blur = {look.blur * 0.3:.2f}")
+  for i, t in w.came
+    if t < 0.0: continue
+    b = _box_of(w.things[i])
+    push(w.words, f"something appears at second {t:.1f} at {(b[0] + b[3]) / 2:.1f} {(b[1] + b[4]) / 2:.1f} {(b[2] + b[5]) / 2:.1f} but never comes into the picture")
+  end
+  for i, text in w.words
+    seen = false
+    for j in i
+      if w.words[j] == text: seen = true
+    end
+    if seen: continue
+    if len(_bad) == 0 or _bad[len(_bad) - 1] != w.no: push(_bad, w.no)
+    print(f"shot {w.no} at {w.start:.1f} s: {text}")
+    _said += 1
+  end
+end
+
+fn _close_check()
+  if _watch != null: _judge(_watch)
+  for g in grounds3d()
+    if not _is_here(g) and g.visible
+      print("there is a ground that is not shown: show(ground(color))")
+      _said += 1
+    end
+  end
+  if _loud_times == 0: print("the film is silent: use \"std/sound\", then sounds() for steps, motors and rain, music(\"calm\", 1) for music")
+  else
+    db = 10 * log(_loud / _loud_times) / log(10.0)
+    if db < -34.0: print(f"the film is quiet ({db:.0f} dB): volume({min(pow(10, (-24 - db) / 20), 8.0):.1f})")
+    if _loudest > 32700 and db > -12.0: print(f"the film is too loud ({db:.0f} dB): volume({pow(10, (-20 - db) / 20):.1f})")
+  end
+  n = len(_smalls)
+  if n > 0
+    edge = int(_t_out.height * (1 - _free_part()) / 2)
+    w = _t_out.width
+    h = _t_out.height - edge * 2
+    across = min(4, n)
+    down = (n + across - 1) / across
+    wide_ = across * (w + 6) + 6
+    high = down * (h + 6) + 6
+    all = pixels(wide_ * high * 4)
+    for i in wide_ * high: store(all + i * 4, 0x202020)
+    for i, one in _smalls
+      bad = false
+      for b in _bad
+        if b == one.no: bad = true
+      end
+      x0 = 6 + i % across * (w + 6)
+      y0 = high - (i / across + 1) * (h + 6)
+      if bad
+        for y in h + 8
+          for x in w + 8
+            if y < 4 or y >= h + 4 or x < 4 or x >= w + 4: store(all + ((y0 - 4 + y) * wide_ + x0 - 4 + x) * 4, 0xF03020)
+          end
+        end
+      end
+      for y in h: _copy_memory(all + ((y0 + y) * wide_ + x0) * 4, one.points + (y + edge) * w * 4, i64(w * 4))
+    end
+    _save_picture(_path, all, wide_, high)
+    free(all)
+  end
+  print(f"{len(_shots) if _shots != null else 0} shots, {film_length():.1f} s. " + ("Nothing wrong was found. " if _said == 0 else f"To look at: {_said}. ") + f"Pictures of all shots: {_path}")
+end
+
+# --- .jpg with GDI+, a part of Windows ---
+extern _plus_start "gdiplus.dll" "GdiplusStartup" (ptr, ptr, ptr) i32
+extern _plus_picture "gdiplus.dll" "GdipCreateBitmapFromScan0" (i32, i32, i32, i32, ptr, ptr) i32
+extern _plus_save "gdiplus.dll" "GdipSaveImageToFile" (ptr, ptr, i32[], ptr) i32
+extern _plus_drop "gdiplus.dll" "GdipDisposeImage" (ptr) i32
+global _plus ptr
+
+fn _save_picture(path str, points ptr, width, height)
+  if path[-4:] != ".jpg"
+    save_points3d(path, points, width, height)
+    ret
+  end
+  if _plus == null
+    ask = [1, 0, 0, 0, 0, 0]
+    _plus_start(addr(_plus), ask, null)
+  end
+  let picture ptr = null
+  _plus_picture(width, height, -width * 4, 0x22009, points + (height - 1) * width * 4, addr(picture))
+  ok = _plus_save(picture, wide(path), [0x557CF401, 0x11D31A04, 0x0000739A, 0x2EF31EF8], null)
+  _plus_drop(picture)
+  if ok != 0: print("cannot write", path)
+end
+
+# --- a film told step by step ---
+# From here on the program runs with the film: what stands below a shot(...) happens during it, and the next shot(...) waits for its end.
+fn action()
+  if _acting: ret
+  _acting = true
+  _hide_the_unplaced()
+  _told = 0
+  _open_asked()
+end
+
+# Several who were never put anywhere all stand at 0, 0 in each other: they are not seen before they get a place, or a shot is about them.
+global _unplaced Actor3d[]
+fn _where_it_was_made(a Actor3d) bool
+  m = a.model
+  if a.placed: ret false
+  if a.heavy: ret abs(m.x) + abs(m.z) < 1.5 and abs(m.y) < 0.6          # it has weight: what lies there may have moved it
+  ret m.x == 0.0 and m.y == 0.0 and m.z == 0.0
+end
+fn _hide_the_unplaced()
+  all = new Actor3d[0]
+  for a in actors3d()
+    m = a.model
+    if m.visible and _where_it_was_made(a): push(all, a)
+  end
+  if len(all) < 2: ret
+  _unplaced = new Actor3d[0]
+  for a in all
+    used = false                               # somebody rides it
+    for o in actors3d()
+      if o not in all and abs(o.model.x) < 0.8 and abs(o.model.z) < 0.8 and o.model.y > 0.2: used = true
+    end
+    if used: continue
+    push(_unplaced, a)
+    a.model.visible = false
+  end
+end
+
+fn _show_the_placed(s FilmShot)
+  left_ = new Actor3d[0]
+  for a in _unplaced
+    m = a.model
+    if not _where_it_was_made(a) or m == s.of or m == s._with or m == s.beside or m == s.follow or s.of != null and _is_part(s.of, m): m.visible = true
+    else: push(left_, a)
+  end
+  _unplaced = left_ if len(left_) > 0 else null
+end
+
+# The film goes on for so many seconds, then the program.
+fn wait(length f64)
+  action()
+  if _shots == null
+    e = eye3d()
+    g = stage3d()
+    shot(0, e[0], e[1], e[2], g.look_x, g.look_y, g.look_z)
+  end
+  _told += max(length, 0.0)
+  more = _told - film_length()
+  if more > 0.0
+    s = _shots[len(_shots) - 1]
+    if s._moves == 0.0: s._moves = s.seconds       # its camera has come to its end and stays there
+    s.seconds += more
+  end
+  _run_to(_told)
+end
+
+# Goes on when the shot that runs now is over. What is put into its place after it is not seen before the next shot begins.
+fn cut(): _end_shot()
+
+# After action(): films the last shot to its end before something new begins.
+fn _end_shot()
+  if not _acting or _shots == null: ret
+  if _told < film_length() - 0.0001
+    _told = film_length()
+    _run_to(_told)
+  end
+  anew3d()
+end
+
+# --- things that move by themselves ---
+struct _Trip
+  model Model
+  from f64[]
+  to f64[]
+  start f64
+  seconds f64
+  turns bool
+end
+global _trips _Trip[]
+
+fn _trip(m Model, to f64[], length f64, turns bool)
+  if _trips == null
+    _trips = new _Trip[0]
+    each_frame3d(_trips_step)
+  end
+  for t in _trips
+    if t.model == m and t.turns == turns: t.seconds = -1
+  end
+  push(_trips, _Trip(m, [m.rx, m.ry, m.rz] if turns else [m.x, m.y, m.z], to, _time - _behind, max(length, 0.001), turns))
+end
+
+# From where it is to x y z within so many seconds, softly;  turn_to: to these degrees.
+fn move_to(m Model, x f64, y f64, z f64, length f64): _trip(m, [x, y, z], length, false)
+
+fn turn_to(m Model, rx f64, ry f64, rz f64, length f64): _trip(m, [rx, ry, rz], length, true)
+
+fn _trips_step(dt f64)
+  for t in _trips
+    if t.seconds < 0.0: continue
+    k = max(0.0, min(1.0, (_time - _behind - t.start) / t.seconds))
+    f = k * k * (3 - 2 * k)
+    m = t.model
+    let v f64[3]
+    for c in 3: v[c] = t.from[c] + (t.to[c] - t.from[c]) * f
+    if t.turns: turn(m, v[0], v[1], v[2])
+    else: put(m, v[0], v[1], v[2])
+    if k >= 1.0: t.seconds = -1
+  end
+end
+
+extern _front_window "user32.dll" "GetForegroundWindow" () ptr
+
+# Draw the frame from _time on, lasting `dt`, into `out`: several samples while everything moves, then their average.
+fn _draw_frame(out FilmTarget, dt f64)
+  n = max(look.samples, 1)
+  _resize(out.width, out.height)
+  _into(_t_sum)
+  _clear(0x4000)
+  start = _time
+  _many = 1.0 if n < 4 else 0.35
+  for i in n
+    _time = start + dt * 0.5 * i / n           # the shutter is open for half of the time
+    if i > 0: _go_on(dt * 0.5 / n)
+    place3d()
+    _aim(start)
+    _draw_light(_wide, _high, i)
+    _into(_t_sum)
+    _program(_p_copy)
+    _t("picture", 0, _t_mixed.picture)
+    _f("part", 1.0 / n)
+    _enable(0x0BE2)
+    _blend(1, 1)
+    _fill()
+    _disable(0x0BE2)
+  end
+  _time = start
+  _many = 1
+  _develop(_t_sum.picture, out, out.width, out.height, true)
+  captions3d(out.width, out.height)
+  rest = dt * (1 - 0.5 * (n - 1) / n)
+  _time = start + dt
+  _go_on(rest)
+end
+
+fn _points_of(out FilmTarget) ptr
+  p = pixels(out.width * out.height * 4)
+  _read_points(out, p)
+  ret p
+end
+
+fn _read_points(out FilmTarget, p ptr)
+  _g_frame(0x8D40, out.frame)
+  _read_pixels(0, 0, out.width, out.height, 0x80E1, 0x1401, p)
+end
+
+fn _file_size(width, height) FilmTarget
+  let area i32[4]
+  _client(stage3d().window, area)
+  w = width if width > 0 else area[2]
+  h = height if height > 0 else area[3]
+  ret _target(max(w / 2 * 2, 16), max(h / 2 * 2, 16), 0x8058)
+end
+
+# The same from within a program: the picture of one second, the whole film.
+fn save_moment(path str, second f64)
+  _second = second
+  _open_film("picture", path, 0, 0)
+  _run_to(second + 0.03)
+  if _mode != "": _draw_moment()
+end
+
+fn save_film(path str, width, height)
+  _open_film("mp4", path, width, height)
+  _run_to(max(film_length(), 1.0 / 24))
+  if _mode != "": _finish_film()
+end
+
+# --- .mp4 with Media Foundation, a part of Windows ---
+extern _library "kernel32.dll" "LoadLibraryExA" (str, ptr, i32) ptr
+extern _find_li "kernel32.dll" "GetProcAddress" (ptr, str) fn(i32, i32) i32
+extern _find_lp "kernel32.dll" "GetProcAddress" (ptr, str) fn(ptr) i32
+extern _find_lip "kernel32.dll" "GetProcAddress" (ptr, str) fn(i32, ptr) i32
+extern _find_lpppp "kernel32.dll" "GetProcAddress" (ptr, str) fn(ptr, ptr, ptr, ptr) i32
+extern _find_lpi "kernel32.dll" "GetProcAddress" (ptr, str) fn(ptr, i32) i32
+extern _copy_memory "kernel32.dll" "RtlMoveMemory" (ptr, ptr, i64)
+# Call function number n / 8 in the table of a Windows object: MOV RAX, [RCX]; ADD RAX, RDX; the others move one place down; JMP [RAX]
+extern _do "code" "488B01 4801D0 4C89C2 4D89C8 4C8B4C2428 FF20" (ptr, i64, i64, i64, i64) i32
+
+struct FilmFile
+  writer ptr
+  stream i32
+  sound i32
+  width i32
+  height i32
+  new_sample fn(ptr) i32
+  new_memory fn(i32, ptr) i32
+end
+
+fn _must(result, what str)
+  if result < 0
+    print("Windows cannot make this film:", what, result)
+    exit(1)
+  end
+end
+
+fn _guid(a, b, c, d) i32[] = [a, b, c, d]
+
+fn _number(kind ptr, key i32[], value): _do(kind, 21 * 8, address(key), value, 0)
+
+fn _pair(kind ptr, key i32[], high, low): _do(kind, 22 * 8, address(key), i64(high) << 32 | i64(low), 0)
+
+fn _name(kind ptr, key i32[], value i32[]): _do(kind, 24 * 8, address(key), address(value), 0)
+
+fn _release(object ptr): _do(object, 2 * 8, 0, 0, 0)
+
+fn _kind(make fn(ptr) i32, format i32[], width, height) ptr
+  let kind ptr = null
+  _must(make(addr(kind)), "kind")
+  _name(kind, _guid(0x48EBA18E, 0x4687F8C9, 0x740A11BF, 0x8F6AF9C9), _guid(0x73646976, 0x00100000, 0xAA000080, 0x719B3800))         # video
+  _name(kind, _guid(0xF7E34C9A, 0x471442E8, 0x29CB4BB7, 0xE5352CD7), format)
+  _number(kind, _guid(0xE2724BB8, 0x4806E676, 0xD6A8B2B4, 0xCD4CB4EF), 2)                        # whole pictures
+  _pair(kind, _guid(0x1652C33D, 0x4012D6B2, 0x037234B8, 0x7DA34908), width, height)
+  _pair(kind, _guid(0xC459A2E8, 0x4E443D2C, 0xE5FE32B1, 0xB07B6C15), 24, 1)
+  _pair(kind, _guid(0xC6376A1E, 0x40278D0A, 0x9A6D45BE, 0xB69BD30A), 1, 1)
+  ret kind
+end
+
+fn _new_film(path str, width, height) FilmFile
+  com = _find_lpi(_library("ole32.dll", null, 0x800), "CoInitializeEx")
+  com(null, 0)
+  plat = _library("mfplat.dll", null, 0x800)
+  write_ = _library("mfreadwrite.dll", null, 0x800)
+  if plat == null or write_ == null
+    print("This Windows has no Media Foundation, so it cannot make .mp4")
+    exit(1)
+  end
+  start = _find_li(plat, "MFStartup")
+  _must(start(0x20070, 0), "start")
+  make = _find_lp(plat, "MFCreateMediaType")
+  f = new FilmFile
+  f.width = width
+  f.height = height
+  f.new_sample = _find_lp(plat, "MFCreateSample")
+  f.new_memory = _find_lip(plat, "MFCreateMemoryBuffer")
+  open = _find_lpppp(write_, "MFCreateSinkWriterFromURL")
+  let writer ptr = null
+  _must(open(wide(path), null, null, addr(writer)), "file " + path)
+  f.writer = writer
+  out = _kind(make, _guid(0x34363248, 0x00100000, 0xAA000080, 0x719B3800), width, height)         # H.264
+  _number(out, _guid(0x20332624, 0x4D9EFB0D, 0xF6CB0DBD, 0x2E106C78), int(min(i64(width) * height * 9, i64(60000000))))
+  let stream i32 = 0
+  _must(_do(writer, 3 * 8, address(out), address(addr(stream)), 0), "H.264")                       # AddStream
+  f.stream = stream
+  into = _kind(make, _guid(0x00000016, 0x00100000, 0xAA000080, 0x719B3800), width, height)                # 32 bits for each point
+  _must(_do(writer, 4 * 8, stream, address(into), 0), "colors")                                    # SetInputMediaType
+  voice = _sound_kind(make, 0x1610, 24000)                                                         # AAC, 192 kilobits a second
+  _must(_do(writer, 3 * 8, address(voice), address(addr(stream)), 0), "AAC")
+  f.sound = stream
+  waves = _sound_kind(make, 1, 192000)
+  _must(_do(writer, 4 * 8, stream, address(waves), 0), "sound")
+  _release(voice)
+  _release(waves)
+  _must(_do(writer, 5 * 8, 0, 0, 0), "begin")
+  _release(out)
+  _release(into)
+  ret f
+end
+
+fn _sound_kind(make fn(ptr) i32, form, bytes) ptr
+  let kind ptr = null
+  _must(make(addr(kind)), "sound")
+  _name(kind, _guid(0x48EBA18E, 0x4687F8C9, 0x740A11BF, 0x8F6AF9C9), _guid(0x73647561, 0x00100000, 0xAA000080, 0x719B3800))         # audio
+  _name(kind, _guid(0xF7E34C9A, 0x471442E8, 0x29CB4BB7, 0xE5352CD7), _guid(form, 0x00100000, 0xAA000080, 0x719B3800))
+  _number(kind, _guid(0xF2DEB57F, 0x476440FA, 0x4FED33AA, 0x69F61F2D), 16)
+  _number(kind, _guid(0x5FAEEAE7, 0x4C310290, 0x34C58A9E, 0xBA9D8DF6), 48000)
+  _number(kind, _guid(0x37E48BF5, 0x4C5B645E, 0xA9ADDE89, 0x6A699BE2), 2)
+  _number(kind, _guid(0x1AAB75C8, 0x451CCFEF, 0x03AC95AB, 0x31178E4B), bytes)
+  if form == 1: _number(kind, _guid(0x322DE230, 0x43BD9EEB, 0x41FF7AAB, 0x1D545122), 4)
+  ret kind
+end
+
+# What sounds during one picture: 2000 numbers for each ear.
+global _silence i32[]
+fn _add_sound(f FilmFile, number)
+  waves = _even(record3d(2000))
+  if waves == null
+    if _silence == null: _silence = new i32[2000]
+    waves = _silence
+  end
+  _add_part(f, f.sound, waves, 8000, number)
+end
+
+fn _add_picture(f FilmFile, points ptr, number): _add_part(f, f.stream, points, f.width * f.height * 4, number)
+
+fn _add_part(f FilmFile, stream, points ptr, size, number)
+  let memory ptr = null
+  make = f.new_memory
+  _must(make(size, addr(memory)), "memory")
+  let to ptr = null
+  _do(memory, 3 * 8, address(addr(to)), 0, 0)              # Lock
+  _copy_memory(to, points, i64(size))
+  _do(memory, 4 * 8, 0, 0, 0)
+  _do(memory, 6 * 8, size, 0, 0)                           # SetCurrentLength
+  let sample ptr = null
+  make2 = f.new_sample
+  _must(make2(addr(sample)), "sample")
+  _do(sample, 42 * 8, address(memory), 0, 0)               # AddBuffer
+  begin = i64(number) * 10000000 / 24                      # in units of 100 nanoseconds
+  _do(sample, 36 * 8, begin, 0, 0)
+  _do(sample, 38 * 8, (i64(number) + 1) * 10000000 / 24 - begin, 0, 0)
+  _must(_do(f.writer, 6 * 8, stream, address(sample), 0), "picture")
+  _release(sample)
+  _release(memory)
+end
+
+fn _close_film(f FilmFile)
+  _must(_do(f.writer, 11 * 8, 0, 0, 0), "end")
+  _release(f.writer)
+end

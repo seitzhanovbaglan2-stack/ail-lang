@@ -1,0 +1,1335 @@
+# A page that keeps things in a database, in one line: list, search, new, change, delete, sums, Excel, PDF, printing. For programs made with std/app.
+#   use "std/records"
+#   app("Shop")
+#   page("Goods")
+#   records("goods", "Name, Kind: Milk|Bread|Meat, Price: price, Count: number, Fresh until: day, Sold here: yes, Note: long")
+#       the name of the table, then its columns; a column is a text if nothing is said. The first one must always be filled in, others with a ! : "Phone!"
+#                    Seller: who                  the name of the one who added it, and   Added: when   the time, are filled in by themselves
+#       price and money look the same, but only money and numbers are added up below the list. More kinds:
+#                    Goods: from goods            is chosen among the first column of another table, and follows when it is renamed there
+#                    Sum: money = Price * Count   is calculated (SQL); one can use columns, also those of other tables:
+#                    Left: number = Count - (select coalesce(sum(Count), 0) from sales where sales.Goods = goods.Name)
+#   run_app()
+# On phones and other computers at the same time:  share_app(8080)  before run_app - ail help share.  Two people who change one record are told of it.
+# Who changed what and when, with a button that takes it back:  history_page()  after the other pages - it is one more page.
+#   keep_note("The till was counted")  writes something of your own into it.   People with names and rights: ail help staff
+# Before the first change of each day the database is copied to the folder "backup" beside it, 14 days are kept. copies_page()  is a page with these
+#   copies: go back to one of them, make one now, put one on another disk.   app_copies("E:/shop", 30)  another folder and more days, app_copies("", 0)  none
+# Everything stands in the file data.db where the program is started;  app_data("shop.db") before the first records(...) names another.
+# A new column may be added to the line later: what is already written stays. In SQL a space in a name is _ : Fresh_until. Each table also has an id.
+#   For cards, charts and reports, in the function of on_show; the last arguments are a condition ("" = all) and the values for its ? :
+#   c.text = money_text(sum_of("goods", "Price * Count", "", []))        n = count_of("sales", "Day = ?", [today()])
+#   chart_of(g, "sales", "Goods", "Sum", "", [])       a sum for each of them, the greatest first (12 at most)
+#   chart_days(g, "sales", "Day", "Sum", 7)            chart_months(g, "sales", "Day", "Sum", 12)      the last days or months, empty ones too
+#   db_rows(app_db(), "select Name, Count from goods where Count < ?", ["5"])     any other question; ail help sql
+#   Own rules, each a function without arguments, for one table:
+#   on_form("sales", f)     when the form opens and after each change in it:  form_text("Goods") form_number("Count") set_form("Price", "450") form_is_new()
+#   on_check("sales", f)    before it is saved:  if form_number("Count") > 10: form_error("Count", "Too many")      then it is not saved
+#   on_saved("sales", f)    after something was added, changed or deleted
+#   Without a window:  try_click("+ Add") by the words on the screen, try_type("Name", "Tea"), try_file("goods.xlsx") names the file for the next click on Excel
+#   save_records("goods", "goods.xlsx")  .csv .pdf too      n = load_records("goods", "goods.xlsx")     n rows came, -1: could not be read
+#   add_record("goods", ["Tea", "Milk", "450", "10", "2026-12-31", "1", ""])      in the order of the columns, without the calculated ones, who and when
+use "std/app"
+use "std/sql"
+use "std/excel"
+use "std/paper"
+use "std/text"
+use "std/time"
+use "std/file"
+
+struct _Column
+  head str
+  name str                  # in the database
+  kind str                  # text long number money price day yes choice from who when
+  choices str[]
+  from str                  # the table whose names it takes
+  formula str
+  must bool
+end
+
+struct _Set
+  name str
+  file str                  # its table in the database; with calculated columns `name` is a view over it
+  columns _Column[]
+  page Page
+  list Part
+  find Part
+  add Part
+  out Part
+  in_ Part
+  pdf Part
+  print Part
+  ids str[]                 # of all rows
+  rows str[][]              # all, as they are in the database
+  low str[]                 # what the search looks at
+  seen str[]                # ids of those in the list
+  at str                    # the state of the database when the rows were read
+  form fn()
+  check fn()
+  saved fn()
+  last i64                  # the highest number a record ever had, 0: not looked up yet
+end
+
+global _file = "data.db"
+global _db Database
+global _sets _Set[]
+global _views = false
+global _form _Set
+global _form_id = ""        # "" a new one
+global _form_parts Part[]
+global _form_before str[]
+global _last_id i64 = 0
+
+struct _Desk                # what belongs to one of the people who use the program at the same time
+  seen str[][]
+  form _Set
+  id str
+  parts Part[]
+  before str[]
+  last i64
+end
+global _desks _Desk[]
+
+fn _turn(from, to)
+  while len(_desks) <= max(from, to): push(_desks, null)
+  if to < 0
+    _desks[from] = null
+    ret
+  end
+  d = _Desk(new str[][0], _form, _form_id, _form_parts, _form_before, _last_id)
+  for s in _sets: push(d.seen, s.seen)
+  _desks[from] = d
+  d = _desks[to]
+  if d == null: d = _Desk(new str[][len(_sets)], null, "", null, null, 0)
+  for i, s in _sets: s.seen = d.seen[i]
+  _form = d.form
+  _form_id = d.id
+  _form_parts = d.parts
+  _form_before = d.before
+  _last_id = d.last
+end
+
+# Another number after each change of the data, by whomever.
+fn _changes() i64
+  if _db == null: ret 0
+  r = db_rows(_db, "select total_changes(), (select data_version from pragma_data_version)", [])[0]
+  ret i64(int(r[0])) + i64(int(r[1])) * 1000000000
+end
+
+fn app_data(file str)
+  if _db != null and file != _file: print("app_data must stand before the first records(...)")
+  _file = file
+end
+
+fn app_db() Database
+  _ready()
+  ret _base()
+end
+
+fn _base() Database
+  if _db == null: _db = open_db(_file)
+  ret _db
+end
+
+fn _q(name str) str = "\"" + name + "\""
+
+fn _named(s str) str                  # as it is called in the database
+  t = new_text()
+  for c in trim(s)
+    if int(c) >= 128 or c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_': add_byte(t, int(c))
+    elif c == ' ' or c == '-' or c == '/': add_byte(t, '_')
+  end
+  ret text_str(t)
+end
+
+# "A, B: = f(x, y), C" by the commas outside of brackets.
+fn _divide(s str) str[]
+  out = new str[0]
+  deep = 0
+  from = 0
+  for i, c in s
+    if c == '(': deep += 1
+    elif c == ')': deep -= 1
+    elif c == ',' and deep == 0
+      push(out, substr(s, from, i - from))
+      from = i + 1
+    end
+  end
+  if trim(substr(s, from, len(s) - from)) != "": push(out, substr(s, from, len(s) - from))
+  ret out
+end
+
+fn _column(table_ str, s str) _Column
+  c = new _Column
+  c.from = ""
+  c.formula = ""
+  i = find(s, "=")
+  if i >= 0
+    c.formula = trim(substr(s, i + 1, len(s) - i - 1))
+    s = substr(s, 0, i)
+  end
+  i = find(s, ":")
+  kind = trim(substr(s, i + 1, len(s) - i - 1)) if i >= 0 else ""
+  if kind == "": kind = "number" if c.formula != "" else "text"
+  head = trim(s if i < 0 else substr(s, 0, i))
+  if ends(head, "!")
+    c.must = true
+    head = trim(substr(head, 0, len(head) - 1))
+  end
+  c.head = head
+  c.name = _named(head)
+  if find(kind, "|") >= 0
+    c.kind = "choice"
+    c.choices = new str[0]
+    for x in split(kind, "|"): push(c.choices, trim(x))
+  elif starts(kind, "from ")
+    c.kind = "from"
+    c.from = trim(substr(kind, 5, len(kind) - 5))
+  elif kind in ["text", "long", "number", "money", "price", "day", "yes", "who", "when"]: c.kind = kind
+  elif kind in ["int", "float", "real", "integer"]: c.kind = "number"
+  elif kind == "date": c.kind = "day"
+  elif kind == "bool": c.kind = "yes"
+  else
+    print(f"records: {table_}: {head} has the kind {kind}, but there are: text long number money price day yes who when, A|B|C, from another_table")
+    exit(3)
+  end
+  if c.name == "" or c.name == "id"
+    print(f"records: {table_}: a column cannot be called \"{head}\"")
+    exit(3)
+  end
+  ret c
+end
+
+fn _stored(c _Column) bool = c.formula == ""
+fn _by_itself(c _Column) bool = c.kind == "who" or c.kind == "when"
+fn _asked(c _Column) bool = _stored(c) and not _by_itself(c)         # one that people fill in
+
+fn _amount(c _Column) bool = c.kind in ["number", "money", "price"]
+
+# How a table shows a column.
+fn _look_of(c _Column) str = "text" if c.kind in ["choice", "from", "long", "who"] else "time" if c.kind == "when" else c.kind
+
+fn _set_of(name str) _Set
+  if _sets != null: for s in _sets: if s.name == _named(name): ret s
+  t = ""
+  if _sets != null: for s in _sets: t += " " + s.name
+  print(f"records: there is no table {name}; there are:{t}")
+  exit(3)
+  ret null
+end
+
+fn records(name str, columns str) Part
+  if _sets == null
+    _sets = new _Set[0]
+    on_any_page(_page_shown)
+    on_turn(_turn)
+    on_changes(_changes)
+    on_start(_copy_of_today)
+  end
+  _drop_views()
+  s = new _Set
+  s.name = _named(name)
+  s.columns = new _Column[0]
+  for part in _divide(columns): push(s.columns, _column(name, part))
+  if len(s.columns) == 0 or not _asked(s.columns[0])
+    print(f"records: {name}: the first column must be one that is written, not calculated")
+    exit(3)
+  end
+  s.columns[0].must = true
+  _make_table(s)
+  row()
+  s.find = search("", _searched)
+  s.page = page_now_made()
+  space().wide = 0.02                            # the search takes what it needs first
+  s.out = _small(0xE896)
+  s.in_ = _small(0xE8E5)
+  s.pdf = _small(0xEA90)
+  s.print = _small(0xE749)
+  s.out.looks = true
+  s.pdf.looks = true
+  s.print.looks = true
+  s.add = button("", _add_pressed)
+  s.add.icon = 0xE710
+  s.add.main = true
+  end_row()
+  heads = new str[0]
+  for c in s.columns: push(heads, c.head + ": " + _look_of(c))
+  s.list = table(heads, new str[][0])
+  s.list.opened = _row_opened
+  for c in s.columns: if _amount(c) and c.kind != "price": s.list.totals = true
+  s.rows = new str[][0]
+  s.ids = new str[0]
+  push(_sets, s)
+  ret s.list
+end
+
+fn _small(icon) Part
+  b = button("", _tool_pressed)
+  b.icon = icon
+  b.main = false
+  ret b
+end
+
+# --- the table in the file ---
+fn _make_table(s _Set)
+  db = _base()
+  calculated = false
+  for c in s.columns: if not _stored(c): calculated = true
+  s.file = s.name
+  under = s.name + "_rows"
+  has = db_value(db, "select count(*) from main.sqlite_master where type = 'table' and name = ?", [s.name]) != "0"
+  has_under = db_value(db, "select count(*) from main.sqlite_master where type = 'table' and name = ?", [under]) != "0"
+  if has_under: s.file = under
+  elif calculated
+    s.file = under
+    if has: db_run(db, f"alter table {_q(s.name)} rename to {_q(under)}", [])
+  end
+  sql = f"create table if not exists {_q(s.file)}(id integer primary key"
+  for c in s.columns: if _stored(c): sql += f", {_q(c.name)} {_type(c)}"
+  db_run(db, sql + ")", [])
+  had = new str[0]
+  for r in db_rows(db, f"pragma table_info({_q(s.file)})", []): push(had, r[1])
+  for c in s.columns: if _stored(c) and c.name not in had: db_run(db, f"alter table {_q(s.file)} add column {_q(c.name)} {_type(c)}", [])
+end
+
+fn _type(c _Column) str = "real" if _amount(c) else "integer" if c.kind == "yes" else "text"
+
+fn _drop_views()
+  if _views: for s in _sets: if s.file != s.name: db_run(_base(), f"drop view if exists temp.{_q(s.name)}", [])
+  _views = false
+end
+
+# Calculated columns are there for every question to the database, and one can write to the table under its own name too.
+fn _ready()
+  if _views or _sets == null: ret
+  _views = true
+  db = _base()
+  for s in _sets
+    if s.file == s.name: continue
+    from = f"{_q(s.file)} as {_q(s.name)}"
+    n_new = s.name + "_new"
+    n_set = s.name + "_set"
+    n_gone = s.name + "_gone"
+    names = ""
+    values = ""
+    changes = ""
+    for c in s.columns
+      if _stored(c)
+        names += ", " + _q(c.name)
+        values += ", new." + _q(c.name)
+        changes += f", {_q(c.name)} = new.{_q(c.name)}"
+      else: from = f"(select *, ({c.formula}) as {_q(c.name)} from {from}) as {_q(s.name)}"
+    end
+    db_run(db, f"create temp view {_q(s.name)} as select * from {from}", [])
+    db_run(db, f"create temp trigger {_q(n_new)} instead of insert on {_q(s.name)} begin insert into {_q(s.file)}(id{names}) values(new.id{values}); end", [])
+    db_run(db, f"create temp trigger {_q(n_set)} instead of update on {_q(s.name)} begin update {_q(s.file)} set id = new.id{changes} where id = old.id; end", [])
+    db_run(db, f"create temp trigger {_q(n_gone)} instead of delete on {_q(s.name)} begin delete from {_q(s.file)} where id = old.id; end", [])
+  end
+end
+
+# --- the list ---
+fn _page_shown(g Page)
+  for s in _sets: for c in s.columns: if c.from != "": _set_of(c.from)      # is there such a table
+  for s in _sets
+    if s.page != g: continue
+    s.find.tip = app_word(0)
+    s.add.label = app_word(1)
+    s.out.tip = app_word(21)
+    s.in_.tip = app_word(22)
+    s.pdf.tip = app_word(23)
+    s.print.tip = app_word(24)
+    s.print.hidden = person() > 0                # the printer stands here
+    s.add.hidden = app_right(g) < 2
+    s.in_.hidden = app_right(g) < 3
+    _load(s)
+  end
+end
+
+fn _short_number(s str) str = substr(s, 0, len(s) - 2) if ends(s, ".0") else s
+
+fn _load(s _Set)
+  _ready()
+  at = f"{_changes()} {today()}"
+  if s.at == at and s.rows != null                # nothing was changed since
+    _choose_rows(s)
+    ret
+  end
+  s.at = at
+  names = ""
+  for c in s.columns: names += ", " + _q(c.name)
+  first = _q(s.columns[0].name) + " desc, " if s.columns[0].kind == "day" else ""
+  got = db_rows(_base(), f"select id{names} from {_q(s.name)} order by {first}id desc", [])
+  s.rows = new str[][len(got)]
+  s.ids = new str[len(got)]
+  s.low = new str[len(got)]
+  for i, r in got
+    s.ids[i] = r[0]
+    values = new str[len(s.columns)]
+    t = new_text()
+    for k, c in s.columns
+      v = r[k + 1]
+      if v == null: v = ""
+      if _amount(c): v = _short_number(v)
+      if c.kind == "long" and find(v, "\n") >= 0: v = replace(v, "\n", " ")
+      values[k] = v
+      if c.kind == "yes": continue
+      add(t, v)
+      add(t, " ")
+      if _amount(c) or c.kind == "day" or c.kind == "when"
+        add(t, shown_as(_look_of(c), v))
+        add(t, " ")
+      end
+    end
+    s.rows[i] = values
+    s.low[i] = lower(text_str(t))
+  end
+  _choose_rows(s)
+end
+
+fn _choose_rows(s _Set)
+  chosen = s.seen[s.list.chosen] if s.list.chosen >= 0 and s.seen != null and s.list.chosen < len(s.seen) else ""
+  words_ = new str[0]
+  for w in split(lower(s.find.text), " "): if w != "": push(words_, w)
+  if len(words_) == 0
+    s.list.rows = s.rows
+    s.seen = s.ids
+  else
+    s.list.rows = new str[][0]
+    s.seen = new str[0]
+    for i, low in s.low
+      fits = true
+      for w in words_: if fits and find(low, w) < 0: fits = false
+      if not fits: continue
+      push(s.list.rows, s.rows[i])
+      push(s.seen, s.ids[i])
+    end
+  end
+  s.list.chosen = -1
+  if chosen != "": for i, id in s.seen: if id == chosen: s.list.chosen = i
+  s.list.tip = app_word(8 if len(words_) > 0 else 7)
+end
+
+fn _here() _Set
+  p = this_part()
+  for s in _sets: if p != null and (p == s.find or p == s.add or p == s.out or p == s.in_ or p == s.pdf or p == s.print or p == s.list): ret s
+  ret null
+end
+
+fn _searched(): _choose_rows(_here())
+
+fn _add_pressed(): _open_form(_here(), "")
+
+fn _row_opened()
+  s = _here()
+  if s.list.chosen < 0: ret
+  id = s.seen[s.list.chosen]
+  if _values_of(s, id) != null: _open_form(s, id)
+  else
+    _load(s)
+    say(_gone())
+  end
+end
+
+fn _gone() str = by_language("Бұл жазба өшірілген|Эта запись удалена|This one was deleted")
+
+# One record as it is in the database now, null if it is not there any more.
+fn _values_of(s _Set, id str) str[]
+  names = ""
+  for c in s.columns: names += (", " if names != "" else "") + _q(c.name)
+  got = db_rows(_base(), f"select {names} from {_q(s.name)} where id = ?", [id])
+  if len(got) == 0: ret null
+  out = got[0]
+  for i, c in s.columns
+    if out[i] == null: out[i] = ""
+    if _amount(c): out[i] = _short_number(out[i])
+  end
+  ret out
+end
+
+# May this person change this record? Those who may only add can still correct what they added themselves today.
+fn _may_change(s _Set, id str) bool
+  right = app_right(s.page)
+  if id == "": ret right >= 2
+  if right != 2: ret right == 3
+  if not _keeps: ret false
+  ret db_value(_base(), "select count(*) from ail_history where place = ? and row = ? and what = '+' and who = ? and at >= ?", [s.name, id, who(), today()]) != "0"
+end
+
+fn _may_not()
+  close_panel()
+  say(by_language("Бұған құқығыңыз жоқ|У вас нет на это права|You may not do that"))
+end
+
+# --- the form ---
+fn _open_form(s _Set, id str)
+  _form = s
+  _form_id = id
+  _form_parts = new Part[len(s.columns)]
+  _form_before = new str[len(s.columns)]
+  let r str[] = null
+  if id != ""
+    r = _values_of(s, id)
+    if r == null: ret
+  end
+  many = 0
+  for c in s.columns: if _asked(c): many += 1
+  can = _may_change(s, id)
+  if id == "" and not can: ret
+  g = panel(app_word(15 if id == "" else 16) if can else s.page.name)
+  two = many > 6                                # two side by side
+  if two: g._wide = 700
+  k = 0
+  for i, c in s.columns
+    v = r[i] if r != null else ""
+    _form_before[i] = v
+    if not _asked(c): continue
+    if c.kind == "long": end_row()
+    elif two and k % 2 == 0: row()
+    let p Part = null
+    if c.kind == "yes": p = tick(c.head, v != "" and v != "0")
+    elif c.kind == "long"
+      p = area(c.head, v)
+      k = -1
+    elif c.kind == "day": p = day(c.head, today() if id == "" and c.must else v)
+    elif _amount(c)
+      p = number(c.head, 0)
+      p.text = v
+    elif c.kind == "choice" or c.kind == "from"
+      p = pick(c.head, c.choices[0:len(c.choices)] if c.kind == "choice" else _names_of(c.from))
+      if v != "" and v not in p.choices: push(p.choices, v)
+      p.text = v
+    else: p = field(c.head, v)
+    p.changed = _form_changed
+    p.off = not can
+    _form_parts[i] = p
+    k += 1
+  end
+  end_row()
+  made = ""
+  for i, c in s.columns: if id != "" and _by_itself(c) and r[i] != "": made += ("   " if made != "" else "") + c.head + ": " + shown_as(_look_of(c), r[i])
+  if made != "": words(made)
+  space().tall = 1
+  row()
+  if not can
+    space()
+    button(app_word(28), close_panel).main = true
+    end_panel()
+    open_panel(g)
+    ret
+  end
+  if id != ""
+    b = button(app_word(4), _delete_pressed)
+    b.bad = true
+    b.main = false
+  end
+  space()
+  button(app_word(3), close_panel).main = false
+  button(app_word(2), _save_pressed).main = true
+  end_panel()
+  if s.form != null: s.form()
+  open_panel(g)
+  for p in _form_parts                           # to the first empty one
+    if id == "" and p != null and p.kind != "tick" and _value(p) == ""
+      focus_on(p)
+      ret
+    end
+  end
+end
+
+# The first column of a table, in the order of the alphabet.
+fn _names_of(name str) str[]
+  s = _set_of(name)
+  c = _q(s.columns[0].name)
+  out = new str[0]
+  for r in db_rows(_base(), f"select distinct {c} from {_q(s.name)} where {c} <> '' order by {c}", []): push(out, r[0])
+  ret out
+end
+
+fn _form_changed(): if _form.form != null: _form.form()
+
+fn _form_part(name str) Part
+  if _form == null
+    print("form_text and its like work in the functions of on_form, on_check, on_saved")
+    exit(3)
+  end
+  t = ""
+  for i, c in _form.columns
+    if c.name == _named(name) and _form_parts[i] != null: ret _form_parts[i]
+    if _asked(c): t += "  " + c.head
+  end
+  print(f"the form of {_form.name} has no {name}; it has:{t}")
+  exit(3)
+  ret null
+end
+
+fn _value(p Part) str = ("1" if p.on else "0") if p.kind == "tick" else trim(p.text)
+
+fn form_text(name str) str = _value(_form_part(name))
+
+fn form_number(name str) f64 = number_of(_value(_form_part(name)))
+
+fn set_form(name str, text_ str)
+  p = _form_part(name)
+  if p.kind == "tick": p.on = text_ != "" and text_ != "0"
+  else: p.text = text_
+end
+
+fn form_error(name str, why str): _form_part(name).error = why
+
+fn form_is_new() bool = _form_id == ""
+
+# What stood there before the change, "" in a new one.
+fn form_before(name str) str
+  for i, c in _form.columns: if c.name == _named(name): ret _form_before[i]
+  ret ""
+end
+
+fn on_form(table_ str, f fn()): _set_of(table_).form = f
+fn on_check(table_ str, f fn()): _set_of(table_).check = f
+fn on_saved(table_ str, f fn()): _set_of(table_).saved = f
+
+fn _taken_from(s _Set) bool           # do others take names from it
+  for o in _sets: for c in o.columns: if c.from != "" and _named(c.from) == s.name: ret true
+  ret false
+end
+
+# Somebody else changed the same record while this form was open. What was not touched here follows them; the rest is asked:
+# 0 the record is gone, 1 it can be saved, 2 the person has to look at it first (and may press Save again).
+fn _merge(s _Set) i32
+  they = _values_of(s, _form_id)
+  if they == null: ret 0
+  state = 1
+  for i, p in _form_parts
+    if p == null or they[i] == _form_before[i]: continue
+    mine = _value(p)
+    was = _form_before[i]
+    if p.kind == "tick" and was == "": was = "0"
+    _form_before[i] = they[i]
+    if mine == they[i]: continue
+    if mine == was
+      if p.kind == "tick": p.on = they[i] == "1"
+      else: p.text = they[i]
+      continue
+    end
+    state = 2
+    now_ = shown_as(_look_of(s.columns[i]), they[i]) if p.kind != "tick" else app_word(5 if they[i] == "1" else 6)
+    p.error = by_language("Басқа адам өзгертті: |Изменил другой человек: |Somebody else changed it: ") + (now_ if now_ != "" else "–")
+  end
+  ret state
+end
+
+fn _save_pressed()
+  s = _form
+  if not _may_change(s, _form_id)
+    _may_not()
+    ret
+  end
+  state = _merge(s) if _form_id != "" else 1
+  if state == 0
+    close_panel()
+    _load(s)
+    say(_gone())
+  end
+  if state != 1: ret
+  bad = false
+  for i, p in _form_parts
+    if p == null: continue
+    if p.kind == "number" or p.kind == "day"
+      if trim(p._typed) != "" and p.text == "" and p.error != "": bad = true
+      if bad: continue
+    end
+    p.error = ""
+    if s.columns[i].must and p.kind != "tick" and _value(p) == "": p.error = app_word(9)
+  end
+  first = _form_parts[0]
+  if first.error == "" and _taken_from(s)
+    same = db_value(_base(), f"select count(*) from {_q(s.file)} where {_q(s.columns[0].name)} = ? and id <> ?", [_value(first), _form_id if _form_id != "" else "0"])
+    if same != "0": first.error = by_language("Мұндай жазба бар|Такая запись уже есть|There is already one like this")
+  end
+  if s.check != null: s.check()
+  for p in _form_parts: if p != null and p.error != "": bad = true
+  if bad: ret
+  values = new str[0]
+  for i, p in _form_parts: if p != null: push(values, _value(p))
+  new_one = _form_id == ""
+  _write(s, _form_id, values)
+  close_panel()
+  if s.saved != null: s.saved()
+  _load(s)
+  if new_one                                     # show it
+    s.list._shift = 0
+    s.list.chosen = -1
+    for i, id in s.seen: if id == str(_last_id): s.list.chosen = i
+  end
+  focus_on(s.list)
+  say(app_word(12))
+end
+
+# Writes one row; its id "" makes a new one. Others that took its name follow.
+# A number no record had before, also none that was deleted: the history speaks of records by their numbers.
+fn _next_id(s _Set) str
+  if s.last == 0 and _keeps: s.last = int(db_value(_base(), "select coalesce(max(cast(row as integer)), 0) from ail_history where place = ?", [s.name]))
+  s.last = max(s.last, i64(int(db_value(_base(), f"select coalesce(max(id), 0) from {_q(s.file)}", [])))) + 1
+  ret str(s.last)
+end
+
+fn _write(s _Set, id str, values str[])
+  _copy_of_today()
+  db = _base()
+  names = ""
+  marks = ""
+  changes = ""
+  for c in s.columns
+    if not _asked(c): continue
+    names += (", " if names != "" else "") + _q(c.name)
+    marks += ", ?" if marks != "" else "?"
+    changes += (", " if changes != "" else "") + _q(c.name) + " = ?"
+  end
+  give = new str[len(values)]
+  k = 0
+  for c in s.columns
+    if not _asked(c): continue
+    if values[k] != "" or not _amount(c) and c.kind != "yes": give[k] = values[k]
+    k += 1
+  end
+  if id == ""
+    for c in s.columns
+      if not _stored(c) or not _by_itself(c): continue
+      names += ", " + _q(c.name)
+      marks += ", ?"
+      push(give, who() if c.kind == "who" else time_text(now()))
+    end
+    push(give, _next_id(s))
+    db_run(db, f"insert into {_q(s.file)}({names}, id) values({marks}, ?)", give)
+    _last_id = db_last_id(db)
+    _log("+", s, str(_last_id), "", _packed(s, str(_last_id)))
+    ret
+  end
+  was = _packed(s, id) if _keeps else ""
+  first = _q(s.columns[0].name)
+  before = db_value(db, f"select {first} from {_q(s.file)} where id = ?", [id])
+  db_run(db, "begin", [])
+  push(give, id)
+  db_run(db, f"update {_q(s.file)} set {changes} where id = ?", give)
+  if before != null and before != values[0]
+    for o in _sets: for c in o.columns: if c.from != "" and _named(c.from) == s.name: db_run(db, f"update {_q(o.file)} set {_q(c.name)} = ? where {_q(c.name)} = ?", [values[0], before])
+  end
+  db_run(db, "commit", [])
+  if _keeps: _log("*", s, id, was, _packed(s, id))
+end
+
+fn _delete_pressed()
+  s = _form
+  used = 0
+  name = _form_before[0]
+  for o in _sets: for c in o.columns: if c.from != "" and _named(c.from) == s.name: used += int(db_value(_base(), f"select count(*) from {_q(o.file)} where {_q(c.name)} = ?", [name]))
+  s_name = day_text(name) if s.columns[0].kind == "day" else name
+  question = s_name + ". " + app_word(14)
+  if used > 0: question = s_name + ". " + by_language("Бұл атау басқа жазбаларда тұр: |Это имя есть в других записях: |This name is used in other records: ") + str(used) + ". " + app_word(14)
+  ask_first(question, _delete_now)
+end
+
+fn _delete(s _Set, id str)
+  _copy_of_today()
+  was = _packed(s, id) if _keeps else ""
+  db_run(_base(), f"delete from {_q(s.file)} where id = ?", [id])
+  if was != "": _log("-", s, id, was, "")
+end
+
+fn _delete_now()
+  s = _form
+  if not _may_change(s, _form_id)
+    _may_not()
+    ret
+  end
+  _delete(s, _form_id)
+  close_panel()
+  if s.saved != null: s.saved()
+  _load(s)
+  say(app_word(13))
+end
+
+fn add_record(table_ str, values str[])
+  s = _set_of(table_)
+  many = 0
+  for c in s.columns: if _asked(c): many += 1
+  if len(values) != many
+    print(f"add_record: {table_} has {many} columns to write, but {len(values)} values came")
+    exit(3)
+  end
+  _write(s, "", values)
+end
+
+# --- Excel, PDF, the printer ---
+fn _tool_pressed()
+  s = _here()
+  p = this_part()
+  name = replace(replace(s.page.name if s.page.name != "" else s.name, "/", " "), ":", " ")
+  if p == s.print
+    print_paper(_paper_of(s))
+    ret
+  end
+  if p == s.in_
+    if app_right(s.page) < 3: ret
+    path = ask_file("Excel, CSV|*.xlsx;*.csv")
+    if path == null: ret
+    n = load_records(s.name, path)
+    say(app_word(26) if n < 0 else f"{n} {app_word(27)}")
+    ret
+  end
+  path = ask_new_file(name + ".xlsx", "Excel|*.xlsx|CSV|*.csv") if p == s.out else ask_new_file(name + ".pdf", "PDF|*.pdf")
+  if path == null: ret
+  say(app_word(12) if _save_list(s, path) else app_word(25))
+end
+
+fn _save_list(s _Set, path str) bool
+  rows = table_rows(s.list)
+  low = lower(path)
+  if ends(low, ".pdf"): ret save_pdf(_paper_of(s), path)
+  if ends(low, ".csv")
+    all = new str[][0]
+    heads = new str[0]
+    for c in s.columns: push(heads, c.head)
+    push(all, heads)
+    for r in rows: push(all, r)
+    ret save_csv(path, all)
+  end
+  heads = new str[0]
+  for c in s.columns: push(heads, replace(c.head, ":", " ") + ": " + (_look_of(c) if c.kind != "when" else "text"))
+  ret save_excel(path, s.page.name if s.page.name != "" else s.name, heads, rows)
+end
+
+fn save_records(table_ str, path str) bool
+  s = _set_of(table_)
+  _load(s)
+  ret _save_list(s, path)
+end
+
+# What the list shows now, on paper.
+fn _paper_of(s _Set) Paper
+  title = s.page.name if s.page.name != "" else app_title()
+  d = paper(app_title() + " · " + title if title != app_title() else title)
+  paper_title(d, title)
+  paper_sides(d, app_word(0) + ": " + s.find.text if s.find.text != "" else app_title(), day_text(today()))
+  paper_space(d, 8)
+  heads = new str[0]
+  for c in s.columns: push(heads, replace(c.head, ":", " ") + ": " + _look_of(c))
+  rows = new str[][0]
+  for r in table_rows(s.list)
+    shown = new str[len(r)]
+    for i, c in s.columns: shown[i] = ("+" if r[i] != "" and r[i] != "0" else "") if c.kind == "yes" else shown_as(_look_of(c), r[i])
+    push(rows, shown)
+  end
+  paper_table(d, heads, rows)
+  t = f"{app_word(20)}: {len(rows)}"
+  for i, c in s.columns
+    if i == 0 or not _amount(c) or c.kind == "price": continue
+    sum = 0.0
+    for r in s.list.rows: sum += number_of(r[i])
+    t += f"     {c.head}: {shown_as(c.kind, plain_number(sum))}"
+  end
+  paper_bold(d, t)
+  ret d
+end
+
+# Rows of an Excel or .csv file into the table, by the heads in its first row. One that is there already is not doubled.
+fn load_records(table_ str, path str) i32
+  s = _set_of(table_)
+  _ready()
+  rows = read_csv(path) if ends(lower(path), ".csv") else read_excel(path)
+  if rows == null or len(rows) == 0: ret -1
+  place = new i32[len(s.columns)]
+  found = 0
+  for i, c in s.columns
+    place[i] = -1
+    if not _asked(c): continue
+    for k, h in rows[0]: if lower(trim(h)) == lower(c.head) or _named(lower(h)) == lower(c.name): place[i] = k
+    if place[i] >= 0: found += 1
+  end
+  if place[0] < 0 or found == 0: ret -1
+  db = _base()
+  unique = _taken_from(s)
+  same = ""
+  _copy_of_today()
+  for c in s.columns: if _asked(c): same += (" and " if same != "" else "") + f"coalesce({_q(c.name)}, '') = coalesce(?, '')"
+  many = 0
+  db_run(db, "begin", [])
+  for i in 1..len(rows)
+    r = rows[i]
+    values = new str[0]
+    for k, c in s.columns
+      if not _asked(c): continue
+      v = trim(r[place[k]]) if place[k] >= 0 and place[k] < len(r) and r[place[k]] != null else ""
+      if _amount(c): v = plain_number(number_of(v)) if is_number(v) else ""
+      elif c.kind == "day" and v != "": v = day_of(v)
+      elif c.kind == "yes": v = "0" if v == "" or lower(v) in ["0", "-", "no", "нет", "жоқ", "false"] else "1"
+      push(values, v)
+    end
+    if values[0] == "": continue
+    if unique
+      id = db_value(db, f"select id from {_q(s.file)} where {_q(s.columns[0].name)} = ?", [values[0]])
+      if id != null
+        db_run(db, "commit", [])
+        _write(s, id, _only_given(s, id, values, place))
+        db_run(db, "begin", [])
+        many += 1
+        continue
+      end
+    else
+      give = new str[len(values)]
+      for k, v in values: if v != "": give[k] = v
+      if db_value(db, f"select count(*) from {_q(s.file)} where {same}", give) != "0": continue
+    end
+    _write(s, "", values)
+    many += 1
+  end
+  db_run(db, "commit", [])
+  _load(s)
+  ret many
+end
+
+# The values from the file; what the file has no column for stays as it was.
+fn _only_given(s _Set, id str, values str[], place i32[]) str[]
+  names = ""
+  for c in s.columns: if _asked(c): names += (", " if names != "" else "") + _q(c.name)
+  had = db_rows(_base(), f"select {names} from {_q(s.file)} where id = ?", [id])[0]
+  k = 0
+  for i, c in s.columns
+    if not _asked(c): continue
+    if place[i] < 0: values[k] = had[k] if had[k] != null else ""
+    k += 1
+  end
+  ret values
+end
+
+# --- the history: who changed what ---
+global _keeps = false
+global _history Page
+const _BETWEEN = "\x1e"               # signs that nobody types: between the columns of a record, and between a name and its value
+const _IS = "\x1f"
+
+# From now on every change is written down; history_page() and staff() do this too.
+fn keep_history()
+  if _keeps: ret
+  _keeps = true
+  _make_history()
+end
+
+fn _make_history()
+  db_run(_base(), "create table if not exists ail_history(id integer primary key, at text, who text, what text, place text, row text, name text, was text, became text)", [])
+  db_run(_base(), "create index if not exists ail_history_row on ail_history(place, row)", [])
+end
+
+fn _tell(what str, place str, row_ str, name str, was str, became str)
+  if _keeps: db_run(_base(), "insert into ail_history(at, who, what, place, row, name, was, became) values(?, ?, ?, ?, ?, ?, ?, ?)", [time_text(now()), who(), what, place, row_, name, was, became])
+end
+
+fn keep_note(text_ str): _tell("n", "", "", text_, "", "")
+
+fn _log(what str, s _Set, id str, was str, became str)
+  if not _keeps or was == became: ret
+  _tell(what, s.name, id, _one_of(became if became != "" else was, _name_column(s).name), was, became)
+end
+
+# What a record is called: its first column, or the second one if the first is only a day.
+fn _name_column(s _Set) _Column
+  if s.columns[0].kind == "day" and len(s.columns) > 1 and _asked(s.columns[1]): ret s.columns[1]
+  ret s.columns[0]
+end
+
+# A record as it stands in the database, all its columns in one text; "" if it is not there.
+fn _packed(s _Set, id str) str
+  if not _keeps: ret ""
+  names = ""
+  for c in s.columns: if _stored(c): names += (", " if names != "" else "") + _q(c.name)
+  got = db_rows(_base(), f"select {names} from {_q(s.file)} where id = ?", [id])
+  if len(got) == 0: ret ""
+  t = new_text()
+  k = 0
+  for c in s.columns
+    if not _stored(c): continue
+    v = got[0][k] if got[0][k] != null else ""
+    if _amount(c): v = _short_number(v)
+    if k > 0: add(t, _BETWEEN)
+    add(t, c.name + _IS + v)
+    k += 1
+  end
+  ret text_str(t)
+end
+
+fn _one_of(packed str, name str) str
+  for part_ in split(packed, _BETWEEN): if starts(part_, name + _IS): ret substr(part_, len(name) + 1, len(part_))
+  ret ""
+end
+
+fn _set_at(place str) _Set
+  if _sets != null: for s in _sets: if s.name == place: ret s
+  ret null
+end
+
+fn _seen_value(c _Column, v str) str = app_word(5 if v != "" and v != "0" else 6) if c.kind == "yes" else "–" if v == "" else shown_as(_look_of(c), v)
+
+# What was changed, in words, one column after another.
+fn _told(s _Set, was str, became str, between str) str
+  if s == null: ret ""
+  out = ""
+  for c in s.columns
+    if not _stored(c) or _by_itself(c): continue
+    a = _one_of(was, c.name)
+    b = _one_of(became, c.name)
+    t = ""
+    if was != "" and became != ""
+      if a != b: t = c.head + ": " + _seen_value(c, a) + " → " + _seen_value(c, b)
+    elif a + b != "" and not (c.kind == "yes" and a + b == "0"): t = c.head + ": " + _seen_value(c, a + b)
+    if t != "": out += (between if out != "" else "") + t
+  end
+  ret out
+end
+
+fn _done_word(what str) str = by_language("Қосты|Добавил|Added") if what == "+" else by_language("Өзгертті|Изменил|Changed") if what == "*" else by_language("Өшірді|Удалил|Deleted") if what == "-" else by_language("Кірді|Вошёл|Came in") if what == "in" else ""
+
+fn history_page() Page
+  keep_history()
+  _history = page_icon(page(by_language("Тарих|История|History")), 0xE823)
+  row()
+  search(app_word(0), _show_history)
+  end_row()
+  t = table([by_language("Уақыты|Время|Time") + ": time", by_language("Кім|Кто|Who"), by_language("Не істеді|Что сделал|What"), by_language("Қайда|Где|Where"), by_language("Жазба|Запись|Record"), by_language("Толығырақ|Подробнее|Details")], new str[][0])
+  t.opened = _open_history
+  on_show(_show_history)
+  ret _history
+end
+
+fn _show_history()
+  let find_ Part = null
+  let t Part = null
+  for p in _history.parts
+    if p.kind == "search": find_ = p
+    if p.kind == "table": t = p
+  end
+  find_.tip = app_word(0)
+  words_ = split(lower(trim(find_.text)), " ")
+  t.rows = new str[][0]
+  for r in db_rows(_base(), "select id, at, who, what, place, row, name, was, became from ail_history order by id desc limit 5000", [])
+    s = _set_at(r[4])
+    name = shown_as(_look_of(_name_column(s)), r[6]) if s != null else r[6]
+    line = [r[1], r[2], _done_word(r[3]), s.page.name if s != null else r[4], name if s != null else "", _told(s, r[7], r[8], ", ") if s != null else name, r[0]]
+    low = lower(shown_as("time", r[1]) + " " + line[1] + " " + line[2] + " " + line[3] + " " + name + " " + line[5])
+    fits = true
+    for w in words_: if w != "" and find(low, w) < 0: fits = false
+    if fits: push(t.rows, line)
+  end
+  t.chosen = -1
+  t.tip = app_word(7 if find_.text == "" else 8)
+end
+
+fn _open_history()
+  t = this_part()
+  if t.chosen < 0: ret
+  line = t.rows[t.chosen]
+  r = db_rows(_base(), "select what, place, was, became, name from ail_history where id = ?", [line[6]])[0]
+  s = _set_at(r[1])
+  g = panel(line[2] if r[0] != "n" else line[5])
+  words(shown_as("time", line[0]) + "   " + line[1] + ("   " + line[3] if line[3] != "" else ""))
+  if s != null: words(_told(s, r[2], r[3], "\n"))
+  space().tall = 1
+  row()
+  if s != null and app_right(_history) == 3 and app_right(s.page) == 3 and _can_go_back(s, line[6])
+    b = button(by_language("Кері қайтару|Вернуть как было|Take it back"), _go_back)
+    b.text = line[6]
+    b.main = false
+  end
+  space()
+  button(app_word(28), close_panel).main = true
+  end_panel()
+  open_panel(g)
+end
+
+fn _can_go_back(s _Set, id str) bool
+  r = db_rows(_base(), "select what, row from ail_history where id = ?", [id])[0]
+  there = db_value(_base(), f"select count(*) from {_q(s.file)} where id = ?", [r[1]]) != "0"
+  ret there if r[0] in ["+", "*"] else not there if r[0] == "-" else false
+end
+
+# What was added goes, what was deleted comes again, what was changed is as before. This is written down as well.
+fn _go_back()
+  id = this_part().text
+  close_panel()
+  r = db_rows(_base(), "select what, place, row, was, became from ail_history where id = ?", [id])[0]
+  s = _set_at(r[1])
+  if s == null or app_right(_history) < 3 or app_right(s.page) < 3 or not _can_go_back(s, id): ret
+  if r[0] == "+": _delete(s, r[2])
+  elif r[0] == "-"
+    first = _one_of(r[3], s.columns[0].name)
+    if _taken_from(s) and db_value(_base(), f"select count(*) from {_q(s.file)} where {_q(s.columns[0].name)} = ?", [first]) != "0"
+      say(by_language("Мұндай жазба бар|Такая запись уже есть|There is already one like this"))
+      ret
+    end
+    names = "id"
+    marks = "?"
+    give = [r[2]]
+    for c in s.columns
+      if not _stored(c): continue
+      names += ", " + _q(c.name)
+      marks += ", ?"
+      v = _one_of(r[3], c.name)
+      let one str = null
+      if v != "" or not _amount(c) and c.kind != "yes": one = v
+      push(give, one)
+    end
+    db_run(_base(), f"insert into {_q(s.file)}({names}) values({marks})", give)
+    _log("+", s, r[2], "", _packed(s, r[2]))
+  else
+    now_ = _packed(s, r[2])
+    values = new str[0]
+    for c in s.columns
+      if not _asked(c): continue
+      a = _one_of(r[3], c.name)
+      push(values, a if a != _one_of(r[4], c.name) else _one_of(now_, c.name))
+    end
+    _write(s, r[2], values)
+  end
+  if s.saved != null: s.saved()
+  _show_history()
+  say(by_language("Қайтарылды|Возвращено|It is as before"))
+end
+
+# --- a copy of the database for each day ---
+global _copies_in = ""
+global _copies_many = 14
+global _copies_wanted = false
+global _copied = ""
+global _copies Page
+struct _Then
+  f fn()
+end
+global _after_copy _Then[]
+
+fn app_copies(folder str, many)
+  _copies_in = folder
+  _copies_many = many
+  _copies_wanted = true
+end
+
+# f() is called after the database was replaced by a copy.
+fn on_copy_back(f fn()): push(_after_copy, _Then(f))
+
+fn _data_name() str
+  s = replace(_file, "\\", "/")
+  s = substr(s, _last(s, '/') + 1, len(s))
+  ret substr(s, 0, len(s) - 3) if ends(s, ".db") else s
+end
+
+fn _last(s str, c) i32
+  at = -1
+  for i, x in s: if int(x) == c: at = i
+  ret at
+end
+
+fn _copies_folder() str
+  if _copies_in != "": ret _copies_in + "/" if not ends(_copies_in, "/") and not ends(_copies_in, "\\") else _copies_in
+  ret substr(_file, 0, max(_last(_file, '/'), _last(_file, '\\')) + 1) + "backup/"
+end
+
+fn _copy_of_today()
+  if _copies_many == 0 or _copied == today() or _file == ":memory:" or app_window() == null and not _copies_wanted: ret        # a trial leaves no files
+  _copied = today()
+  if not file_exists(_copies_folder() + _data_name() + " " + today() + ".db"): _copy_to(_data_name() + " " + today() + ".db")
+end
+
+fn _copy_to(name str) bool
+  folder = _copies_folder()
+  make_folder(folder)
+  if not db_copy(_base(), folder + name)
+    delete_file(folder + name)
+    ret false
+  end
+  days = new str[0]                              # the oldest go: of each day, and of those made in between
+  between = new str[0]
+  for f in _copies_there()
+    if len(f) == len(_data_name()) + 14: push(days, f)
+    else: push(between, f)
+  end
+  for i in len(days) - _copies_many: delete_file(folder + days[i])
+  for i in len(between) - 10: delete_file(folder + between[i])
+  ret true
+end
+
+# "shop 2026-12-25.db" and "shop 2026-12-25 14-05-00.db", the oldest first. No other file is ever touched.
+fn _copies_there() str[]
+  out = new str[0]
+  name = _data_name()
+  if not is_folder(_copies_folder()): ret out
+  for f in list_files(_copies_folder())
+    if not starts(f, name + " ") or not ends(f, ".db"): continue
+    s = substr(f, len(name) + 1, len(f) - len(name) - 4)
+    if len(s) != 10 and len(s) != 19: continue
+    good = true
+    for i, c in s: if (i == 4 or i == 7 or i == 13 or i == 16) != (c == '-') or i == 10 and c != ' ' or i not in [4, 7, 10, 13, 16] and (c < '0' or c > '9'): good = false
+    if good: push(out, f)
+  end
+  ret out
+end
+
+fn copies_page() Page
+  _copies = only_here(page_icon(page(by_language("Сақтық көшірме|Резервные копии|Copies")), 0xE8F1))
+  words(by_language("База күн сайын, күннің басында өздігінен көшіріледі. Керек болса, көшірмені екі рет басып, сол күнге қайтуға болады.|База копируется сама в начале каждого дня. Нажмите на копию дважды, чтобы вернуться к тому дню.|The data is copied by itself at the beginning of every day. Click a copy twice to go back to that day."))
+  row()
+  button(by_language("Қазір көшіру|Скопировать сейчас|Copy now"), _copy_now).main = true
+  button(by_language("Басқа дискіге сақтау|Сохранить на другой диск|Save to another disk"), _copy_elsewhere).main = false
+  end_row()
+  t = table([by_language("Қай күнгі|За какой день|Of the day") + ": time", by_language("Көлемі|Размер|Size")], new str[][0])
+  t.opened = _ask_copy
+  on_show(_show_copies)
+  ret _copies
+end
+
+fn _show_copies()
+  for t in _copies.parts
+    if t.kind != "table": continue
+    t.rows = new str[][0]
+    t.tip = app_word(7)
+    for f in _copies_there()
+      s = substr(f, len(_data_name()) + 1, len(f) - len(_data_name()) - 4)
+      n = file_size(_copies_folder() + f)
+      push(t.rows, [substr(s, 0, 10) + (" " + replace(substr(s, 11, 8), "-", ":") if len(s) > 10 else ""), number_text(float(n / 1024)) + " KB", f])
+    end
+    t._sort = -1
+    t._order = null
+  end
+end
+
+fn _now_name() str = _data_name() + " " + replace(time_text(now()), ":", "-") + ".db"
+
+fn _copy_now()
+  good = _copy_to(_now_name())
+  _show_copies()
+  say(app_word(12 if good else 25))
+end
+
+fn _copy_elsewhere()
+  path = ask_new_file(_data_name() + " " + today() + ".db", "Database|*.db")
+  if path == null: ret
+  say(app_word(12 if lower(replace(path, "\\", "/")) != lower(replace(_file, "\\", "/")) and db_copy(_base(), path) else 25))
+end
+
+fn _ask_copy()
+  t = this_part()
+  if t.chosen < 0: ret
+  _wanted_copy = t.rows[t.chosen][2]
+  ask_first(by_language("База мына күнгі қалпына қайтады: |База вернётся к состоянию на |The data goes back to ") + shown_as("time", t.rows[t.chosen][0]) + by_language(". Одан кейін жазылғанның бәрі жоғалады, бірақ қазіргі база да бөлек көшірме болып сақталады. Қайтарамыз ба?|. Всё, что записано позже, пропадёт, но нынешняя база тоже останется отдельной копией. Вернуть?|. All that was written later will be gone, but the data of now is kept as another copy. Go back?"), _copy_back)
+end
+global _wanted_copy = ""
+
+fn _copy_back()
+  if app_right(_copies) < 3 or _wanted_copy not in _copies_there(): ret
+  say(app_word(12) if restore_copy(_copies_folder() + _wanted_copy) else by_language("Бұл көшірме оқылмады, база өзгерген жоқ|Копия не читается, база не изменена|This copy cannot be read, nothing was changed"))
+  if len(app_panels()) == 0: _show_copies()
+end
+
+struct _Own                 # a table of the program itself: the history, the workers
+  name str
+  sql str
+  rows str[][]
+end
+
+# The records become what this copy has; the ones of now are kept as one more copy. The history goes on, and the workers stay as they are:
+# somebody who left does not get in again with an old copy.
+fn restore_copy(path str) bool
+  if not _copy_to(_now_name()): ret false
+  db = _base()
+  own = new _Own[0]
+  for r in db_rows(db, "select name, sql from main.sqlite_master where type = 'table' and name like 'ail~_%' escape '~'", []): push(own, _Own(r[0], r[1], db_rows(db, f"select * from {_q(r[0])}", [])))
+  if not db_copy_from(db, path): ret false
+  _drop_views()
+  db_run(db, "begin", [])
+  for t in own
+    db_run(db, f"drop table if exists {_q(t.name)}", [])
+    db_run(db, t.sql, [])
+    if len(t.rows) == 0: continue
+    marks = "?"
+    for i in 1..len(t.rows[0]): marks += ", ?"
+    for r in t.rows: db_run(db, f"insert into {_q(t.name)} values({marks})", r)
+  end
+  db_run(db, "commit", [])
+  if _sets != null: for s in _sets
+    s.at = ""
+    s.last = 0
+    _make_table(s)
+  end
+  _ready()
+  if _keeps: _make_history()
+  for a in _after_copy: a.f()
+  keep_note(by_language("База көшірмеден қайтарылды: |База возвращена из копии: |The data was taken from a copy: ") + substr(replace(path, "\\", "/"), _last(replace(path, "\\", "/"), '/') + 1, len(path)))
+  app_changed()
+  ret true
+end
+
+# --- numbers for cards and charts ---
+fn _where(s str) str = " where " + s if trim(s) != "" else ""
+
+fn sum_of(table_ str, what str, where str, values str[]) f64
+  _ready()
+  ret float(db_value(_base(), f"select coalesce(sum({what}), 0) from {_q(_named(table_))}{_where(where)}", values))
+end
+
+fn count_of(table_ str, where str, values str[]) i32
+  _ready()
+  ret int(db_value(_base(), f"select count(*) from {_q(_named(table_))}{_where(where)}", values))
+end
+
+fn _fill(g Part, rows str[][])
+  g.names = new str[0]
+  g.values = new f64[0]
+  for r in rows
+    push(g.names, r[0] if r[0] != null and r[0] != "" else "–")
+    push(g.values, float(r[1]) if r[1] != null else 0.0)
+  end
+end
+
+fn chart_of(g Part, table_ str, by str, what str, where str, values str[])
+  _ready()
+  _fill(g, db_rows(_base(), f"select {_q(_named(by))}, sum({what}) as s from {_q(_named(table_))}{_where(where)} group by 1 order by s desc limit 12", values))
+end
+
+fn chart_days(g Part, table_ str, day_ str, what str, many)
+  _ready()
+  first = add_days(now(), 1 - many)
+  got = db_rows(_base(), f"select {_q(_named(day_))}, sum({what}) from {_q(_named(table_))} where {_q(_named(day_))} >= ? group by 1", [date_text(first)])
+  g.names = new str[0]
+  g.values = new f64[0]
+  for i in many
+    d = date_text(add_days(first, i))
+    v = 0.0
+    for r in got: if r[0] == d and r[1] != null: v = float(r[1])
+    push(g.names, week_day_name(d) if many <= 7 else substr(day_text(d), 0, 5))
+    push(g.values, v)
+  end
+end
+
+fn chart_months(g Part, table_ str, day_ str, what str, many)
+  _ready()
+  t = now()
+  got = db_rows(_base(), f"select substr({_q(_named(day_))}, 1, 7), sum({what}) from {_q(_named(table_))} group by 1", [])
+  g.names = new str[0]
+  g.values = new f64[0]
+  for i in many
+    m = t.year * 12 + t.month - 1 - (many - 1 - i)
+    key = substr(date_text(parse_time(f"{m / 12}-{m % 12 + 1}-1")), 0, 7)
+    v = 0.0
+    for r in got: if r[0] == key and r[1] != null: v = float(r[1])
+    n = month_name(m % 12 + 1)
+    push(g.names, substr(n, 0, 6 if int(n[0]) >= 128 else 3))
+    push(g.values, v)
+  end
+end
+
+test "columns are read from a line"
+  c = _divide("Name, Sum: money = f(a, b), Kind: A|B")
+  assert len(c) == 3
+  assert _column("t", c[1]).formula == "f(a, b)"
+  assert _column("t", c[1]).kind == "money"
+  assert _column("t", c[2]).choices[1] == "B"
+  assert _column("t", " Fresh until!: day").name == "Fresh_until"
+  assert _column("t", " Fresh until!: day").must
+end

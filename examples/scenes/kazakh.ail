@@ -1,0 +1,75 @@
+# A Kazakh family in national dress before their yurt: 20 seconds. One word dresses each of them: wear(p, "kazakh").
+# `ail examples/scenes/kazakh.ail` plays it, `ail examples/scenes/kazakh.ail a.png 12` makes a picture of second 12, `ail examples/scenes/kazakh.ail a.mp4` the film.
+use "std/3d" "std/film" "std/scenes" "std/person"
+
+window3d("Қазақ ауылы", 1280, 720)
+film("morning")
+surface(show(land(700, 16, 24, 0x6A7A3C)), "hills")
+for k in 2: show(put(grass(30, 26, [0.10, 0.18][k], 22000, [0x6A7A34, 0x8A8A48][k]), 0, 0, 0))
+scatter("flowers", 7, 0, 0, 16)
+thing("yurt", 0, -7, 0)
+thing("yurt", -9.5, -13, 25)
+thing("yurt", 10.5, -15, -20)
+thing("campfire", 3.4, 0.5, 0)
+bench = thing("log", 3.4, -1.3, 0)
+
+father = person("man")
+wear(father, "kazakh belt")
+mother = person("woman")
+wear(mother, "koilek kamzol borik boots")
+bride = person("woman")
+wear(bride, "koilek kamzol saukele boots")
+bride.coat.color = 0x7A1020
+grandfather = person("old_man")
+wear(grandfather, "kazakh")
+grandmother = person("old_woman")
+wear(grandmother, "kazakh")
+boy = person("boy")
+wear(boy, "kazakh")
+girl = person("girl")
+wear(girl, "kazakh")
+action()
+
+# 1. all together
+place_person(father, -1.7, -2.6, 0)
+place_person(mother, -0.9, -2.4, 0)
+place_person(bride, 0.0, -2.5, 0)
+place_person(grandmother, 0.9, -2.5, 0)
+place_person(grandfather, 1.7, -2.6, 0)
+place_person(boy, -1.3, -1.8, 0)
+place_person(girl, 0.5, -1.8, 0)
+for p in [father, mother, bride, grandmother]: feel(p, "happy")
+title("ҚАЗАҚ АУЫЛЫ", 1, 3)
+travel(shot(5, 1.6, 1.7, 5.6, 0, 1.25, -3), -0.6, 1.5, 3.4, 0, 1.15, -3)
+wait(2)
+act(boy, "wave")
+cut()
+
+# 2. the bride
+shot(3.5, 0.55, 1.62, -1.35, 0, 1.55, -2.5)
+look_to(bride, 0.6, 1.6, 0)
+cut()
+
+# 3. the old ones by the fire, the children listen
+sit_on(grandfather, bench)
+sit_on(grandmother, bench)
+place_person(boy, 2.3, 1.2, 120)
+place_person(girl, 4.6, 1.3, 230)
+act(boy, "sit")
+act(girl, "sit")
+shot(5, 0.9, 1.25, 3.4, 3.4, 0.75, -0.6)
+wait(0.6)
+say(grandfather, "Once upon a time, long ago")
+act(grandfather, "talk")
+cut()
+
+# 4. father and mother come
+place_person(father, -3.4, -4.2, 60)
+place_person(mother, -4.2, -3.6, 60)
+go(father, 0.9, -2.0)
+go(mother, 0.3, -1.2)
+place_person(bride, 2.2, -3.4, -60)
+shot_two(5, father.model, mother.model)
+cut()
+
+run_film()

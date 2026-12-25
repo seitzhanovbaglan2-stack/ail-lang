@@ -1,0 +1,132 @@
+# Build long text piece by piece; s = s + x copies everything each time, this does not.
+#   t = new_text()  add(t, "a")  add_byte(t, 'b')  add_char(t, 0x4D9)  text_str(t)
+# Also: join(parts, ", ")  upper(s)  lower(s)  trim(s)  replace(s, old, new_)  starts(s, prefix)  ends(s, suffix)
+#   pad_left(s, width)  pad_right(s, width)   add spaces before or after the text, for columns
+struct Text
+  data ptr
+  size i32
+  room i32
+end
+
+extern _copy "msvcrt.dll" "memcpy" (ptr, ptr, i32) ptr
+
+fn new_text() Text = Text(alloc(32), 0, 32)
+
+fn _reserve(t Text, n)
+  if t.size + n < t.room: ret
+  t.room = (t.size + n) * 2
+  bigger = alloc(t.room)
+  _copy(bigger, t.data, t.size)
+  free(t.data)
+  t.data = bigger
+end
+
+fn add(t Text, s str)
+  n = len(s)
+  _reserve(t, n)
+  _copy(t.data + t.size, s, n)
+  t.size += n
+end
+
+fn add_byte(t Text, c)
+  _reserve(t, 1)
+  t.data[t.size] = c
+  t.size += 1
+end
+
+# Add a Unicode character as UTF-8.
+fn add_char(t Text, c)
+  if c < 0x80: add_byte(t, c)
+  elif c < 0x800
+    add_byte(t, 0xC0 | c >> 6)
+    add_byte(t, 0x80 | c & 63)
+  elif c < 0x10000
+    add_byte(t, 0xE0 | c >> 12)
+    add_byte(t, 0x80 | c >> 6 & 63)
+    add_byte(t, 0x80 | c & 63)
+  else
+    add_byte(t, 0xF0 | c >> 18)
+    add_byte(t, 0x80 | c >> 12 & 63)
+    add_byte(t, 0x80 | c >> 6 & 63)
+    add_byte(t, 0x80 | c & 63)
+  end
+end
+
+# The text so far. `t` stays usable.
+fn text_str(t Text) str
+  ret str_from(t.data, t.size)
+end
+
+fn join(parts str[], separator str) str
+  t = new_text()
+  for i in len(parts)
+    if i > 0: add(t, separator)
+    add(t, parts[i])
+  end
+  ret text_str(t)
+end
+
+fn replace(s str, old str, new_ str) str = join(split(s, old), new_)
+
+fn pad_left(s str, width) str
+  while len(s) < width: s = " " + s
+  ret s
+end
+
+fn pad_right(s str, width) str
+  while len(s) < width: s += " "
+  ret s
+end
+
+fn starts(s str, prefix str) bool = substr(s, 0, len(prefix)) == prefix
+
+fn ends(s str, suffix str) bool = len(s) >= len(suffix) and substr(s, len(s) - len(suffix), len(suffix)) == suffix
+
+# Latin, Russian and Kazakh letters. The text keeps its length.
+fn upper(s str) str = _cased(s, true)
+
+fn lower(s str) str = _cased(s, false)
+
+fn _cased(s str, up bool) str
+  t = new bytes[len(s) + 1]
+  i = 0
+  while i < len(s)
+    a = int(s[i])
+    b = int(s[i + 1]) if i + 1 < len(s) else 0
+    if a < 0x80 or b < 0x80
+      if up and a >= 'a' and a <= 'z': a -= 32
+      elif not up and a >= 'A' and a <= 'Z': a += 32
+      t[i] = a
+      i += 1
+      continue
+    end
+    c = a << 8 | b                                # two bytes, as these letters have
+    if up
+      if c >= 0xD0B0 and c <= 0xD0BF: c -= 0x20               # а .. п
+      elif c >= 0xD180 and c <= 0xD18F: c = c - 0xE0          # р .. я
+      elif c >= 0xD190 and c <= 0xD19F: c = c - 0xD190 + 0xD080
+      elif (a == 0xD2 and b >= 0x8A or a == 0xD3 and b >= 0x90) and b % 2 == 1: c -= 1      # ғ қ ң ү ұ һ ә ө
+    else
+      if c >= 0xD090 and c <= 0xD09F: c += 0x20
+      elif c >= 0xD0A0 and c <= 0xD0AF: c = c + 0xE0
+      elif c >= 0xD080 and c <= 0xD08F: c = c - 0xD080 + 0xD190
+      elif (a == 0xD2 and b >= 0x8A or a == 0xD3 and b >= 0x90) and b % 2 == 0: c += 1
+    end
+    t[i] = c >> 8
+    t[i + 1] = c
+    i += 2
+    while i < len(s) and int(s[i]) & 0xC0 == 0x80        # longer letters stay as they are
+      t[i] = int(s[i])
+      i += 1
+    end
+  end
+  ret str_from(t, len(s))
+end
+
+fn trim(s str) str
+  a = 0
+  b = len(s)
+  while a < b and s[a] <= ' ': a += 1
+  while b > a and s[b - 1] <= ' ': b -= 1
+  ret substr(s, a, b - a)
+end

@@ -1,0 +1,78 @@
+# ESP32-C6. The addresses are those of Espressif's header files for this chip (ESP-IDF 5.3, components/soc/esp32c6).
+const __KEY = 0x50D83AA1                         # opens the registers of the watchdogs
+
+# The chip's loader leaves watchdogs running that would restart the chip soon.
+fn __board_start()
+  store(pointer(0x600B1C18), __KEY)              # LP_WDT
+  store(pointer(0x600B1C00), 0)
+  store(pointer(0x600B1C18), 0)
+  store(pointer(0x600B1C20), __KEY)              # the super watchdog feeds itself
+  store(pointer(0x600B1C1C), load(pointer(0x600B1C1C)) | 1 << 18)
+  store(pointer(0x600B1C20), 0)
+  store(pointer(0x60008064), __KEY)              # TIMG0
+  store(pointer(0x60008048), 1 << 22)
+  store(pointer(0x60008064), 0)
+end
+
+# The console is the USB connector (USB_SERIAL_JTAG). If nobody listens there, the text is dropped.
+global __silent = false
+global __unsent = false
+
+fn __board_put(c)
+  let port ptr = pointer(0x6000F000)
+  if load(port + 4) & 2 == 0
+    if __silent: ret
+    until = __board_time() + 100000
+    while load(port + 4) & 2 == 0
+      if __board_time() > until
+        __silent = true
+        ret
+      end
+    end
+  end
+  __silent = false
+  store(port, c)
+  __unsent = c != '\n'
+  if not __unsent: store(port + 4, 1)            # send it
+end
+
+# What was written without a new line, such as a question.
+fn __send()
+  if __unsent: store(pointer(0x6000F004), 1)
+  __unsent = false
+end
+
+# A byte that has arrived, or -1.
+fn __board_get() i32
+  let port ptr = pointer(0x6000F000)
+  __send()
+  if load(port + 4) & 4 == 0: ret -1
+  ret load(port) & 255
+end
+
+# Microseconds since the start: the system timer counts 16 in each.
+fn __board_time() i64
+  let timer ptr = pointer(0x6000A000)
+  store(timer + 4, 1 << 30)
+  while load(timer + 4) & 1 << 29 == 0
+  end
+  high = load(timer + 0x40)
+  ret (i64(high) << 32 | i64(load(timer + 0x44)) & 0xFFFFFFFF) >> 4
+end
+
+fn __board_wait(): __send()
+
+fn __board_random() i32 = load(pointer(0x600B2808))
+
+# The end, also after an error: no pin gives power any more, so that motors stop. `ail` on the computer sees byte 4 and the code.
+fn __board_stop(code)
+  store(pointer(0x60091028), 0x00FFCFFF)         # all but those of USB and of the flash memory
+  __board_put(4)
+  __board_put(code)
+  store(pointer(0x6000F004), 1)
+  while true
+  end
+end
+
+fn board() i32 = 6
+

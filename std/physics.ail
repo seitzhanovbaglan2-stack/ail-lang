@@ -1,0 +1,3440 @@
+# Things that fall, roll, hit, hang and drive. It works on the models of std/3d by itself: no step function is needed for it.
+#   use "std/3d"
+#   use "std/physics"
+#   show(ground(0x6FA04F))                             ground(...) and land(...) are solid by themselves
+#   solid(show(put(box(4, 3, 1, 0x808080), 0, 1.5, 0)))     stays where it is; other things land on it and hit it: houses, walls
+#   b = body(show(put(sphere(0.5, 0xD03020), 0, 5, 0)), 3)      falls and rolls; its weight is 3 kg. Its form comes from the model:
+#   box, soft_box, roof, cylinder, cone, sphere, or a group of them (a table falls as one thing); other models count as their box
+# Fields of a body to read or change: b.x b.y b.z (its middle)  b.vx b.vy b.vz (metres a second)  b.wx b.wy b.wz (turning)
+#   b.bounce (0 .. 1)  b.grip (0 ice .. 1 rubber)  b.weight (1; 0 floats as in space, -0.1 rises)  b.drag  b.ghost = true (others pass, on_hit tells)
+#   b.tag = "coin" is for you.  b.model is the model.  Moving the model by hand, m.x = 3, moves the body too; a solid moved so pushes others
+# throw(b, vx, vy, vz) gives it a speed    kick(b, x, y, z) a blow, in kg * m/s    kick_at(b, x, y, z, at_x, at_y, at_z)    push_on(b, x, y, z) force for this frame
+# on_hit(f)  fn f(a Body, b Body, speed f64)     touching(a, b)     on_ground(b)     remove_body(b)     one_team([a, b, c])  these do not push each other     gravity(9.81)     blast(x, y, z, radius, power)
+# h = hinge(a, b, x, y, z, ax, ay, az)     b turns around the axis ax,ay,az at x,y,z: doors, wheels, arms; a may be null: the world
+#   limit(h, low, high) in degrees    motor(h, degrees_a_second, strength)    h.angle is how far it has turned    h.breaks = 500 (force that breaks it)
+# ball_joint(a, b, x, y, z)   link that turns freely; limit(j, 0, 40) keeps it in a cone    weld(a, b)   as one piece, until j.breaks
+# rope(a, b, length)   holds b no farther than that    spring(a, b, length, strength)   strength 1 soft .. 10 hard; the places: joint_at_a(j, x, y, z)  joint_at_b(j, x, y, z)  from the middle of a and of b
+# r = ray(x, y, z, dx, dy, dz, far)   what is there: null or r.body r.x r.y r.z r.far r.nx r.ny r.nz
+# w = walker(m, width, height, kg)   a hero for games: stays upright; walk(w, vx, vz) every frame, jump(w, 5) if on_ground(w)
+# std/person: people that also fall and are pushed.  std/car: whole cars that drive by themselves or by keys. Your own vehicle:
+# car = vehicle(b)   wheel(car, model, x, y, z, radius, steers, drives) for each wheel; then drive(car, gas, steer, brake): -1 .. 1, -1 left .. 1 right, 0 .. 1; car.speed
+# water_level(y)   things lighter than water float below y, each place of a film has its own; world("pier") and world("coast") have waves that lift them. water_waves(f)  fn f(x, z) f64  waves of yours
+#       fall_apart(m, kg)   every part of a group becomes a body of its own
+# c = cloth(width, height, color)   hangs from its upper edge: flags, curtains; c.pins = "left" "corners" "none"; moved by wind(x, z) of std/3d
+# line = cable(length, thickness, color)   hangs between two places: cloth_from(line, x, y, z)  cloth_to(line, x, y, z)  or  cloth_hold(line, body); cloth_free(line)
+use "std/3d"
+use "std/list"
+
+struct Body
+  model Model
+  mass f64
+  bounce f64
+  grip f64
+  weight f64
+  drag f64
+  x f64
+  y f64
+  z f64
+  vx f64
+  vy f64
+  vz f64
+  wx f64
+  wy f64
+  wz f64
+  ghost bool
+  asleep bool
+  tag str
+  sound str                 # what it is made of for the ear; null: std/physics sees it by its surface
+  _im f64                   # 1 / mass, 0 for solids
+  _local f64[]              # 1 / inertia: 00 01 02 11 12 22, in the body and in the world
+  _inv f64[]
+  _own f64[]                # its inertia, in the body: null for what does not wobble
+  _q f64[]                  # how it is turned: w x y z
+  _r f64[]                  # the same as a matrix, row after row
+  _old f64[]                # place and turning before the last step, to draw in between
+  _written f64[]            # what was given to the model
+  _middle f64[]             # the middle of the weight in the model
+  _forms _Form[]
+  _low f64[]
+  _high f64[]
+  _size f64                 # radius of a ball around it
+  _volume f64
+  _dx f64                   # moved and turned since the last look for contacts
+  _dy f64
+  _dz f64
+  _tx f64
+  _ty f64
+  _tz f64
+  _fx f64                   # force for this frame
+  _fy f64
+  _fz f64
+  _aim f64[]                # where a solid that was moved by hand has to be
+  _still f64
+  _group i32
+  _upright bool
+  _ground bool
+  _pairs _Pair[]
+  _number i32
+  _place i32
+  _waits bool               # its place is not seen now: it stays as it is
+  _gone bool
+  _wet bool
+  _team i32
+  crash fn(Body, f64[])     # for modules: called with place and speed when something hits it
+  _hung bool                # it has joints: they need its turning at each part of a step
+end
+
+struct _Form                # one convex part of a body
+  kind i32                  # 0 round: a ball or a capsule, 1 flat sides, 2 land
+  radius f64
+  local f64[]               # corners, from the middle of the weight
+  at f64[]                  # the same in the world
+  faces i32[][]             # corners of each side, counterclockwise from outside
+  local_out f64[]           # direction of each side
+  out f64[]
+  far f64[]                 # out * corner
+  edges i32[]               # first corner, second corner, number of the direction
+  local_ways f64[]          # different directions of edges
+  ways f64[]
+  land Model
+  low f64[]
+  high f64[]
+  hub f64[]                 # a drum: its middle, two directions across it (9 numbers); its corners do not turn with it, so it rolls as if it were round
+  lean f64[]                # where it touched last: one corner is kept there
+end
+
+struct _Pair                # two bodies that are close
+  a Body
+  b Body
+  points _Contact[]
+  count i32
+  seen i32
+  touched bool
+  sx f64                    # a direction in which they were apart
+  sy f64
+  sz f64
+end
+
+struct _Contact
+  a Body
+  b Body
+  nx f64                    # from a to b
+  ny f64
+  nz f64
+  px f64
+  py f64
+  pz f64
+  gap f64
+  ax f64                    # from the middle of each body
+  ay f64
+  az f64
+  bx f64
+  by f64
+  bz f64
+  ux f64                    # two directions along the surface
+  uy f64
+  uz f64
+  wx f64
+  wy f64
+  wz f64
+  push f64                  # what it has given so far
+  slide_u f64
+  slide_w f64
+  mass f64
+  mass_u f64
+  mass_w f64
+  speed f64                 # at the start: to jump back
+  grip f64
+  bounce f64
+  most f64
+  used bool
+end
+
+struct Joint
+  a Body
+  b Body
+  kind str                  # hinge, ball, weld, rope, spring
+  angle f64                 # degrees
+  breaks f64
+  broken bool
+  _la f64[]                 # the place in each body, the axis, and a direction across it
+  _lb f64[]
+  _aa f64[]
+  _ab f64[]
+  _ca f64[]
+  _cb f64[]
+  _low f64
+  _high f64
+  _limited bool
+  _motor f64
+  _strong f64
+  _length f64
+  _stiff f64
+  _p f64[]                  # what it has given: x y z, around two axes, limit, motor
+end
+
+struct Hit
+  body Body
+  x f64
+  y f64
+  z f64
+  far f64
+  nx f64
+  ny f64
+  nz f64
+end
+
+struct Wheel
+  model Model
+  x f64
+  y f64
+  z f64
+  radius f64
+  steers bool
+  drives bool
+  travel f64                # how far the spring moves
+  grounded bool
+  slip f64                  # metres a second sideways or spinning: smoke, spray, tracks
+  turn f64                  # degrees it has rolled
+  _in f64                   # the spring now
+  _spin f64
+  _angle f64
+end
+
+struct Vehicle
+  body Body
+  wheels Wheel[]
+  speed f64                 # metres a second, below 0 backwards
+  gas f64
+  steer f64
+  brake f64
+  power f64                 # force of the motor for each kg
+  grip f64
+  most_steer f64            # degrees
+  stopping f64              # how hard it brakes, metres a second each second, as far as the tyres hold; usual 9
+  quick f64                 # how fast the wheels turn aside; usual 3.5
+  top_speed f64
+  running bool              # the motor: heard with std/sound; the first gas starts it
+  tone f64                  # its voice: 1 is a car, 0.6 a lorry, 1.4 a small fast one, 0 silent
+  rpm f64
+  _steer f64
+  _gear i32
+  _slip f64
+end
+
+global _bodies Body[]
+global _pairs _Pair[]
+global _joints Joint[]
+global _vehicles Vehicle[]
+global _contacts _Contact[]
+global _count = 0
+global _order Body[]
+global _gravity = 9.81
+global _water = -1000000.0
+global _hit fn(Body, Body, f64)
+global _rest = 0.0
+global _steps = 0
+global _STEP f64 = 1.0 / 120
+
+fn _begin()
+  if _bodies != null: ret
+  _bodies = new Body[0]
+  _pairs = new _Pair[0]
+  _joints = new Joint[0]
+  _vehicles = new Vehicle[0]
+  _contacts = new _Contact[0]
+  _order = new Body[0]
+  _cloths = new Cloth[0]
+  each_frame3d(physics)
+  on_solid3d(_solid_under)
+end
+
+# The height of what stands fast under a place, from a step of 0.3 m above it to 0.6 m below; y itself if there is nothing.
+fn _solid_under(x f64, y f64, z f64) f64
+  from = y + 0.3
+  for i in 4                                   # through what moves
+    hit = ray(x, from, z, 0, -1, 0, from - y + 0.6)
+    if hit == null: ret y
+    if hit.body._im == 0.0: ret hit.y if hit.ny > 0.6 else y
+    from = hit.y - 0.05
+  end
+  ret y
+end
+
+# --- turning ---
+fn _matrix(rx f64, ry f64, rz f64) f64[]
+  a = rx * 0.017453292519943295
+  b = ry * 0.017453292519943295
+  c = rz * 0.017453292519943295
+  sa = sin(a)
+  ca = cos(a)
+  sb = sin(b)
+  cb = cos(b)
+  sc = sin(c)
+  cc = cos(c)
+  ret [cb * cc + sb * sa * sc, sb * sa * cc - cb * sc, sb * ca, ca * sc, ca * cc, -sa, cb * sa * sc - sb * cc, sb * sc + cb * sa * cc, cb * ca]
+end
+
+fn _to_quaternion(m f64[]) f64[]
+  t = m[0] + m[4] + m[8]
+  if t > 0.0
+    s = sqrt(t + 1) * 2
+    ret [s / 4, (m[7] - m[5]) / s, (m[2] - m[6]) / s, (m[3] - m[1]) / s]
+  end
+  if m[0] > m[4] and m[0] > m[8]
+    s = sqrt(1 + m[0] - m[4] - m[8]) * 2
+    ret [(m[7] - m[5]) / s, s / 4, (m[1] + m[3]) / s, (m[2] + m[6]) / s]
+  end
+  if m[4] > m[8]
+    s = sqrt(1 + m[4] - m[0] - m[8]) * 2
+    ret [(m[2] - m[6]) / s, (m[1] + m[3]) / s, s / 4, (m[5] + m[7]) / s]
+  end
+  s = sqrt(1 + m[8] - m[0] - m[4]) * 2
+  ret [(m[3] - m[1]) / s, (m[2] + m[6]) / s, (m[5] + m[7]) / s, s / 4]
+end
+
+fn _set_matrix(r f64[], w f64, x f64, y f64, z f64)
+  r[0] = 1 - 2 * (y * y + z * z)
+  r[1] = 2 * (x * y - w * z)
+  r[2] = 2 * (x * z + w * y)
+  r[3] = 2 * (x * y + w * z)
+  r[4] = 1 - 2 * (x * x + z * z)
+  r[5] = 2 * (y * z - w * x)
+  r[6] = 2 * (x * z - w * y)
+  r[7] = 2 * (y * z + w * x)
+  r[8] = 1 - 2 * (x * x + y * y)
+end
+
+# The three angles of a model.
+fn _angles(r f64[]) f64[]
+  k = 57.29577951308232
+  flat = sqrt(r[2] * r[2] + r[8] * r[8])
+  if flat < 0.000001: ret [atan2(-r[5], flat) * k, atan2(-r[6], r[0]) * k, 0.0]
+  ret [atan2(-r[5], flat) * k, atan2(r[2], r[8]) * k, atan2(r[3], r[4]) * k]
+end
+
+# Turn the body by a small angle around x, y, z.
+fn _rotate(b Body, x f64, y f64, z f64)
+  q = b._q
+  w0 = q[0]
+  x0 = q[1]
+  y0 = q[2]
+  z0 = q[3]
+  w = w0 - 0.5 * (x * x0 + y * y0 + z * z0)
+  a = x0 + 0.5 * (x * w0 + y * z0 - z * y0)
+  c = y0 + 0.5 * (y * w0 + z * x0 - x * z0)
+  d = z0 + 0.5 * (z * w0 + x * y0 - y * x0)
+  n = 1 / sqrt(w * w + a * a + c * c + d * d)
+  q[0] = w * n
+  q[1] = a * n
+  q[2] = c * n
+  q[3] = d * n
+end
+
+fn _turn_all(b Body)
+  _set_matrix(b._r, b._q[0], b._q[1], b._q[2], b._q[3])
+  if b._im == 0.0 or b._upright: ret
+  r = b._r
+  l = b._local
+  let t f64[9]                                 # r * local
+  for i in 3
+    x = r[i * 3]
+    y = r[i * 3 + 1]
+    z = r[i * 3 + 2]
+    t[i * 3] = x * l[0] + y * l[1] + z * l[2]
+    t[i * 3 + 1] = x * l[1] + y * l[3] + z * l[4]
+    t[i * 3 + 2] = x * l[2] + y * l[4] + z * l[5]
+  end
+  v = b._inv
+  v[0] = t[0] * r[0] + t[1] * r[1] + t[2] * r[2]
+  v[1] = t[0] * r[3] + t[1] * r[4] + t[2] * r[5]
+  v[2] = t[0] * r[6] + t[1] * r[7] + t[2] * r[8]
+  v[3] = t[3] * r[3] + t[4] * r[4] + t[5] * r[5]
+  v[4] = t[3] * r[6] + t[4] * r[7] + t[5] * r[8]
+  v[5] = t[6] * r[6] + t[7] * r[7] + t[8] * r[8]
+end
+
+# --- forms ---
+# How a part lies in its model: 3 rows of 4 numbers.
+fn _place(m Model, above f64[]) f64[]
+  r = _matrix(m.rx, m.ry, m.rz)
+  l = [r[0] * m.sx, r[1] * m.sy, r[2] * m.sz, m.x, r[3] * m.sx, r[4] * m.sy, r[5] * m.sz, m.y, r[6] * m.sx, r[7] * m.sy, r[8] * m.sz, m.z]
+  if above == null: ret l
+  to = new f64[12]
+  for i in 3
+    for j in 4
+      to[i * 4 + j] = above[i * 4] * l[j] + above[i * 4 + 1] * l[4 + j] + above[i * 4 + 2] * l[8 + j] + (above[i * 4 + 3] if j == 3 else 0.0)
+    end
+  end
+  ret to
+end
+
+# A form with flat sides: one outline below, one above.
+fn _prism(low f64[], y0 f64, high f64[], y1 f64, p f64[]) _Form
+  n = len(low) / 2
+  f = new _Form
+  f.kind = 1
+  f.local = new f64[0]
+  for k in 2 * n
+    x = low[k * 2] if k < n else high[(k - n) * 2]
+    z = low[k * 2 + 1] if k < n else high[(k - n) * 2 + 1]
+    y = y0 if k < n else y1
+    for i in 3: push(f.local, p[i * 4] * x + p[i * 4 + 1] * y + p[i * 4 + 2] * z + p[i * 4 + 3])
+  end
+  f.faces = new i32[][0]
+  below = new i32[0]
+  above = new i32[0]
+  for k in n
+    push(below, k)
+    push(above, 2 * n - 1 - k)
+    push(f.faces, [k, n + k, n + (k + 1) % n, (k + 1) % n])
+  end
+  push(f.faces, below)
+  push(f.faces, above)
+  _finish_form(f)
+  ret f
+end
+
+fn _finish_form(f _Form)
+  v = f.local
+  n = len(v) / 3
+  cx = 0.0
+  cy = 0.0
+  cz = 0.0
+  for i in n
+    cx += v[i * 3] / n
+    cy += v[i * 3 + 1] / n
+    cz += v[i * 3 + 2] / n
+  end
+  f.local_out = new f64[0]
+  f.local_ways = new f64[0]
+  f.edges = new i32[0]
+  for face in f.faces
+    a = face[0] * 3
+    b = face[1] * 3
+    c = face[2] * 3
+    ux = v[b] - v[a]
+    uy = v[b + 1] - v[a + 1]
+    uz = v[b + 2] - v[a + 2]
+    wx = v[c] - v[a]
+    wy = v[c + 1] - v[a + 1]
+    wz = v[c + 2] - v[a + 2]
+    x = uy * wz - uz * wy
+    y = uz * wx - ux * wz
+    z = ux * wy - uy * wx
+    s = 1 / max(sqrt(x * x + y * y + z * z), 0.000000000001)
+    if x * (v[a] - cx) + y * (v[a + 1] - cy) + z * (v[a + 2] - cz) < 0.0        # a mirrored part, or the other way round
+      s = -s
+      for i in len(face) / 2
+        t = face[i]
+        face[i] = face[len(face) - 1 - i]
+        face[len(face) - 1 - i] = t
+      end
+    end
+    push(f.local_out, x * s)
+    push(f.local_out, y * s)
+    push(f.local_out, z * s)
+    for i in len(face)
+      p = face[i]
+      q = face[(i + 1) % len(face)]
+      if p < q: _add_edge(f, p, q)
+    end
+  end
+  f.at = new f64[len(v)]
+  f.out = new f64[len(f.local_out)]
+  f.far = new f64[len(f.faces)]
+  f.ways = new f64[len(f.local_ways)]
+  f.low = new f64[3]
+  f.high = new f64[3]
+end
+
+fn _add_edge(f _Form, p, q)
+  v = f.local
+  x = v[q * 3] - v[p * 3]
+  y = v[q * 3 + 1] - v[p * 3 + 1]
+  z = v[q * 3 + 2] - v[p * 3 + 2]
+  s = 1 / max(sqrt(x * x + y * y + z * z), 0.000000000001)
+  way = -1
+  for i in len(f.local_ways) / 3
+    if abs(f.local_ways[i * 3] * x * s + f.local_ways[i * 3 + 1] * y * s + f.local_ways[i * 3 + 2] * z * s) > 0.9999: way = i
+  end
+  if way < 0
+    way = len(f.local_ways) / 3
+    push(f.local_ways, x * s)
+    push(f.local_ways, y * s)
+    push(f.local_ways, z * s)
+  end
+  push(f.edges, p)
+  push(f.edges, q)
+  push(f.edges, way)
+end
+
+fn _around(rx f64, rz f64, n) f64[]
+  p = new f64[0]
+  for i in n
+    a = i * 6.283185307179586 / n
+    push(p, rx * cos(a))
+    push(p, rz * sin(a))
+  end
+  ret p
+end
+
+fn _brick(x0 f64, y0 f64, z0 f64, x1 f64, y1 f64, z1 f64, top f64, p f64[]) _Form
+  cx = (x0 + x1) / 2
+  cz = (z0 + z1) / 2
+  high = new f64[0]
+  low = [x0, z0, x1, z0, x1, z1, x0, z1]
+  for i in 4
+    push(high, cx + (low[i * 2] - cx) * top)
+    push(high, cz + (low[i * 2 + 1] - cz) * top)
+  end
+  ret _prism(low, y0, high, y1, p)
+end
+
+fn _round(x f64, y f64, z f64, x2 f64, y2 f64, z2 f64, radius f64) _Form
+  f = new _Form
+  f.radius = radius
+  f.local = [x, y, z, x2, y2, z2]
+  f.at = new f64[6]
+  f.low = new f64[3]
+  f.high = new f64[3]
+  ret f
+end
+
+fn _collect(m Model, above f64[], forms _Form[], first bool)
+  if not m.visible: ret
+  # The root counts only with its size: its place and turning are those of the body.
+  p = [m.sx, 0.0, 0, 0, 0, m.sy, 0, 0, 0, 0, m.sz, 0] if first else _place(m, above)
+  b = bounds3d(m)
+  if b != null
+    kind = kind3d(m)
+    word = 0
+    while kind[word] >= 'a' and kind[word] <= 'z': word += 1
+    name = substr(kind, 0, word)
+    n = split(substr(kind, word, len(kind) - word), " ")
+    if name == "land"
+      f = new _Form
+      f.kind = 2
+      f.land = m
+      push(forms, f)
+    elif name == "sphere"
+      s = pow(abs(p[0] * (p[5] * p[10] - p[6] * p[9]) - p[1] * (p[4] * p[10] - p[6] * p[8]) + p[2] * (p[4] * p[9] - p[5] * p[8])), 1.0 / 3)
+      push(forms, _round(p[3], p[7], p[11], p[3], p[7], p[11], float(n[0]) * s))
+    elif name == "tube"
+      small = max(float(n[0]), float(n[1])) * 0.02
+      push(forms, _prism(_around(max(float(n[0]), small), max(float(n[0]), small), 20), b[1], _around(max(float(n[1]), small), max(float(n[1]), small), 20), b[4], p))
+      sx = sqrt(p[0] * p[0] + p[4] * p[4] + p[8] * p[8])
+      sz = sqrt(p[2] * p[2] + p[6] * p[6] + p[10] * p[10])
+      if abs(sx - sz) < sx * 0.01 and sx > 0.0
+        f = forms[len(forms) - 1]
+        f.hub = [p[3], p[7], p[11], p[0] / sx, p[4] / sx, p[8] / sx, p[2] / sz, p[6] / sz, p[10] / sz]
+        f.lean = [0.0, -1, 0]
+        h = f.hub
+        f.local_ways = [h[4] * h[8] - h[5] * h[7], h[5] * h[6] - h[3] * h[8], h[3] * h[7] - h[4] * h[6]]
+        f.ways = new f64[3]
+        i = 0
+        while i < len(f.edges)                 # the edges along it are the only ones with a direction
+          across = f.edges[i] / 20 == f.edges[i + 1] / 20
+          f.edges[i + 2] = 1 if across else 0
+          i += 3
+        end
+      end
+    elif name == "roof"
+      push(forms, _prism([b[0], b[2], b[3], b[2], b[3], b[5], b[0], b[5]], b[1], [b[0] * 0.02, b[2], b[3] * 0.02, b[2], b[3] * 0.02, b[5], b[0] * 0.02, b[5]], b[4], p))
+    elif name == "soft": push(forms, _brick(b[0], b[1], b[2], b[3], b[4], b[5], float(n[4]), p))
+    else: push(forms, _brick(b[0], b[1], b[2], max(b[3], b[0] + 0.004), max(b[4], b[1] + 0.004), max(b[5], b[2] + 0.004), 1, p))
+  end
+  for part in m.parts: _collect(part, p, forms, false)
+end
+
+# Volume, middle and how the weight is spread, from pyramids between a point and each side.
+fn _weigh(forms _Form[]) f64[]
+  let s f64[10]                                # volume, first and second moments
+  for f in forms
+    v = f.local
+    if f.kind == 0
+      r = f.radius
+      dx = v[3] - v[0]
+      dy = v[4] - v[1]
+      dz = v[5] - v[2]
+      long_ = sqrt(dx * dx + dy * dy + dz * dz)
+      volume = 3.141592653589793 * r * r * (long_ + r * 4 / 3)
+      cx = (v[0] + v[3]) / 2
+      cy = (v[1] + v[4]) / 2
+      cz = (v[2] + v[5]) / 2
+      own = r * r / 5 if long_ == 0.0 else r * r / 4
+      line = (long_ + r) / max(long_, 0.000001)
+      line = line * line / 12 if long_ > 0.0 else 0.0
+      s[0] = s[0] + volume
+      s[1] = s[1] + volume * cx
+      s[2] = s[2] + volume * cy
+      s[3] = s[3] + volume * cz
+      s[4] = s[4] + volume * (cx * cx + own + dx * dx * line)
+      s[5] = s[5] + volume * (cx * cy + dx * dy * line)
+      s[6] = s[6] + volume * (cx * cz + dx * dz * line)
+      s[7] = s[7] + volume * (cy * cy + own + dy * dy * line)
+      s[8] = s[8] + volume * (cy * cz + dy * dz * line)
+      s[9] = s[9] + volume * (cz * cz + own + dz * dz * line)
+      continue
+    end
+    if f.kind == 2: continue
+    for face in f.faces
+      for k in 1..len(face) - 1
+        a = face[0] * 3
+        b = face[k] * 3
+        c = face[k + 1] * 3
+        ax = v[a]
+        ay = v[a + 1]
+        az = v[a + 2]
+        bx = v[b]
+        by = v[b + 1]
+        bz = v[b + 2]
+        x = v[c]
+        y = v[c + 1]
+        z = v[c + 2]
+        d = ax * (by * z - bz * y) + ay * (bz * x - bx * z) + az * (bx * y - by * x)
+        tx = ax + bx + x
+        ty = ay + by + y
+        tz = az + bz + z
+        s[0] = s[0] + d / 6
+        s[1] = s[1] + d * tx / 24
+        s[2] = s[2] + d * ty / 24
+        s[3] = s[3] + d * tz / 24
+        s[4] = s[4] + d * (ax * ax + bx * bx + x * x + tx * tx) / 120
+        s[5] = s[5] + d * (ax * ay + bx * by + x * y + tx * ty) / 120
+        s[6] = s[6] + d * (ax * az + bx * bz + x * z + tx * tz) / 120
+        s[7] = s[7] + d * (ay * ay + by * by + y * y + ty * ty) / 120
+        s[8] = s[8] + d * (ay * az + by * bz + y * z + ty * tz) / 120
+        s[9] = s[9] + d * (az * az + bz * bz + z * z + tz * tz) / 120
+      end
+    end
+  end
+  out = new f64[0]
+  for x in s: push(out, x)
+  ret out
+end
+
+fn _move_form(b Body, f _Form)
+  if f.kind == 2: ret
+  r = b._r
+  ox = b.x
+  oy = b.y
+  oz = b.z
+  if f.hub != null
+    h = f.hub
+    l = f.lean
+    x = r[0] * l[0] + r[3] * l[1] + r[6] * l[2]
+    y = r[1] * l[0] + r[4] * l[1] + r[7] * l[2]
+    z = r[2] * l[0] + r[5] * l[1] + r[8] * l[2]
+    e = x * h[3] + y * h[4] + z * h[5]
+    g = x * h[6] + y * h[7] + z * h[8]
+    n = sqrt(e * e + g * g)
+    if n > 0.2                                 # not when it stands
+      e = e / n
+      g = g / n
+      # t = r * (turning by that angle around the axis of the drum)
+      let t f64[] = [0.0, 0, 0, 0, 0, 0, 0, 0, 0]
+      ax = h[4] * h[8] - h[5] * h[7]
+      ay = h[5] * h[6] - h[3] * h[8]
+      az = h[3] * h[7] - h[4] * h[6]
+      k = 1 - e
+      q = [e + ax * ax * k, ax * ay * k - az * g, ax * az * k + ay * g, ay * ax * k + az * g, e + ay * ay * k, ay * az * k - ax * g, az * ax * k - ay * g, az * ay * k + ax * g, e + az * az * k]
+      for i in 3
+        for j in 3: t[i * 3 + j] = r[i * 3] * q[j] + r[i * 3 + 1] * q[3 + j] + r[i * 3 + 2] * q[6 + j]
+      end
+      ox += (r[0] - t[0]) * h[0] + (r[1] - t[1]) * h[1] + (r[2] - t[2]) * h[2]
+      oy += (r[3] - t[3]) * h[0] + (r[4] - t[4]) * h[1] + (r[5] - t[5]) * h[2]
+      oz += (r[6] - t[6]) * h[0] + (r[7] - t[7]) * h[1] + (r[8] - t[8]) * h[2]
+      r = t
+    end
+  end
+  low = f.low
+  high = f.high
+  for k in 3
+    low[k] = 1000000000
+    high[k] = -1000000000
+  end
+  v = f.local
+  at = f.at
+  for i in len(v) / 3
+    x = v[i * 3]
+    y = v[i * 3 + 1]
+    z = v[i * 3 + 2]
+    a = r[0] * x + r[1] * y + r[2] * z + ox
+    c = r[3] * x + r[4] * y + r[5] * z + oy
+    d = r[6] * x + r[7] * y + r[8] * z + oz
+    at[i * 3] = a
+    at[i * 3 + 1] = c
+    at[i * 3 + 2] = d
+    if a < low[0]: low[0] = a
+    if a > high[0]: high[0] = a
+    if c < low[1]: low[1] = c
+    if c > high[1]: high[1] = c
+    if d < low[2]: low[2] = d
+    if d > high[2]: high[2] = d
+  end
+  if f.kind == 0
+    for k in 3
+      low[k] = low[k] - f.radius
+      high[k] = high[k] + f.radius
+    end
+    ret
+  end
+  _turn_list(r, f.local_out, f.out)
+  _turn_list(r, f.local_ways, f.ways)
+  for i in len(f.faces)
+    c = f.faces[i][0] * 3
+    f.far[i] = f.out[i * 3] * at[c] + f.out[i * 3 + 1] * at[c + 1] + f.out[i * 3 + 2] * at[c + 2]
+  end
+end
+
+fn _turn_list(r f64[], from f64[], to f64[])
+  for i in len(from) / 3
+    x = from[i * 3]
+    y = from[i * 3 + 1]
+    z = from[i * 3 + 2]
+    to[i * 3] = r[0] * x + r[1] * y + r[2] * z
+    to[i * 3 + 1] = r[3] * x + r[4] * y + r[5] * z
+    to[i * 3 + 2] = r[6] * x + r[7] * y + r[8] * z
+  end
+end
+
+fn _update(b Body)
+  _turn_all(b)
+  for k in 3
+    b._low[k] = 1000000000
+    b._high[k] = -1000000000
+  end
+  for f in b._forms
+    _move_form(b, f)
+    if f.kind == 2
+      size = bounds3d(f.land)
+      f.low = [f.land.x + size[0], f.land.y + size[1] - 50, f.land.z + size[2]]
+      f.high = [f.land.x + size[3], f.land.y + size[4], f.land.z + size[5]]
+    end
+    for k in 3
+      if f.low[k] < b._low[k]: b._low[k] = f.low[k]
+      if f.high[k] > b._high[k]: b._high[k] = f.high[k]
+    end
+  end
+end
+
+# --- making bodies ---
+fn _new_body(m Model, mass f64, forms _Form[]) Body
+  _begin()
+  b = new Body
+  b.model = m
+  b._place = place_no3d()
+  b.mass = mass
+  b.grip = 0.6
+  b.weight = 1
+  b.drag = 0.02
+  b._forms = forms
+  b._pairs = new _Pair[0]
+  b._r = new f64[9]
+  b._inv = new f64[6]
+  b._local = new f64[6]
+  b._low = new f64[3]
+  b._high = new f64[3]
+  b._middle = [0.0, 0, 0]
+  if mass > 0.0
+    s = _weigh(forms)
+    v = max(s[0], 0.000000001)
+    c = [s[1] / v, s[2] / v, s[3] / v]
+    b._volume = v
+    b._middle = c
+    b._im = 1 / mass
+    k = mass / v
+    xx = (s[4] - v * c[0] * c[0]) * k
+    xy = (s[5] - v * c[0] * c[1]) * k
+    xz = (s[6] - v * c[0] * c[2]) * k
+    yy = (s[7] - v * c[1] * c[1]) * k
+    yz = (s[8] - v * c[1] * c[2]) * k
+    zz = (s[9] - v * c[2] * c[2]) * k
+    small = (xx + yy + zz) * 0.02              # needles do not spin without end
+    p = yy + zz + small
+    q = xx + zz + small
+    t = xx + yy + small
+    xy = -xy
+    xz = -xz
+    yz = -yz
+    det = p * (q * t - yz * yz) - xy * (xy * t - yz * xz) + xz * (xy * yz - q * xz)
+    b._own = [p, xy, xz, q, yz, t]
+    b._local = [(q * t - yz * yz) / det, (xz * yz - xy * t) / det, (xy * yz - xz * q) / det, (p * t - xz * xz) / det, (xy * xz - p * yz) / det, (p * q - xy * xy) / det]
+    for f in forms
+      for i in len(f.local): f.local[i] = f.local[i] - c[i % 3]
+      if f.hub != null
+        for i in 3: f.hub[i] = f.hub[i] - c[i]
+      end
+    end
+  end
+  for f in forms
+    if f.kind != 2
+      for i in len(f.local) / 3
+        x = f.local[i * 3]
+        y = f.local[i * 3 + 1]
+        z = f.local[i * 3 + 2]
+        b._size = max(b._size, sqrt(x * x + y * y + z * z) + f.radius)
+      end
+    end
+  end
+  _take_place(b)
+  b._old = [b.x, b.y, b.z, b._q[0], b._q[1], b._q[2], b._q[3]]
+  _update(b)
+  b._number = len(_bodies)
+  push(_bodies, b)
+  push(_order, b)
+  ret b
+end
+
+fn _model_place(b Body) f64[]
+  m = b.model
+  r = _matrix(m.rx, m.ry, m.rz)
+  c = b._middle
+  q = _to_quaternion(r)
+  ret [m.x + r[0] * c[0] + r[1] * c[1] + r[2] * c[2], m.y + r[3] * c[0] + r[4] * c[1] + r[5] * c[2], m.z + r[6] * c[0] + r[7] * c[1] + r[8] * c[2],
+    q[0], q[1], q[2], q[3]]
+end
+
+# The body goes to where its model is.
+fn _take_place(b Body)
+  p = _model_place(b)
+  b.x = p[0]
+  b.y = p[1]
+  b.z = p[2]
+  b._q = [p[3], p[4], p[5], p[6]]
+  m = b.model
+  b._written = [m.x, m.y, m.z, m.rx, m.ry, m.rz]
+end
+
+fn body(m Model, kg f64) Body
+  forms = new _Form[0]
+  _collect(m, null, forms, true)
+  ret _new_body(m, max(kg, 0.001), forms)
+end
+
+fn solid(m Model) Body
+  forms = new _Form[0]
+  _collect(m, null, forms, true)
+  b = _new_body(m, 0, forms)
+  ret b
+end
+
+# A body with the form of one box around the middle of the model, whatever the model looks like.
+fn body_box(m Model, width f64, height f64, depth f64, y f64, kg f64) Body
+  one = [1.0, 0, 0, 0, 0, 1, 0, y, 0, 0, 1, 0]
+  ret _new_body(m, kg, [_brick(-width / 2, -height / 2, -depth / 2, width / 2, height / 2, depth / 2, 1, one)])
+end
+
+# More boxes for the same body: cars, furniture. Its weight stays where it is.
+fn more_box(b Body, x f64, y f64, z f64, width f64, height f64, depth f64, top f64)
+  c = b._middle
+  one = [1.0, 0, 0, x - c[0], 0, 1, 0, y - c[1], 0, 0, 1, z - c[2]]
+  f = _brick(-width / 2, -height / 2, -depth / 2, width / 2, height / 2, depth / 2, top, one)
+  push(b._forms, f)
+  for i in len(f.local) / 3: b._size = max(b._size, sqrt(f.local[i * 3] * f.local[i * 3] + f.local[i * 3 + 1] * f.local[i * 3 + 1] + f.local[i * 3 + 2] * f.local[i * 3 + 2]))
+  _update(b)
+end
+
+# A capsule: two places in the model and a radius; arms and legs.
+fn body_capsule(m Model, x f64, y f64, z f64, x2 f64, y2 f64, z2 f64, radius f64, kg f64) Body
+  ret _new_body(m, kg, [_round(x, y, z, x2, y2, z2, radius)])
+end
+
+# One body of several round bars: x y z of one end, x y z of the other, radius; again and again. Skeletons, animals, bicycles.
+fn body_bars(m Model, kg f64, bars f64[]) Body
+  forms = new _Form[0]
+  for i in len(bars) / 7
+    o = i * 7
+    push(forms, _round(bars[o], bars[o + 1], bars[o + 2], bars[o + 3], bars[o + 4], bars[o + 5], bars[o + 6]))
+  end
+  ret _new_body(m, max(kg, 0.001), forms)
+end
+
+# Another weight for the same body: somebody sits on it now.
+fn weigh3d(b Body, kg f64)
+  k = kg / b.mass
+  b.mass = kg
+  b._im = 1 / kg
+  for i in 6: b._local[i] = b._local[i] / k
+  if b._own != null
+    for i in 6: b._own[i] = b._own[i] * k
+  end
+  _update(b)
+end
+
+fn walker(m Model, width f64, height f64, kg f64) Body
+  r = width / 2
+  b = _new_body(m, kg, [_round(0, r, 0, 0, max(height - r, r + 0.001), 0, r)])
+  b._upright = true
+  b._local = new f64[6]
+  b._own = null
+  b.grip = 0
+  ret b
+end
+
+fn walk(b Body, vx f64, vz f64)
+  if b._ground or abs(vx) + abs(vz) > 0.01
+    k = 1.0 if b._ground else 0.06
+    b.vx += (vx - b.vx) * k
+    b.vz += (vz - b.vz) * k
+    _wake(b)
+  end
+end
+
+fn jump(b Body, speed f64)
+  b.vy = speed
+  b._ground = false
+  _wake(b)
+end
+
+fn on_ground(b Body) bool = b._ground
+
+# These do not push each other, only others.
+global _teams = 0
+fn one_team(bodies Body[])
+  _teams += 1
+  for b in bodies: b._team = _teams
+end
+
+fn remove_body(b Body)
+  b._gone = true
+  hide(b.model)
+end
+
+# A car that is not needed any more.
+fn remove_vehicle(v Vehicle)
+  rest = new Vehicle[0]
+  for o in _vehicles: if o != v: push(rest, o)
+  _vehicles = rest
+  remove_body(v.body)
+end
+
+fn gravity(g f64)
+  _gravity = g
+  _begin()
+  for b in _bodies: _wake(b)
+end
+
+# Each place of a film has its own water; what is said before the first place counts for all.
+global _waters f64[]
+fn water_level(y f64)
+  _begin()
+  if _waters == null: _waters = new f64[0]
+  while len(_waters) < place_no3d() + 2: push(_waters, -1000000.0)
+  _waters[place_no3d() + 1] = y
+  _water = _water_here()
+end
+
+# Waves: f(x, z) is how high the water stands there now. Say water_level() too.
+global _waves (fn(f64, f64) f64)[]
+fn water_waves(f fn(f64, f64) f64)
+  if _waves == null: _waves = new (fn(f64, f64) f64)[0]
+  while len(_waves) < place_no3d() + 2: push(_waves, null)
+  _waves[place_no3d() + 1] = f
+end
+
+# How high the water stands at a place; -1000000 where there is none.
+fn water_at3d(x f64, z f64) f64
+  y = _water_here()
+  if y < -900000.0 or _waves == null: ret y
+  n = place_no3d() + 1
+  f = _waves[n] if n < len(_waves) else null
+  ret f(x, z) if f != null else y
+end
+
+# Water fills it: only so much of its volume holds it up. Nets, bicycles, open boats.
+fn fills3d(b Body, part f64): b._volume = b._volume * part
+
+fn _water_here() f64
+  if _waters == null: ret -1000000.0
+  n = place_no3d() + 1
+  if n < len(_waters) and _waters[n] > -1000000.0: ret _waters[n]
+  ret _waters[0]
+end
+
+fn on_hit(f fn(Body, Body, f64)): _hit = f
+
+fn _wake(b Body)
+  b.asleep = false
+  b._still = 0
+end
+
+fn throw(b Body, vx f64, vy f64, vz f64)
+  b.vx = vx
+  b.vy = vy
+  b.vz = vz
+  _wake(b)
+end
+
+fn kick(b Body, x f64, y f64, z f64)
+  b.vx += x * b._im
+  b.vy += y * b._im
+  b.vz += z * b._im
+  _wake(b)
+end
+
+fn kick_at(b Body, x f64, y f64, z f64, at_x f64, at_y f64, at_z f64)
+  kick(b, x, y, z)
+  rx = at_x - b.x
+  ry = at_y - b.y
+  rz = at_z - b.z
+  _spin(b, ry * z - rz * y, rz * x - rx * z, rx * y - ry * x, 1)
+end
+
+fn push_on(b Body, x f64, y f64, z f64)
+  b._fx += x
+  b._fy += y
+  b._fz += z
+  _wake(b)
+end
+
+fn _spin(b Body, x f64, y f64, z f64, k f64)
+  v = b._inv
+  b.wx += (v[0] * x + v[1] * y + v[2] * z) * k
+  b.wy += (v[1] * x + v[3] * y + v[4] * z) * k
+  b.wz += (v[2] * x + v[4] * y + v[5] * z) * k
+end
+
+fn blast(x f64, y f64, z f64, radius f64, power f64)
+  noise3d("explosion", x, y, z, min(0.35 + power * 0.06, 1.5), max(radius * 0.25, 0.5))
+  for b in _bodies
+    if b._im == 0.0: continue
+    dx = b.x - x
+    dy = b.y - y
+    dz = b.z - z
+    far = max(sqrt(dx * dx + dy * dy + dz * dz), 0.05)
+    if far > radius + b._size: continue
+    k = power * max(1 - far / (radius + b._size), 0.0) / far * min(b.mass, 50 + b.mass * 0.1)
+    kick_at(b, dx * k, (dy + far * 0.35) * k, dz * k, b.x + b._size * 0.3 * dz / far, b.y - b._size * 0.2, b.z - b._size * 0.3 * dx / far)
+  end
+end
+
+fn fall_apart(m Model, kg f64) Body[]
+  all = new Body[0]
+  parts = new Model[0]
+  _loose(m, _place(m, null), parts)
+  hide(m)
+  if len(parts) > 0
+    stuff = stuff3d(m)
+    noise3d("shatter" if stuff == "glass" else "big_" + (stuff if stuff != "" else "wood"), parts[0].x, parts[0].y, parts[0].z, 0.9, 1)
+  end
+  volume = 0.0
+  for p in parts: push(all, body(show(p), 1))
+  for b in all: volume += b._volume
+  for b in all                                 # the weight goes by size
+    k = max(kg * b._volume / max(volume, 0.000001), 0.01)
+    weigh3d(b, k)
+  end
+  ret all
+end
+
+fn _loose(m Model, place f64[], parts Model[])
+  if not m.visible: ret
+  if bounds3d(m) != null
+    c = copy(m)
+    c.parts = new Model[0]
+    sx = sqrt(place[0] * place[0] + place[4] * place[4] + place[8] * place[8])
+    sy = sqrt(place[1] * place[1] + place[5] * place[5] + place[9] * place[9])
+    sz = sqrt(place[2] * place[2] + place[6] * place[6] + place[10] * place[10])
+    a = _angles([place[0] / sx, place[1] / sy, place[2] / sz, place[4] / sx, place[5] / sy, place[6] / sz, place[8] / sx, place[9] / sy, place[10] / sz])
+    push(parts, scale(turn(put(c, place[3], place[7], place[11]), a[0], a[1], a[2]), sx, sy, sz))
+  end
+  for part in m.parts: _loose(part, _place(part, place), parts)
+end
+
+# --- where two bodies touch ---
+global _found _Contact[]    # places of contact of the present pair
+global _found_count = 0
+
+fn _touch(nx f64, ny f64, nz f64, x f64, y f64, z f64, gap f64)
+  if _found == null: _found = new _Contact[0]
+  if _found_count == len(_found): push(_found, new _Contact)
+  c = _found[_found_count]
+  c.nx = nx
+  c.ny = ny
+  c.nz = nz
+  c.px = x
+  c.py = y
+  c.pz = z
+  c.gap = gap
+  _found_count += 1
+end
+
+const _MARGIN = 0.02
+
+# The nearest places of two lines: how far along each, 0 .. 1.
+global _s1 = 0.0
+global _s2 = 0.0
+fn _between(ax f64, ay f64, az f64, bx f64, by f64, bz f64, cx f64, cy f64, cz f64, dx f64, dy f64, dz f64)
+  ux = bx - ax
+  uy = by - ay
+  uz = bz - az
+  vx = dx - cx
+  vy = dy - cy
+  vz = dz - cz
+  wx = ax - cx
+  wy = ay - cy
+  wz = az - cz
+  a = ux * ux + uy * uy + uz * uz
+  e = vx * vx + vy * vy + vz * vz
+  f = vx * wx + vy * wy + vz * wz
+  _s1 = 0
+  _s2 = 0
+  if a < 0.000000001 and e < 0.000000001: ret
+  if a < 0.000000001
+    _s2 = max(0.0, min(1.0, f / e))
+    ret
+  end
+  c = ux * wx + uy * wy + uz * wz
+  if e < 0.000000001
+    _s1 = max(0.0, min(1.0, -c / a))
+    ret
+  end
+  b = ux * vx + uy * vy + uz * vz
+  k = a * e - b * b
+  if k > 0.000000001: _s1 = max(0.0, min(1.0, (b * f - c * e) / k))
+  _s2 = (b * _s1 + f) / e
+  if _s2 < 0.0
+    _s2 = 0
+    _s1 = max(0.0, min(1.0, -c / a))
+  elif _s2 > 1.0
+    _s2 = 1
+    _s1 = max(0.0, min(1.0, (b - c) / a))
+  end
+end
+
+fn _round_round(f _Form, g _Form)
+  a = f.at
+  b = g.at
+  _between(a[0], a[1], a[2], a[3], a[4], a[5], b[0], b[1], b[2], b[3], b[4], b[5])
+  px = a[0] + (a[3] - a[0]) * _s1
+  py = a[1] + (a[4] - a[1]) * _s1
+  pz = a[2] + (a[5] - a[2]) * _s1
+  x = b[0] + (b[3] - b[0]) * _s2 - px
+  y = b[1] + (b[4] - b[1]) * _s2 - py
+  z = b[2] + (b[5] - b[2]) * _s2 - pz
+  d = sqrt(x * x + y * y + z * z)
+  gap = d - f.radius - g.radius
+  if gap > _MARGIN: ret
+  if d < 0.000001
+    y = 1
+    d = 1
+  end
+  k = (f.radius + gap / 2) / d
+  _touch(x / d, y / d, z / d, px + x * k, py + y * k, pz + z * k, gap)
+end
+
+# A ball against flat sides; the direction points from the sides to the ball, times `sign`.
+fn _ball_flat(x f64, y f64, z f64, radius f64, g _Form, sign f64)
+  best = -1000000000.0
+  at = 0
+  for i in len(g.faces)
+    d = g.out[i * 3] * x + g.out[i * 3 + 1] * y + g.out[i * 3 + 2] * z - g.far[i]
+    if d > best
+      best = d
+      at = i
+    end
+    if d > radius + _MARGIN: ret
+  end
+  nx = g.out[at * 3]
+  ny = g.out[at * 3 + 1]
+  nz = g.out[at * 3 + 2]
+  px = x - nx * best
+  py = y - ny * best
+  pz = z - nz * best
+  if best > 0.0                                # outside: perhaps beside the side; then an edge or a corner is nearest
+    v = g.at
+    face = g.faces[at]
+    outside = false
+    near = 1000000000.0
+    qx = px
+    qy = py
+    qz = pz
+    for i in len(face)
+      a = face[i] * 3
+      b = face[(i + 1) % len(face)] * 3
+      ex = v[b] - v[a]
+      ey = v[b + 1] - v[a + 1]
+      ez = v[b + 2] - v[a + 2]
+      wx = px - v[a]
+      wy = py - v[a + 1]
+      wz = pz - v[a + 2]
+      if (ey * nz - ez * ny) * wx + (ez * nx - ex * nz) * wy + (ex * ny - ey * nx) * wz > 0.0
+        outside = true
+        t = max(0.0, min(1.0, (ex * wx + ey * wy + ez * wz) / max(ex * ex + ey * ey + ez * ez, 0.000000001)))
+        cx = v[a] + ex * t
+        cy = v[a + 1] + ey * t
+        cz = v[a + 2] + ez * t
+        d = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz)
+        if d < near
+          near = d
+          qx = cx
+          qy = cy
+          qz = cz
+        end
+      end
+    end
+    if outside
+      best = sqrt(near)
+      if best > radius + _MARGIN: ret
+      if best > 0.000001
+        nx = (x - qx) / best
+        ny = (y - qy) / best
+        nz = (z - qz) / best
+      end
+      px = qx
+      py = qy
+      pz = qz
+    end
+  end
+  _touch(nx * sign, ny * sign, nz * sign, px, py, pz, best - radius)
+end
+
+fn _round_flat(f _Form, g _Form, sign f64)
+  a = f.at
+  dx = a[3] - a[0]
+  dy = a[4] - a[1]
+  dz = a[5] - a[2]
+  if dx == 0.0 and dy == 0.0 and dz == 0.0: _ball_flat(a[0], a[1], a[2], f.radius, g, sign)
+  else
+    n = max(2, min(int(sqrt(dx * dx + dy * dy + dz * dz) / f.radius / 1.5) + 1, 5))
+    for i in n + 1: _ball_flat(a[0] + dx * i / n, a[1] + dy * i / n, a[2] + dz * i / n, f.radius, g, sign)
+  end
+end
+
+fn _on_land(f _Form, land Model, sign f64)
+  if f.kind == 0
+    for i in 2
+      if i == 0 or f.at[0] != f.at[3] or f.at[1] != f.at[4] or f.at[2] != f.at[5]: _drop_on_land(f.at[i * 3], f.at[i * 3 + 1], f.at[i * 3 + 2], f.radius, land, sign)
+    end
+    ret
+  end
+  for i in len(f.at) / 3: _drop_on_land(f.at[i * 3], f.at[i * 3 + 1], f.at[i * 3 + 2], 0, land, sign)
+end
+
+fn _drop_on_land(x f64, y f64, z f64, radius f64, land Model, sign f64)
+  h = land_height(land, x, z)
+  if h < -900000.0 or y - radius - h > 1.0: ret
+  ax = land_height(land, x - 0.05, z) - land_height(land, x + 0.05, z)
+  az = land_height(land, x, z - 0.05) - land_height(land, x, z + 0.05)
+  n = 1 / sqrt(ax * ax + az * az + 0.01)
+  gap = (y - h) * 0.1 * n - radius
+  if gap > _MARGIN or gap < -3.0: ret
+  _touch(ax * n * sign, 0.1 * n * sign, az * n * sign, x - ax * n * (radius + gap / 2), y - 0.1 * n * (radius + gap / 2), z - az * n * (radius + gap / 2), gap)
+end
+
+global _ax = 0.0            # a direction in which these two were apart before
+global _ay = 0.0
+global _az = 0.0
+fn _apart(x f64, y f64, z f64)
+  _ax = x
+  _ay = y
+  _az = z
+end
+
+fn _gap_along(f _Form, g _Form, x f64, y f64, z f64) f64
+  if x == 0.0 and y == 0.0 and z == 0.0: ret -1
+  high = -1000000000.0
+  v = f.at
+  for k in len(v) / 3
+    d = x * v[k * 3] + y * v[k * 3 + 1] + z * v[k * 3 + 2]
+    if d > high: high = d
+  end
+  low = 1000000000.0
+  v = g.at
+  for k in len(v) / 3
+    d = x * v[k * 3] + y * v[k * 3 + 1] + z * v[k * 3 + 2]
+    if d < low: low = d
+  end
+  ret low - high
+end
+
+global _clip f64[]
+global _clip2 f64[]
+
+fn _flat_flat(f _Form, g _Form)
+  # The direction in which they are farthest apart, or least deep in each other: a side of one, or across two edges.
+  best = -1000000000.0
+  which = 0
+  at = 0
+  mx = g.low[0] + g.high[0] - f.low[0] - f.high[0]
+  my = g.low[1] + g.high[1] - f.low[1] - f.high[1]
+  mz = g.low[2] + g.high[2] - f.low[2] - f.high[2]
+  if _gap_along(f, g, _ax, _ay, _az) > _MARGIN: ret           # what kept them apart last time mostly still does
+  for turn_ in 2
+    p = f if turn_ == 0 else g
+    v = (g if turn_ == 0 else f).at
+    for i in len(p.faces)
+      nx = p.out[i * 3]
+      ny = p.out[i * 3 + 1]
+      nz = p.out[i * 3 + 2]
+      if (nx * mx + ny * my + nz * mz) * (1 - turn_ * 2) < 0.0: continue       # the far side
+      low = 1000000000.0
+      for k in len(v) / 3
+        d = nx * v[k * 3] + ny * v[k * 3 + 1] + nz * v[k * 3 + 2]
+        if d < low: low = d
+      end
+      d = low - p.far[i]
+      if d > _MARGIN
+        _apart(nx * (1 - turn_ * 2), ny * (1 - turn_ * 2), nz * (1 - turn_ * 2))
+        ret
+      end
+      if d > best + (0.002 if turn_ == 1 else 0.0)
+        best = d
+        which = turn_
+        at = i
+      end
+    end
+  end
+  v = f.at
+  w = g.at
+  cross = -1000000000.0
+  cx = 0.0
+  cy = 0.0
+  cz = 0.0
+  wi = 0
+  wj = 0
+  for i in len(f.ways) / 3
+    ax = f.ways[i * 3]
+    ay = f.ways[i * 3 + 1]
+    az = f.ways[i * 3 + 2]
+    for j in len(g.ways) / 3
+      bx = g.ways[j * 3]
+      by = g.ways[j * 3 + 1]
+      bz = g.ways[j * 3 + 2]
+      nx = ay * bz - az * by
+      ny = az * bx - ax * bz
+      nz = ax * by - ay * bx
+      s = nx * nx + ny * ny + nz * nz
+      if s < 0.0004: continue                  # nearly the same direction
+      s = 1 / sqrt(s)
+      if nx * mx + ny * my + nz * mz < 0.0: s = -s
+      nx = nx * s
+      ny = ny * s
+      nz = nz * s
+      high = -1000000000.0
+      for k in len(v) / 3
+        d = nx * v[k * 3] + ny * v[k * 3 + 1] + nz * v[k * 3 + 2]
+        if d > high: high = d
+      end
+      low = 1000000000.0
+      for k in len(w) / 3
+        d = nx * w[k * 3] + ny * w[k * 3 + 1] + nz * w[k * 3 + 2]
+        if d < low: low = d
+      end
+      d = low - high
+      if d > _MARGIN
+        _apart(nx, ny, nz)
+        ret
+      end
+      if d > cross
+        cross = d
+        cx = nx
+        cy = ny
+        cz = nz
+        wi = i
+        wj = j
+      end
+    end
+  end
+  if cross > best + 0.006 and cross > best * 0.8
+    e = _edge_at(f, wi, cx, cy, cz)
+    h = _edge_at(g, wj, -cx, -cy, -cz)
+    if e >= 0 and h >= 0
+      a = f.edges[e] * 3
+      b = f.edges[e + 1] * 3
+      c = g.edges[h] * 3
+      d = g.edges[h + 1] * 3
+      _between(v[a], v[a + 1], v[a + 2], v[b], v[b + 1], v[b + 2], w[c], w[c + 1], w[c + 2], w[d], w[d + 1], w[d + 2])
+      _lean(f, cx, cy, cz)
+      _lean(g, -cx, -cy, -cz)
+      _touch(cx, cy, cz, (v[a] + (v[b] - v[a]) * _s1 + w[c] + (w[d] - w[c]) * _s2) / 2, (v[a + 1] + (v[b + 1] - v[a + 1]) * _s1 + w[c + 1] + (w[d + 1] - w[c + 1]) * _s2) / 2,
+        (v[a + 2] + (v[b + 2] - v[a + 2]) * _s1 + w[c + 2] + (w[d + 2] - w[c + 2]) * _s2) / 2, cross)
+      ret
+    end
+  end
+  if which == 0: _lean(g, -f.out[at * 3], -f.out[at * 3 + 1], -f.out[at * 3 + 2])
+  else: _lean(f, -g.out[at * 3], -g.out[at * 3 + 1], -g.out[at * 3 + 2])
+  _clip_sides(f if which == 0 else g, at, g if which == 0 else f, 1.0 if which == 0 else -1.0)
+end
+
+fn _lean(f _Form, x f64, y f64, z f64)
+  if f.hub != null: f.lean = [x, y, z]
+end
+
+fn _edge_at(f _Form, way, x f64, y f64, z f64) i32
+  best = -1000000000.0
+  at = -1
+  v = f.at
+  for i in range(0, len(f.edges), 3)
+    if f.edges[i + 2] != way: continue
+    a = f.edges[i] * 3
+    b = f.edges[i + 1] * 3
+    d = x * (v[a] + v[b]) + y * (v[a + 1] + v[b + 1]) + z * (v[a + 2] + v[b + 2])
+    if d > best
+      best = d
+      at = i
+    end
+  end
+  ret at
+end
+
+# The part of the other body's side that lies over side `at` of f.
+fn _clip_sides(f _Form, at, g _Form, sign f64)
+  nx = f.out[at * 3]
+  ny = f.out[at * 3 + 1]
+  nz = f.out[at * 3 + 2]
+  low = 1000000000.0
+  other = 0
+  for i in len(g.faces)
+    d = nx * g.out[i * 3] + ny * g.out[i * 3 + 1] + nz * g.out[i * 3 + 2]
+    if d < low
+      low = d
+      other = i
+    end
+  end
+  if _clip == null
+    _clip = new f64[400]
+    _clip2 = new f64[400]
+  end
+  from = _clip
+  to = _clip2
+  n = 0
+  for c in g.faces[other]
+    for k in 3: from[n * 3 + k] = g.at[c * 3 + k]
+    n += 1
+  end
+  face = f.faces[at]
+  v = f.at
+  for i in len(face)
+    a = face[i] * 3
+    b = face[(i + 1) % len(face)] * 3
+    ex = v[b] - v[a]
+    ey = v[b + 1] - v[a + 1]
+    ez = v[b + 2] - v[a + 2]
+    sx = ey * nz - ez * ny
+    sy = ez * nx - ex * nz
+    sz = ex * ny - ey * nx
+    d0 = sx * v[a] + sy * v[a + 1] + sz * v[a + 2]
+    m = 0
+    for k in n
+      p = k * 3
+      q = (k + 1) % n * 3
+      dp = sx * from[p] + sy * from[p + 1] + sz * from[p + 2] - d0
+      dq = sx * from[q] + sy * from[q + 1] + sz * from[q + 2] - d0
+      if dp <= 0.0
+        for c in 3: to[m * 3 + c] = from[p + c]
+        m += 1
+      end
+      if (dp < 0.0 and dq > 0.0) or (dp > 0.0 and dq < 0.0)
+        t = dp / (dp - dq)
+        for c in 3: to[m * 3 + c] = from[p + c] + (from[q + c] - from[p + c]) * t
+        m += 1
+      end
+    end
+    swap_ = from
+    from = to
+    to = swap_
+    n = m
+    if n == 0 or n > 100: ret
+  end
+  far = f.far[at]
+  if n <= 4
+    for k in n: _keep(from, k, nx, ny, nz, far, sign)
+    ret
+  end
+  # Four of them are enough: the farthest in four directions.
+  a = face[0] * 3
+  b = face[1] * 3
+  ux = v[b] - v[a]
+  uy = v[b + 1] - v[a + 1]
+  uz = v[b + 2] - v[a + 2]
+  wx = ny * uz - nz * uy
+  wy = nz * ux - nx * uz
+  wz = nx * uy - ny * ux
+  let kept i32[4]
+  for way in 4
+    cu = 1.0 if way == 0 else -1.0 if way == 1 else 0.3 if way == 2 else -0.3
+    cw = 0.3 if way == 0 else -0.3 if way == 1 else -1.0 if way == 2 else 1.0
+    best = -1000000000.0
+    kept[way] = 0
+    for k in n
+      d = (ux * cu + wx * cw) * from[k * 3] + (uy * cu + wy * cw) * from[k * 3 + 1] + (uz * cu + wz * cw) * from[k * 3 + 2]
+      deep = nx * from[k * 3] + ny * from[k * 3 + 1] + nz * from[k * 3 + 2] - far
+      if d > best and deep <= _MARGIN
+        best = d
+        kept[way] = k
+      end
+    end
+    again = false
+    for k in way: again = again or kept[k] == kept[way]
+    if not again: _keep(from, kept[way], nx, ny, nz, far, sign)
+  end
+end
+
+fn _keep(p f64[], k, nx f64, ny f64, nz f64, far f64, sign f64)
+  x = p[k * 3]
+  y = p[k * 3 + 1]
+  z = p[k * 3 + 2]
+  d = nx * x + ny * y + nz * z - far
+  if d <= _MARGIN: _touch(nx * sign, ny * sign, nz * sign, x - nx * d / 2, y - ny * d / 2, z - nz * d / 2, d)
+end
+
+fn _forms_touch(f _Form, g _Form)
+  if f.kind == 2
+    _on_land(g, f.land, 1)
+    ret
+  end
+  if g.kind == 2
+    _on_land(f, g.land, -1)
+    ret
+  end
+  for k in 3
+    if f.low[k] > g.high[k] + _MARGIN or g.low[k] > f.high[k] + _MARGIN: ret
+  end
+  if f.kind == 0 and g.kind == 0: _round_round(f, g)
+  elif f.kind == 0: _round_flat(f, g, -1)
+  elif g.kind == 0: _round_flat(g, f, 1)
+  else: _flat_flat(f, g)
+end
+
+# --- all bodies ---
+fn _pair_of(a Body, b Body) _Pair
+  list = a._pairs if len(a._pairs) < len(b._pairs) else b._pairs
+  for p in list
+    if (p.a == a and p.b == b) or (p.a == b and p.b == a): ret p
+  end
+  p = new _Pair
+  p.a = a
+  p.b = b
+  p.points = new _Contact[0]
+  push(a._pairs, p)
+  push(b._pairs, p)
+  push(_pairs, p)
+  ret p
+end
+
+fn _linked(a Body, b Body) bool
+  for j in _joints
+    if not j.broken and ((j.a == a and j.b == b) or (j.a == b and j.b == a)) and j.kind != "rope" and j.kind != "spring": ret true
+  end
+  ret false
+end
+
+# In a film with many places things of one place do not touch those of another; what was made before the first place is where the film is now.
+fn _is_now(b Body) bool = b._place < 0 or b._place == place_no3d()
+
+fn _meet(a Body, b Body)
+  if a._im == 0.0 and b._im == 0.0: ret
+  if a._place != b._place and (not _is_now(a) or not _is_now(b)): ret
+  if a._team != 0 and a._team == b._team: ret
+  if (a.asleep or a._im == 0.0) and (b.asleep or b._im == 0.0) and a._aim == null and b._aim == null: ret
+  if len(_joints) > 0 and _linked(a, b): ret
+  p = _pair_of(a, b)
+  p.seen = _steps
+  a = p.a
+  b = p.b
+  _found_count = 0
+  _apart(p.sx, p.sy, p.sz)
+  for f in a._forms
+    for g in b._forms: _forms_touch(f, g)
+  end
+  p.sx = _ax
+  p.sy = _ay
+  p.sz = _az
+  old = p.count
+  near = 0.03 + (sqrt(a.vx * a.vx + a.vy * a.vy + a.vz * a.vz) + sqrt(b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)) * _STEP
+  for i in old: p.points[i].used = false
+  n = 0
+  tight = false
+  for i in min(_found_count, 24)
+    c = _found[i]
+    if c.gap < 0.0: tight = true
+    c.push = 0
+    c.slide_u = 0
+    c.slide_w = 0
+    best = near * near                         # a place of contact is the same one if it is within 3 cm
+    let same _Contact = null
+    for k in old
+      o = p.points[k]
+      if o.used: continue
+      dx = o.px - c.px
+      dy = o.py - c.py
+      dz = o.pz - c.pz
+      d = dx * dx + dy * dy + dz * dz
+      if d < best and o.nx * c.nx + o.ny * c.ny + o.nz * c.nz > 0.9
+        best = d
+        same = o
+      end
+    end
+    if same != null
+      same.used = true
+      c.push = same.push
+      c.slide_u = same.slide_u
+      c.slide_w = same.slide_w
+    end
+  end
+  let speed = 0.0
+  for i in min(_found_count, 24)
+    if i == len(p.points): push(p.points, new _Contact)
+    c = p.points[i]
+    o = _found[i]
+    _found[i] = c
+    p.points[i] = o
+    _ready(a, b, o)
+    speed = max(speed, -o.speed)
+    if not a.ghost and not b.ghost
+      if _count == len(_contacts): push(_contacts, o)
+      else: _contacts[_count] = o
+      _count += 1
+    end
+    n += 1
+  end
+  p.count = n
+  if tight and not p.touched and speed > 1.5 and (a._im == 0.0 or b._im == 0.0) and not a.ghost and not b.ghost
+    c = p.points[0]
+    o = a if a._im > 0.0 else b
+    effect3d("hit", c.px, c.py, c.pz, 0, min(speed, 8.0) * 0.18, 0, min(speed * speed, 60.0) * min(o._size, 2.0) * 0.8, min(0.05 + o._size * 0.12, 0.35))
+  end
+  if tight and not p.touched and speed > 0.6 and not a.ghost and not b.ghost: _knock(a, b, p.points[0], speed)
+  if tight and not p.touched and speed > 1.0 and not a.ghost and not b.ghost
+    c = p.points[0]
+    if a.crash != null: a.crash(a, [c.px, c.py, c.pz, speed])
+    if b.crash != null: b.crash(b, [c.px, c.py, c.pz, speed])
+  end
+  if n > 0 and not p.touched and _hit != null and (speed > 0.5 or ((a.ghost or b.ghost) and tight))
+    p.touched = true
+    _hit(a, b, speed)
+  elif n > 0 and tight: p.touched = true
+  elif n == 0: p.touched = false
+end
+
+fn _heavy(b Body, x f64, y f64, z f64, nx f64, ny f64, nz f64) f64
+  if b._im == 0.0: ret 0
+  cx = y * nz - z * ny
+  cy = z * nx - x * nz
+  cz = x * ny - y * nx
+  v = b._inv
+  ret b._im + cx * (v[0] * cx + v[1] * cy + v[2] * cz) + cy * (v[1] * cx + v[3] * cy + v[4] * cz) + cz * (v[2] * cx + v[4] * cy + v[5] * cz)
+end
+
+fn _ready(a Body, b Body, c _Contact)
+  c.a = a
+  c.b = b
+  c.ax = c.px - a.x
+  c.ay = c.py - a.y
+  c.az = c.pz - a.z
+  c.bx = c.px - b.x
+  c.by = c.py - b.y
+  c.bz = c.pz - b.z
+  if abs(c.nx) > 0.7
+    c.ux = c.ny
+    c.uy = -c.nx
+    c.uz = 0
+  else
+    c.ux = 0
+    c.uy = c.nz
+    c.uz = -c.ny
+  end
+  s = 1 / sqrt(c.ux * c.ux + c.uy * c.uy + c.uz * c.uz)
+  c.ux = c.ux * s
+  c.uy = c.uy * s
+  c.uz = c.uz * s
+  c.wx = c.ny * c.uz - c.nz * c.uy
+  c.wy = c.nz * c.ux - c.nx * c.uz
+  c.wz = c.nx * c.uy - c.ny * c.ux
+  c.mass = 1 / max(_heavy(a, c.ax, c.ay, c.az, c.nx, c.ny, c.nz) + _heavy(b, c.bx, c.by, c.bz, c.nx, c.ny, c.nz), 0.000000001)
+  c.mass_u = 1 / max(_heavy(a, c.ax, c.ay, c.az, c.ux, c.uy, c.uz) + _heavy(b, c.bx, c.by, c.bz, c.ux, c.uy, c.uz), 0.000000001)
+  c.mass_w = 1 / max(_heavy(a, c.ax, c.ay, c.az, c.wx, c.wy, c.wz) + _heavy(b, c.bx, c.by, c.bz, c.wx, c.wy, c.wz), 0.000000001)
+  c.grip = sqrt(a.grip * b.grip) if a._im > 0.0 or b._im > 0.0 else 0.0
+  c.bounce = max(a.bounce, b.bounce)
+  c.most = 0
+  dx = b.vx + b.wy * c.bz - b.wz * c.by - a.vx - a.wy * c.az + a.wz * c.ay
+  dy = b.vy + b.wz * c.bx - b.wx * c.bz - a.vy - a.wz * c.ax + a.wx * c.az
+  dz = b.vz + b.wx * c.by - b.wy * c.bx - a.vz - a.wx * c.ay + a.wy * c.ax
+  c.speed = dx * c.nx + dy * c.ny + dz * c.nz
+  if c.gap < 0.01
+    if c.ny > 0.55: b._ground = true
+    if c.ny < -0.55: a._ground = true
+  end
+end
+
+fn _give(c _Contact, x f64, y f64, z f64)
+  a = c.a
+  b = c.b
+  if a._im > 0.0
+    a.vx -= x * a._im
+    a.vy -= y * a._im
+    a.vz -= z * a._im
+    if not a._upright: _spin(a, c.ay * z - c.az * y, c.az * x - c.ax * z, c.ax * y - c.ay * x, -1)
+  end
+  if b._im > 0.0
+    b.vx += x * b._im
+    b.vy += y * b._im
+    b.vz += z * b._im
+    if not b._upright: _spin(b, c.by * z - c.bz * y, c.bz * x - c.bx * z, c.bx * y - c.by * x, 1)
+  end
+end
+
+# Along the surface: no more than the pressure allows.
+fn _slide(c _Contact)
+  if c.grip == 0.0: ret
+  a = c.a
+  b = c.b
+  dx = b.vx + b.wy * c.bz - b.wz * c.by - a.vx - a.wy * c.az + a.wz * c.ay
+  dy = b.vy + b.wz * c.bx - b.wx * c.bz - a.vy - a.wz * c.ax + a.wx * c.az
+  dz = b.vz + b.wx * c.by - b.wy * c.bx - a.vz - a.wx * c.ay + a.wy * c.ax
+  u = c.slide_u - (dx * c.ux + dy * c.uy + dz * c.uz) * c.mass_u
+  w = c.slide_w - (dx * c.wx + dy * c.wy + dz * c.wz) * c.mass_w
+  most = c.grip * c.push
+  s = u * u + w * w
+  if s > most * most
+    s = most / sqrt(s)
+    u = u * s
+    w = w * s
+  end
+  pu = u - c.slide_u
+  pw = w - c.slide_w
+  c.slide_u = u
+  c.slide_w = w
+  if pu != 0.0 or pw != 0.0: _give(c, c.ux * pu + c.wx * pw, c.uy * pu + c.wy * pw, c.uz * pu + c.wz * pw)
+end
+
+fn _solve(c _Contact, h f64, soft bool)
+  if soft: _slide(c)
+  a = c.a
+  b = c.b
+  dx = b.vx + b.wy * c.bz - b.wz * c.by - a.vx - a.wy * c.az + a.wz * c.ay
+  dy = b.vy + b.wz * c.bx - b.wx * c.bz - a.vy - a.wz * c.ax + a.wx * c.az
+  dz = b.vz + b.wx * c.by - b.wy * c.bx - a.vz - a.wx * c.ay + a.wy * c.ax
+  # How far apart they are now, after all parts of this step so far.
+  mx = b._dx - a._dx + b._ty * c.bz - b._tz * c.by - a._ty * c.az + a._tz * c.ay
+  my = b._dy - a._dy + b._tz * c.bx - b._tx * c.bz - a._tz * c.ax + a._tx * c.az
+  mz = b._dz - a._dz + b._tx * c.by - b._ty * c.bx - a._tx * c.ay + a._ty * c.ax
+  gap = c.gap + mx * c.nx + my * c.ny + mz * c.nz
+  bias = 0.0
+  mass = 1.0
+  loose = 0.0
+  if gap > 0.0: bias = gap / h
+  elif soft
+    bias = max(_soft_rate * (gap + 0.002 if gap < -0.002 else 0.0), -3.0)
+    mass = _soft_mass
+    loose = _soft_give
+  end
+  p = -c.mass * mass * (dx * c.nx + dy * c.ny + dz * c.nz + bias) - loose * c.push
+  now = max(c.push + p, 0.0)
+  p = now - c.push
+  c.push = now
+  if now > c.most: c.most = now
+  if p != 0.0: _give(c, c.nx * p, c.ny * p, c.nz * p)
+  if not soft: _slide(c)
+end
+
+global _soft_rate = 0.0
+global _soft_mass = 1.0
+global _soft_give = 0.0
+fn _soften(hertz f64, h f64)
+  w = 6.283185307179586 * hertz
+  a = 20 + h * w
+  k = h * w * a
+  _soft_rate = w / a
+  _soft_mass = k / (1 + k)
+  _soft_give = 1 / (1 + k)
+end
+
+fn _root(b Body) Body
+  at = b
+  while at._group != at._number: at = _bodies[at._group]
+  b._group = at._number
+  ret at
+end
+
+fn _join(a Body, b Body)
+  if a == null or b == null: ret
+  if a._im == 0.0 or b._im == 0.0: ret
+  p = _root(a)
+  q = _root(b)
+  if p != q: q._group = p._number
+end
+
+fn _drop_gone()
+  any = false
+  for b in _bodies: any = any or b._gone
+  if not any: ret
+  kept = new Body[0]
+  order = new Body[0]
+  for b in _bodies
+    if not b._gone: push(kept, b)
+  end
+  for b in _order
+    if not b._gone: push(order, b)
+  end
+  for i in len(kept): kept[i]._number = i
+  _bodies = kept
+  _order = order
+  for j in _joints
+    if (j.a != null and j.a._gone) or j.b._gone: j.broken = true
+  end
+  for p in _pairs
+    if p.a._gone or p.b._gone: p.seen = -10
+  end
+end
+
+fn _step_all(h f64)
+  _steps += 1
+  _drop_gone()
+  for v in _vehicles: _drive_step(v, h)
+  # Who is near whom: sorted from left to right.
+  n = len(_order)
+  for i in 1..n
+    b = _order[i]
+    k = i - 1
+    while k >= 0 and _order[k]._low[0] > b._low[0]
+      _order[k + 1] = _order[k]
+      k -= 1
+    end
+    _order[k + 1] = b
+  end
+  _count = 0
+  for b in _bodies
+    b._ground = b._ground and b.asleep
+    b._dx = 0
+    b._dy = 0
+    b._dz = 0
+    b._tx = 0
+    b._ty = 0
+    b._tz = 0
+  end
+  m = _MARGIN
+  for i in n
+    a = _order[i]
+    right = a._high[0] + m
+    k = i + 1
+    while k < n
+      b = _order[k]
+      if b._low[0] > right: break
+      if a._low[1] <= b._high[1] + m and b._low[1] <= a._high[1] + m and a._low[2] <= b._high[2] + m and b._low[2] <= a._high[2] + m: _meet(a, b)
+      k += 1
+    end
+  end
+  parts = 3 if len(_joints) == 0 else 4
+  part = h / parts
+  _soften(min(30.0, 0.125 / part), part)
+  rounds = 1 if len(_joints) == 0 else 2
+  _gather_sets()
+  for p in parts
+    for b in _bodies
+      if b._im == 0.0 or b.asleep: continue
+      g = _gravity * b.weight * part
+      b.vx += b._fx * b._im * part
+      b.vy += b._fy * b._im * part - g
+      b.vz += b._fz * b._im * part
+      k = 1 / (1 + part * b.drag)
+      b.vx = b.vx * k
+      b.vy = b.vy * k
+      b.vz = b.vz * k
+      k = 1 / (1 + part * (b.drag + 0.05))
+      b.wx = b.wx * k
+      b.wy = b.wy * k
+      b.wz = b.wz * k
+      if b._own != null and b.wx * b.wx + b.wy * b.wy + b.wz * b.wz > 4.0: _wobble(b, part)
+    end
+    for i in _count
+      c = _contacts[i]
+      if c.push != 0.0: _give(c, c.nx * c.push + c.ux * c.slide_u + c.wx * c.slide_w, c.ny * c.push + c.uy * c.slide_u + c.wy * c.slide_w, c.nz * c.push + c.uz * c.slide_u + c.wz * c.slide_w)
+    end
+    for g in _sets: _build(g, part)
+    for round_ in rounds
+      for j in _joints
+        if not j.broken: _solve_joint(j, part, true)
+      end
+      for i in _count: _solve(_contacts[i], part, true)
+      for g in _sets: _exact(g, true)
+    end
+    for b in _bodies
+      if b.asleep or (b._im == 0.0 and b._aim == null): continue
+      b.x += b.vx * part
+      b.y += b.vy * part
+      b.z += b.vz * part
+      b._dx += b.vx * part
+      b._dy += b.vy * part
+      b._dz += b.vz * part
+      b._tx += b.wx * part
+      b._ty += b.wy * part
+      b._tz += b.wz * part
+      if not b._upright: _rotate(b, b.wx * part, b.wy * part, b.wz * part)
+      if b._hung: _turn_all(b)
+    end
+    for j in _joints
+      if not j.broken: _solve_joint(j, part, false)
+    end
+    for g in _sets: _exact(g, false)
+    for i in _count: _solve(_contacts[i], part, false)
+  end
+  for i in _count                              # jump back
+    c = _contacts[i]
+    if c.bounce > 0.0 and c.speed < -0.6 and c.most > 0.0
+      a = c.a
+      b = c.b
+      dx = b.vx + b.wy * c.bz - b.wz * c.by - a.vx - a.wy * c.az + a.wz * c.ay
+      dy = b.vy + b.wz * c.bx - b.wx * c.bz - a.vy - a.wz * c.ax + a.wx * c.az
+      dz = b.vz + b.wx * c.by - b.wy * c.bx - a.vz - a.wx * c.ay + a.wy * c.ax
+      now = max(c.push - c.mass * (dx * c.nx + dy * c.ny + dz * c.nz + c.bounce * c.speed), 0.0)
+      p = now - c.push
+      c.push = now
+      _give(c, c.nx * p, c.ny * p, c.nz * p)
+    end
+  end
+  _sleepers(h)
+  for b in _bodies
+    if b.asleep or (b._im == 0.0 and b._aim == null): continue
+    fast = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz
+    if fast > 40000.0                          # nothing here is faster than 200 metres a second
+      k = 200 / sqrt(fast)
+      b.vx = b.vx * k
+      b.vy = b.vy * k
+      b.vz = b.vz * k
+    end
+    if b.y < _water + b._size + 1: _swim(b, h)
+    else: b._wet = false
+    _update(b)
+    if b.y < -1000.0 and b._im > 0.0: b.asleep = true          # it fell off the world
+  end
+  if _steps % 60 == 0: _forget_pairs()
+end
+
+# What turns fast keeps its direction, or wobbles: tops, coins, wheels, a book that was thrown. One step of Newton's method, so it never grows.
+fn _wobble(b Body, h f64)
+  r = b._r
+  g = b._own
+  x = r[0] * b.wx + r[3] * b.wy + r[6] * b.wz
+  y = r[1] * b.wx + r[4] * b.wy + r[7] * b.wz
+  z = r[2] * b.wx + r[5] * b.wy + r[8] * b.wz
+  lx = g[0] * x + g[1] * y + g[2] * z
+  ly = g[1] * x + g[3] * y + g[4] * z
+  lz = g[2] * x + g[4] * y + g[5] * z
+  fx = h * (y * lz - z * ly)
+  fy = h * (z * lx - x * lz)
+  fz = h * (x * ly - y * lx)
+  a0 = g[0] + h * (y * g[2] - z * g[1])
+  a1 = g[1] + h * (y * g[4] - z * g[3] + lz)
+  a2 = g[2] + h * (y * g[5] - z * g[4] - ly)
+  a3 = g[1] + h * (z * g[0] - x * g[2] - lz)
+  a4 = g[3] + h * (z * g[1] - x * g[4])
+  a5 = g[4] + h * (z * g[2] - x * g[5] + lx)
+  a6 = g[2] + h * (x * g[1] - y * g[0] + ly)
+  a7 = g[4] + h * (x * g[3] - y * g[1] - lx)
+  a8 = g[5] + h * (x * g[4] - y * g[2])
+  c0 = a4 * a8 - a5 * a7
+  c1 = a5 * a6 - a3 * a8
+  c2 = a3 * a7 - a4 * a6
+  det = a0 * c0 + a1 * c1 + a2 * c2
+  if abs(det) < 1e-30: ret
+  x -= (c0 * fx + (a2 * a7 - a1 * a8) * fy + (a1 * a5 - a2 * a4) * fz) / det
+  y -= (c1 * fx + (a0 * a8 - a2 * a6) * fy + (a2 * a3 - a0 * a5) * fz) / det
+  z -= (c2 * fx + (a1 * a6 - a0 * a7) * fy + (a0 * a4 - a1 * a3) * fz) / det
+  b.wx = r[0] * x + r[1] * y + r[2] * z
+  b.wy = r[3] * x + r[4] * y + r[5] * z
+  b.wz = r[6] * x + r[7] * y + r[8] * z
+end
+
+fn _forget_pairs()
+  kept = new _Pair[0]
+  for b in _bodies: b._pairs = new _Pair[0]
+  for p in _pairs
+    if _steps - p.seen < 3 or (p.count > 0 and (p.a.asleep or p.b.asleep) and p.seen >= 0)
+      push(kept, p)
+      push(p.a._pairs, p)
+      push(p.b._pairs, p)
+    end
+  end
+  _pairs = kept
+end
+
+# Things that lie still are not calculated until something touches them.
+fn _sleepers(h f64)
+  for b in _bodies: b._group = b._number
+  for i in _count: _join(_contacts[i].a, _contacts[i].b)
+  for j in _joints
+    if not j.broken: _join(j.a, j.b)
+  end
+  for b in _bodies
+    if b._im == 0.0: continue
+    move = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz + (b.wx * b.wx + b.wy * b.wy + b.wz * b.wz) * b._size * b._size * 0.3
+    if b.asleep: continue
+    if move < 0.0025 and b._fx == 0.0 and b._fy == 0.0 and b._fz == 0.0 and not b._upright: b._still += h
+    else: b._still = 0
+  end
+  # The one that moves most speaks for its group.
+  least = new f64[len(_bodies)]
+  for i in len(least): least[i] = 1000
+  for b in _bodies
+    if b._im == 0.0 or b._waits: continue
+    r = _root(b)._number
+    least[r] = min(least[r], b._still)
+  end
+  for b in _bodies
+    if b._im == 0.0 or b._waits: continue
+    quiet = least[_root(b)._number]
+    if quiet > 0.6
+      b.asleep = true
+      b.vx = 0
+      b.vy = 0
+      b.vz = 0
+      b.wx = 0
+      b.wy = 0
+      b.wz = 0
+      for k in 3: b._old[k] = [b.x, b.y, b.z][k]
+      for k in 4: b._old[3 + k] = b._q[k]
+    elif b.asleep and quiet < 0.3: _wake(b)
+  end
+end
+
+# What a body is made of, for the ear. b.sound = "metal" says it outright: metal wood glass stone plastic rubber soft none.
+fn _made_of(b Body) str
+  if b.sound == null
+    b.sound = stuff3d(b.model)
+    if b.sound == "" and b._im > 0.0: b.sound = "rubber" if b._forms[0].kind == 0 else "wood"
+    elif b.sound == "": b.sound = "stone"
+  end
+  ret b.sound
+end
+
+fn stuff3d(m Model) str
+  if m == null: ret ""
+  if bounds3d(m) != null
+    k = m.pattern
+    if m.clear > 0.3: ret "glass"
+    if m.metal > 0.5 or k == 13: ret "metal"
+    if k == 1 or k == 20: ret "wood"
+    if k in [2, 3, 8, 9, 10, 16]: ret "stone"
+    if k in [4, 5, 6, 7, 11, 14, 17, 19, 21]: ret "soft"
+    if m.shine > 0.45: ret "plastic"
+  end
+  for part in m.parts
+    name = stuff3d(part)
+    if name != "": ret name
+  end
+  ret ""
+end
+
+# Two things meet: the lighter one is heard, the other one too if it is loose as well.
+fn _knock(a Body, b Body, c _Contact, speed f64)
+  if a._upright or b._upright: ret
+  o = a if a._im > b._im else b
+  other = b if o == a else a
+  loud = 0.15 * pow(speed, 0.9) * pow(max(0.05, min(1 / o._im, 400.0)), 0.22)
+  name = _made_of(o)
+  under = _made_of(other)
+  if under == "soft" and name != "none"
+    noise3d("hit_soft", c.px, c.py, c.pz, loud * 0.9, o._size * 3)
+    loud = loud * 0.25
+  end
+  if name != "none": noise3d("hit_" + name, c.px, c.py, c.pz, loud, o._size * 3)
+  if other._im > 0.0 and under != "none" and under != name: noise3d("hit_" + under, c.px, c.py, c.pz, loud * 0.6, other._size * 3)
+end
+
+fn _swim(b Body, h f64)
+  if b._im == 0.0: ret
+  level = water_at3d(b.x, b.z)
+  if b._low[1] > level
+    b._wet = false
+    ret
+  end
+  if not b._wet and b._low[1] < level
+    b._wet = true
+    if b.vy < -0.8: noise3d("splash", b.x, level, b.z, min(-b.vy * 0.24, 1.6) * min(0.4 + b._size, 1.3), 0.4 + b._size * 1.4)
+    if b.vy < -0.8: effect3d("splash", b.x, level, b.z, b.vx * 0.2, min(-b.vy, 9.0) * 0.8, b.vz * 0.2, min(b.vy * b.vy, 80.0) * min(b._size, 3.0) * 12, min(b._size * 0.35, 1.0))
+  end
+  # Each form is lifted by the part of it that is under water, where that part is.
+  for f in b._forms
+    if f.kind == 2: continue
+    deep = max(0.0, min(1.0, (level - f.low[1]) / max(f.high[1] - f.low[1], 0.001)))
+    if deep == 0.0: continue
+    for i in 5                                 # four places and the middle, so that it lies level
+      kx = (i % 2) * 0.7 + 0.15 if i < 4 else 0.5
+      kz = (i / 2) * 0.7 + 0.15 if i < 4 else 0.5
+      x = f.low[0] + (f.high[0] - f.low[0]) * kx
+      z = f.low[2] + (f.high[2] - f.low[2]) * kz
+      r = b._r
+      tilt = -(r[1] * (x - b.x) + r[7] * (z - b.z)) / max(r[4], 0.3) if abs(r[4]) > 0.3 else 0.0
+      under = max(0.0, min(1.0, deep - tilt / max(f.high[1] - f.low[1], 0.001)))
+      lift = b._volume / len(b._forms) * 1000 * _gravity * under * h / 5
+      vy = b.vy + b.wz * (x - b.x) - b.wx * (z - b.z)
+      hold = (b._volume * 600 + b._size * b._size * 900 * abs(vy)) / len(b._forms) / 5          # water does not like to be moved
+      lift -= vy * under * min(hold * h, b.mass * 0.1)
+      kick3d(b, 0, lift, 0, x, b.y, z)
+    end
+    k = 1 / (1 + h * deep * (0.6 + b._volume * 400 / b.mass))
+    b.vx = b.vx * k
+    b.vz = b.vz * k
+    b.wx = b.wx * k
+    b.wy = b.wy * k
+    b.wz = b.wz * k
+  end
+end
+
+fn kick3d(b Body, x f64, y f64, z f64, at_x f64, at_y f64, at_z f64)
+  b.vx += x * b._im
+  b.vy += y * b._im
+  b.vz += z * b._im
+  if not b._upright: _spin(b, (at_y - b.y) * z - (at_z - b.z) * y, (at_z - b.z) * x - (at_x - b.x) * z, (at_x - b.x) * y - (at_y - b.y) * x, 1)
+end
+
+# What the program draws as ground(...) or land(...) is solid by itself; without anything solid the height 0 is the ground.
+global _ground_of = -2
+fn _need_ground()
+  _ground_of = place_no3d()
+  for list in [lands3d(), grounds3d()]
+    for m in list
+      known = false
+      for b in _bodies
+        if b.model == m and _is_now(b): known = true
+      end
+      if not known: solid(m)
+    end
+  end
+  for b in _bodies
+    if b._im == 0.0 and _is_now(b): ret
+  end
+  solid(ground(0))
+end
+
+# Called before each picture. The steps are always equally long, so a film is the same each time; models are drawn in between two steps.
+fn physics(dt f64)
+  if (_steps == 0 or _ground_of != place_no3d()) and _gravity != 0.0 and len(_bodies) > 0: _need_ground()
+  _water = _water_here()
+  for b in _bodies
+    m = b.model
+    w = b._written
+    if m.x != w[0] or m.y != w[1] or m.z != w[2] or m.rx != w[3] or m.ry != w[4] or m.rz != w[5]: _moved_by_hand(b)
+    if b._place < 0 or b._im == 0.0: continue
+    if b._place != _ground_of and _ground_of > -2       # the ground of another place is not there now
+      if not b.asleep: b._waits = true
+      b.asleep = true
+    elif b._waits
+      b._waits = false
+      _wake(b)
+    end
+  end
+  _rest += min(dt, 0.25)
+  while _rest >= _STEP
+    _rest -= _STEP
+    for b in _bodies
+      if b.asleep: continue
+      if b._aim != null: _follow(b)
+      o = b._old
+      o[0] = b.x
+      o[1] = b.y
+      o[2] = b.z
+      for k in 4: o[3 + k] = b._q[k]
+    end
+    _step_all(_STEP)
+    for c in _cloths: _cloth_step(c, _STEP)
+  end
+  k = _rest / _STEP
+  for b in _bodies
+    b._fx = 0
+    b._fy = 0
+    b._fz = 0
+    if b._im > 0.0 and not b._gone: _show(b, k)
+  end
+  for v in _vehicles
+    _show_wheels(v, k)
+    _drive_sounds(v, dt)
+  end
+  for c in _cloths: _show_cloth(c)
+end
+
+fn _show(b Body, k f64)
+  o = b._old
+  q = b._q
+  let t f64[4]
+  same = 1.0 if o[3] * q[0] + o[4] * q[1] + o[5] * q[2] + o[6] * q[3] >= 0.0 else -1.0
+  n = 0.0
+  for i in 4
+    t[i] = o[3 + i] * (1 - k) + q[i] * k * same
+    n += t[i] * t[i]
+  end
+  n = 1 / sqrt(n)
+  let r f64[] = [0.0, 0, 0, 0, 0, 0, 0, 0, 0]
+  _set_matrix(r, t[0] * n, t[1] * n, t[2] * n, t[3] * n)
+  c = b._middle
+  m = b.model
+  m.x = o[0] + (b.x - o[0]) * k - r[0] * c[0] - r[1] * c[1] - r[2] * c[2]
+  m.y = o[1] + (b.y - o[1]) * k - r[3] * c[0] - r[4] * c[1] - r[5] * c[2]
+  m.z = o[2] + (b.z - o[2]) * k - r[6] * c[0] - r[7] * c[1] - r[8] * c[2]
+  if not b._upright
+    a = _angles(r)
+    m.rx = a[0]
+    m.ry = a[1]
+    m.rz = a[2]
+  end
+  w = b._written
+  w[0] = m.x
+  w[1] = m.y
+  w[2] = m.z
+  w[3] = m.rx
+  w[4] = m.ry
+  w[5] = m.rz
+end
+
+fn _moved_by_hand(b Body)
+  if b._im > 0.0
+    only_turned = b._upright and b.model.x == b._written[0] and b.model.y == b._written[1] and b.model.z == b._written[2]
+    if only_turned
+      b._written[3] = b.model.rx
+      b._written[4] = b.model.ry
+      b._written[5] = b.model.rz
+      ret
+    end
+    _take_place(b)
+    b._old = [b.x, b.y, b.z, b._q[0], b._q[1], b._q[2], b._q[3]]
+    _update(b)
+    _wake(b)
+    ret
+  end
+  m = b.model
+  b._aim = _model_place(b)
+  b._written = [m.x, m.y, m.z, m.rx, m.ry, m.rz]
+end
+
+# A solid that was moved gets the speed that brings it there in this step, so it pushes what is in its way.
+fn _follow(b Body)
+  p = b._aim
+  dx = p[0] - b.x
+  dy = p[1] - b.y
+  dz = p[2] - b.z
+  if dx * dx + dy * dy + dz * dz > 9.0         # a jump, not a movement
+    b.x = p[0]
+    b.y = p[1]
+    b.z = p[2]
+    b._q = [p[3], p[4], p[5], p[6]]
+    dx = 0
+    dy = 0
+    dz = 0
+  end
+  q = b._q
+  w = p[3] * q[0] + p[4] * q[1] + p[5] * q[2] + p[6] * q[3]
+  s = 2.0 if w >= 0.0 else -2.0
+  x = (-p[3] * q[1] + p[4] * q[0] - p[5] * q[3] + p[6] * q[2]) * s
+  y = (-p[3] * q[2] + p[4] * q[3] + p[5] * q[0] - p[6] * q[1]) * s
+  z = (-p[3] * q[3] - p[4] * q[2] + p[5] * q[1] + p[6] * q[0]) * s
+  far = dx * dx + dy * dy + dz * dz + x * x + y * y + z * z
+  b.vx = dx / _STEP * 0.5
+  b.vy = dy / _STEP * 0.5
+  b.vz = dz / _STEP * 0.5
+  b.wx = x / _STEP * 0.5
+  b.wy = y / _STEP * 0.5
+  b.wz = z / _STEP * 0.5
+  if far < 0.00000001
+    b._aim = null
+    b.vx = 0
+    b.vy = 0
+    b.vz = 0
+    b.wx = 0
+    b.wy = 0
+    b.wz = 0
+    _update(b)
+  end
+end
+
+fn touching(a Body, b Body) bool
+  for p in a._pairs
+    if (p.a == b or p.b == b) and p.count > 0
+      for i in p.count
+        if p.points[i].gap < 0.01: ret true
+      end
+    end
+  end
+  ret false
+end
+
+# --- joints ---
+fn _in_body(b Body, x f64, y f64, z f64, place bool) f64[]
+  if b == null: ret [x, y, z]
+  if place
+    x -= b.x
+    y -= b.y
+    z -= b.z
+  end
+  r = b._r
+  ret [r[0] * x + r[3] * y + r[6] * z, r[1] * x + r[4] * y + r[7] * z, r[2] * x + r[5] * y + r[8] * z]
+end
+
+fn _out_of(b Body, v f64[]) f64[]
+  if b == null: ret [v[0], v[1], v[2]]
+  r = b._r
+  ret [r[0] * v[0] + r[1] * v[1] + r[2] * v[2], r[3] * v[0] + r[4] * v[1] + r[5] * v[2], r[6] * v[0] + r[7] * v[1] + r[8] * v[2]]
+end
+
+fn _across(x f64, y f64, z f64) f64[]
+  v = [y, -x, 0.0] if abs(x) + abs(y) > abs(z) * 0.2 else [0.0, z, -y]
+  n = 1 / sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+  ret [v[0] * n, v[1] * n, v[2] * n]
+end
+
+fn _new_joint(kind str, a Body, b Body, x f64, y f64, z f64, ax f64, ay f64, az f64) Joint
+  _begin()
+  j = new Joint
+  j.kind = kind
+  j.a = a
+  j.b = b
+  n = 1 / max(sqrt(ax * ax + ay * ay + az * az), 0.000000001)
+  ax = ax * n
+  ay = ay * n
+  az = az * n
+  c = _across(ax, ay, az)
+  j._la = _in_body(a, x, y, z, true)
+  j._lb = _in_body(b, x, y, z, true)
+  j._aa = _in_body(a, ax, ay, az, false)
+  j._ab = _in_body(b, ax, ay, az, false)
+  j._ca = _in_body(a, c[0], c[1], c[2], false)
+  j._cb = _in_body(b, c[0], c[1], c[2], false)
+  j._p = new f64[8]
+  push(_joints, j)
+  b._hung = true
+  if a != null
+    a._hung = true
+    _wake(a)
+  end
+  _wake(b)
+  ret j
+end
+
+fn hinge(a Body, b Body, x f64, y f64, z f64, ax f64, ay f64, az f64) Joint = _new_joint("hinge", a, b, x, y, z, ax, ay, az)
+
+# The cone of limit() opens along the line from the joint to the middle of b.
+fn ball_joint(a Body, b Body, x f64, y f64, z f64) Joint = _new_joint("ball", a, b, x, y, z, b.x - x, b.y - y + 0.000001, b.z - z)
+
+fn weld(a Body, b Body) Joint
+  if a == null: ret _new_joint("weld", a, b, b.x, b.y, b.z, 0, 1, 0)
+  ret _new_joint("weld", a, b, (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2, 0, 1, 0)
+end
+
+fn rope(a Body, b Body, length f64) Joint
+  j = _new_joint("rope", a, b, b.x, b.y, b.z, 0, 1, 0)
+  if a != null: j._la = [0.0, 0, 0]
+  j._length = length
+  ret j
+end
+
+fn spring(a Body, b Body, length f64, strength f64) Joint
+  j = rope(a, b, length)
+  j.kind = "spring"
+  j._stiff = strength
+  ret j
+end
+
+fn joint_at_a(j Joint, x f64, y f64, z f64): j._la = [x, y, z]
+
+fn joint_at_b(j Joint, x f64, y f64, z f64): j._lb = [x, y, z]
+
+fn limit(j Joint, low f64, high f64)
+  j._limited = true
+  j._low = low * 0.017453292519943295
+  j._high = high * 0.017453292519943295
+end
+
+fn motor(j Joint, speed f64, strength f64)
+  j._motor = speed * 0.017453292519943295
+  j._strong = strength
+  if j.a != null: _wake(j.a)
+  _wake(j.b)
+end
+
+# A blow at the place of a joint: to b, and back to a.
+fn _pull(j Joint, ra f64[], rb f64[], x f64, y f64, z f64)
+  a = j.a
+  b = j.b
+  if a != null
+    if a._im > 0.0
+      a.vx -= x * a._im
+      a.vy -= y * a._im
+      a.vz -= z * a._im
+      _spin(a, ra[1] * z - ra[2] * y, ra[2] * x - ra[0] * z, ra[0] * y - ra[1] * x, -1)
+    end
+  end
+  if b._im > 0.0
+    b.vx += x * b._im
+    b.vy += y * b._im
+    b.vz += z * b._im
+    _spin(b, rb[1] * z - rb[2] * y, rb[2] * x - rb[0] * z, rb[0] * y - rb[1] * x, 1)
+  end
+end
+
+fn _twist(j Joint, x f64, y f64, z f64, p f64)
+  if j.a != null
+    if j.a._im > 0.0: _spin(j.a, x, y, z, -p)
+  end
+  if j.b._im > 0.0: _spin(j.b, x, y, z, p)
+end
+
+fn _stiffness(b Body, x f64, y f64, z f64) f64
+  if b == null: ret 0
+  if b._im == 0.0: ret 0
+  v = b._inv
+  ret x * (v[0] * x + v[1] * y + v[2] * z) + y * (v[1] * x + v[3] * y + v[4] * z) + z * (v[2] * x + v[4] * y + v[5] * z)
+end
+
+# Turning around one direction: `off` is how wrong the angle is; less than `low` or more than `high` is never given in sum.
+fn _solve_turn(j Joint, at, x f64, y f64, z f64, off f64, h f64, soft bool, low f64, high f64)
+  a = j.a
+  b = j.b
+  w = b.wx * x + b.wy * y + b.wz * z
+  if a != null: w -= a.wx * x + a.wy * y + a.wz * z
+  k = _stiffness(a, x, y, z) + _stiffness(b, x, y, z)
+  if k < 0.000000000001: ret
+  bias = off * 0.25 / h if soft else 0.0
+  bias = max(-8.0, min(8.0, bias))
+  p = -(w + bias) / k
+  now = max(low, min(high, j._p[at] + p))
+  p = now - j._p[at]
+  j._p[at] = now
+  _twist(j, x, y, z, p)
+end
+
+fn _solve_joint(j Joint, h f64, soft bool)
+  a = j.a
+  b = j.b
+  if b.asleep and (a == null or a.asleep or a._im == 0.0): ret
+  ra = _out_of(a, j._la)
+  rb = _out_of(b, j._lb)
+  ax = ra[0]
+  ay = ra[1]
+  az = ra[2]
+  dx = b.x + rb[0] - ax
+  dy = b.y + rb[1] - ay
+  dz = b.z + rb[2] - az
+  vx = b.vx + b.wy * rb[2] - b.wz * rb[1]
+  vy = b.vy + b.wz * rb[0] - b.wx * rb[2]
+  vz = b.vz + b.wx * rb[1] - b.wy * rb[0]
+  im = b._im
+  if a != null
+    dx -= a.x
+    dy -= a.y
+    dz -= a.z
+    vx -= a.vx + a.wy * az - a.wz * ay
+    vy -= a.vy + a.wz * ax - a.wx * az
+    vz -= a.vz + a.wx * ay - a.wy * ax
+    im += a._im
+  end
+  if im == 0.0: ret
+  if j.kind == "rope" or j.kind == "spring"
+    far = max(sqrt(dx * dx + dy * dy + dz * dz), 0.000001)
+    x = dx / far
+    y = dy / far
+    z = dz / far
+    w = vx * x + vy * y + vz * z
+    k = _heavy(b, rb[0], rb[1], rb[2], x, y, z) + (_heavy(a, ax, ay, az, x, y, z) if a != null else 0.0)
+    if j.kind == "rope"
+      if far < j._length and (far - j._length) + w * h < 0.0: ret
+      off = (far - j._length) / h if far < j._length else (far - j._length) * 0.25 / h if soft else 0.0
+      p = min(-(w + off) / k, 0.0)
+      _pull(j, ra, rb, x * p, y * p, z * p)
+      if -p / h > j.breaks and j.breaks > 0.0: j.broken = true
+    elif soft
+      f = j._stiff * 6.283185307179586
+      s = f * f / k
+      d = 0.6 * f / k
+      p = -((far - j._length) * s + w * d) * h / (1 + h * (d + h * s) * k)
+      _pull(j, ra, rb, x * p, y * p, z * p)
+    end
+    ret
+  end
+  pa = _out_of(a, j._aa)
+  pb = _out_of(b, j._ab)
+  if j.kind == "ball"
+    if j._limited
+      x = pa[1] * pb[2] - pa[2] * pb[1]
+      y = pa[2] * pb[0] - pa[0] * pb[2]
+      z = pa[0] * pb[1] - pa[1] * pb[0]
+      s = sqrt(x * x + y * y + z * z)
+      angle = atan2(s, pa[0] * pb[0] + pa[1] * pb[1] + pa[2] * pb[2])
+      j.angle = angle * 57.29577951308232
+      j._p[5] = 0
+      if angle > j._high and s > 0.000001: _solve_turn(j, 5, x / s, y / s, z / s, angle - j._high, h, soft, -1000000000, 0)
+      j._p[6] = 0                              # a little friction, as in a living joint
+      rub = 0.02 if soft else 0.0
+      if rub > 0.0
+        for k in 3: _solve_rub(j, 1.0 if k == 0 else 0.0, 1.0 if k == 1 else 0.0, 1.0 if k == 2 else 0.0, rub)
+      end
+    end
+    ret
+  end
+  ca = _out_of(a, j._ca)
+  cb = _out_of(b, j._cb)
+  angle = atan2((ca[1] * cb[2] - ca[2] * cb[1]) * pa[0] + (ca[2] * cb[0] - ca[0] * cb[2]) * pa[1] + (ca[0] * cb[1] - ca[1] * cb[0]) * pa[2], ca[0] * cb[0] + ca[1] * cb[1] + ca[2] * cb[2])
+  turned = j.angle * 0.017453292519943295      # counts on beyond a whole turn
+  angle += floor((turned - angle) / 6.283185307179586 + 0.5) * 6.283185307179586
+  j.angle = angle * 57.29577951308232
+  if j._strong > 0.0
+    w = b.wx * pa[0] + b.wy * pa[1] + b.wz * pa[2]
+    if a != null: w -= a.wx * pa[0] + a.wy * pa[1] + a.wz * pa[2]
+    k = _stiffness(a, pa[0], pa[1], pa[2]) + _stiffness(b, pa[0], pa[1], pa[2])
+    most = j._strong * h
+    p = max(-most, min(most, (j._motor - w) / max(k, 0.000000000001)))
+    _twist(j, pa[0], pa[1], pa[2], p)
+  end
+  if j._limited
+    j._p[5] = 0
+    if angle < j._low: _solve_turn(j, 5, pa[0], pa[1], pa[2], angle - j._low, h, soft, 0, 1000000000)
+    elif angle > j._high: _solve_turn(j, 5, pa[0], pa[1], pa[2], angle - j._high, h, soft, -1000000000, 0)
+  end
+end
+
+fn _solve_rub(j Joint, x f64, y f64, z f64, part f64)
+  a = j.a
+  b = j.b
+  w = b.wx * x + b.wy * y + b.wz * z
+  if a != null: w -= a.wx * x + a.wy * y + a.wz * z
+  k = _stiffness(a, x, y, z) + _stiffness(b, x, y, z)
+  if k > 0.000000000001: _twist(j, x, y, z, -w * part / k)
+end
+
+# --- joints that hang together are solved together and exactly: a heavy thing on a light chain, a body with arms and legs ---
+struct _Row                 # one direction in which two bodies must not move against each other
+  j Joint
+  a Body
+  b Body
+  x f64                     # along: b gets it, a the opposite
+  y f64
+  z f64
+  ax f64                    # turning of a and of b
+  ay f64
+  az f64
+  bx f64
+  by f64
+  bz f64
+  pax f64                   # the same times 1 / inertia
+  pay f64
+  paz f64
+  pbx f64
+  pby f64
+  pbz f64
+  off f64
+  first i32                 # the first row that has to do with this one
+  start i32
+end
+
+struct _Set
+  joints Joint[]
+  rows _Row[]
+  m f64[]                   # the matrix, only what is not 0
+  d f64[]
+  v f64[]
+  count i32
+  h f64
+end
+
+global _sets _Set[]
+global _sets_key = -1
+
+fn _rows_of(j Joint) = 6 if j.kind == "weld" else 5 if j.kind == "hinge" else 3
+
+fn _gather_sets()
+  key = 0
+  for j in _joints
+    if not j.broken and j.kind != "rope" and j.kind != "spring": key += 1
+  end
+  key = key * 100000 + len(_joints)
+  if key == _sets_key: ret
+  _sets_key = key
+  _sets = new _Set[0]
+  left = new Joint[0]
+  for j in _joints
+    if not j.broken and j.kind != "rope" and j.kind != "spring": push(left, j)
+  end
+  while len(left) > 0
+    g = new _Set
+    g.joints = new Joint[0]
+    push(g.joints, left[0])
+    remove(left, 0)
+    k = 0
+    while k < len(g.joints)                    # neighbours follow soon after each other, so the matrix stays narrow
+      o = g.joints[k]
+      i = 0
+      while i < len(left)
+        j = left[i]
+        if _share(j, o)
+          push(g.joints, j)
+          remove(left, i)
+        else: i += 1
+      end
+      k += 1
+    end
+    g.rows = new _Row[0]
+    for i in len(g.joints)
+      j = g.joints[i]
+      first = i
+      for k in i
+        if _share(g.joints[k], j)
+          first = k
+          break
+        end
+      end
+      at = 0
+      for k in first: at += _rows_of(g.joints[k])
+      for k in _rows_of(j)
+        w = new _Row
+        w.j = j
+        w.a = j.a
+        w.b = j.b
+        w.first = at
+        w.start = g.count - at                 # entry (i, k) is at start + k
+        g.count += len(g.rows) - at + 1
+        push(g.rows, w)
+      end
+    end
+    g.m = new f64[g.count]
+    g.d = new f64[len(g.rows)]
+    g.v = new f64[len(g.rows)]
+    push(_sets, g)
+  end
+end
+
+fn _moves(b Body) bool
+  if b == null: ret false
+  ret b._im > 0.0
+end
+
+fn _share(j Joint, o Joint) bool = (_moves(j.a) and (j.a == o.a or j.a == o.b)) or (_moves(j.b) and (j.b == o.a or j.b == o.b))
+
+fn _set_row(w _Row, ra f64[], rb f64[], x f64, y f64, z f64, off f64)
+  w.x = x
+  w.y = y
+  w.z = z
+  w.off = off
+  if ra != null
+    w.ax = ra[1] * z - ra[2] * y
+    w.ay = ra[2] * x - ra[0] * z
+    w.az = ra[0] * y - ra[1] * x
+    w.bx = rb[1] * z - rb[2] * y
+    w.by = rb[2] * x - rb[0] * z
+    w.bz = rb[0] * y - rb[1] * x
+  else                                         # only turning
+    w.ax = x
+    w.ay = y
+    w.az = z
+    w.bx = x
+    w.by = y
+    w.bz = z
+    w.x = 0
+    w.y = 0
+    w.z = 0
+  end
+  if _moves(w.a)
+    v = w.a._inv
+    w.pax = v[0] * w.ax + v[1] * w.ay + v[2] * w.az
+    w.pay = v[1] * w.ax + v[3] * w.ay + v[4] * w.az
+    w.paz = v[2] * w.ax + v[4] * w.ay + v[5] * w.az
+  end
+  if _moves(w.b)
+    v = w.b._inv
+    w.pbx = v[0] * w.bx + v[1] * w.by + v[2] * w.bz
+    w.pby = v[1] * w.bx + v[3] * w.by + v[4] * w.bz
+    w.pbz = v[2] * w.bx + v[4] * w.by + v[5] * w.bz
+  end
+end
+
+fn _asleep(g _Set) bool
+  for j in g.joints
+    if _moves(j.a)
+      if not j.a.asleep: ret false
+    end
+    if _moves(j.b)
+      if not j.b.asleep: ret false
+    end
+  end
+  ret true
+end
+
+fn _build(g _Set, h f64)
+  g.h = 0
+  if _asleep(g): ret
+  g.h = h
+  at = 0
+  rows = g.rows
+  for j in g.joints
+    a = j.a
+    b = j.b
+    ra = _out_of(a, j._la)
+    rb = _out_of(b, j._lb)
+    dx = b.x + rb[0] - ra[0]
+    dy = b.y + rb[1] - ra[1]
+    dz = b.z + rb[2] - ra[2]
+    if a != null
+      dx -= a.x
+      dy -= a.y
+      dz -= a.z
+    end
+    k = min(0.3 / h, 8 / max(sqrt(dx * dx + dy * dy + dz * dz), 0.000001))
+    _set_row(rows[at], ra, rb, 1, 0, 0, dx * k)
+    _set_row(rows[at + 1], ra, rb, 0, 1, 0, dy * k)
+    _set_row(rows[at + 2], ra, rb, 0, 0, 1, dz * k)
+    if j.kind != "ball"
+      pa = _out_of(a, j._aa)
+      pb = _out_of(b, j._ab)
+      x = pa[1] * pb[2] - pa[2] * pb[1]
+      y = pa[2] * pb[0] - pa[0] * pb[2]
+      z = pa[0] * pb[1] - pa[1] * pb[0]
+      c = _across(pa[0], pa[1], pa[2])
+      d = [pa[1] * c[2] - pa[2] * c[1], pa[2] * c[0] - pa[0] * c[2], pa[0] * c[1] - pa[1] * c[0]]
+      k = min(0.3 / h, 12 / max(sqrt(x * x + y * y + z * z), 0.000001))
+      _set_row(rows[at + 3], null, null, c[0], c[1], c[2], (x * c[0] + y * c[1] + z * c[2]) * k)
+      _set_row(rows[at + 4], null, null, d[0], d[1], d[2], (x * d[0] + y * d[1] + z * d[2]) * k)
+      if j.kind == "weld"
+        ca = _out_of(a, j._ca)
+        cb = _out_of(b, j._cb)
+        angle = atan2((ca[1] * cb[2] - ca[2] * cb[1]) * pa[0] + (ca[2] * cb[0] - ca[0] * cb[2]) * pa[1] + (ca[0] * cb[1] - ca[1] * cb[0]) * pa[2], ca[0] * cb[0] + ca[1] * cb[1] + ca[2] * cb[2])
+        _set_row(rows[at + 5], null, null, pa[0], pa[1], pa[2], angle * min(0.3 / h, 12 / max(abs(angle), 0.000001)))
+      end
+    end
+    at += _rows_of(j)
+  end
+  # How a push in one row moves the others; then the matrix is split into L * D * L turned over.
+  m = g.m
+  for i in len(rows)
+    w = rows[i]
+    s = w.start
+    for k in w.first..i + 1
+      o = rows[k]
+      t = 0.0
+      if _moves(w.a)
+        if w.a == o.a: t += w.a._im * (w.x * o.x + w.y * o.y + w.z * o.z) + w.ax * o.pax + w.ay * o.pay + w.az * o.paz
+        elif w.a == o.b: t -= w.a._im * (w.x * o.x + w.y * o.y + w.z * o.z) + w.ax * o.pbx + w.ay * o.pby + w.az * o.pbz
+      end
+      if _moves(w.b)
+        if w.b == o.b: t += w.b._im * (w.x * o.x + w.y * o.y + w.z * o.z) + w.bx * o.pbx + w.by * o.pby + w.bz * o.pbz
+        elif w.b == o.a: t -= w.b._im * (w.x * o.x + w.y * o.y + w.z * o.z) + w.bx * o.pax + w.by * o.pay + w.bz * o.paz
+      end
+      m[s + k] = t
+    end
+    m[s + i] = m[s + i] * 1.000001 + 0.000000001             # rings of joints say the same thing twice
+  end
+  d = g.d
+  for i in len(rows)
+    s = rows[i].start
+    f = rows[i].first
+    for k in f..i
+      t = m[s + k]
+      e = rows[k].start
+      from = max(f, rows[k].first)
+      q = from
+      while q < k
+        t -= m[s + q] * m[e + q]
+        q += 1
+      end
+      m[s + k] = t
+    end
+    t = m[s + i]
+    for k in f..i
+      u = m[s + k] / d[k]
+      t -= u * m[s + k]
+      m[s + k] = u
+    end
+    d[i] = max(t, 0.000000000001)
+  end
+end
+
+fn _exact(g _Set, soft bool)
+  if g.h == 0.0: ret
+  rows = g.rows
+  m = g.m
+  v = g.v
+  n = len(rows)
+  for i in n
+    w = rows[i]
+    a = w.a
+    b = w.b
+    t = b.vx * w.x + b.vy * w.y + b.vz * w.z + b.wx * w.bx + b.wy * w.by + b.wz * w.bz
+    if a != null: t -= a.vx * w.x + a.vy * w.y + a.vz * w.z + a.wx * w.ax + a.wy * w.ay + a.wz * w.az
+    t = -t - (w.off if soft else 0.0)
+    s = w.start
+    for k in w.first..i: t -= m[s + k] * v[k]
+    v[i] = t
+  end
+  for i in n: v[i] = v[i] / g.d[i]
+  i = n - 1
+  while i >= 0
+    s = rows[i].start
+    t = v[i]
+    for k in rows[i].first..i: v[k] = v[k] - m[s + k] * t
+    i -= 1
+  end
+  for i in n
+    w = rows[i]
+    t = v[i]
+    a = w.a
+    b = w.b
+    if _moves(a)
+      a.vx -= w.x * a._im * t
+      a.vy -= w.y * a._im * t
+      a.vz -= w.z * a._im * t
+      a.wx -= w.pax * t
+      a.wy -= w.pay * t
+      a.wz -= w.paz * t
+    end
+    if _moves(b)
+      b.vx += w.x * b._im * t
+      b.vy += w.y * b._im * t
+      b.vz += w.z * b._im * t
+      b.wx += w.pbx * t
+      b.wy += w.pby * t
+      b.wz += w.pbz * t
+    end
+  end
+  if soft
+    at = 0
+    for j in g.joints
+      if j.breaks > 0.0 and sqrt(v[at] * v[at] + v[at + 1] * v[at + 1] + v[at + 2] * v[at + 2]) / g.h > j.breaks: j.broken = true
+      at += _rows_of(j)
+    end
+  end
+end
+
+# --- looking along a line ---
+fn ray(x f64, y f64, z f64, dx f64, dy f64, dz f64, far f64) Hit = _ray(x, y, z, dx, dy, dz, far, null)
+
+fn _ray(x f64, y f64, z f64, dx f64, dy f64, dz f64, far f64, not_this Body) Hit
+  _begin()
+  n = 1 / max(sqrt(dx * dx + dy * dy + dz * dz), 0.000000001)
+  dx = dx * n
+  dy = dy * n
+  dz = dz * n
+  let hit Hit = null
+  best = far
+  from = [x, y, z]
+  way = [dx, dy, dz]
+  for b in _bodies
+    if b == not_this or b.ghost or b._gone or not _is_now(b): continue
+    # Does the line cross the box around the body?
+    low = 0.0
+    high = best
+    for k in 3
+      if abs(way[k]) < 0.000000001
+        if from[k] < b._low[k] or from[k] > b._high[k]: high = -1
+      else
+        t1 = (b._low[k] - from[k]) / way[k]
+        t2 = (b._high[k] - from[k]) / way[k]
+        low = max(low, min(t1, t2))
+        high = min(high, max(t1, t2))
+      end
+    end
+    if high < low: continue
+    for f in b._forms
+      if f.kind == 1
+        t0 = 0.0
+        t1 = best
+        at = -1
+        inside = true
+        for i in len(f.faces)
+          p = f.out[i * 3] * dx + f.out[i * 3 + 1] * dy + f.out[i * 3 + 2] * dz
+          d = f.out[i * 3] * x + f.out[i * 3 + 1] * y + f.out[i * 3 + 2] * z - f.far[i]
+          if p < -0.000000001
+            if d >= 0.0 and -d / p >= t0
+              t0 = -d / p
+              at = i
+            end
+          elif p > 0.000000001: t1 = min(t1, -d / p)
+          elif d > 0.0: inside = false
+        end
+        if inside and at >= 0 and t0 <= t1
+          best = t0
+          hit = Hit(b, x + dx * t0, y + dy * t0, z + dz * t0, t0, f.out[at * 3], f.out[at * 3 + 1], f.out[at * 3 + 2])
+        end
+      elif f.kind == 0
+        # Balls along the capsule are near enough.
+        for i in 5
+          if i > 0 and f.at[0] == f.at[3] and f.at[1] == f.at[4] and f.at[2] == f.at[5]: break
+          cx = f.at[0] + (f.at[3] - f.at[0]) * i / 4
+          cy = f.at[1] + (f.at[4] - f.at[1]) * i / 4
+          cz = f.at[2] + (f.at[5] - f.at[2]) * i / 4
+          p = (cx - x) * dx + (cy - y) * dy + (cz - z) * dz
+          d = (cx - x) * (cx - x) + (cy - y) * (cy - y) + (cz - z) * (cz - z) - p * p
+          if d < f.radius * f.radius and p > 0.0
+            t = p - sqrt(f.radius * f.radius - d)
+            if t >= 0.0 and t < best
+              best = t
+              hit = Hit(b, x + dx * t, y + dy * t, z + dz * t, t, (x + dx * t - cx) / f.radius, (y + dy * t - cy) / f.radius, (z + dz * t - cz) / f.radius)
+            end
+          end
+        end
+      else
+        t = low
+        step = max(0.2, (high - low) / 400)
+        above = y + dy * low - land_height(f.land, x + dx * low, z + dz * low)
+        while t < high
+          t = min(t + step, high)
+          now = y + dy * t - land_height(f.land, x + dx * t, z + dz * t)
+          if now < 0.0 and above >= 0.0
+            t = t - step * (-now) / max(above - now, 0.000001)
+            px = x + dx * t
+            pz = z + dz * t
+            ax = land_height(f.land, px - 0.05, pz) - land_height(f.land, px + 0.05, pz)
+            az = land_height(f.land, px, pz - 0.05) - land_height(f.land, px, pz + 0.05)
+            s = 1 / sqrt(ax * ax + az * az + 0.01)
+            if t < best
+              best = t
+              hit = Hit(b, px, y + dy * t, pz, t, ax * s, 0.1 * s, az * s)
+            end
+            break
+          end
+          above = now
+        end
+      end
+    end
+  end
+  ret hit
+end
+
+# The first thing that stands fast below a place; null if there is nothing.
+# How high somebody stands who is put down at x, z: on what is there near the height y, else on the ground, on a hill too.
+fn stand3d(x f64, y f64, z f64) f64
+  hit = _floor_under(x, y + 0.3, z, 0.9)
+  if hit != null and hit.ny > 0.6: ret hit.y
+  land = -1000000.0                            # it may not be solid yet: nothing is made solid here, the place may still be empty
+  for l in lands3d(): land = max(land, land_height(l, x, z))
+  hit = _floor_under(x, (land if land > -900000.0 and len(grounds3d()) == 0 else max(land, 0.0)) + 0.6, z, 200)
+  if hit != null and hit.ny > 0.5 and hit.y > land: ret hit.y
+  ret land if land > -900000.0 else y
+end
+
+fn floor_under3d(x f64, y f64, z f64, far f64) Hit
+  if (_steps == 0 or _ground_of != place_no3d()) and _gravity != 0.0: _need_ground()
+  ret _floor_under(x, y, z, far)
+end
+fn _floor_under(x f64, y f64, z f64, far f64) Hit
+  from = y
+  for i in 6                                   # through what moves
+    hit = ray(x, from, z, 0, -1, 0, far - (y - from))
+    if hit == null: ret null
+    if hit.body._im == 0.0: ret hit
+    from = hit.y - 0.05
+  end
+  ret null
+end
+
+# The nine numbers of a turning, row after row, and back to three angles.
+fn turning_of3d(rx f64, ry f64, rz f64) f64[] = _matrix(rx, ry, rz)
+fn angles_of3d(r f64[]) f64[] = _angles(r)
+
+# --- cars: each wheel is a spring that feels the ground below it ---
+fn vehicle(b Body) Vehicle
+  v = new Vehicle
+  v.body = b
+  v.wheels = new Wheel[0]
+  v.power = 6
+  v.grip = 1.1
+  v.most_steer = 34
+  v.stopping = 9
+  v.quick = 3.5
+  v.top_speed = 50
+  v.tone = 1
+  v.rpm = 850
+  push(_vehicles, v)
+  ret v
+end
+
+# x, y, z: the middle of the wheel when the car stands. The model of the wheel is a part of the car, or null.
+fn wheel(v Vehicle, m Model, x f64, y f64, z f64, radius f64, steers bool, drives bool) Wheel
+  w = new Wheel
+  w.model = m
+  w.x = x
+  w.y = y
+  w.z = z
+  w.radius = radius
+  w.steers = steers
+  w.drives = drives
+  w.travel = radius * 0.6
+  push(v.wheels, w)
+  ret w
+end
+
+# For modules: where the steering is now, and the turning of a body as 9 numbers.
+fn steering3d(v Vehicle) f64 = v._steer
+
+fn gear3d(v Vehicle) i32 = v._gear + 1         # which gear the motor is in
+
+fn turning3d(b Body) f64[] = b._r
+
+fn drive(v Vehicle, gas f64, steer f64, brake f64)
+  v.gas = max(-1.0, min(1.0, gas))
+  v.steer = max(-1.0, min(1.0, steer))
+  v.brake = max(0.0, min(1.0, brake))
+  if gas != 0.0: v.running = true
+  if gas != 0.0 or steer != v._steer: _wake(v.body)
+end
+
+fn _drive_step(v Vehicle, h f64)
+  b = v.body
+  if b.asleep: ret
+  r = b._r
+  c = b._middle
+  # Forward is +z of the model; steering goes to its place in time, and less far when fast.
+  v.speed = b.vx * r[2] + b.vy * r[5] + b.vz * r[8]
+  want = v.steer / (1 + abs(v.speed) * 0.035)
+  v._steer += max(-v.quick * h, min(v.quick * h, want - v._steer))
+  n = len(v.wheels)
+  driven = 0
+  for w in v.wheels: driven += 1 if w.drives else 0
+  v._slip = 0
+  each = b.mass / max(n, 1)
+  for w in v.wheels
+    lx = w.x - c[0]
+    ly = w.y + w.travel - c[1]
+    lz = w.z - c[2]
+    x = b.x + r[0] * lx + r[1] * ly + r[2] * lz
+    y = b.y + r[3] * lx + r[4] * ly + r[5] * lz
+    z = b.z + r[6] * lx + r[7] * ly + r[8] * lz
+    long_ = w.travel * 1.6 + w.radius
+    hit = _ray(x, y, z, -r[1], -r[4], -r[7], long_, b)
+    w._angle = -v._steer * v.most_steer if w.steers else 0.0
+    before = w._in
+    w.grounded = hit != null
+    if hit == null
+      w._in = max(w._in - 3 * h, -w.travel * 0.6)
+      w._spin += (v.gas * 30 if w.drives else 0.0) * h
+      w.slip = 0
+      if v.brake > 0.2: w._spin = 0
+      w.turn += w._spin * h * 57.29577951308232
+      continue
+    end
+    w._in = w.travel + w.radius - hit.far       # 0 when the car stands as it was made
+    # Spring and damper: about 1.6 swings a second, soon quiet. At 0 it carries the car.
+    push_ = each * (_gravity + w._in * 110 + max(-4.0, min(4.0, (w._in - before) / h)) * 11)
+    if w._in > w.travel * 0.8: push_ += each * (w._in - w.travel * 0.8) * 900
+    push_ = max(push_, 0.0)
+    a = w._angle * 0.017453292519943295
+    fx = r[2] * cos(a) + r[0] * sin(a)
+    fy = r[5] * cos(a) + r[3] * sin(a)
+    fz = r[8] * cos(a) + r[6] * sin(a)
+    k = fx * hit.nx + fy * hit.ny + fz * hit.nz              # along the ground
+    fx -= hit.nx * k
+    fy -= hit.ny * k
+    fz -= hit.nz * k
+    k = 1 / max(sqrt(fx * fx + fy * fy + fz * fz), 0.000001)
+    fx = fx * k
+    fy = fy * k
+    fz = fz * k
+    sx = hit.ny * fz - hit.nz * fy
+    sy = hit.nz * fx - hit.nx * fz
+    sz = hit.nx * fy - hit.ny * fx
+    px = hit.x - b.x
+    py = hit.y - b.y
+    pz = hit.z - b.z
+    vx = b.vx + b.wy * pz - b.wz * py
+    vy = b.vy + b.wz * px - b.wx * pz
+    vz = b.vz + b.wx * py - b.wy * px
+    o = hit.body                               # driving over things that move themselves
+    if o != null
+      if o._im > 0.0 or o._aim != null
+        vx -= o.vx
+        vy -= o.vy
+        vz -= o.vz
+      end
+      if o._im > 0.0: kick_at(o, -hit.nx * push_ * h, -hit.ny * push_ * h, -hit.nz * push_ * h, hit.x, hit.y, hit.z)
+    end
+    ahead = vx * fx + vy * fy + vz * fz
+    side = vx * sx + vy * sy + vz * sz
+    share = 1.0 / n
+    across = -side * share / max(_heavy(b, px, py, pz, sx, sy, sz), 0.000001) * 0.9
+    along = 0.0
+    if w.drives and abs(ahead) < v.top_speed: along = v.gas * v.power * b.mass / max(driven, 1) * h
+    if v.gas * ahead < -0.5: along = 0           # first it brakes, then it drives the other way
+    stop = max(v.brake, 1.0 if v.gas * ahead < -0.5 else (0.03 if v.stopping < 10.0 else 0.06) if v.gas == 0.0 else 0.0)
+    if stop > 0.0
+      most = stop * each * v.stopping * h
+      along += max(-most, min(most, -ahead * share / max(_heavy(b, px, py, pz, fx, fy, fz), 0.000001)))
+    end
+    most = v.grip * hit.body.grip / 0.6 * push_ * h
+    size = sqrt(across * across + along * along)
+    slip = 0.0
+    if size > most
+      slip = (size - most) / max(size, 0.000001)
+      across = across * most / size
+      along = along * most / size
+    end
+    w.slip = slip * max(abs(side), 2.0) if slip > 0.05 else 0.0
+    v._slip = max(v._slip, w.slip)
+    kick3d(b, hit.nx * push_ * h + sx * across + fx * along, hit.ny * push_ * h + sy * across + fy * along, hit.nz * push_ * h + sz * across + fz * along,
+      hit.x + hit.nx * 0.12, hit.y + hit.ny * 0.12 + w.radius * 0.35, hit.z + hit.nz * 0.12)
+    w._spin = ahead / w.radius + (slip * 12 * v.gas if w.drives else 0.0)
+    if v.brake > 0.9 and slip > 0.0: w._spin = 0
+    fast = abs(w._spin) * w.radius
+    way = 1.0 if w._spin > 0.0 else -1.0
+    if fast > 1.0: effect3d("wheel", hit.x, hit.y, hit.z, b.vx * 0.35 - fx * fast * 0.25 * way, 0.4 + fast * 0.14, b.vz * 0.35 - fz * fast * 0.25 * way, min(fast, 30.0) * 0.05, 0.07 + min(fast, 20.0) * 0.003)
+    if w.slip > 1.2: effect3d("smoke", hit.x, hit.y, hit.z, b.vx * 0.2, 0.5, b.vz * 0.2, min(w.slip, 8.0) * 0.08, 0.16)
+    w.turn += w._spin * h * 57.29577951308232
+  end
+end
+
+# What is heard of a car: the motor in its gear, tyres on the road, tyres that slide.
+fn _drive_sounds(v Vehicle, dt f64)
+  if dt <= 0.0 or v.tone == 0.0: ret
+  m = v.body.model
+  fast = abs(v.speed)
+  if v.running
+    gears = [7.0, 13, 20, 29, 60]                # metres a second at 5600 turns a minute
+    want = max(850.0, 5600 * fast / gears[v._gear])
+    if want > 2300 + 3000 * abs(v.gas) and v._gear < 4 and v._slip < 1.5: v._gear += 1
+    elif v._gear > 0
+      if 5600 * fast / gears[v._gear - 1] < 1700 + 2000 * abs(v.gas): v._gear -= 1
+    end
+    want = max(850 + 700 * abs(v.gas), 5600 * fast / gears[v._gear]) + (min(v._slip, 6.0) * 420 * abs(v.gas))
+    v.rpm += (min(want, 6400.0) - v.rpm) * min(dt * (7 if want > v.rpm else 4), 1.0)
+    hum3d("engine", m, max(abs(v.gas), 0.12), v.rpm * v.tone)
+  else: v.rpm = 850
+  if v.body.asleep: ret
+  if fast > 1.5
+    wet = under3d(m.x, m.z) == "wet"
+    hum3d("wet_road" if wet else "road", m, pow(min(fast / 24, 1.3), 1.3) * (2.1 if wet else 1.8), 0.75 + fast / 70)
+  end
+  if v._slip > 1.0 and fast > 2.0 and under3d(m.x, m.z) == "stone": hum3d("skid", m, min(v._slip * 0.22, 1.5), 0.92 + min(fast, 25.0) * 0.006)
+end
+
+fn _show_wheels(v Vehicle, k f64)
+  for w in v.wheels
+    if w.model == null: continue
+    w.model.y = w.y + max(-w.travel * 0.7, min(w.travel, w._in))
+    w.model.rx = w.turn
+    w.model.ry = w._angle
+  end
+end
+
+# --- cloth and cables: many small weights, each held at its distance from the next ---
+struct Cloth
+  model Model
+  pins str
+  x f64                     # its upper left corner
+  y f64
+  z f64
+  ry f64                    # which way it hangs, degrees
+  width f64
+  height f64
+  stiff f64
+  holder Model              # hangs from this model: a pole, a hand; then x, y, z count from it
+  _from f64[]
+  _to f64[]
+  _hold Body
+  _p f64[]
+  _old f64[]
+  _nx i32
+  _ny i32
+  _thick f64
+  _data f32[]
+  _begun bool
+end
+
+global _cloths Cloth[]
+
+fn cloth(width f64, height f64, color) Cloth
+  _begin()
+  c = new Cloth
+  c.width = width
+  c.height = height
+  c.pins = "top"
+  c.stiff = 1
+  c._nx = max(4, min(int(width / 0.09), 26))
+  c._ny = max(4, min(int(height / 0.09), 26))
+  c.model = mesh3d([0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0], color)
+  c.model.shine = 0.05
+  push(_cloths, c)
+  show(c.model)
+  ret c
+end
+
+fn cable(length f64, thickness f64, color) Cloth
+  _begin()
+  c = cloth(length, 0, color)
+  c.pins = "ends"
+  c._nx = max(6, min(int(length / 0.15), 60))
+  c._ny = 0
+  c._thick = thickness / 2
+  c._from = [0.0, 3, 0]
+  c._to = [length * 0.8, 3, 0]
+  ret c
+end
+
+fn cloth_from(c Cloth, x f64, y f64, z f64): c._from = [x, y, z]
+
+fn cloth_to(c Cloth, x f64, y f64, z f64): c._to = [x, y, z]
+
+# The end of a cable follows a body.
+fn cloth_hold(c Cloth, b Body): c._hold = b
+
+fn cloth_free(c Cloth): c.pins = "none"
+
+fn _pinned(c Cloth, i, j) bool
+  if c.pins == "top": ret j == 0
+  if c.pins == "left": ret i == 0
+  if c.pins == "corners": ret j == 0 and (i == 0 or i == c._nx)
+  if c.pins == "ends": ret i == 0 or i == c._nx
+  if c.pins == "start": ret i == 0
+  ret false
+end
+
+fn _pin_place(c Cloth, i, j) f64[]
+  if c._thick > 0.0
+    k = float(i) / c._nx
+    e = c._to
+    if c._hold != null: e = [c._hold.x, c._hold.y, c._hold.z]
+    ret [c._from[0] + (e[0] - c._from[0]) * k, c._from[1] + (e[1] - c._from[1]) * k, c._from[2] + (e[2] - c._from[2]) * k]
+  end
+  a = c.ry * 0.017453292519943295
+  u = c.width * i / c._nx
+  p = [c.x + u * cos(a), c.y - c.height * j / c._ny, c.z - u * sin(a)]
+  if c.holder == null: ret p
+  m = place_of3d(c.holder)
+  ret [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]
+end
+
+fn _cloth_step(c Cloth, h f64)
+  nx = c._nx + 1
+  ny = c._ny + 1
+  if not c._begun
+    c._begun = true
+    c._p = new f64[nx * ny * 3]
+    for j in ny
+      for i in nx
+        q = _pin_place(c, i, j)
+        for k in 3: c._p[(j * nx + i) * 3 + k] = q[k]
+      end
+    end
+    c._old = c._p[:]
+  end
+  p = c._p
+  o = c._old
+  blow = wind3d()
+  for j in ny
+    for i in nx
+      at = (j * nx + i) * 3
+      if _pinned(c, i, j)
+        q = _pin_place(c, i, j)
+        for k in 3
+          o[at + k] = p[at + k]
+          p[at + k] = q[k]
+        end
+        continue
+      end
+      vx = (p[at] - o[at]) * 0.996
+      vy = (p[at + 1] - o[at + 1]) * 0.996
+      vz = (p[at + 2] - o[at + 2]) * 0.996
+      ax = 0.0
+      az = 0.0
+      ay = 0.0
+      if c._thick == 0.0 and i > 0 and j > 0
+        # The wind pushes where the cloth stands against it, a little unevenly.
+        a = at - 3
+        b = at - nx * 3
+        ux = p[at] - p[a]
+        uy = p[at + 1] - p[a + 1]
+        uz = p[at + 2] - p[a + 2]
+        wx = p[at] - p[b]
+        wy = p[at + 1] - p[b + 1]
+        wz = p[at + 2] - p[b + 2]
+        x = uy * wz - uz * wy
+        y = uz * wx - ux * wz
+        z = ux * wy - uy * wx
+        n = 1 / max(sqrt(x * x + y * y + z * z), 0.000000001)
+        t = _steps * _STEP
+        gust = 0.75 + 0.35 * sin(t * 2.1 + p[at] * 0.9) + 0.3 * sin(t * 5.3 + p[at + 2] * 2.3 + p[at + 1] * 1.7)
+        rx = blow[0] * gust - vx / h
+        ry = 0.6 * sin(t * 3.7 + p[at] * 3) * abs(blow[0] + blow[1]) * 0.2 - vy / h
+        rz = blow[1] * gust - vz / h
+        f = (rx * x + ry * y + rz * z) * n * n * 2.6
+        ax = x * f
+        ay = y * f
+        az = z * f
+      end
+      o[at] = p[at]
+      o[at + 1] = p[at + 1]
+      o[at + 2] = p[at + 2]
+      p[at] = p[at] + vx + ax * h * h
+      p[at + 1] = p[at + 1] + vy + (ay - _gravity) * h * h
+      p[at + 2] = p[at + 2] + vz + az * h * h
+    end
+  end
+  du = c.width / c._nx
+  dv = c.height / max(c._ny, 1)
+  rounds = 6 if c._ny > 0 else 14
+  for round_ in rounds
+    for j in ny
+      for i in nx
+        at = j * nx + i
+        fixed_ = _pinned(c, i, j)
+        if i > 0: _hold_apart(p, at, at - 1, du, fixed_, _pinned(c, i - 1, j))
+        if j > 0: _hold_apart(p, at, at - nx, dv, fixed_, _pinned(c, i, j - 1))
+        if i > 0 and j > 0: _hold_apart(p, at, at - nx - 1, sqrt(du * du + dv * dv), fixed_, _pinned(c, i - 1, j - 1))
+        if i + 1 < nx and j > 0: _hold_apart(p, at, at - nx + 1, sqrt(du * du + dv * dv), fixed_, _pinned(c, i + 1, j - 1))
+      end
+    end
+  end
+  _cloth_hits(c, nx * ny)
+end
+
+fn _hold_apart(p f64[], i, j, far f64, still_i bool, still_j bool)
+  if still_i and still_j: ret
+  a = i * 3
+  b = j * 3
+  x = p[a] - p[b]
+  y = p[a + 1] - p[b + 1]
+  z = p[a + 2] - p[b + 2]
+  d = sqrt(x * x + y * y + z * z)
+  if d < 0.000000001: ret
+  k = (d - far) / d
+  if k < 0.0: k = k * 0.3                      # it folds easily but does not stretch
+  if not still_i and not still_j: k = k / 2
+  if not still_i
+    p[a] = p[a] - x * k
+    p[a + 1] = p[a + 1] - y * k
+    p[a + 2] = p[a + 2] - z * k
+  end
+  if not still_j
+    p[b] = p[b] + x * k
+    p[b + 1] = p[b + 1] + y * k
+    p[b + 2] = p[b + 2] + z * k
+  end
+end
+
+fn _cloth_hits(c Cloth, n)
+  p = c._p
+  let low f64[3]
+  let high f64[3]
+  for k in 3
+    low[k] = p[k]
+    high[k] = p[k]
+  end
+  for i in n
+    for k in 3
+      low[k] = min(low[k], p[i * 3 + k])
+      high[k] = max(high[k], p[i * 3 + k])
+    end
+  end
+  skin = 0.015 + c._thick
+  for b in _bodies
+    if b == c._hold or b.ghost or not _is_now(b): continue
+    if low[0] > b._high[0] + skin or high[0] < b._low[0] - skin or low[1] > b._high[1] + skin or high[1] < b._low[1] - skin or low[2] > b._high[2] + skin or high[2] < b._low[2] - skin: continue
+    for f in b._forms
+      for i in n
+        x = p[i * 3]
+        y = p[i * 3 + 1]
+        z = p[i * 3 + 2]
+        _found_count = 0
+        if f.kind == 2: _drop_on_land(x, y, z, skin, f.land, 1)
+        elif x < f.low[0] - skin or x > f.high[0] + skin or y < f.low[1] - skin or y > f.high[1] + skin or z < f.low[2] - skin or z > f.high[2] + skin: continue
+        elif f.kind == 1: _ball_flat(x, y, z, skin, f, 1)
+        else
+          a = f.at
+          _between(x, y, z, x, y, z, a[0], a[1], a[2], a[3], a[4], a[5])
+          dx = x - a[0] - (a[3] - a[0]) * _s2
+          dy = y - a[1] - (a[4] - a[1]) * _s2
+          dz = z - a[2] - (a[5] - a[2]) * _s2
+          d = max(sqrt(dx * dx + dy * dy + dz * dz), 0.000001)
+          _touch(dx / d, dy / d, dz / d, x, y, z, d - f.radius - skin)
+        end
+        if _found_count > 0
+          t = _found[0]
+          if t.gap < 0.0
+            p[i * 3] = x - t.nx * t.gap
+            p[i * 3 + 1] = y - t.ny * t.gap
+            p[i * 3 + 2] = z - t.nz * t.gap
+            for k in 3: c._old[i * 3 + k] = c._old[i * 3 + k] + (p[i * 3 + k] - c._old[i * 3 + k]) * 0.35       # it does not slide far
+          end
+        end
+      end
+    end
+  end
+end
+
+fn _show_cloth(c Cloth)
+  if not c._begun: ret
+  d = c._data
+  first = d == null
+  if first
+    d = new f32[0]
+    c._data = d
+  end
+  nx = c._nx + 1
+  ny = c._ny + 1
+  p = c._p
+  at = 0
+  if c._thick > 0.0
+    for i in nx - 1
+      for s in 6
+        for k in [0, 1, 3, 0, 3, 2]
+          e = i + k / 2
+          a = (s + k % 2) * 1.0471975511965976
+          before = max(e - 1, 0) * 3
+          after = min(e + 1, nx - 1) * 3
+          t = _across(p[after] - p[before], p[after + 1] - p[before + 1] + 0.000001, p[after + 2] - p[before + 2])
+          x = p[after] - p[before]
+          y = p[after + 1] - p[before + 1]
+          z = p[after + 2] - p[before + 2]
+          n = 1 / max(sqrt(x * x + y * y + z * z), 0.000001)
+          u = [(y * t[2] - z * t[1]) * n, (z * t[0] - x * t[2]) * n, (x * t[1] - y * t[0]) * n]
+          _put_corner(d, first, at, p, e * 3, t[0] * cos(a) + u[0] * sin(a), t[1] * cos(a) + u[1] * sin(a), t[2] * cos(a) + u[2] * sin(a), c._thick)
+          at += 1
+        end
+      end
+    end
+  else
+    n = new f64[nx * ny * 3]                   # the direction of the cloth at each place
+    for j in ny
+      for i in nx
+        a = (j * nx + max(i - 1, 0)) * 3
+        b = (j * nx + min(i + 1, nx - 1)) * 3
+        e = (max(j - 1, 0) * nx + i) * 3
+        g = (min(j + 1, ny - 1) * nx + i) * 3
+        ux = p[b] - p[a]
+        uy = p[b + 1] - p[a + 1]
+        uz = p[b + 2] - p[a + 2]
+        wx = p[e] - p[g]
+        wy = p[e + 1] - p[g + 1]
+        wz = p[e + 2] - p[g + 2]
+        x = uy * wz - uz * wy
+        y = uz * wx - ux * wz
+        z = ux * wy - uy * wx
+        s = 1 / max(sqrt(x * x + y * y + z * z), 0.000000001)
+        o = (j * nx + i) * 3
+        n[o] = x * s
+        n[o + 1] = y * s
+        n[o + 2] = z * s
+      end
+    end
+    for side in 2
+      sign = 1.0 - side * 2
+      for j in ny - 1
+        for i in nx - 1
+          for k in 6
+            q = [2, 3, 1, 2, 1, 0][k] if side == 0 else [2, 1, 3, 2, 0, 1][k]
+            o = ((j + q / 2) * nx + i + q % 2) * 3
+            _put_corner(d, first, at, p, o, n[o] * sign, n[o + 1] * sign, n[o + 2] * sign, 0.003)
+            at += 1
+          end
+        end
+      end
+    end
+  end
+  remesh3d(c.model, d)
+  bounds = bounds3d(c.model)
+  for k in 3
+    bounds[k] = p[k]
+    bounds[3 + k] = p[k]
+  end
+  for i in nx * ny
+    for k in 3
+      bounds[k] = min(bounds[k], p[i * 3 + k])
+      bounds[3 + k] = max(bounds[3 + k], p[i * 3 + k])
+    end
+  end
+end
+
+fn _put_corner(d f32[], first bool, at, p f64[], o, x f64, y f64, z f64, out f64)
+  for k in 6
+    v = p[o] + x * out if k == 0 else p[o + 1] + y * out if k == 1 else p[o + 2] + z * out if k == 2 else x if k == 3 else y if k == 4 else z
+    if first: push(d, v)
+    else: d[at * 6 + k] = v
+  end
+end

@@ -1,0 +1,5091 @@
+# A real city in 3D, to walk, drive and fly through: every street and house of the map where it really is. Uses std/city.
+#   t = town(shymkent(), "Тәуке хан")      the city around a place: a name, or "" for its middle. That place is 0,0 of the scene
+#   p = town_road(t, x, z)                 the nearest street: p[0] p[1] on its right side, p[2] the way to look; for place_car and place_person
+#   p = town_place(t, "Орталық саябақ")    where something is in the scene: p[0] x, p[1] z; null if there is no such name
+#   s = town_street(t, x, z)               the name of the street there
+#   drive_path(c, town_way(t, p[0], p[1], p[2], 800), false)     a car goes 800 metres along the streets from there by itself
+#   town_traffic(t, 40)                    cars that drive through the real streets near the camera; they stop at red lights and for people. Up to 60
+#   town_crowd(t, 10)                      people who walk beside them
+#   town_map(t)                            a small map in the corner, with the name of the street; M opens the whole city, a click there takes the hero to that place
+#   town_big_map(t, true)                  opens that map without the key; false closes it
+#   town_go(t, x, z)                       the hero is there at once, in the car or on foot, on the nearest street
+#   g = town_somewhere(t, x, z, 300, 900)  a known place so many metres from there: g.name g.x g.z, on the street beside it
+#   town_goal(t, g.x, g.z)                 a pillar of light there, and a red point on the map; town_goal(t, 0, -100000) takes it away
+#   y = town_height(t, x, z)               how high the ground is there: 0 at 0,0; people and cars stand on it by themselves, cameras need it
+#   town_far(t, 6000)                      how far away houses are drawn, metres
+#   town_sky(t, "night", "rain")           another time of the day and weather while the game goes on. film("night") and weather("rain") at the beginning do too
+#   town_rush(t, true)                     the hour when everybody drives: many cars before the lights.  town_traffic(t, 30) again: another number of them
+#   town_fault(t, c)                       before every picture: what the car c does wrong just now: "red" "way" (against a one-way street) or ""
+#   m = town_cars(t)                       the models of the cars that drive around;  l = town_light(t, 0)  a crossing with traffic lights: x z of its middle, the way of its street
+# The names of shops, streets and houses stand on the walls as the map tells them; traffic lights, one-way signs, arrows and crossings are where they are in the city.
+# `ail new city3d` is a game made of it.
+# Only what is near the camera is made, piece by piece while one moves. Houses, fences, trees and lamps near the camera are solid.
+# Bridges go over streets and rails, their ways up and down are made by themselves. Say "© OpenStreetMap contributors" (CITY_THANKS of std/city) in what you make.
+use "std/3d"
+use "std/film"
+use "std/physics"
+use "std/city"
+use "std/car"
+use "std/person"
+use "std/scenes"
+
+const TILE = 256.0
+const _BLOCK = 4                     # tiles along a block: far away a whole block is one piece
+
+struct Town
+  city City
+  x f64                              # where 0,0 of the scene is in the city
+  z f64
+  far f64
+  root Model
+  _west f64
+  _north f64
+  _wide i32                          # tiles
+  _high i32
+  _house_from i32[]
+  _houses i32[]
+  _part_from i32[]                   # pieces of lines, none longer than 64 m
+  _parts i32[]
+  _part_line i32[]
+  _part_at i32[]                     # the point where its straight part begins
+  _part_no i32[]                     # which piece of how many
+  _part_many i32[]
+  _part_far f64[]                    # metres from the beginning of the line to the point
+  _spot_from i32[]
+  _spots i32[]
+  _area_from i32[]
+  _areas i32[]
+  _near Model[]                      # for each tile, null where there is none now
+  _mid Model[]
+  _hard f64[][]                      # what is solid there: x z angle long wide high
+  _blocks Model[]
+  _frame Model                       # the ground far away
+  _picture Picture3d
+  _col i32                           # the block and the tile of the camera
+  _row i32
+  _tc i32
+  _tr i32
+  _whole bool                        # everything that is wanted is made
+  _bodies Body[]
+  _body_of i32[]                     # tile * 4096 + place in the list
+  _next f64
+  _ready bool
+  _h f32[]                           # the ground every 64 metres, row after row, 0 at 0,0 of the scene
+  _east f32[]                        # how much it rises to the east there, and to the south
+  _south f32[]
+  _across i32
+  _down i32
+  _wild f32[]                        # the same for the land around the city, every 1024 metres
+  _hills Model
+  _risen bool[]                      # lines that go up and down by themselves: bridges and the ways onto them
+  _raise f32[]                       # for each point of the lines: how much, before it is made round
+  _bed f32[]                         # for each point: a bridge does not follow the ground, so much higher or lower it begins
+  _long f32[]                        # metres of each of those lines
+  _lights _Lights[]                  # crossings with traffic lights
+  _first_sign i32[]                  # for each house: a spot + 1 whose name stands on it,
+  _next_sign i32[]                   #   and for that one the next
+end
+
+global _towns = new Town[0]
+
+fn _luck(a, b) f64
+  h = a * 374761393 + b * 668265263 + 1013904223
+  h = (h ^ h >> 13 & 0x7FFFF) * 1274126177
+  ret float((h ^ h >> 16 & 0xFFFF) & 0xFFFF) / 65536
+end
+
+# --- which things are in which tile ---
+fn _sorted(many, tile i32[], item i32[], from i32[]) i32[]
+  for t in tile: from[t + 1] = from[t + 1] + 1
+  for i in many: from[i + 1] = from[i + 1] + from[i]
+  at = from[:]
+  list = new i32[len(tile)]
+  for i, t in tile
+    list[at[t]] = item[i]
+    at[t] = at[t] + 1
+  end
+  ret list
+end
+
+fn _tile_of(t Town, x f64, z f64) i32
+  a = min(max(int((x - t._west) / TILE), 0), t._wide - 1)
+  b = min(max(int((z - t._north) / TILE), 0), t._high - 1)
+  ret b * t._wide + a
+end
+
+fn _index(t Town)
+  c = t.city
+  x0 = 1.0e9
+  z0 = 1.0e9
+  x1 = -1.0e9
+  z1 = -1.0e9
+  for i in len(c.house_x)
+    x0 = min(x0, c.house_x[i])
+    x1 = max(x1, c.house_x[i])
+    z0 = min(z0, c.house_z[i])
+    z1 = max(z1, c.house_z[i])
+  end
+  for i in len(c.points) / 2
+    x0 = min(x0, c.points[i * 2])
+    x1 = max(x1, c.points[i * 2])
+    z0 = min(z0, c.points[i * 2 + 1])
+    z1 = max(z1, c.points[i * 2 + 1])
+  end
+  t._west = x0 - 40
+  t._north = z0 - 40
+  t._wide = (int((x1 - x0 + 80) / TILE) / _BLOCK + 1) * _BLOCK
+  t._high = (int((z1 - z0 + 80) / TILE) / _BLOCK + 1) * _BLOCK
+  many = t._wide * t._high
+  tile = new i32[0]
+  item = new i32[0]
+  for i in len(c.house_x)
+    push(tile, _tile_of(t, c.house_x[i], c.house_z[i]))
+    push(item, i)
+  end
+  t._house_from = new i32[many + 1]
+  t._houses = _sorted(many, tile, item, t._house_from)
+  tile = new i32[0]
+  item = new i32[0]
+  t._part_line = new i32[0]
+  t._part_at = new i32[0]
+  t._part_no = new i32[0]
+  t._part_many = new i32[0]
+  t._part_far = new f64[0]
+  for i in len(c.line_kind)
+    far = 0.0
+    for q in c.line_from[i] / 2..c.line_from[i + 1] / 2 - 1
+      ax = c.points[q * 2]
+      az = c.points[q * 2 + 1]
+      dx = c.points[q * 2 + 2] - ax
+      dz = c.points[q * 2 + 3] - az
+      l = sqrt(dx * dx + dz * dz)
+      if l < 0.05: continue
+      n = int(l / 64) + 1
+      for k in n
+        m = (k + 0.5) / n
+        push(tile, _tile_of(t, ax + dx * m, az + dz * m))
+        push(item, len(t._part_line))
+        push(t._part_line, i)
+        push(t._part_at, q)
+        push(t._part_no, k)
+        push(t._part_many, n)
+        push(t._part_far, far)
+      end
+      far += l
+    end
+  end
+  t._part_from = new i32[many + 1]
+  t._parts = _sorted(many, tile, item, t._part_from)
+  tile = new i32[0]
+  item = new i32[0]
+  for i in len(c.spot_x)
+    push(tile, _tile_of(t, c.spot_x[i], c.spot_z[i]))
+    push(item, i)
+  end
+  t._spot_from = new i32[many + 1]
+  t._spots = _sorted(many, tile, item, t._spot_from)
+  tile = new i32[0]
+  item = new i32[0]
+  for i in len(c.area_kind)
+    x0 = 1.0e9
+    z0 = 1.0e9
+    x1 = -1.0e9
+    z1 = -1.0e9
+    for k in c.ring_from[c.area_from[i]] / 2..c.ring_from[c.area_from[i + 1]] / 2
+      x0 = min(x0, c.area_points[k * 2])
+      x1 = max(x1, c.area_points[k * 2])
+      z0 = min(z0, c.area_points[k * 2 + 1])
+      z1 = max(z1, c.area_points[k * 2 + 1])
+    end
+    a = _tile_of(t, x0 - 8, z0 - 8)
+    b = _tile_of(t, x1 + 8, z1 + 8)
+    for row in a / t._wide..b / t._wide + 1
+      for col in a % t._wide..b % t._wide + 1
+        push(tile, row * t._wide + col)
+        push(item, i)
+      end
+    end
+  end
+  t._area_from = new i32[many + 1]
+  t._areas = _sorted(many, tile, item, t._area_from)
+  t._near = new Model[many]
+  t._mid = new Model[many]
+  t._hard = new f64[][many]
+  t._blocks = new Model[many / (_BLOCK * _BLOCK)]
+end
+
+# The map draws the two ways of an avenue as lines close together, however wide they are. They are moved apart, each to its right;
+# c.joints keeps where they were, for there streets meet.
+fn _apart(c City)
+  if c.joints != null: ret
+  c.joints = c.points
+  c.points = c.joints[:]
+  ones = new i32[0]
+  for i, k in c.line_kind: if k < 5 and c.line_flags[i] & 21 == 1 and c.line_from[i + 1] - c.line_from[i] > 3: push(ones, i)
+  many = len(ones)
+  box = new f64[many * 4]
+  for n, i in ones
+    o = n * 4
+    for k in 2
+      box[o + k] = 1.0e9
+      box[o + 2 + k] = -1.0e9
+      for q in c.line_from[i] / 2..c.line_from[i + 1] / 2
+        box[o + k] = min(box[o + k], c.joints[q * 2 + k])
+        box[o + 2 + k] = max(box[o + 2 + k], c.joints[q * 2 + k])
+      end
+    end
+  end
+  aside = new f64[many]
+  let near i32[] = new i32[0]
+  for n, i in ones
+    o = n * 4
+    while len(near) > 0: pop(near)
+    for m in many
+      e = m * 4
+      if m != n and box[o] < box[e + 2] + 22 and box[o + 1] < box[e + 3] + 22 and box[e] < box[o + 2] + 22 and box[e + 1] < box[o + 3] + 22: push(near, ones[m])
+    end
+    if len(near) == 0: continue
+    sum = 0.0
+    all = 0
+    found = 0
+    for q in c.line_from[i] / 2..c.line_from[i + 1] / 2 - 1
+      ax = c.joints[q * 2]
+      az = c.joints[q * 2 + 1]
+      l = sqrt((c.joints[q * 2 + 2] - ax) * (c.joints[q * 2 + 2] - ax) + (c.joints[q * 2 + 3] - az) * (c.joints[q * 2 + 3] - az))
+      if l < 0.5: continue
+      ux = (c.joints[q * 2 + 2] - ax) / l
+      uz = (c.joints[q * 2 + 3] - az) / l
+      steps = int(l / 15) + 1
+      for s in steps
+        x = ax + ux * l * (s + 0.5) / steps
+        z = az + uz * l * (s + 0.5) / steps
+        best = 1000.0
+        for j in near
+          for w in c.line_from[j] / 2..c.line_from[j + 1] / 2 - 1
+            bx = c.joints[w * 2]
+            bz = c.joints[w * 2 + 1]
+            dx = c.joints[w * 2 + 2] - bx
+            dz = c.joints[w * 2 + 3] - bz
+            if dx * ux + dz * uz >= 0.0: continue
+            m = sqrt(dx * dx + dz * dz)
+            if dx * ux + dz * uz > -0.94 * m: continue
+            k = ((x - bx) * dx + (z - bz) * dz) / (m * m)
+            if k < 0.0 or k > 1.0: continue
+            off = (bx + dx * k - x) * -uz + (bz + dz * k - z) * ux      # below 0: on its left
+            if off < 0.5 and -off < (c.line_wide[i] + c.line_wide[j]) / 2 + 0.6: best = min(best, max(-off, 0.0))
+          end
+        end
+        all += 1
+        if best < 900.0
+          found += 1
+          sum += max(c.line_wide[i] / 2 - best / 2 + 0.3, 0.0)
+        end
+      end
+    end
+    if found * 2 > all: aside[n] = min(sum / found, 11.0)
+  end
+  for n, i in ones
+    # at its ends as much as the street that goes on there
+    let ends f64[2]
+    first = c.line_from[i] / 2
+    last = c.line_from[i + 1] / 2 - 1
+    for e in 2
+      ends[e] = aside[n]
+      q = first if e == 0 else last
+      for m, j in ones
+        o = c.line_from[j + 1] / 2 - 1 if e == 0 else c.line_from[j] / 2
+        if m == n or abs(c.joints[o * 2] - c.joints[q * 2]) + abs(c.joints[o * 2 + 1] - c.joints[q * 2 + 1]) > 1.2: continue
+        a = q if e == 0 else q - 1
+        b = o - 1 if e == 0 else o
+        ux = c.joints[a * 2 + 2] - c.joints[a * 2]
+        uz = c.joints[a * 2 + 3] - c.joints[a * 2 + 1]
+        vx = c.joints[b * 2 + 2] - c.joints[b * 2]
+        vz = c.joints[b * 2 + 3] - c.joints[b * 2 + 1]
+        if ux * vx + uz * vz > 0.8 * sqrt((ux * ux + uz * uz) * (vx * vx + vz * vz)): ends[e] = (aside[n] + aside[m]) / 2
+      end
+    end
+    if ends[0] + ends[1] + aside[n] < 0.05: continue
+    long_ = 0.0
+    for q in first..last: long_ += sqrt((c.joints[q * 2 + 2] - c.joints[q * 2]) * (c.joints[q * 2 + 2] - c.joints[q * 2]) + (c.joints[q * 2 + 3] - c.joints[q * 2 + 1]) * (c.joints[q * 2 + 3] - c.joints[q * 2 + 1]))
+    far = 0.0
+    now = c.points
+    c.points = c.joints
+    let b f64[4]
+    for q in first..last + 1
+      k = far / max(long_, 0.01)
+      v = ends[0] + (aside[n] - ends[0]) * k * 2 if k < 0.5 else aside[n] + (ends[1] - aside[n]) * (k * 2 - 1)
+      _bend(c, i, q, b)
+      now[q * 2] = b[0] - b[2] * v
+      now[q * 2 + 1] = b[1] - b[3] * v
+      if q < last: far += _step(c, q)
+    end
+    c.points = now
+  end
+end
+
+# --- how high the ground is ---
+const _CELL = 64.0
+const _OUT = 40                      # so many squares of 1024 m around the city
+global _land Town                    # whose ground is meant
+
+fn _heights(t Town)
+  c = t.city
+  w = t._wide * 4 + 1
+  h = t._high * 4 + 1
+  t._across = w
+  t._down = h
+  t._h = new f32[w * h]
+  t._east = new f32[w * h]
+  t._south = new f32[w * h]
+  side = TILE * _BLOCK
+  ow = t._wide / _BLOCK + 2 * _OUT + 1
+  oh = t._high / _BLOCK + 2 * _OUT + 1
+  t._wild = new f32[ow * oh]
+  _land = t
+  if c.ground == null: ret
+  for i in w * h: t._h[i] = ground_high(c, t._west + i % w * _CELL, t._north + i / w * _CELL)
+  zero = _high(t.x, t.z)
+  for i in w * h: t._h[i] = t._h[i] - zero
+  for i in w * h
+    a = i - 1 if i % w > 0 else i
+    b = i + 1 if i % w < w - 1 else i
+    t._east[i] = (t._h[b] - t._h[a]) / _CELL / (b - a)
+    a = i - w if i >= w else i
+    b = i + w if i < w * h - w else i
+    t._south[i] = (t._h[b] - t._h[a]) / _CELL / ((b - a) / w)
+  end
+  for i in ow * oh
+    a = i % ow - _OUT
+    b = i / ow - _OUT
+    t._wild[i] = ground_high(c, t._west + a * side, t._north + b * side) - zero
+  end
+end
+
+# Of the ground at a place of the city: flat between the corners of triangles, as it is drawn.
+fn _high(x f64, z f64) f64
+  t = _land
+  g = t._h
+  w = t._across
+  u = (x - t._west) / _CELL
+  v = (z - t._north) / _CELL
+  if u < 0.0 or v < 0.0 or u >= w - 1 or v >= t._down - 1
+    g = t._wild
+    w = t._wide / _BLOCK + 2 * _OUT + 1
+    n = t._high / _BLOCK + 2 * _OUT + 1
+    u = max(min(u / 16 + _OUT, w - 1.001), 0.0)
+    v = max(min(v / 16 + _OUT, n - 1.001), 0.0)
+  end
+  i = int(u)
+  k = int(v)
+  u -= i
+  v -= k
+  at = k * w + i
+  a = g[at]
+  d = g[at + w + 1]
+  if v > u
+    b = g[at + w]
+    ret a + (b - a) * v + (d - b) * u
+  end
+  b = g[at + 1]
+  ret a + (b - a) * u + (d - b) * v
+end
+
+fn _scene_high(x f64, z f64) f64 = _high(x + _land.x, z + _land.z)
+
+# --- one piece: its corners ---
+global _d f32[]
+global _a f32[]
+global _o i32[]
+global _now_hard f64[]
+global _x0 = 0.0                     # the corner of the piece in the city
+global _z0 = 0.0
+global _up = 0.0                     # the ground under what is made now
+global _low = 0.0                    # below 0: so far its walls go down
+global _ya = 0.0                     # a wall whose two ends stand at another height
+global _yb = 0.0
+global _free_way = false             # a road up in the air
+global _fd f32[]                     # what lies on the ground: x z, the length of the direction, u v, kind
+global _fo i32[]                     # its forms: the numbers of their corners, -1 at the end of each
+const _FLAT = 0x40000000
+
+# A form of n corners after each other, without dents: one piece on the ground instead of many.
+fn _whole(first, n)
+  if first & _FLAT == 0
+    for i in 1..n - 1: _three(first, first + i, first + i + 1)
+    ret
+  end
+  for i in n: push(_fo, (first ^ _FLAT) + i)
+  push(_fo, -1)
+end
+
+fn _stand(x f64, z f64): _up = _high(x + _x0, z + _z0)
+
+fn _v(x f64, y f64, z f64, nx f64, ny f64, nz f64, u f64, v f64, kind f64) i32
+  if kind >= 1.0 and kind < 2.0 and not _free_way
+    push(_fd, x)
+    push(_fd, z)
+    push(_fd, ny)
+    push(_fd, u)
+    push(_fd, v)
+    push(_fd, kind)
+    ret len(_fd) / 6 - 1 | _FLAT
+  end
+  n = len(_a) / 3
+  push(_d, x)
+  push(_d, y + _up)
+  push(_d, z)
+  push(_d, nx)
+  push(_d, ny)
+  push(_d, nz)
+  push(_a, u)
+  push(_a, v)
+  push(_a, kind)
+  ret n
+end
+
+fn _three(a, b, c)
+  if a & _FLAT != 0
+    push(_fo, a ^ _FLAT)
+    push(_fo, b ^ _FLAT)
+    push(_fo, c ^ _FLAT)
+    push(_fo, -1)
+    ret
+  end
+  push(_o, a)
+  push(_o, b)
+  push(_o, c)
+end
+
+# A wall from a to b, seen from the left side of that way when z goes down on the page; u and v: metres on it. long: the length of its direction, a sign for the paint.
+fn _wall(ax f64, az f64, bx f64, bz f64, y0 f64, y1 f64, u0 f64, u1 f64, v0 f64, v1 f64, kind f64, far_ f64)
+  dx = bx - ax
+  dz = bz - az
+  l = sqrt(dx * dx + dz * dz)
+  if l < 0.01: ret
+  nx = dz / l * far_
+  nz = -dx / l * far_
+  if y0 == 0.0
+    y0 = _low
+    v0 += _low
+  end
+  a = _v(bx, y0 + _yb, bz, nx, 0, nz, u0, v0, kind)
+  _v(ax, y0 + _ya, az, nx, 0, nz, u1, v0, kind)
+  _v(ax, y1 + _ya, az, nx, 0, nz, u1, v1, kind)
+  _v(bx, y1 + _yb, bz, nx, 0, nz, u0, v1, kind)
+  _three(a, a + 1, a + 2)
+  _three(a, a + 2, a + 3)
+end
+
+fn _flat(ax f64, az f64, bx f64, bz f64, cx f64, cz f64, dx f64, dz f64, y f64, kind f64, up bool)
+  s = 1.0 if up else -1.0
+  a = _v(ax, y, az, 0, s, 0, ax, az, kind)
+  _v(bx, y, bz, 0, s, 0, bx, bz, kind)
+  _v(cx, y, cz, 0, s, 0, cx, cz, kind)
+  _v(dx, y, dz, 0, s, 0, dx, dz, kind)
+  if up
+    _three(a, a + 2, a + 1)
+    _three(a, a + 3, a + 2)
+  else
+    _three(a, a + 1, a + 2)
+    _three(a, a + 2, a + 3)
+  end
+end
+
+# A box turned by the direction (ex, ez): half its length, half its width.
+fn _block(x f64, z f64, ex f64, ez f64, l f64, w f64, y0 f64, y1 f64, kind f64, top f64)
+  let p f64[8]
+  for k in 4
+    u = -l if k == 0 or k == 3 else l
+    v = -w if k < 2 else w
+    p[k * 2] = x + ex * u - ez * v
+    p[k * 2 + 1] = z + ez * u + ex * v
+  end
+  for k in 4
+    m = (k + 1) % 4
+    far_ = l * 2 if k % 2 == 0 else w * 2
+    _wall(p[k * 2], p[k * 2 + 1], p[m * 2], p[m * 2 + 1], y0, y1, 0, far_, y0, y1, kind, 1)
+  end
+  _flat(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], y1, top, true)
+  if y0 > 1.0: _flat(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], y0, kind, false)
+end
+
+# --- what lies on the ground is cut where the ground bends ---
+global _cut_a = new f64[128]         # corners: x z in squares, u v
+global _cut_b = new f64[128]
+
+# Of the form with n corners in `from` what is on the side a * x + b * z + c >= 0; how many corners are in `to`.
+fn _cut(from f64[], n, to f64[], a f64, b f64, c f64) i32
+  m = 0
+  for i in n
+    p = i * 4
+    q = (i + 1) % n * 4
+    d = a * from[p] + b * from[p + 1] + c
+    e = a * from[q] + b * from[q + 1] + c
+    if d >= 0.0
+      for k in 4: to[m * 4 + k] = from[p + k]
+      m += 1
+    end
+    if (d > 0.0 and e < 0.0) or (d < 0.0 and e > 0.0)
+      f = d / (d - e)
+      for k in 4: to[m * 4 + k] = from[p + k] + (from[q + k] - from[p + k]) * f
+      m += 1
+    end
+  end
+  ret m
+end
+
+global _cut_c = new f64[128]
+global _cut_e = new f64[128]
+fn _lay(t Town)
+  _up = 0
+  bx = (_x0 - t._west) / _CELL
+  bz = (_z0 - t._north) / _CELL
+  w = t._across
+  q = 0
+  while q < len(_fo)
+    start = q
+    x0 = 1.0e9
+    z0 = 1.0e9
+    x1 = -1.0e9
+    z1 = -1.0e9
+    corners = 0
+    while _fo[q] >= 0
+      o = _fo[q] * 6
+      k = corners
+      x = _fd[o] / _CELL + bx
+      z = _fd[o + 1] / _CELL + bz
+      _cut_a[k * 4] = x
+      _cut_a[k * 4 + 1] = z
+      _cut_a[k * 4 + 2] = _fd[o + 3]
+      _cut_a[k * 4 + 3] = _fd[o + 4]
+      x0 = min(x0, x)
+      x1 = max(x1, x)
+      z0 = min(z0, z)
+      z1 = max(z1, z)
+      corners += 1
+      q += 1
+    end
+    q += 1
+    o = _fo[start] * 6
+    long_ = _fd[o + 2]
+    kind = _fd[o + 5]
+    for i in max(int(x0), 0)..min(int(x1) + 1, w - 1)
+      n = _cut(_cut_a, corners, _cut_b, 1, 0, -i)
+      n = _cut(_cut_b, n, _cut_c, -1, 0, i + 1)
+      if n < 3: continue
+      for k in max(int(z0), 0)..min(int(z1) + 1, t._down - 1)
+        m = _cut(_cut_c, n, _cut_b, 0, 1, -k)
+        m = _cut(_cut_b, m, _cut_e, 0, -1, k + 1)
+        if m < 3: continue
+        at = k * w + i
+        ha = t._h[at]
+        hd = t._h[at + w + 1]
+        for half in 2
+          s = 1.0 if half == 0 else -1.0
+          g = _cut(_cut_e, m, _cut_b, s, -s, (k - i) * s)
+          if g < 3: continue
+          size = 0.0
+          for j in 1..g - 1: size += (_cut_b[j * 4] - _cut_b[0]) * (_cut_b[j * 4 + 5] - _cut_b[1]) - (_cut_b[j * 4 + 1] - _cut_b[1]) * (_cut_b[j * 4 + 4] - _cut_b[0])
+          if abs(size) < 0.000002: continue
+          hb = t._h[at + 1] if half == 0 else t._h[at + w]
+          first = len(_a) / 3
+          for j in g
+            x = _cut_b[j * 4]
+            z = _cut_b[j * 4 + 1]
+            u = x - i
+            v = z - k
+            y = ha + (hb - ha) * u + (hd - hb) * v if half == 0 else ha + (hb - ha) * v + (hd - hb) * u
+            east = (t._east[at] * (1 - u) + t._east[at + 1] * u) * (1 - v) + (t._east[at + w] * (1 - u) + t._east[at + w + 1] * u) * v
+            south = (t._south[at] * (1 - u) + t._south[at + 1] * u) * (1 - v) + (t._south[at + w] * (1 - u) + t._south[at + w + 1] * u) * v
+            l = long_ / sqrt(1 + east * east + south * south)
+            push(_d, (x - bx) * _CELL)
+            push(_d, y)
+            push(_d, (z - bz) * _CELL)
+            push(_d, -east * l)
+            push(_d, l)
+            push(_d, -south * l)
+            push(_a, _cut_b[j * 4 + 2])
+            push(_a, _cut_b[j * 4 + 3])
+            push(_a, kind)
+          end
+          for j in 1..g - 1
+            push(_o, first)
+            push(_o, first + j)
+            push(_o, first + j + 1)
+          end
+        end
+      end
+    end
+  end
+  _fd = null
+  _fo = null
+end
+
+# The ground of a piece: so many squares along each side, and where its picture begins and ends.
+fn _ground_of(t Town, many, u0 f64, v0 f64, u1 f64, v1 f64, kind f64)
+  _up = 0
+  a = int((_x0 - t._west) / _CELL + 0.5)
+  b = int((_z0 - t._north) / _CELL + 0.5)
+  first = len(_a) / 3
+  for k in many + 1
+    for i in many + 1
+      at = (b + k) * t._across + a + i
+      l = 1 / sqrt(1 + t._east[at] * t._east[at] + t._south[at] * t._south[at])
+      _v(i * _CELL, t._h[at], k * _CELL, -t._east[at] * l, l, -t._south[at] * l, u0 + (u1 - u0) * i / many, v0 + (v1 - v0) * k / many, kind)
+    end
+  end
+  for k in many
+    for i in many
+      p = first + k * (many + 1) + i
+      _three(p, p + many + 2, p + 1)
+      _three(p, p + many + 1, p + many + 2)
+    end
+  end
+end
+
+# A slope of four corners, or three if the last two are one; u along the lower edge, v up from it.
+fn _slope(p f64[], kind f64)
+  ax = p[3] - p[0]
+  ay = p[4] - p[1]
+  az = p[5] - p[2]
+  bx = p[6] - p[0]
+  by = p[7] - p[1]
+  bz = p[8] - p[2]
+  nx = ay * bz - az * by
+  ny = az * bx - ax * bz
+  nz = ax * by - ay * bx
+  l = sqrt(nx * nx + ny * ny + nz * nz)
+  if l < 0.0001: ret
+  e = max(sqrt(ax * ax + ay * ay + az * az), 0.001)
+  a = len(_a) / 3
+  for k in len(p) / 3
+    x = p[k * 3] - p[0]
+    y = p[k * 3 + 1] - p[1]
+    z = p[k * 3 + 2] - p[2]
+    u = (x * ax + y * ay + z * az) / e
+    v = sqrt(max(x * x + y * y + z * z - u * u, 0))
+    _v(p[k * 3], p[k * 3 + 1], p[k * 3 + 2], nx / l, ny / l, nz / l, u, v, kind)
+  end
+  _three(a, a + 1, a + 2)
+  if len(p) > 9: _three(a, a + 2, a + 3)
+end
+
+# What a ring of points encloses, lying flat.
+fn _cap(p f64[], y f64, kind f64, far_ f64, cu f64)
+  n = len(p) / 2
+  first = len(_a) / 3
+  for i in n: _v(p[i * 2], y, p[i * 2 + 1], 0, far_, 0, p[i * 2] * cu, p[i * 2 + 1] * cu, kind)
+  if n == 4 and _fat(p)
+    _three(first, first + 2, first + 1)
+    _three(first, first + 3, first + 2)
+    ret
+  end
+  left = new i32[0]
+  for i in n: push(left, i)
+  tries = 0
+  i = 0
+  while len(left) > 2 and tries < len(left) + 2
+    m = len(left)
+    a = left[i % m]
+    b = left[(i + 1) % m]
+    c = left[(i + 2) % m]
+    ax = p[a * 2]
+    az = p[a * 2 + 1]
+    bx = p[b * 2]
+    bz = p[b * 2 + 1]
+    cx = p[c * 2]
+    cz = p[c * 2 + 1]
+    good = (bx - ax) * (cz - az) - (bz - az) * (cx - ax) > 0.0
+    if good and m > 3
+      for q in left
+        if q == a or q == b or q == c: continue
+        x = p[q * 2]
+        z = p[q * 2 + 1]
+        if (bx - ax) * (z - az) - (bz - az) * (x - ax) >= 0.0 and (cx - bx) * (z - bz) - (cz - bz) * (x - bx) >= 0.0 and (ax - cx) * (z - cz) - (az - cz) * (x - cx) >= 0.0
+          good = false
+          break
+        end
+      end
+    end
+    if good
+      _three(first + a, first + c, first + b)
+      rest = new i32[0]
+      for q in left
+        if q != b: push(rest, q)
+      end
+      left = rest
+      tries = 0
+    else
+      i += 1
+      tries += 1
+    end
+  end
+end
+
+fn _fat(p f64[]) bool                # four corners, all of them turning the same way
+  for i in 4
+    a = i * 2
+    b = (i + 1) % 4 * 2
+    c = (i + 2) % 4 * 2
+    if (p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a]) <= 0.0: ret false
+  end
+  ret true
+end
+
+fn _area(p f64[]) f64
+  s = 0.0
+  n = len(p) / 2
+  for i in n
+    k = (i + 1) % n
+    s += p[i * 2] * p[k * 2 + 1] - p[k * 2] * p[i * 2 + 1]
+  end
+  ret s / 2
+end
+
+fn _here(c City, i) f64[]            # the corners of a house in this piece, all of them turning the right way
+  r = house_corners(c, i)
+  n = len(r) / 2
+  p = new f64[n * 2]
+  back = _area(r) < 0.0
+  for k in n
+    o = (n - 1 - k if back else k) * 2
+    p[k * 2] = r[o] - _x0
+    p[k * 2 + 1] = r[o + 1] - _z0
+  end
+  ret p
+end
+
+# The ring d metres farther in; null where that is not possible.
+fn _inset(p f64[], d f64) f64[]
+  n = len(p) / 2
+  r = new f64[n * 2]
+  for i in n
+    a = (i + n - 1) % n * 2
+    b = i * 2
+    c = (i + 1) % n * 2
+    ux = p[b] - p[a]
+    uz = p[b + 1] - p[a + 1]
+    vx = p[c] - p[b]
+    vz = p[c + 1] - p[b + 1]
+    l = max(sqrt(ux * ux + uz * uz), 0.001)
+    m = max(sqrt(vx * vx + vz * vz), 0.001)
+    ux = ux / l
+    uz = uz / l
+    vx = vx / m
+    vz = vz / m
+    # the inner side of a way (ux, uz) is (-uz, ux)
+    k = 1 + ux * vx + uz * vz
+    if k < 0.15: ret null
+    r[b] = p[b] + (-uz - vz) * d / k
+    r[b + 1] = p[b + 1] + (ux + vx) * d / k
+  end
+  ret r
+end
+
+# --- writing on houses: the names the map has, and plain words on shops without a name ---
+struct _Word
+  text str
+  c Caption
+end
+struct _Cell                         # a word in the picture of the piece
+  text str
+  back i32
+  u f64[]                            # left low right high
+  wide f64                           # so many times as wide as high
+end
+global _words = new _Word[0]
+global _cells _Cell[]
+global _paper ptr                    # 1024 x 512: the ground of the piece at the left, words in the rest
+global _pen_x = 0
+global _pen_y = 0
+const _ROW = 40
+
+fn _word(text str) Caption
+  for w in _words: if w.text == text: ret w.c
+  if len(_words) > 500: _words = new _Word[0]
+  c = new_caption3d(text, 30, 0xFFFFFF)
+  push(_words, _Word(text, c))
+  ret c
+end
+
+fn _letters_in(text str) i32
+  n = 0
+  for i in len(text): if int(text[i]) & 0xC0 != 0x80: n += 1
+  ret n
+end
+
+# Too long for a wall: only its first words.
+fn _short(text str, most) str
+  s = replace(replace(replace(text, "\"", ""), "«", ""), "»", "")
+  if _letters_in(s) <= most: ret s
+  r = ""
+  for w in split(s, " ")
+    if _letters_in(r) + _letters_in(w) + 1 > most and r != "": ret r
+    r = w if r == "" else r + " " + w
+  end
+  ret r
+end
+
+fn _cell(text str, back, ink, cross bool) _Cell
+  for c in _cells: if c.text == text and c.back == back: ret c
+  k = _word(text)
+  w = min(caption_width3d(k), 560)
+  h = min(caption_height3d(k), _ROW)
+  more = 40 if cross else 0
+  wide = w + 26 + more
+  if _pen_x + wide > 1024
+    _pen_y += _ROW
+    _pen_x = 292 if _pen_y + _ROW < 258 else 0
+    if _pen_y < 258 and _pen_y + _ROW >= 258: _pen_y = 260
+  end
+  if _pen_y + _ROW > 512: ret null
+  q = caption_points3d(k)
+  row_ = caption_width3d(k)
+  for y in _ROW
+    o = _paper + ((_pen_y + y) * 1024 + _pen_x) * 4
+    edge = y < 2 or y > _ROW - 3
+    for x in wide
+      v = back
+      if edge or x < 2 or x > wide - 3: v = ink
+      if cross and x > 9 and x < 38 and y > 5 and y < 34 and ((x > 18 and x < 29) or (y > 14 and y < 25)): v = ink
+      store(o + x * 4, v | 0xFF000000)
+    end
+    if y < (_ROW - h) / 2 or y >= (_ROW - h) / 2 + h: continue
+    line = (y - (_ROW - h) / 2) * row_
+    o += (13 + more) * 4
+    for x in w
+      a = int(q[(line + x) * 4 + 3])
+      if a == 0: continue
+      v = 0
+      for e in 3: v = v | ((back >> e * 8 & 255) * (255 - a) + (ink >> e * 8 & 255) * a) / 255 << e * 8
+      store(o + x * 4, v | 0xFF000000)
+    end
+  end
+  c = _Cell(text, back, [(_pen_x + 0.5) / 1024, (_pen_y + 0.5) / 512, (_pen_x + wide - 0.5) / 1024, (_pen_y + _ROW - 0.5) / 512], wide / float(_ROW))
+  push(_cells, c)
+  _pen_x += wide + 2
+  ret c
+end
+
+# On the wall from a to b, its middle so many metres from a.
+fn _board(ax f64, az f64, bx f64, bz f64, along f64, y f64, high f64, c _Cell, thick f64)
+  l = sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az))
+  ux = (bx - ax) / l
+  uz = (bz - az) / l
+  h = min(high, (l - 0.3) / c.wide)
+  w = h * c.wide / 2
+  k = max(min(along, l - w - 0.1), w + 0.1)
+  sx = ax + ux * (k - w) + uz * thick
+  sz = az + uz * (k - w) - ux * thick
+  ex = ax + ux * (k + w) + uz * thick
+  ez = az + uz * (k + w) - ux * thick
+  _wall(sx, sz, ex, ez, y, y + h, c.u[0], c.u[2], c.u[1], c.u[3], 24.5, 1)
+  if thick < 0.08: ret
+  _wall(ex, ez, ex - uz * thick, ez + ux * thick, y, y + h, 0, 1, 0, 1, 18.5, 1)
+  _wall(sx - uz * thick, sz + ux * thick, sx, sz, y, y + h, 0, 1, 0, 1, 18.5, 1)
+  _flat(sx, sz, ex, ez, ex - uz * thick, ez + ux * thick, sx - uz * thick, sz + ux * thick, y, 18.5, false)
+  _flat(sx, sz, ex, ez, ex - uz * thick, ez + ux * thick, sx - uz * thick, sz + ux * thick, y + h, 18.5, true)
+end
+
+# Which house each shop, cafe, school ... of the map is in.
+fn _find_signs(t Town)
+  c = t.city
+  t._first_sign = new i32[len(c.house_x)]
+  t._next_sign = new i32[len(c.spot_x)]
+  for i, k in c.spot_kind
+    if k < 7 or c.spot_name[i] == 0 and (k == 13 or k == 15): continue
+    x = c.spot_x[i]
+    z = c.spot_z[i]
+    tile = _tile_of(t, x, z)
+    best = 14.0
+    house = -1
+    for row in max(tile / t._wide - 1, 0)..min(tile / t._wide + 2, t._high)
+      for col in max(tile % t._wide - 1, 0)..min(tile % t._wide + 2, t._wide)
+        for q in t._house_from[row * t._wide + col]..t._house_from[row * t._wide + col + 1]
+          h = t._houses[q]
+          size = (c.house_long[h] + c.house_wide[h]) / 2 + 12
+          if abs(c.house_x[h] - x) > size or abs(c.house_z[h] - z) > size or c.house_kind[h] == 6: continue
+          p = house_corners(c, h)
+          n = len(p) / 2
+          inside = false
+          d = 1000.0
+          for e in n
+            o = (e + 1) % n
+            d = min(d, _off_line(p[e * 2], p[e * 2 + 1], p[o * 2], p[o * 2 + 1], x, z))
+            if (p[e * 2 + 1] > z) != (p[o * 2 + 1] > z) and x < (p[o * 2] - p[e * 2]) * (z - p[e * 2 + 1]) / (p[o * 2 + 1] - p[e * 2 + 1]) + p[e * 2]: inside = not inside
+          end
+          if inside: d = 0
+          if d < best
+            best = d
+            house = h
+          end
+        end
+      end
+    end
+    if house < 0: continue
+    t._next_sign[i] = t._first_sign[house]
+    t._first_sign[house] = i + 1
+  end
+end
+
+fn _off_line(ax f64, az f64, bx f64, bz f64, x f64, z f64) f64
+  dx = bx - ax
+  dz = bz - az
+  k = max(min(((x - ax) * dx + (z - az) * dz) / max(dx * dx + dz * dz, 0.0001), 1.0), 0.0)
+  ret sqrt((ax + dx * k - x) * (ax + dx * k - x) + (az + dz * k - z) * (az + dz * k - z))
+end
+
+global _PLAIN = ["", "", "", "", "", "", "", "ДҮКЕН", "КАФЕ", "МЕЙРАМХАНА", "ДОНЕР", "БАР", "БАНК", "", "ДӘРІХАНА", "", "АУРУХАНА", "ЕМХАНА", "ДӘРІГЕР", "МЕКТЕП", "БАЛАБАҚША", "УНИВЕРСИТЕТ", "ПОЛИЦИЯ", "ПОШТА", "МЕШІТ", "ТЕАТР", "КИНОТЕАТР", "БАЗАР", "ҚОНАҚ ҮЙ"]
+global _SHOPS = ["ДҮКЕН", "АЗЫҚ-ТҮЛІК", "НАН", "ЕТ", "КИІМ", "АЯҚ КИІМ", "ГҮЛДЕР", "ОПТИКА", "ШАШТАРАЗ", "СҰЛУЛЫҚ САЛОНЫ", "КАФЕ", "АСХАНА", "ДОНЕР", "ТОЙХАНА", "ЖИҺАЗ", "ҚҰРЫЛЫС ЗАТТАРЫ", "АВТОБӨЛШЕКТЕР", "ТЕЛЕФОН ЖӨНДЕУ", "ЛОМБАРД", "КІТАП", "ТІС ДӘРІГЕРІ", "НОТАРИУС", "ОЙЫНШЫҚТАР", "ШЫМЫЛДЫҚТАР", "САБАҚТАР", "КОНДИТЕР"]
+global _WORKS = ["ҚОЙМА", "СТО", "КӨЛІК ЖУУ", "ШИНОМОНТАЖ", "ЦЕХ", "ҚҰРЫЛЫС ЗАТТАРЫ"]
+global _BOARDS = [0xB01C18, 0xF4F2EC, 0x1C4C9C, 0xF4F2EC, 0x12703C, 0xFFFFFF, 0xF0EEE8, 0xB01C18, 0xE8A010, 0x1A1A1A, 0x202226, 0xF0D890, 0xF0EEE8, 0x1C4C9C, 0x5A1E60, 0xFFFFFF, 0xD85010, 0xFFFFFF]
+
+fn _sign_cell(kind, name str, luck f64) _Cell
+  text = _short(name if name != "" else _PLAIN[kind], 22)
+  if text == "": ret null
+  n = int(luck * 9) % 9 * 2
+  back = _BOARDS[n]
+  ink = _BOARDS[n + 1]
+  cross = kind == 14 or (kind > 15 and kind < 19)
+  if kind == 14 or text == "ДӘРІХАНА"
+    back = 0x0E7A3C
+    ink = 0xFFFFFF
+    cross = true
+  elif cross
+    back = 0xF6F6F4
+    ink = 0xC01818
+  elif kind > 18 and kind < 24
+    back = 0x1C4488
+    ink = 0xFFFFFF
+  end
+  ret _cell(text, back, ink, cross)
+end
+
+fn _house_signs(t Town, i, p f64[], high f64, k, shops bool, walls bool[])
+  c = t.city
+  n = len(p) / 2
+  first = t._first_sign[i]
+  name = _short(c.names[c.house_name[i]], 26) if c.house_name[i] > 0 else ""
+  if first == 0 and name == "" and k != 2 and not shops and (k == 3 or k == 5 or k > 5): ret
+  if k == 0 and first == 0 and name == "" and _luck(i, 61) > 0.06: ret
+  # the wall that looks to the street
+  r = _road_near(t, c.house_x[i], c.house_z[i], 90, 5)
+  front = -1
+  best = -1.0e9
+  for q in n
+    w = (q + 1) % n
+    dx = p[w * 2] - p[q * 2]
+    dz = p[w * 2 + 1] - p[q * 2 + 1]
+    l = sqrt(dx * dx + dz * dz)
+    if l < 2.6: continue
+    v = l * 0.02
+    if r != null
+      ex = r[0] - _x0 - (p[q * 2] + dx / 2)
+      ez = r[1] - _z0 - (p[q * 2 + 1] + dz / 2)
+      m = max(sqrt(ex * ex + ez * ez), 0.1)
+      v += (ex * dz - ez * dx) / l / m * 2 - m * 0.02
+    end
+    if v > best
+      best = v
+      front = q
+    end
+  end
+  if front < 0: ret
+  w = (front + 1) % n
+  ax = p[front * 2]
+  az = p[front * 2 + 1]
+  bx = p[w * 2]
+  bz = p[w * 2 + 1]
+  l = sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az))
+  y = 2.42 if k == 1 else 2.92 if k == 2 and high > 4.0 else 3.1 if high > 4.6 else max(high - 0.75, 1.9)
+  h = 0.56 if k == 1 else 0.62
+  used = new f64[0]                              # from, to, on which row
+  let cell _Cell = null
+  s = first
+  many = 0
+  while s > 0 and many < 9
+    spot = s - 1
+    s = t._next_sign[spot]
+    cell = _sign_cell(c.spot_kind[spot], c.names[c.spot_name[spot]] if c.spot_name[spot] > 0 else "", _luck(spot, 62))
+    if cell == null: continue
+    many += 1
+    half = min(h * cell.wide, l - 0.3) / 2
+    at = ((c.spot_x[spot] - _x0 - ax) * (bx - ax) + (c.spot_z[spot] - _z0 - az) * (bz - az)) / l
+    at = max(min(at, l - half - 0.1), half + 0.1)
+    row = 0
+    for try_ in 12                               # beside the others, or above them
+      hit = -1
+      for u in len(used) / 3: if used[u * 3 + 2] == row and at + half > used[u * 3] and at - half < used[u * 3 + 1]: hit = u
+      if hit < 0: break
+      at = used[hit * 3 + 1] + half + 0.15
+      if at + half > l
+        row += 1
+        at = half + 0.1
+      end
+    end
+    if y + (row + 1) * (h + 0.08) > high: continue
+    push(used, at - half)
+    push(used, at + half)
+    push(used, row)
+    _board(ax, az, bx, bz, at, y + row * (h + 0.08), h, cell, 0.14)
+  end
+  if name != "" and (name[0] < '0' or name[0] > '9')
+    if k != 1 or _luck(i, 63) < 0.4
+      cell = _cell(name, 0x1C4488 if k == 4 else 0x8A1C1C if k == 2 else 0xF2F0EA, 0xFFFFFF if k == 4 or k == 2 else 0x303840, false)
+      up = y + 0.75 if len(used) > 0 or k == 2 and high > 4.6 else y
+      if k == 1 or k == 4 and high > 6.0: up = high - 1.5
+      if cell != null: _board(ax, az, bx, bz, l / 2, min(up, high - 0.95), 0.95 if k == 4 or k == 1 else 0.8, cell, 0.12)
+      push(used, l / 2 - 3)
+      push(used, l / 2 + 3)
+      push(used, 0)
+    end
+  end
+  if shops                                       # every wall with shops: words where the map has none
+    for q in n
+      e = (q + 1) % n
+      if not walls[q]: continue
+      m = sqrt((p[e * 2] - p[q * 2]) * (p[e * 2] - p[q * 2]) + (p[e * 2 + 1] - p[q * 2 + 1]) * (p[e * 2 + 1] - p[q * 2 + 1]))
+      at = 0.6 + 2 * _luck(i + q, 69)
+      no = 0
+      while at < m - 1.6
+        no += 1
+        text = _SHOPS[int(_luck(i * 13 + q * 31 + no, 66) * len(_SHOPS))]
+        cell = _sign_cell(7, text, _luck(i * 7 + q * 17 + no, 67))
+        if cell == null: break
+        half = h * cell.wide / 2
+        hit = false
+        if q == front: for u in len(used) / 3: if at + half * 2 > used[u * 3] - 0.2 and at < used[u * 3 + 1] + 0.2
+          at = used[u * 3 + 1] + 0.3
+          hit = true
+          break
+        end
+        if hit: continue
+        if at + half * 2 > m - 0.2: break
+        _board(p[q * 2], p[q * 2 + 1], p[e * 2], p[e * 2 + 1], at + half, y, h, cell, 0.14)
+        at += half * 2 + 1.2 + 7 * _luck(i * 3 + q * 5 + no, 70)
+      end
+    end
+  elif len(used) == 0 and (k == 2 or (k == 3 and _luck(i, 64) < 0.3))
+    n = max(min(int(l / 9), 6), 1)
+    for q in n
+      if _luck(i * 7 + q, 65) > 0.72 and q > 0: continue
+      text = _WORKS[int(_luck(i * 7 + q, 66) * len(_WORKS))] if k == 3 else _SHOPS[int(_luck(i * 7 + q, 66) * len(_SHOPS))]
+      cell = _sign_cell(7, text, _luck(i * 7 + q, 67))
+      if cell != null: _board(ax, az, bx, bz, (q + 0.5) * l / n, y, h, cell, 0.14)
+    end
+  end
+  # the name of the street, on a blue plate at the corner
+  if r != null and r[6] < 40.0 and k != 3 and _luck(i, 68) < 0.45 and c.line_name[int(r[5])] > 0
+    cell = _cell(_short(c.names[c.line_name[int(r[5])]], 30), 0x1A50A8, 0xFFFFFF, false)
+    if cell != null: _board(ax, az, bx, bz, l, min(y - 0.42, 2.1), 0.27, cell, 0.05)
+  end
+end
+
+# --- houses ---
+global _FLOOR = [3.0, 3.0, 3.6, 5.0, 3.4, 4.2, 2.5, 4.5, 3.0]
+global _KIND = [2.0, 3, 4, 5, 6, 6, 7, 18, 15]
+global _STEP = [3.0, 3.0, 4.0, 6.0, 3.2, 3.2, 3.0, 3.0, 4.0]     # metres from window to window
+
+fn _house(t Town, i, level)
+  c = t.city
+  k = c.house_kind[i]
+  floors = max(c.house_floors[i], 1)
+  if k == 3: floors = max(min(floors, 2), 1)
+  p = _here(c, i)
+  n = len(p) / 2
+  if n < 3: ret
+  luck = 0.02 + 0.95 * _luck(i, 1)
+  form = _luck(i, 2)
+  high = floors * _FLOOR[k]
+  size = abs(_area(p))
+  if level == 2 and high < 5.5 and size < 500.0: ret
+  # it stands level: a little into the slope on one side, on a foundation on the other
+  deep = 1.0e9
+  mean = 0.0
+  most = -1.0e9
+  for q in n
+    y = _high(p[q * 2] + _x0, p[q * 2 + 1] + _z0)
+    deep = min(deep, y)
+    most = max(most, y)
+    mean += y / n
+  end
+  _up = mean + (most - mean) * 0.6
+  _low = deep - _up - 0.15
+  if k == 0 and floors == 1: high = 2.9 + 0.4 * form
+  if k == 7
+    _shelter(p, 4.6 if size > 60.0 else 2.6, luck)
+    _low = 0
+    ret
+  end
+  if k == 6: high = 2.3 + 0.5 * form
+  kind = _KIND[k] + luck
+  up = 0.0
+  if k == 1: up = 0.7
+  elif k == 2 or k == 4: up = 0.15
+  elif k == 3: up = 0.4
+  shops = false
+  walls = new bool[n]                # those with shops
+  roofed = (k == 0 and form < 0.93) or (k == 4 and size < 900.0 and form < 0.35 and level < 2)
+  if roofed: up = 0
+  box = c.house_shape[i] == null
+  longest = 0.0
+  for q in n
+    w = (q + 1) % n
+    longest = max(longest, (p[w * 2] - p[q * 2]) * (p[w * 2] - p[q * 2]) + (p[w * 2 + 1] - p[q * 2 + 1]) * (p[w * 2 + 1] - p[q * 2 + 1]))
+  end
+  longest = sqrt(longest)
+  big = _road_near(t, c.house_x[i], c.house_z[i], 48, 2) if k == 1 and level < 2 else null
+  for q in n
+    w = (q + 1) % n
+    ax = p[q * 2]
+    az = p[q * 2 + 1]
+    bx = p[w * 2]
+    bz = p[w * 2 + 1]
+    l = sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az))
+    if l < 0.05: continue
+    step = _STEP[k]
+    many = int(l / step + 0.45)
+    wide = many * step if many > 0 else 0.45
+    side = 2.0 if (k == 1 or k == 2) and l < longest * 0.55 and l < 22.0 else 1.0
+    if k == 1 and side == 1.0 and big != null and many > 2 and ((big[0] - _x0 - (ax + bx) / 2) * (bz - az) - (big[1] - _z0 - (az + bz) / 2) * (bx - ax)) / l > 4.0
+      kind = 19 + luck
+      shops = true
+      walls[q] = true
+    elif k == 1: kind = 3 + luck
+    if k == 1 and level < 2 and side == 1.0 and many > 2 and floors > 1
+      _flats_wall(ax, az, bx, bz, l, many, floors, high + up, kind, i, level)
+      continue
+    end
+    _wall(ax, az, bx, bz, 0, high + up, 0, wide, 0, floors * _FLOOR[k] + up if k != 0 or floors > 1 else high, kind, side)          # y0 = 0: down to _low
+  end
+  if level == 0 and _paper != null and k < 6: _house_signs(t, i, p, high + up, k, shops, walls)
+  if level == 0
+    if box: _solid(c.house_x[i] - _x0, c.house_z[i] - _z0, c.house_turn[i] * 0.00872664626, c.house_long[i], c.house_wide[i], high)
+    else
+      for q in n
+        w = (q + 1) % n
+        ax = p[q * 2]
+        az = p[q * 2 + 1]
+        bx = p[w * 2]
+        bz = p[w * 2 + 1]
+        l = sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az))
+        if l > 0.3: _solid((ax + bx) / 2 - (bz - az) / l * 0.2, (az + bz) / 2 + (bx - ax) / l * 0.2, atan2(bz - az, bx - ax), l, 0.4, high)
+      end
+    end
+  end
+  if not roofed or level == 2
+    _cap(p, high + up, 9.5, 1, 1)
+    if k == 1 and level < 2 and box: _on_top(c, i, high + up)
+    if k == 5: _mosque(c, i, p, high, luck)
+    _low = 0
+    ret
+  end
+  _low = 0
+  colour = 8.0 + 0.02 + 0.95 * _luck(i, 3)
+  if box: _roof(c, i, high, colour, form, kind)
+  else
+    d = size * 2 / _around(p) * 0.88
+    out = _inset(p, -0.45)
+    top = _inset(p, d)
+    if out == null or top == null or _area(top) < 0.0
+      _cap(p, high, 9.5, 1, 1)
+      ret
+    end
+    y = high + min(d * 0.55, 2.6)
+    for q in n
+      w = (q + 1) % n
+      _slope([out[w * 2], high - 0.2, out[w * 2 + 1], out[q * 2], high - 0.2, out[q * 2 + 1], top[q * 2], y, top[q * 2 + 1], top[w * 2], y, top[w * 2 + 1]], colour)
+    end
+    _cap(top, y, colour, 1, 1)
+  end
+end
+
+fn _around(p f64[]) f64
+  s = 0.0
+  n = len(p) / 2
+  for i in n
+    k = (i + 1) % n
+    s += sqrt((p[k * 2] - p[i * 2]) * (p[k * 2] - p[i * 2]) + (p[k * 2 + 1] - p[i * 2 + 1]) * (p[k * 2 + 1] - p[i * 2 + 1]))
+  end
+  ret max(s, 0.01)
+end
+
+# The roof of a house with four corners: two slopes and walls below them, or four slopes.
+fn _roof(c City, i, high f64, colour f64, form f64, wall f64)
+  l = c.house_long[i] / 2
+  w = c.house_wide[i] / 2
+  a = c.house_turn[i] * 0.00872664626
+  ex = cos(a)
+  ez = sin(a)
+  if w > l
+    was = l
+    l = w
+    w = was
+    ex = -sin(a)
+    ez = cos(a)
+  end
+  x = c.house_x[i] - _x0
+  z = c.house_z[i] - _z0
+  out = 0.45
+  rise = min((w + out) * (0.42 + 0.25 * _luck(i, 4)), 3.4)
+  y0 = high - 0.18
+  y1 = high + rise
+  gable = form < 0.33
+  end_ = l if gable else max(l - w * 0.9, 0.05)
+  if gable: end_ = l + 0.3
+  lo = l + 0.3 if gable else l + out
+  wo = w + out
+  # corners of the lower edge 0 .. 3, the ridge 4 5
+  let q f64[18]
+  for k in 6
+    u = [-lo, lo, lo, -lo, -end_, end_][k]
+    v = [-wo, -wo, wo, wo, 0.0, 0][k]
+    q[k * 3] = x + ex * u - ez * v
+    q[k * 3 + 1] = y0 if k < 4 else y1
+    q[k * 3 + 2] = z + ez * u + ex * v
+  end
+  _slope([q[3], q[4], q[5], q[0], q[1], q[2], q[12], q[13], q[14], q[15], q[16], q[17]], colour)
+  _slope([q[9], q[10], q[11], q[6], q[7], q[8], q[15], q[16], q[17], q[12], q[13], q[14]], colour)
+  if not gable
+    _slope([q[6], q[7], q[8], q[3], q[4], q[5], q[15], q[16], q[17]], colour)
+    _slope([q[0], q[1], q[2], q[9], q[10], q[11], q[12], q[13], q[14]], colour)
+    ret
+  end
+  top = high + rise * w / wo
+  for s in 2
+    u = l if s == 1 else -l
+    f = 1.0 if s == 1 else -1.0
+    ax = x + ex * u + ez * w * f
+    az = z + ez * u - ex * w * f
+    bx = x + ex * u - ez * w * f
+    bz = z + ez * u + ex * w * f
+    _slope([bx, high, bz, ax, high, az, x + ex * u, top, z + ez * u], 7.5 + (wall - floor(wall)) * 0.45)
+  end
+  # below the slopes, where they stand out over the walls
+  _slope([q[0], q[1], q[2], q[3], q[4], q[5], q[15], q[16], q[17], q[12], q[13], q[14]], 18.5)
+  _slope([q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[13], q[14], q[15], q[16], q[17]], 18.5)
+end
+
+# The long side of a house with flats: some of its columns stand out as balconies.
+fn _flats_wall(ax f64, az f64, bx f64, bz f64, l f64, many, floors, high f64, kind f64, i, level)
+  ux = (ax - bx) / l
+  uz = (az - bz) / l
+  nx = (bz - az) / l
+  nz = -(bx - ax) / l
+  w = l / many
+  from = 0
+  for m in many + 1
+    out = m < many and m % 5 != 2 and _luck(i * 7 + m % 5, 5) < 0.42 and level == 0
+    if out or m == many
+      if m > from: _wall(bx + ux * w * m, bz + uz * w * m, bx + ux * w * from, bz + uz * w * from, 0, high, from * 3, m * 3, 0, high, kind, 1)
+      from = m + 1
+    end
+    if out
+      x0 = bx + ux * w * m
+      z0 = bz + uz * w * m
+      x1 = x0 + ux * w
+      z1 = z0 + uz * w
+      _wall(x1, z1, x0, z0, 0, 3.0, m * 3, m * 3 + 3, 0, 3, kind, 1)
+      f = 1.15
+      top = floors * 3.0 + 0.05
+      balcony = 16.0 + kind - floor(kind)
+      _wall(x1 + nx * f, z1 + nz * f, x0 + nx * f, z0 + nz * f, 3.0, top, m * 3, m * 3 + 3, 3, top, balcony, 1)
+      _wall(x0 + nx * f, z0 + nz * f, x0, z0, 3.0, top, 0.25, 1.4, 3, top, balcony, 1)
+      _wall(x1, z1, x1 + nx * f, z1 + nz * f, 3.0, top, 0.25, 1.4, 3, top, balcony, 1)
+      _flat(x0, z0, x0 + nx * f, z0 + nz * f, x1 + nx * f, z1 + nz * f, x1, z1, 3.0, 7.3, false)
+      _flat(x0, z0, x0 + nx * f, z0 + nz * f, x1 + nx * f, z1 + nz * f, x1, z1, top, 9.5, true)
+      _wall(x1, z1, x0, z0, top, high, m * 3, m * 3 + 3, top, high, kind, 1)
+    end
+  end
+end
+
+fn _on_top(c City, i, y f64)         # where the stairs come out, and air pipes
+  l = c.house_long[i]
+  w = c.house_wide[i]
+  a = c.house_turn[i] * 0.00872664626
+  ex = cos(a)
+  ez = sin(a)
+  if w > l
+    l = c.house_wide[i]
+    ex = -sin(a)
+    ez = cos(a)
+  end
+  n = max(int(l / 15), 1)
+  for k in n
+    u = -l / 2 + l * (k + 0.5) / n
+    x = c.house_x[i] - _x0 + ex * u
+    z = c.house_z[i] - _z0 + ez * u
+    _block(x, z, ex, ez, 1.5, 1.3, y, y + 1.9, 7.2, 9.5)
+    _block(x + ex * 4.6, z + ez * 4.6, ex, ez, 0.5, 0.3, y, y + 0.9, 7.2, 9.5)
+  end
+end
+
+fn _shelter(p f64[], high f64, luck f64)       # a roof on posts
+  n = len(p) / 2
+  for q in n
+    w = (q + 1) % n
+    l = sqrt((p[w * 2] - p[q * 2]) * (p[w * 2] - p[q * 2]) + (p[w * 2 + 1] - p[q * 2 + 1]) * (p[w * 2 + 1] - p[q * 2 + 1]))
+    _wall(p[q * 2], p[q * 2 + 1], p[w * 2], p[w * 2 + 1], high, high + 0.7, 0, l, 2.9, 3.5, 8.4 + luck * 0.55, 1)
+  end
+  _cap(p, high + 0.7, 9.5, 1, 1)
+  r = _inset(p, 0.8)
+  if r == null: r = p
+  if n > 8: ret
+  for q in n
+    _block(r[q * 2], r[q * 2 + 1], 1, 0, 0.14, 0.14, 0, high, 18.5, 18.5)      # y0 = 0: down to the ground
+    _solid(r[q * 2], r[q * 2 + 1], 0, 0.3, 0.3, high)
+  end
+  back = new f64[0]                  # seen from below
+  for q in n
+    push(back, p[(n - 1 - q) * 2])
+    push(back, p[(n - 1 - q) * 2 + 1])
+  end
+  first = len(_a) / 3
+  for q in n: _v(p[q * 2], high, p[q * 2 + 1], 0, -1, 0, p[q * 2], p[q * 2 + 1], 18.5)
+  for q in n - 2: _three(first, first + q + 1, first + q + 2)
+end
+
+# Something round around an upright line: pairs of radius and height from below.
+fn _turned(x f64, z f64, r f64[], many, kind f64)
+  rows = len(r) / 2
+  first = len(_a) / 3
+  for k in rows
+    a = max(k - 1, 0) * 2
+    b = min(k + 1, rows - 1) * 2
+    nr = r[b + 1] - r[a + 1]
+    ny = r[a] - r[b]
+    l = max(sqrt(nr * nr + ny * ny), 0.0001)
+    for i in many + 1
+      t = 6.283185307179586 * i / many
+      _v(x + sin(t) * r[k * 2], r[k * 2 + 1], z + cos(t) * r[k * 2], sin(t) * nr / l, ny / l, cos(t) * nr / l, t * r[0], r[k * 2 + 1], kind)
+    end
+  end
+  for k in rows - 1
+    for i in many
+      a = first + k * (many + 1) + i
+      b = a + many + 1
+      if r[k * 2] > 0.0001: _three(a, a + 1, b + 1)
+      if r[k * 2 + 2] > 0.0001: _three(a, b + 1, b)
+    end
+  end
+end
+
+fn _mosque(c City, i, p f64[], high f64, luck f64)
+  s = min(c.house_long[i], c.house_wide[i])
+  if s < 7.0: ret
+  x = c.house_x[i] - _x0
+  z = c.house_z[i] - _z0
+  r = min(s * 0.30, 9.0)
+  gold = 14.0 + (0.3 if luck < 0.6 else 0.7 if luck < 0.75 else 0.9)
+  _turned(x, z, [r * 0.96, high, r * 0.96, high + r * 0.45], 16, 7.2)
+  dome = new f64[0]
+  for k in 8
+    t = k / 7.0
+    push(dome, r * 1.03 * pow(max(1 - t * t, 0.0), 0.55))
+    push(dome, high + r * 0.45 + r * (t * 0.95 + 0.25 * t * t * t))
+  end
+  _turned(x, z, dome, 18, gold)
+  _turned(x, z, [0.12, high + r * 1.6, 0.05, high + r * 1.6 + 1.6, 0.0, high + r * 1.6 + 1.7], 6, 14.7)
+  a = c.house_turn[i] * 0.00872664626
+  tall = high + r * 1.9 + 5
+  for k in 2 if s < 14.0 else 4
+    u = (c.house_long[i] / 2 + 0.6) * (1.0 if k % 2 == 0 else -1.0)
+    v = (c.house_wide[i] / 2 + 0.6) * (1.0 if k < 2 else -1.0)
+    px = x + cos(a) * u - sin(a) * v
+    pz = z + sin(a) * u + cos(a) * v
+    _turned(px, pz, [1.0, _low, 0.92, tall * 0.72, 1.45, tall * 0.74, 1.45, tall * 0.78, 0.75, tall * 0.785, 0.72, tall * 0.92], 10, 7.2)
+    _turned(px, pz, [0.95, tall * 0.92, 0.6, tall * 0.97, 0.0, tall * 1.08], 10, gold)
+    _solid(px, pz, 0, 1.8, 1.8, tall)
+  end
+end
+
+fn _solid(x f64, z f64, angle f64, far_ f64, wide f64, high f64)
+  if _now_hard == null: ret
+  down = 0.6 - _low
+  for v in [x, z, angle, far_, wide, high + down, _up - down, 0, 0]: push(_now_hard, v)
+end
+
+# --- lines ---
+# How a road is painted (see TOWN in std/film_shaders) and which one lies above which.
+fn _paint_of(kind, flags, wide f64) i32
+  if flags & 8 != 0 or kind == 7 or kind == 10: ret 4
+  if kind < 4
+    if flags & 16 != 0: ret 11
+    if flags & 1 != 0: ret 3 if wide > 6.0 else 11
+    ret 2 if wide > 11.5 else 1
+  end
+  if kind == 5: ret 10
+  if kind == 8 or kind == 9 or kind == 11 or kind == 13: ret 5
+  if kind == 15 or kind == 16: ret 7
+  if kind == 24: ret 9
+  if kind == 25: ret 11
+  ret 0
+end
+
+fn _above(kind, flags) i32
+  if flags & 2 != 0 and kind < 7: ret 13
+  if kind < 4: ret 10 - kind if flags & 16 == 0 else 6
+  if kind == 5: ret 3
+  if kind == 4 or kind == 6 or kind == 12: ret 5 if flags & 8 == 0 else 2
+  if kind == 24: ret 2
+  ret 1
+end
+
+# --- bridges ---
+# Over a road or a rail a bridge needs room; the streets before and after it climb up to it, and what joins them there climbs too.
+const _TOP = 6.6                     # metres at most
+fn _class(kind) i32                  # 0 streets, 1 for walkers, 2 rails, 3 nothing that goes over a bridge
+  if kind < 8 or kind == 12: ret 0
+  if kind < 14: ret 1
+  ret 2 if kind == 15 or kind == 16 else 3
+end
+
+fn _grade(kind) f64
+  k = _class(kind)
+  ret 0.045 if k == 0 else 0.35 if k == 1 else 0.022
+end
+
+fn _rise(t Town)
+  c = t.city
+  n = len(c.points) / 2
+  many = len(c.line_kind)
+  t._risen = new bool[many]
+  t._raise = new f32[n]
+  t._bed = new f32[n]
+  t._long = new f32[many]
+  if c.over_line == null: ret
+  # where they are, and the lines around them
+  cross = len(c.over_line)
+  ox = new f64[cross]
+  oz = new f64[cross]
+  for i in cross
+    left = c.over_at[i]
+    for q in c.line_from[c.over_line[i]] / 2..c.line_from[c.over_line[i] + 1] / 2 - 1
+      dx = c.points[q * 2 + 2] - c.points[q * 2]
+      dz = c.points[q * 2 + 3] - c.points[q * 2 + 1]
+      l = sqrt(dx * dx + dz * dz)
+      if left <= l or q == c.line_from[c.over_line[i] + 1] / 2 - 2
+        ox[i] = c.points[q * 2] + dx * left / max(l, 0.01)
+        oz[i] = c.points[q * 2 + 1] + dz * left / max(l, 0.01)
+        break
+      end
+      left -= l
+    end
+  end
+  near = new i32[0]
+  for i in many
+    if _class(c.line_kind[i]) > 2 or c.line_flags[i] & 4 != 0: continue
+    a = c.line_from[i] / 2
+    b = c.line_from[i + 1] / 2 - 1
+    close = c.line_flags[i] & 2 != 0
+    if not close
+      for k in cross
+        for q in [a, (a + b) / 2, b]
+          if abs(c.points[q * 2] - ox[k]) < 700.0 and abs(c.points[q * 2 + 1] - oz[k]) < 700.0: close = true
+        end
+        if close: break
+      end
+    end
+    if close: push(near, i)
+  end
+  # places where lines meet are the same corner
+  table = new i32[0x40000]
+  node = new i32[n]
+  at = new i32[0]
+  for i in near
+    for q in c.line_from[i] / 2..c.line_from[i + 1] / 2
+      x = c.joints[q * 2]
+      z = c.joints[q * 2 + 1]
+      best = 0.9                                 # the file has them on half a metre
+      which = -1
+      for k in 9
+        h = _corner(x + (k % 3 - 1) * 1.5, z + (k / 3 - 1) * 1.5)
+        while table[h] != 0
+          o = at[table[h] - 1]
+          d = max(abs(c.joints[o * 2] - x), abs(c.joints[o * 2 + 1] - z))
+          if d < best
+            best = d
+            which = table[h] - 1
+          end
+          h = (h + 1) & 0x3FFFF
+        end
+      end
+      if which < 0
+        h = _corner(x, z)
+        while table[h] != 0: h = (h + 1) & 0x3FFFF
+        which = len(at)
+        push(at, q)
+        table[h] = which + 1
+      end
+      node[q] = which
+    end
+  end
+  w = len(at)
+  high = new f64[w * 3]
+  fast = new bool[w * 3]                         # a bridge needs it so
+  for i in cross
+    line = c.over_line[i]
+    k = _class(c.line_kind[line])
+    if k > 2: continue
+    far = 0.0
+    for q in c.line_from[line] / 2..c.line_from[line + 1] / 2
+      v = _over(c, i, far)
+      if v > high[node[q] * 3 + k]
+        high[node[q] * 3 + k] = v
+        fast[node[q] * 3 + k] = true
+      end
+      far += _step(c, q)
+    end
+  end
+  _spread(c, near, node, high)
+  # what lies below a bridge stays there
+  below = new f64[w * 3]
+  for i in w * 3: below[i] = 9000
+  for i in cross
+    tile = _tile_of(t, ox[i], oz[i])
+    for row in max(tile / t._wide - 1, 0)..min(tile / t._wide + 2, t._high)
+      for col in max(tile % t._wide - 1, 0)..min(tile % t._wide + 2, t._wide)
+        for g in t._part_from[row * t._wide + col]..t._part_from[row * t._wide + col + 1]
+          line = t._part_line[t._parts[g]]
+          k = _class(c.line_kind[line])
+          if line == c.over_line[i] or k > 2 or c.line_flags[line] & 6 != 0: continue
+          q = t._part_at[t._parts[g]]
+          l = max(_step(c, q), 0.01)
+          dx = (c.points[q * 2 + 2] - c.points[q * 2]) / l
+          dz = (c.points[q * 2 + 3] - c.points[q * 2 + 1]) / l
+          ax = ox[i] - c.points[q * 2]
+          az = oz[i] - c.points[q * 2 + 1]
+          s = ax * dx + az * dz
+          if s < 0.0 or s > l or abs(ax * dz - az * dx) > 2.0: continue
+          below[node[q] * 3 + k] = min(below[node[q] * 3 + k], s)
+          below[node[q + 1] * 3 + k] = min(below[node[q + 1] * 3 + k], l - s)
+        end
+      end
+    end
+  end
+  for i in w * 3: below[i] = -below[i]
+  _spread(c, near, node, below)
+  for i in w * 3: if not fast[i]: high[i] = min(high[i], max(-below[i] - 10, 0.0) * 0.08)
+  others = new bool[w * 3]                       # something that is no bridge begins or passes there
+  ends = new f64[w * 3]
+  weight = new f64[w * 3]
+  for i in near
+    k = _class(c.line_kind[i])
+    far = 0.0
+    for q in c.line_from[i] / 2..c.line_from[i + 1] / 2
+      v = high[node[q] * 3 + k]
+      if k == 1: v = max(v, high[node[q] * 3])
+      t._raise[q] = v
+      if v > 0.02: t._risen[i] = true
+      if c.line_flags[i] & 2 == 0: others[node[q] * 3 + k] = true
+      if q < c.line_from[i + 1] / 2 - 1: far += _step(c, q)
+    end
+    t._long[i] = max(far, 0.01)
+    if c.line_flags[i] & 2 != 0: t._risen[i] = true
+  end
+  # bridges of several lines: the places between them hang between the ends of all
+  bed = new f64[w * 3]
+  for i in w: for k in 3: bed[i * 3 + k] = _high(c.points[at[i] * 2], c.points[at[i] * 2 + 1])
+  for pass in 60
+    for i in w * 3
+      ends[i] = 0
+      weight[i] = 0
+    end
+    for i in near
+      if c.line_flags[i] & 2 == 0: continue
+      k = _class(c.line_kind[i])
+      a = node[c.line_from[i] / 2] * 3 + k
+      b = node[c.line_from[i + 1] / 2 - 1] * 3 + k
+      s = 1.0 / t._long[i]
+      ends[a] = ends[a] + bed[b] * s
+      weight[a] = weight[a] + s
+      ends[b] = ends[b] + bed[a] * s
+      weight[b] = weight[b] + s
+    end
+    for i in w * 3: if weight[i] > 0.0 and not others[i]: bed[i] = ends[i] / weight[i]
+  end
+  for i in near
+    if c.line_flags[i] & 2 == 0: continue
+    for q in [c.line_from[i] / 2, c.line_from[i + 1] / 2 - 1]
+      t._bed[q] = bed[node[q] * 3 + _class(c.line_kind[i])] - _high(c.points[q * 2], c.points[q * 2 + 1])
+    end
+  end
+end
+
+fn _corner(x f64, z f64) i32 = (int(floor(x / 1.5)) * 73856093 ^ int(floor(z / 1.5)) * 19349663) & 0x3FFFF
+
+fn _step(c City, q) f64              # from this point to the next one
+  if q * 2 + 3 >= len(c.points): ret 0
+  dx = c.points[q * 2 + 2] - c.points[q * 2]
+  dz = c.points[q * 2 + 3] - c.points[q * 2 + 1]
+  ret sqrt(dx * dx + dz * dz)
+end
+
+# Along all lines: each place at least as high as the next one less the slope between them.
+fn _spread(c City, near i32[], node i32[], v f64[])
+  down = v[0] <= 0.0 and v[1] <= 0.0             # distances below 0: a metre for each metre
+  for i in len(v): if v[i] > 0.0: down = false
+  for pass in 80
+    changed = false
+    for i in near
+      k = _class(c.line_kind[i])
+      g = 1.0 if down else _grade(c.line_kind[i])
+      a = c.line_from[i] / 2
+      b = c.line_from[i + 1] / 2 - 1
+      for turn_ in 2
+        for s in b - a
+          q = a + s if turn_ == 0 else b - s
+          o = q + 1 if turn_ == 0 else q - 1
+          l = _step(c, min(q, o))
+          x = v[node[q] * 3 + k] - g * l
+          if x > v[node[o] * 3 + k] + 0.001 and (down or x > 0.0)
+            v[node[o] * 3 + k] = x
+            changed = true
+          end
+        end
+      end
+    end
+    if not changed: break
+  end
+end
+
+# How high the bridge i has to be so many metres from its beginning.
+fn _over(c City, i, far f64) f64
+  need = 6.6 if c.over_rail[i] != 0 else 5.2
+  g = _grade(c.line_kind[c.over_line[i]])
+  ret max(min(need, need + 9 * g - g * abs(far - c.over_at[i])), 0.0)
+end
+
+# How much a line goes up s metres after its point q; far: metres from its beginning to q, l: from q to the next point.
+fn _lift_at(t Town, line, q, far f64, s f64, l f64) f64
+  c = t.city
+  a = t._raise[q] + 0.0
+  b = t._raise[q + 1] + 0.0
+  g = max(_grade(c.line_kind[line]), abs(a - b) / max(l, 0.01))
+  v = max(max(a - g * s, b - g * (l - s)), 0.0)
+  if c.line_flags[line] & 2 != 0
+    for i, o in c.over_line
+      if o == line: v = max(v, _over(c, i, far + s))
+    end
+  end
+  v = min(v / _TOP, 1.0)
+  ret v * v * (3 - 2 * v) * _TOP
+end
+
+# The height of the road at a place x z beside its line, `off` metres to the left of it.
+fn _level(t Town, line, q, far f64, s f64, l f64, x f64, z f64, off f64) f64
+  c = t.city
+  y = _high(x, z)
+  if c.line_flags[line] & 2 != 0
+    let e f64[4]
+    a = c.line_from[line] / 2
+    b = c.line_from[line + 1] / 2 - 1
+    _bend(c, line, a, e)
+    ya = _high(e[0] + e[2] * off, e[1] + e[3] * off) + t._bed[a]
+    _bend(c, line, b, e)
+    yb = _high(e[0] + e[2] * off, e[1] + e[3] * off) + t._bed[b]
+    y = max(y, ya + (yb - ya) * (far + s) / t._long[line])
+  end
+  ret y + _lift_at(t, line, q, far, s, l)
+end
+
+# How much the street is above the ground at the place _road_near gave.
+fn _raised(t Town, r f64[]) f64
+  line = int(r[5])
+  if not t._risen[line]: ret 0
+  c = t.city
+  far = 0.0
+  for q in c.line_from[line] / 2..c.line_from[line + 1] / 2 - 1
+    l = _step(c, q)
+    dx = c.points[q * 2 + 2] - c.points[q * 2]
+    dz = c.points[q * 2 + 3] - c.points[q * 2 + 1]
+    s = ((r[0] - c.points[q * 2]) * dx + (r[1] - c.points[q * 2 + 1]) * dz) / max(l, 0.01)
+    if s > -0.1 and s < l + 0.1 and abs((r[0] - c.points[q * 2]) * dz - (r[1] - c.points[q * 2 + 1]) * dx) < 0.2 * max(l, 0.01): ret _level(t, line, q, far, s, l, r[0], r[1], 0) - _high(r[0], r[1])
+    far += l
+  end
+  ret 0
+end
+
+# Another street as high as this one passes there: no wall between them.
+fn _joins(t Town, all i32[], x f64, z f64, y f64) bool
+  c = t.city
+  for w in all
+    line = t._part_line[w]
+    q = t._part_at[w]
+    l = max(_step(c, q), 0.01)
+    ax = c.points[q * 2]
+    az = c.points[q * 2 + 1]
+    dx = (c.points[q * 2 + 2] - ax) / l
+    dz = (c.points[q * 2 + 3] - az) / l
+    s = max(min((x - ax) * dx + (z - az) * dz, l * (t._part_no[w] + 1) / t._part_many[w]), l * t._part_no[w] / t._part_many[w])
+    ex = x - ax - dx * s
+    ez = z - az - dz * s
+    far = c.line_wide[line] / 2 + 2.2
+    if ex * ex + ez * ez > far * far: continue
+    if abs(_level(t, line, q, t._part_far[w], s, l, ax + dx * s, az + dz * s, 0) - y) < 1.2: ret true
+  end
+  ret false
+end
+
+fn _side_of(ax f64, az f64, bx f64, bz f64, ya0 f64, ya1 f64, yb0 f64, yb1 f64, kind f64)       # a wall whose edges slope as they like
+  dx = bx - ax
+  dz = bz - az
+  l = sqrt(dx * dx + dz * dz)
+  if l < 0.01: ret
+  nx = dz / l
+  nz = -dx / l
+  a = _v(bx, yb0, bz, nx, 0, nz, 0, 0, kind)
+  _v(ax, ya0, az, nx, 0, nz, l, 0, kind)
+  _v(ax, ya1, az, nx, 0, nz, l, ya1 - ya0, kind)
+  _v(bx, yb1, bz, nx, 0, nz, 0, yb1 - yb0, kind)
+  _three(a, a + 1, a + 2)
+  _three(a, a + 2, a + 3)
+end
+
+# A piece of a line that is up in the air. 0: it is not, 1: part of it still lies on the ground, 2: all of it is higher.
+fn _deck(t Town, w, level, half f64, above, paint, e f64[], f f64[]) i32
+  c = t.city
+  line = t._part_line[w]
+  kind = c.line_kind[line]
+  bridge = c.line_flags[line] & 2 != 0
+  class = _class(kind)
+  q = t._part_at[w]
+  dx = f[0] - e[0]
+  dz = f[1] - e[1]
+  l = max(sqrt(dx * dx + dz * dz), 0.01)
+  ux = dx / l
+  uz = dz / l
+  from = l * t._part_no[w] / t._part_many[w]
+  to = l * (t._part_no[w] + 1) / t._part_many[w]
+  far = t._part_far[w]
+  out = half + (0.25 if class == 1 else 1.0 if class == 2 or c.line_flags[line] & 16 != 0 else 2.5)
+  many = max(int((to - from) / (8.0 if level == 0 else 16.0 if level == 1 else 32.0) + 0.5), 1)
+  p = new f64[(many + 1) * 8]                    # x z, across x z, height left and right, above the ground, metres
+  most = 0.0
+  least = 1.0e9
+  second = class == 0 and c.line_flags[line] & 1 != 0 and (ux < 0.0)     # of two carriageways side by side one is a little lower, else they shine through each other
+  for j in many + 1
+    s = from + (to - from) * j / many
+    o = j * 8
+    p[o] = e[0] + ux * s
+    p[o + 1] = e[1] + uz * s
+    p[o + 2] = e[2] if s < 0.01 else f[2] if s > l - 0.01 else uz
+    p[o + 3] = e[3] if s < 0.01 else f[3] if s > l - 0.01 else -ux
+    for k in 2
+      g = out if k == 0 else -out
+      x = p[o] + p[o + 2] * g
+      z = p[o + 1] + p[o + 3] * g
+      p[o + 4 + k] = _level(t, line, q, far, s, l, x, z, g)
+      h = p[o + 4 + k] - _high(x, z)
+      if second: p[o + 4 + k] = p[o + 4 + k] - 0.06 * min(max(h, 0.0), 1.0)
+      p[o + 6] = h if k == 0 else (p[o + 6] + h) / 2
+      most = max(most, h)
+      least = min(least, h)
+    end
+    p[o + 7] = far + s
+  end
+  if most < 0.15: ret 0
+  let near i32[] = null
+  if level < 2 and class == 0
+    near = new i32[0]
+    x = e[0] + ux * (from + to) / 2
+    z = e[1] + uz * (from + to) / 2
+    tile = _tile_of(t, x, z)
+    for row in max(tile / t._wide - 1, 0)..min(tile / t._wide + 2, t._high)
+      for col in max(tile % t._wide - 1, 0)..min(tile % t._wide + 2, t._wide)
+        for i in t._part_from[row * t._wide + col]..t._part_from[row * t._wide + col + 1]
+          o = t._parts[i]
+          if t._part_line[o] == line or _class(c.line_kind[t._part_line[o]]) != 0 or c.line_flags[t._part_line[o]] & 4 != 0: continue
+          m = (t._part_no[o] + 0.5) / t._part_many[o]
+          a = t._part_at[o] * 2
+          ex = c.points[a] + (c.points[a + 2] - c.points[a]) * m - x
+          ez = c.points[a + 1] + (c.points[a + 3] - c.points[a + 1]) * m - z
+          if ex * ex + ez * ez < 8100.0: push(near, o)
+        end
+      end
+    end
+  end
+  _free_way = true
+  _up = 0
+  _low = 0
+  stone = 7.8
+  thick = 0.4 if class == 1 else 0.9
+  wall = 0.08 if class == 1 else 0.24
+  for j in many
+    a = j * 8
+    b = a + 8
+    rise = (p[b + 4] + p[b + 5] - p[a + 4] - p[a + 5]) / 2 / max(p[b + 7] - p[a + 7], 0.01)
+    lean = (p[a + 4] - p[a + 5] + p[b + 4] - p[b + 5]) / 4 / out         # the left side higher
+    let open bool[2]                             # another street goes on there
+    for s in 2
+      g = out if s == 0 else -out
+      if near != null: open[s] = _joins(t, near, (p[a] + p[a + 2] * g + p[b] + p[b + 2] * g) / 2, (p[a + 1] + p[a + 3] * g + p[b + 1] + p[b + 3] * g) / 2, (p[a + 4 + s] + p[b + 4 + s]) / 2)
+    end
+    # the road between its edges
+    for strip in 3
+      lo = [-half, half, -out][strip]
+      hi = [half, out, -half][strip]
+      if strip > 0 and class == 1: break
+      n = _road_way(half if strip == 0 else out, above if strip == 0 else 0)
+      k = 1 + ((paint if strip == 0 else 4 if class == 2 else 6) + 0.5) / 16
+      m = n / sqrt(1 + rise * rise + lean * lean)
+      first = 0
+      for i in 4
+        o = a if i < 2 else b
+        g = hi if i == 0 or i == 3 else lo
+        v = _v(p[o] + p[o + 2] * g - _x0, p[o + 5] + (p[o + 4] - p[o + 5]) * (g + out) / 2 / out - (0.2 if abs(g) == out and strip > 0 and open[strip - 1] else 0.0), p[o + 1] + p[o + 3] * g - _z0, (-ux * rise - uz * lean) * m, m, (-uz * rise + ux * lean) * m, -g, p[o + 7], k)
+        if i == 0: first = v
+      end
+      _three(first, first + 1, first + 2)
+      _three(first, first + 2, first + 3)
+    end
+    # its sides
+    hangs = bridge and p[a + 6] > 1.6 and p[b + 6] > 1.6
+    for s in 2
+      f_ = 1.0 if s == 0 else -1.0
+      ax = p[a] + p[a + 2] * out * f_
+      az = p[a + 1] + p[a + 3] * out * f_
+      bx = p[b] + p[b + 2] * out * f_
+      bz = p[b + 1] + p[b + 3] * out * f_
+      ya = p[a + 4 + s]
+      yb = p[b + 4 + s]
+      la = ya - thick if hangs else _high(ax, az) - 0.3
+      lb = yb - thick if hangs else _high(bx, bz) - 0.3
+      rail = 0.0
+      if level < 2 and (bridge or class == 0) and (ya + yb) / 2 - (_high(ax, az) + _high(bx, bz)) / 2 > 0.45
+        rail = 0.0 if open[s] else 1.0
+      end
+      ax -= _x0
+      bx -= _x0
+      az -= _z0
+      bz -= _z0
+      if s == 0: _side_of(ax, az, bx, bz, la, ya + rail, lb, yb + rail, stone)
+      else: _side_of(bx, bz, ax, az, lb, yb + rail, la, ya + rail, stone)
+      if rail == 0.0: continue
+      cx = ax - p[a + 2] * wall * f_
+      cz = az - p[a + 3] * wall * f_
+      ex = bx - p[b + 2] * wall * f_
+      ez = bz - p[b + 3] * wall * f_
+      if s == 0: _side_of(ex, ez, cx, cz, yb, yb + rail, ya, ya + rail, stone)
+      else: _side_of(cx, cz, ex, ez, ya, ya + rail, yb, yb + rail, stone)
+      v = _v(ax, ya + rail, az, 0, 1, 0, 0, 1, stone)
+      _v(cx, ya + rail, cz, 0, 1, 0, 0, 1, stone)
+      _v(ex, yb + rail, ez, 0, 1, 0, 0, 1, stone)
+      _v(bx, yb + rail, bz, 0, 1, 0, 0, 1, stone)
+      if s == 0
+        _three(v, v + 1, v + 2)
+        _three(v, v + 2, v + 3)
+      else
+        _three(v, v + 2, v + 1)
+        _three(v, v + 3, v + 2)
+      end
+      if _now_hard != null
+        for v_ in [(ax + ex) / 2, (az + ez) / 2, atan2(uz, ux), p[b + 7] - p[a + 7] + 0.1, wall, rail + 0.3, (ya + yb) / 2 - 0.3, atan2(rise, 1) * 57.29577951308232, 0]: push(_now_hard, v_)
+      end
+    end
+    x = (p[a] + p[b]) / 2 - _x0
+    z = (p[a + 1] + p[b + 1]) / 2 - _z0
+    y = (p[a + 4] + p[a + 5] + p[b + 4] + p[b + 5]) / 4
+    if _now_hard != null
+      deep = thick if hangs else (p[a + 6] + p[b + 6]) / 2 + 0.6
+      for v_ in [x, z, atan2(uz, ux), p[b + 7] - p[a + 7] + 0.2, out * 2, deep, y - deep, atan2(rise, 1) * 57.29577951308232, atan2(lean, 1) * 57.29577951308232]: push(_now_hard, v_)
+    end
+    if hangs and level < 2                       # from below, and what carries it
+      v = 0
+      for i in 4
+        o = a if i < 2 else b
+        g = out if i == 0 or i == 3 else -out
+        h = _v(p[o] + p[o + 2] * g - _x0, p[o + 4 if g > 0.0 else o + 5] - thick, p[o + 1] + p[o + 3] * g - _z0, 0, -1, 0, g, 3, stone)
+        if i == 0: v = h
+      end
+      _three(v, v + 2, v + 1)
+      _three(v, v + 3, v + 2)
+      post = ceil(p[a + 7] / 20) * 20
+      clear = (p[a + 6] + p[b + 6]) / 2 > 2.5 and post < p[b + 7] and post > 4.0 and post < t._long[line] - 4
+      for i, o in c.over_line
+        if o == line and abs(c.over_at[i] - post) < (4.0 if class == 1 else 9.5): clear = false
+      end
+      if clear
+        m = (post - p[a + 7]) / max(p[b + 7] - p[a + 7], 0.01)
+        for s in 1 if out < 2.0 else 2
+          g = 0.0 if out < 2.0 else out * (0.6 if s == 0 else -0.6)
+          x = p[a] + (p[b] - p[a]) * m + uz * g
+          z = p[a + 1] + (p[b + 1] - p[a + 1]) * m - ux * g
+          h = _high(x, z)
+          top = p[a + 5] + (p[a + 4] - p[a + 5]) * (g + out) / 2 / out + ((p[b + 5] + (p[b + 4] - p[b + 5]) * (g + out) / 2 / out) - (p[a + 5] + (p[a + 4] - p[a + 5]) * (g + out) / 2 / out)) * m - thick
+          size = 0.2 if out < 2.0 else 0.5
+          _up = h - 0.5
+          _block(x - _x0, z - _z0, ux, uz, size, size, 0, top - h + 0.5, stone, stone)
+          _up = 0
+          if _now_hard != null
+            for v_ in [x - _x0, z - _z0, atan2(uz, ux), size * 2, size * 2, top - h + 0.5, h - 0.5, 0, 0]: push(_now_hard, v_)
+          end
+        end
+      end
+    end
+    # where the bridge begins and ends the earth is held by a wall
+    if bridge and level < 2
+      for s in 2
+        o = a if s == 0 else b
+        if s == 0 and p[o + 7] > 0.1 or s == 1 and p[o + 7] < t._long[line] - 0.1 or not hangs: continue
+        ax = p[o] + p[o + 2] * out - _x0
+        az = p[o + 1] + p[o + 3] * out - _z0
+        bx = p[o] - p[o + 2] * out - _x0
+        bz = p[o + 1] - p[o + 3] * out - _z0
+        la = _high(ax + _x0, az + _z0) - 0.3
+        lb = _high(bx + _x0, bz + _z0) - 0.3
+        if s == 0: _side_of(ax, az, bx, bz, la, p[o + 4] - 0.05, lb, p[o + 5] - 0.05, stone)
+        else: _side_of(bx, bz, ax, az, lb, p[o + 5] - 0.05, la, p[o + 4] - 0.05, stone)
+      end
+    end
+    # round where it meets the next line
+    if class == 0
+      for s in 2
+        o = a if s == 0 else b
+        if s == 0 and p[o + 7] > 0.1 or s == 1 and p[o + 7] < t._long[line] - 0.1: continue
+        n = _road_way(half, max(above - 1, 0) if above > 2 else above)
+        k = 1 + ((11 if paint != 4 else 4) + 0.5) / 16
+        y = (p[o + 4] + p[o + 5]) / 2
+        first = _v(p[o] - _x0, y, p[o + 1] - _z0, 0, n, 0, 0, 0, k)
+        for i in 12
+          g = 6.283185307179586 * i / 12
+          x = sin(g) * half
+          z = cos(g) * half
+          _v(p[o] + x - _x0, y + (x * ux + z * uz) * rise + (x * uz - z * ux) * lean, p[o + 1] + z - _z0, 0, n, 0, 0, 0, k)
+        end
+        for i in 12: _three(first, first + 1 + i, first + 1 + (i + 1) % 12)
+      end
+    end
+  end
+  if level == 0 and kind < 4                     # lamps
+    n = int(ceil(p[7] / 34))
+    while n * 34.0 < p[many * 8 + 7]
+      s = n * 34.0 - far
+      g = (half + 1.5) * (1.0 if n % 2 == 0 else -1.0)
+      if out > half + 1.8
+        x = e[0] + ux * s + uz * g
+        z = e[1] + uz * s - ux * g
+        _up = _level(t, line, q, far, s, l, x, z, g)
+        if _free(x - _x0, z - _z0): _lamp(x - _x0, z - _z0, -uz * (1.0 if g > 0.0 else -1.0), ux * (1.0 if g > 0.0 else -1.0))
+        _up = 0
+      end
+      n += 1
+    end
+  end
+  _free_way = false
+  ret 1 if least < 0.3 else 2
+end
+
+global _shade = 0.0                  # so that two streets on one place do not fight: a little for each line
+fn _road_way(half f64, above f64) f64 = 1 + (floor(half * 4 + 0.5) + (above + 0.06 + _shade) / 16.0) / 4
+
+# Where the line is at a place of its points and how it goes there: x z, across x z (long enough for a bend).
+fn _bend(c City, line, q, r f64[])
+  first = c.line_from[line] / 2
+  last = c.line_from[line + 1] / 2 - 1
+  x = c.points[q * 2]
+  z = c.points[q * 2 + 1]
+  ux = 0.0
+  uz = 0.0
+  vx = 0.0
+  vz = 0.0
+  a = q
+  while a > first and ux == 0.0 and uz == 0.0
+    a -= 1
+    ux = x - c.points[a * 2]
+    uz = z - c.points[a * 2 + 1]
+  end
+  b = q
+  while b < last and vx == 0.0 and vz == 0.0
+    b += 1
+    vx = c.points[b * 2] - x
+    vz = c.points[b * 2 + 1] - z
+  end
+  l = sqrt(ux * ux + uz * uz)
+  m = sqrt(vx * vx + vz * vz)
+  if l > 0.0
+    ux = ux / l
+    uz = uz / l
+  end
+  if m > 0.0
+    vx = vx / m
+    vz = vz / m
+  end
+  if l == 0.0
+    ux = vx
+    uz = vz
+  end
+  if m == 0.0
+    vx = ux
+    vz = uz
+  end
+  k = max(1 + ux * vx + uz * vz, 0.35)
+  r[0] = x
+  r[1] = z
+  r[2] = (uz + vz) / k
+  r[3] = -(ux + vx) / k
+end
+
+fn _ribbon(ax f64, az f64, anx f64, anz f64, bx f64, bz f64, bnx f64, bnz f64, half f64, from f64, to f64, above, paint)
+  up = _road_way(half, above)
+  kind = 1 + (paint + 0.5) / 16
+  a = _v(ax + anx * half, 0, az + anz * half, 0, up, 0, -half, from, kind)
+  _v(ax - anx * half, 0, az - anz * half, 0, up, 0, half, from, kind)
+  _v(bx - bnx * half, 0, bz - bnz * half, 0, up, 0, half, to, kind)
+  _v(bx + bnx * half, 0, bz + bnz * half, 0, up, 0, -half, to, kind)
+  dx = bx - ax
+  dz = bz - az
+  if (anx * dx + anz * dz) * half > -0.9 * (dx * dx + dz * dz) and abs(anx * dx + anz * dz - bnx * dx - bnz * dz) * half < 0.9 * (dx * dx + dz * dz): _whole(a, 4)
+  else                                         # a sharp bend: its edges cross
+    _three(a, a + 1, a + 2)
+    _three(a, a + 2, a + 3)
+  end
+end
+
+fn _disc(x f64, z f64, half f64, above, paint)
+  up = _road_way(half, above)
+  kind = 1 + (paint + 0.5) / 16
+  a = 0
+  for i in 12
+    t = 6.283185307179586 * i / 12
+    p = _v(x + sin(t) * half, 0, z + cos(t) * half, 0, up, 0, 0, 0, kind)
+    if i == 0: a = p
+  end
+  _whole(a, 12)
+end
+
+fn _part(t Town, w, level)
+  c = t.city
+  line = t._part_line[w]
+  kind = c.line_kind[line]
+  flags = c.line_flags[line]
+  if kind == 14 or (kind > 16 and kind < 24): ret
+  if flags & 4 != 0: ret                       # in a tunnel
+  if level == 2 and kind > 3: ret
+  wide = c.line_wide[line]
+  if kind == 15 or kind == 16: wide = 3.5
+  elif kind == 24: wide = 45
+  elif kind == 25: wide = 18
+  half = floor(wide * 2 + 0.5) / 4
+  q = t._part_at[w]
+  let a f64[4]
+  let b f64[4]
+  _bend(c, line, q, a)
+  _bend(c, line, q + 1, b)
+  dx = b[0] - a[0]
+  dz = b[1] - a[1]
+  l = sqrt(dx * dx + dz * dz)
+  n = t._part_many[w]
+  k = t._part_no[w]
+  let p f64[8]
+  for s in 2
+    m = float(k + s) / n
+    o = s * 4
+    if (s == 0 and k == 0) or (s == 1 and k == n - 1)
+      for i in 4: p[o + i] = a[i] if s == 0 else b[i]
+    else
+      p[o] = a[0] + dx * m
+      p[o + 1] = a[1] + dz * m
+      p[o + 2] = dz / l
+      p[o + 3] = -dx / l
+    end
+    p[o] = p[o] - _x0
+    p[o + 1] = p[o + 1] - _z0
+  end
+  from = t._part_far[w] + l * k / n
+  to = t._part_far[w] + l * (k + 1) / n
+  above = _above(kind, flags)
+  _shade = line % 5 * 0.18
+  paint = _paint_of(kind, flags, wide)
+  up = _deck(t, w, level, half, above, paint, a, b) if t._risen[line] else 0
+  if up == 2: ret
+  side = kind < 4 and flags & 18 == 0
+  if side and level < 2: _ribbon(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], half + 2.5, from, to, 0, 6)
+  _ribbon(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], half, from, to, above, paint)
+  if kind < 7 or kind == 12                   # the ends are round, so that streets meet without holes
+    first = q == c.line_from[line] / 2 and k == 0
+    last = q == c.line_from[line + 1] / 2 - 2 and k == n - 1
+    plain = 11 if paint != 4 else 4
+    under = max(above - 1, 0) if above > 2 else above
+    if first
+      _disc(p[0], p[1], half, under, plain)
+      if side and level < 2: _disc(p[0], p[1], half + 2.5, 0, 6)
+    end
+    if last
+      _disc(p[4], p[5], half, under, plain)
+      if side and level < 2: _disc(p[4], p[5], half + 2.5, 0, 6)
+    end
+  end
+  if level < 2 and up == 0 and kind < 5 and flags & 18 == 0 and c.line_kind[line] != 0
+    for s in 2
+      if _luck(line, 31 + s) > (0.85 if kind < 4 else 0.55): continue
+      off = (half + (3.0 if kind < 4 else 1.0)) * (1.0 if s == 0 else -1.0)
+      _ribbon(p[0] + p[2] * off, p[1] + p[3] * off, p[2], p[3], p[4] + p[6] * off, p[5] + p[7] * off, p[6], p[7], 0.5, from, to, 0, 13)
+    end
+  end
+  if level < 2 and up == 0: _beside_road(t, w, level, kind, half, p, l / n, from)
+  if level == 0 and up == 0 and flags & 17 == 1 and kind < 5 and half > 1.6: _one_way(t, w, half, p, l / n, from)
+end
+
+# --- what stands beside a road: fences, trees, lamps ---
+global _grass Sheet3d                # the ground from above: red where grass is
+global _busy Sheet3d                 # from above: red a house, green a road, blue where homes are
+fn _at(s Sheet3d, x f64, z f64) i32
+  a = int((x - s.x) * s.scale)
+  b = int((z - s.z) * s.scale)
+  if a < 0 or b < 0 or a >= s.width or b >= s.height: ret 0
+  ret load(s.points + (b * s.width + a) * 4) & 0xFFFFFF
+end
+
+fn _free(x f64, z f64) bool          # no house and no road at this place of the piece
+  v = _at(_busy, x + _x0, z + _z0)
+  ret (v >> 16 & 255) < 60 and (v >> 8 & 255) < 60
+end
+
+fn _beside_road(t Town, w, level, kind, half f64, p f64[], l f64, from f64)
+  if l < 0.5: ret
+  ux = (p[4] - p[0]) / l
+  uz = (p[5] - p[1]) / l
+  line = t._part_line[w]
+  if kind == 4 or kind == 6 or kind == 12 or kind == 5
+    # fences where homes are, a new one every 18 m, each with a gate
+    for s in 2
+      if kind == 5 and level > 0: break
+      f = 1.0 if s == 0 else -1.0
+      nx = uz * f
+      nz = -ux * f
+      off = half + 1.9 + _luck(line, 7 + s) * 0.9 if kind != 5 else half + 1.0
+      at = 0.0
+      while at < l - 0.05
+        yard = int((from + at) / 18)
+        gate = 4 + int(_luck(line * 2 + s, yard) * 9)
+        inside = (from + at) - yard * 18
+        # to the next change: the gate, its end, the next yard
+        next = (18.0 if inside >= gate + 3.4 - 0.01 else gate + 3.4 if inside >= gate - 0.01 else float(gate)) - inside
+        end_ = min(at + min(next, 6.0), l)
+        if end_ - at < 0.02: end_ = at + 0.02
+        ax = p[0] + ux * at + nx * off
+        az = p[1] + uz * at + nz * off
+        bx = p[0] + ux * end_ + nx * off
+        bz = p[1] + uz * end_ + nz * off
+        mx = (ax + bx) / 2
+        mz = (az + bz) / 2
+        if _at(_busy, mx + _x0, mz + _z0) & 255 > 60 and _free(mx, mz) and _free(ax, az) and _free(bx, bz) and _free((ax + mx) / 2, (az + mz) / 2) and not (_lights_near and _in_crossing(t, mx + _x0, mz + _z0, 0.5))
+          is_gate = inside >= gate - 0.01 and inside < gate + 3.39
+          luck = _luck(line * 2 + s, yard + 900)
+          sd = 12.02 + (0.55 * luck if is_gate else (0.60 + 0.37 * luck if luck > 0.35 else luck * 1.5))
+          high = 1.7 + 0.6 * _luck(yard, line) + (0.25 if is_gate else 0.0)
+          _up = 0
+          ya = _high(ax + _x0, az + _z0)
+          yb = _high(bx + _x0, bz + _z0)
+          for back in 2
+            _ya = ya if back == s else yb
+            _yb = yb if back == s else ya
+            if back == s: _wall(ax, az, bx, bz, 0, high, 0, end_ - at, 0, high, sd, 1)
+            else: _wall(bx, bz, ax, az, 0, high, 0, end_ - at, 0, high, sd, 1)
+          end
+          _ya = 0
+          _yb = 0
+          _up = (ya + yb) / 2
+          if level == 0: _solid(mx, mz, atan2(bz - az, bx - ax), end_ - at, 0.2, high)
+          if level == 0 and kind != 5 and s == line % 2 and _luck(line, 41) < 0.6      # yellow, over the fences, higher over the gates
+            tall = 4.3 if is_gate else 2.35
+            ox = -nx * 0.28
+            oz = -nz * 0.28
+            _pipe(ax + ox, az + oz, bx + ox, bz + oz, ya + tall, yb + tall)
+            _up = ya
+            if is_gate and inside < gate + 0.1: _block(ax + ox, az + oz, ux, uz, 0.035, 0.035, 0, 4.33, 23.7, 23.7)
+            _up = yb
+            if is_gate and inside + end_ - at > gate + 3.3: _block(bx + ox, bz + oz, ux, uz, 0.035, 0.035, 0, 4.33, 23.7, 23.7)
+            if not is_gate and inside >= gate + 3 and inside + end_ - at > 17.9: _block(bx + ox, bz + oz, ux, uz, 0.04, 0.04, 0, 2.35, 23.7, 23.7)
+          end
+        end
+        at = end_
+      end
+    end
+  end
+  if kind < 5 or kind == 12
+    # trees and lamps
+    step = 8.0 if kind < 4 else 13.0
+    n = int(ceil(from / step))
+    while n * step < from + l
+      at = n * step - from
+      for s in 2
+        if _luck(line * 4 + s, n) > (0.82 if kind < 4 else 0.42): continue
+        f = 1.0 if s == 0 else -1.0
+        off = half + (1.75 if kind > 3 else 3.9) + _luck(n, line * 2 + s) * 0.4
+        x = p[0] + ux * at + uz * f * off
+        z = p[1] + uz * at - ux * f * off
+        if _wide_free(x, z): _tree(x, z, line * 31 + n * 2 + s, level, 0 if kind < 4 else 1)
+      end
+      n += 1
+    end
+  end
+  if kind < 4 and level == 0
+    n = int(ceil(from / 34))
+    while n * 34.0 < from + l
+      at = n * 34.0 - from
+      f = 1.0 if n % 2 == 0 else -1.0
+      x = p[0] + ux * at + uz * f * (half + 1.5)
+      z = p[1] + uz * at - ux * f * (half + 1.5)
+      if _free(x, z): _lamp(x, z, -uz * f, ux * f)
+      if n % 3 == 1                               # a bench at the other side
+        x = p[0] + ux * at - uz * f * (half + 2.05)
+        z = p[1] + uz * at + ux * f * (half + 2.05)
+        if _free(x, z) and not _in_crossing(t, x + _x0, z + _z0, 3): _bench(x, z, uz * f, -ux * f)
+      end
+      n += 1
+    end
+  end
+  if level == 0 and (kind == 4 or kind == 12) and _luck(line, 43) < 0.8: _wires(p, ux, uz, l, from, (half + 1.55) * (1.0 if line % 2 == 1 else -1.0), _luck(line, 44))
+  if level == 0 and (kind == 8 or kind == 13) and t.city.line_wide[line] < 12.0         # a way for walkers: lamps and benches in parks
+    n = int(ceil(from / 22))
+    while n * 22.0 < from + l
+      at = n * 22.0 - from
+      f = 1.0 if n % 2 == 0 else -1.0
+      x = p[0] + ux * at + uz * f * (half + 0.7)
+      z = p[1] + uz * at - ux * f * (half + 0.7)
+      if _at(_grass, x + _x0, z + _z0) >> 16 > 100 and _free(x, z)
+        if n % 2 == 1: _bench(x, z, -uz * f, ux * f)
+        else
+          _stand(x, z)
+          _block(x, z, ux, uz, 0.05, 0.05, 0, 3.6, 23.3, 23.3)
+          _block(x, z, ux, uz, 0.17, 0.17, 3.6, 3.95, 13.9, 23.3)
+          _solid(x, z, 0, 0.2, 0.2, 3)
+        end
+      end
+      n += 1
+    end
+  end
+end
+
+# A thin pipe or a wire: y of both ends is given, not above the ground.
+fn _pipe(ax f64, az f64, bx f64, bz f64, ya f64, yb f64): _thin(ax, az, bx, bz, ya, yb, 0.035, 23.7)
+fn _thin(ax f64, az f64, bx f64, bz f64, ya f64, yb f64, r f64, kind f64)
+  was = _up
+  _up = 0
+  _ya = ya
+  _yb = yb
+  _wall(ax, az, bx, bz, -r, r, 0, 1, 0, 1, kind, 1)
+  _ya = yb
+  _yb = ya
+  _wall(bx, bz, ax, az, -r, r, 0, 1, 0, 1, kind, 1)
+  _ya = 0
+  _yb = 0
+  _up = was
+end
+
+# Posts with wires along the streets between homes. p: this straight piece of l metres, from: how far its beginning is.
+fn _wires(p f64[], ux f64, uz f64, l f64, from f64, off f64, luck f64)
+  nx = uz * off
+  nz = -ux * off
+  sx = uz * 0.55
+  sz = -ux * 0.55
+  n = int(ceil(from / 34))
+  while n * 34.0 < from + l
+    at = n * 34.0 - from
+    x = p[0] + ux * at + nx
+    z = p[1] + uz * at + nz
+    if _free(x, z)
+      _stand(x, z)
+      kind = 23.9 if luck > 0.3 else 11.4
+      _block(x, z, ux, uz, 0.11, 0.09, 0, 8.2, kind, kind)
+      _block(x, z, uz, -ux, 0.72, 0.05, 7.7, 7.82, 18.5, 18.5)
+      for k in 3
+        q = (k - 1) * 0.55 / 0.55
+        _block(x + sx * q, z + sz * q, ux, uz, 0.03, 0.03, 7.82, 8.0, 7.2, 7.2)
+      end
+      if n % 2 == 0                               # a lamp to the street
+        e = -1.0 if off > 0.0 else 1.0
+        _block(x + uz * e * 0.8, z - ux * e * 0.8, uz * e, -ux * e, 0.8, 0.03, 7.2, 7.27, 18.5, 18.5)
+        _block(x + uz * e * 1.7, z - ux * e * 1.7, uz * e, -ux * e, 0.3, 0.11, 7.16, 7.28, 18.5, 18.5)
+        ax = x + uz * e * 1.7
+        az = z - ux * e * 1.7
+        _flat(ax - ux * 0.09 - uz * 0.25, az - uz * 0.09 + ux * 0.25, ax + ux * 0.09 - uz * 0.25, az + uz * 0.09 + ux * 0.25, ax + ux * 0.09 + uz * 0.25, az + uz * 0.09 - ux * 0.25, ax - ux * 0.09 + uz * 0.25, az - uz * 0.09 - ux * 0.25, 7.15, 13.9, false)
+      end
+      _solid(x, z, 0, 0.25, 0.25, 8)
+    end
+    n += 1
+  end
+  # the wires hang lower in the middle
+  at = 0.0
+  while at < l - 0.05
+    e = min((floor((from + at) / 8.5 + 0.001) + 1) * 8.5 - from, l)
+    a = (from + at) / 34
+    b = (from + e) / 34
+    a = a - floor(a + 0.0001)
+    b = b - floor(b - 0.0001)
+    ax = p[0] + ux * at + nx
+    az = p[1] + uz * at + nz
+    bx = p[0] + ux * e + nx
+    bz = p[1] + uz * e + nz
+    ya = _high(ax + _x0, az + _z0) + 8.0 - 2.6 * a * (1 - a)
+    yb = _high(bx + _x0, bz + _z0) + 8.0 - 2.6 * b * (1 - b)
+    for k in 3
+      q = float(k - 1)
+      _thin(ax + sx * q, az + sz * q, bx + sx * q, bz + sz * q, ya, yb, 0.012, 23.3)
+    end
+    at = e
+  end
+end
+
+fn _bench(x f64, z f64, ex f64, ez f64)       # one sits looking along (ex, ez); a bin beside it
+  _stand(x, z)
+  for k in 2
+    e = 0.62 if k == 0 else -0.62
+    _block(x - ez * e, z + ex * e, ex, ez, 0.22, 0.03, 0, 0.42, 23.3, 23.3)
+    _block(x - ez * e - ex * 0.24, z + ex * e - ez * 0.24, ex, ez, 0.02, 0.03, 0.42, 0.85, 23.3, 23.3)
+  end
+  _block(x, z, -ez, ex, 0.8, 0.2, 0.42, 0.47, 11.4, 11.4)
+  _block(x - ex * 0.27, z - ez * 0.27, -ez, ex, 0.8, 0.02, 0.62, 0.86, 11.4, 11.4)
+  _block(x - ez * 1.25, z + ex * 1.25, ex, ez, 0.17, 0.17, 0, 0.72, 18.3, 23.3)
+  _solid(x, z, atan2(ex, -ez), 1.7, 0.5, 0.8)
+end
+
+fn _lamp(x f64, z f64, ex f64, ez f64)
+  if not _free_way: _stand(x, z)
+  _block(x, z, ex, ez, 0.075, 0.075, 0, 7.6, 18.5, 18.5)
+  _block(x + ex * 0.9, z + ez * 0.9, ex, ez, 0.95, 0.04, 7.5, 7.6, 18.5, 18.5)
+  _block(x + ex * 1.95, z + ez * 1.95, ex, ez, 0.35, 0.13, 7.42, 7.56, 18.5, 18.5)
+  _flat(x + ex * 1.65 - ez * 0.1, z + ez * 1.65 + ex * 0.1, x + ex * 1.65 + ez * 0.1, z + ez * 1.65 - ex * 0.1, x + ex * 2.25 + ez * 0.1, z + ez * 2.25 - ex * 0.1, x + ex * 2.25 - ez * 0.1, z + ez * 2.25 + ex * 0.1, 7.41, 13.9, false)
+  _solid(x, z, 0, 0.2, 0.2, 7)
+end
+
+# --- trees ---
+# A bush of leaves: a ball with dents. many corners around, rows of them.
+fn _leaves(x f64, y f64, z f64, r f64, high f64, seed, many, rows, luck f64)
+  first = len(_a) / 3
+  kind = 10.02 + 0.95 * luck
+  for k in rows + 1
+    a = 3.141592653589793 * k / rows
+    for i in many
+      b = 6.283185307179586 * (i + (0.5 if k % 2 == 1 else 0.0)) / many
+      f = 0.82 + 0.36 * _luck(seed + k * 13 + (i if k > 0 and k < rows else 0), 21)
+      nx = sin(a) * sin(b)
+      ny = -cos(a)
+      nz = sin(a) * cos(b)
+      _v(x + nx * r * f, y + ny * high * f, z + nz * r * f, nx, ny * r / high, nz, 0, 0, kind)
+      if k == 0 or k == rows: break
+    end
+  end
+  # the first row is one corner, the last one too
+  for i in many
+    j = (i + 1) % many
+    _three(first, first + 1 + j, first + 1 + i)
+    for k in 1..rows - 1
+      a = first + 1 + (k - 1) * many
+      b = a + many
+      if k % 2 == 0
+        _three(a + i, a + j, b + i)
+        _three(a + j, b + j, b + i)
+      else
+        _three(a + i, a + j, b + j)
+        _three(a + i, b + j, b + i)
+      end
+    end
+    a = first + 1 + (rows - 2) * many
+    _three(a + i, a + j, a + many)
+  end
+end
+
+global _decks f64[]                  # raised pieces of streets around the tile: x z, x z of the other end, how far from the middle nothing grows
+
+fn _decks_of(t Town, tile)
+  c = t.city
+  _decks = new f64[0]
+  for row in max(tile / t._wide - 1, 0)..min(tile / t._wide + 2, t._high)
+    for col in max(tile % t._wide - 1, 0)..min(tile % t._wide + 2, t._wide)
+      for i in t._part_from[row * t._wide + col]..t._part_from[row * t._wide + col + 1]
+        w = t._parts[i]
+        line = t._part_line[w]
+        if not t._risen[line]: continue
+        q = t._part_at[w]
+        l = max(_step(c, q), 0.01)
+        m = (t._part_no[w] + 0.5) / t._part_many[w]
+        o = q * 2
+        dx = c.points[o + 2] - c.points[o]
+        dz = c.points[o + 3] - c.points[o + 1]
+        x = c.points[o] + dx * m
+        z = c.points[o + 1] + dz * m
+        if _level(t, line, q, t._part_far[w], l * m, l, x, z, 0) - _high(x, z) < 0.4: continue
+        a = (t._part_no[w] + 0.0) / t._part_many[w]
+        b = (t._part_no[w] + 1.0) / t._part_many[w]
+        for v in [c.points[o] + dx * a, c.points[o + 1] + dz * a, c.points[o] + dx * b, c.points[o + 1] + dz * b, c.line_wide[line] / 2 + 3.5]: push(_decks, v)
+      end
+    end
+  end
+end
+
+fn _on_deck(x f64, z f64) bool
+  for i in len(_decks) / 5
+    o = i * 5
+    dx = _decks[o + 2] - _decks[o]
+    dz = _decks[o + 3] - _decks[o + 1]
+    m = max(min(((x - _decks[o]) * dx + (z - _decks[o + 1]) * dz) / max(dx * dx + dz * dz, 0.01), 1.0), 0.0)
+    ex = _decks[o] + dx * m - x
+    ez = _decks[o + 1] + dz * m - z
+    if ex * ex + ez * ez < _decks[o + 4] * _decks[o + 4]: ret true
+  end
+  ret false
+end
+
+global _lights_near = false          # a crossing with traffic lights in this tile
+fn _tree(x f64, z f64, seed, level, form)      # form 0 along a big street, 1 in a yard, 2 in a park
+  if len(_decks) > 0 and _on_deck(x + _x0, z + _z0): ret
+  if _lights_near and _in_crossing(_land, x + _x0, z + _z0, 3.5): ret
+  _stand(x, z)
+  l = _luck(seed, 11)
+  m = _luck(seed, 12)
+  poplar = m < (0.22 if form == 0 else 0.10 if form == 1 else 0.18)
+  high = 6.5 + 5.0 * l if form != 1 else 3.6 + 3.2 * l
+  stem = 1.9 + 0.9 * l if form != 1 else 1.1 + 0.6 * l
+  r = high * (0.27 + 0.10 * m)
+  if poplar
+    high = high * 1.5
+    r = 1.0 + 0.5 * l
+    stem = 1.2
+  end
+  thick = 0.09 + high * 0.012
+  if level > 0
+    y = (high + stem) / 2
+    _leaves(x, y, z, r * 1.05, (high - stem) / 2 + 0.2, seed, 5, 3, l)
+    if level == 1 and not poplar: _wall(x - thick, z, x + thick, z, 0, stem + r * 0.4, 0, 0.3, 0, stem, 11.75 if form == 0 else 11.4, 1)
+    ret
+  end
+  _turned(x, z, [thick * 1.5, 0, thick, 0.5, thick * 0.75, stem + r * 0.7], 5, 11.75 if form == 0 or (form == 1 and l > 0.4) else 11.4)
+  _solid(x, z, 0, thick * 2, thick * 2, stem + 1)
+  if poplar
+    y = (high + stem) / 2
+    _leaves(x, y - high * 0.12, z, r, high * 0.36, seed, 7, 5, l)
+    _leaves(x + 0.2, y + high * 0.16, z - 0.1, r * 0.8, high * 0.30, seed + 3, 7, 5, l)
+    ret
+  end
+  y = stem + r * 0.75
+  turn_ = m * 6.28
+  for k in 3
+    a = turn_ + k * 2.09
+    f = 0.62 + 0.14 * _luck(seed + k, 14)
+    _leaves(x + sin(a) * r * 0.45, y + r * (0.05 + 0.22 * _luck(seed + k, 15)), z + cos(a) * r * 0.45, r * f, r * f * 0.80, seed + k * 57, 7, 4, l)
+  end
+  _leaves(x, high - r * 0.62, z, r * 0.66, r * 0.62, seed + 200, 7, 4, l)
+end
+
+# --- the ground, painted from above: red grass, green yards, blue pavement, all three water ---
+global _ON_GROUND = [0, 0x00FF00, 0xEC0000, 0xFF0000, 0xFFFFFF, 0x00FF78, 0x0000FF, 0x909000, 0xE00000, 0x700000, 0x80A070, 0x000000, 0xC00000, 0x0000FF, 0x0000FF]
+global _ORDER = [1, 5, 6, 10, 9, 12, 2, 7, 11, 8, 3, 14, 13, 4]
+
+fn _mask_step(t Town, tile, s Sheet3d, step) bool          # false: that was the last one
+  c = t.city
+  if step < len(_ORDER)
+    kind = _ORDER[step]
+    from = t._area_from[tile]
+    to = t._area_from[tile + 1]
+    for i in from..to
+      a = t._areas[i]
+      if c.area_kind[a] == kind: sheet_fill3d(s, c.area_points, c.ring_from, c.area_from[a], c.area_from[a + 1], _ON_GROUND[kind], 1)
+    end
+    ret true
+  end
+  q = step - len(_ORDER)
+  n = _near_tile(t, tile % t._wide - 1, tile / t._wide - 1, q % 9)
+  if n < 0: ret q < 26
+  if q < 18
+    pass = q / 9
+    for i in t._house_from[n]..t._house_from[n + 1]
+      h = t._houses[i]
+      k = c.house_kind[h]
+      if pass == 0 and k != 0 and k != 1: continue
+      if pass == 1 and (k == 0 or k == 6): continue
+      size = max(c.house_long[h], c.house_wide[h]) / 2 + 22
+      if abs(c.house_x[h] - _x0 - 128) > 132 + size or abs(c.house_z[h] - _z0 - 128) > 132 + size: continue
+      p = house_corners(c, h)[:]
+      push(p, p[0])
+      push(p, p[1])
+      if pass == 0: sheet_line3d(s, p, 0, len(p), 17 if k == 0 else 34, 0x00FF00 if k == 0 else 0x988800, 1)
+      else: sheet_line3d(s, p, 0, len(p), 5, 0x0000FF, 1)
+    end
+    ret true
+  end
+  for i in t._part_from[n]..t._part_from[n + 1]
+    w = t._parts[i]
+    k = c.line_kind[t._part_line[w]]
+    if k < 17 or k > 19: continue
+    o = t._part_at[w] * 2
+    wide = c.line_wide[t._part_line[w]]
+    sheet_line3d(s, c.points, o, o + 4, wide + 9, 0xE40000, 1)
+    sheet_line3d(s, c.points, o, o + 4, wide, 0xFFFFFF, 1)
+  end
+  ret q < 26
+end
+
+fn _busy_step(t Town, tile, s Sheet3d, step) bool
+  c = t.city
+  if step == 0
+    for i in t._area_from[tile]..t._area_from[tile + 1]
+      a = t._areas[i]
+      if c.area_kind[a] == 1: sheet_fill3d(s, c.area_points, c.ring_from, c.area_from[a], c.area_from[a + 1], 0x0000FF, 1)
+    end
+    ret true
+  end
+  q = step - 1
+  n = _near_tile(t, tile % t._wide - 1, tile / t._wide - 1, q % 9)
+  if n < 0: ret q < 26
+  if q < 18
+    pass = q / 9
+    for i in t._house_from[n]..t._house_from[n + 1]
+      h = t._houses[i]
+      size = max(c.house_long[h], c.house_wide[h]) / 2 + 20
+      if abs(c.house_x[h] - _x0 - 128) > 192 + size or abs(c.house_z[h] - _z0 - 128) > 192 + size: continue
+      p = house_corners(c, h)
+      if pass == 0
+        if c.house_kind[h] != 0: continue
+        p = p[:]
+        push(p, p[0])
+        push(p, p[1])
+        sheet_line3d(s, p, 0, len(p), 30, 0x0000FF, 1)
+      else: sheet_fill3d(s, p, [0, len(p)], 0, 1, 0xFF0000, 1)
+    end
+    ret true
+  end
+  for i in t._part_from[n]..t._part_from[n + 1]
+    w = t._parts[i]
+    line = t._part_line[w]
+    k = c.line_kind[line]
+    if k > 19: continue
+    o = t._part_at[w] * 2
+    sheet_line3d(s, c.points, o, o + 4, c.line_wide[line] + (1.2 if k > 3 else 2.4), 0x00FF00, 1)
+  end
+  ret q < 26
+end
+
+fn _begin_piece(x f64, z f64)
+  _d = new f32[0]
+  _a = new f32[0]
+  _o = new i32[0]
+  _fd = new f32[0]
+  _fo = new i32[0]
+  _x0 = x
+  _z0 = z
+  _up = 0
+  _low = 0
+end
+
+# Puts the triangles in order: squares of the piece one after another, in each first what lies on the ground (up to _lies_to and from `lies` on).
+const _SQUARES = 8
+fn _in_cells(lies, size f64) f64[]
+  if size == 0.0: ret null
+  n = len(_o) / 3
+  of = new i32[n]
+  let many i32[128]
+  cells = new f64[_SQUARES * _SQUARES * 9]
+  for i in _SQUARES * _SQUARES: for k in 3: cells[i * 9 + 3 + k] = 1.0e9
+  for i in _SQUARES * _SQUARES: for k in 3: cells[i * 9 + 6 + k] = -1.0e9
+  for i in n
+    a = _o[i * 3] * 3
+    b = _o[i * 3 + 1] * 3
+    c = _o[i * 3 + 2] * 3
+    x = int((_d[a * 2] + _d[b * 2] + _d[c * 2]) / 3 / size * _SQUARES)
+    z = int((_d[a * 2 + 2] + _d[b * 2 + 2] + _d[c * 2 + 2]) / 3 / size * _SQUARES)
+    q = max(min(z, _SQUARES - 1), 0) * _SQUARES + max(min(x, _SQUARES - 1), 0)
+    of[i] = q * 2 + (0 if i * 3 < _lies_to or i * 3 >= lies else 1)
+    many[of[i]] = many[of[i]] + 1
+    for p in [a, b, c]
+      for k in 3
+        v = _d[p * 2 + k]
+        o = q * 9 + k
+        if v < cells[o + 3]: cells[o + 3] = v
+        if v > cells[o + 6]: cells[o + 6] = v
+      end
+    end
+  end
+  at = 0
+  for i in _SQUARES * _SQUARES
+    o = i * 9
+    cells[o] = at * 3
+    cells[o + 1] = many[i * 2] * 3
+    cells[o + 2] = many[i * 2 + 1] * 3
+    for k in 3
+      low = cells[o + 3 + k]
+      high = cells[o + 6 + k]
+      cells[o + 3 + k] = (low + high) / 2 if high >= low else 0.0
+      cells[o + 6 + k] = (high - low) / 2 if high >= low else 0.0
+    end
+    lie = many[i * 2]
+    stand = many[i * 2 + 1]
+    many[i * 2] = at
+    many[i * 2 + 1] = at + lie
+    at += lie + stand
+  end
+  order = new i32[n * 3]
+  for i in n
+    p = many[of[i]]
+    many[of[i]] = p + 1
+    for k in 3: order[p * 3 + k] = _o[i * 3 + k]
+  end
+  _o = order
+  _lies_to = 0
+  ret cells
+end
+
+global _lies_to = 0                  # so many corners of the first triangles belong to the ground
+global _lies_from = 0                # the ground begins there, 0 if it was not made last
+fn _end_piece(t Town, picture Picture3d, size f64) Model
+  from = _lies_from if _lies_from > 0 else len(_o)
+  _lies_from = 0
+  if _fo != null: _lay(t)
+  k = new Paint3d
+  k.both = picture == t._picture                 # one picture for many: it stays
+  k.town = true
+  k.tint = 0xFFFFFF
+  k.color = picture
+  k.cells = _in_cells(from, size)
+  m = put(painted3d(_d, _a, _o, k), _x0 - t.x, 0, _z0 - t.z)
+  m.visible = false
+  add(t.root, m)
+  _d = null
+  _a = null
+  _o = null
+  ret m
+end
+
+# A piece is made a little at a time, so that the picture does not stop: what is being made now, and how far it is.
+struct _Job
+  tile i32                           # the block for level 2
+  level i32
+  stage i32
+  i i32
+  mask Sheet3d
+  hard f64[]
+  made Model
+end
+global _job _Job
+
+fn _tile_ground(t Town, tile, level, mask Sheet3d)
+  c = t.city
+  if level == 0                                  # the ground is a part of a bigger picture, with the words beside it
+    _paper = pixels(1024 * 512 * 4)
+    for y in 512
+      o = _paper + y * 4096
+      if y < 256: for x in 256: store(o + x * 4, load(mask.points + (y * 256 + x) * 4))
+      for x in (256 if y < 256 else 0)..1024: store(o + x * 4, 0)
+      if y < 256: for x in 256..260: store(o + x * 4, load(mask.points + (y * 256 + 255) * 4))
+    end
+    for x in 256: store(_paper + (256 * 1024 + x) * 4, load(mask.points + (255 * 256 + x) * 4))
+    _cells = new _Cell[0]
+    _pen_x = 292
+    _pen_y = 0
+  end
+  a = 0.25 if level == 0 else 1.0
+  b = 0.5 if level == 0 else 1.0
+  _ground_of(t, 4, 4 / 264.0 * 256 * a, 4 / 264.0 * 256 * b, 260 / 264.0 * 256 * a, 260 / 264.0 * 256 * b, 0.5)
+  _lies_to = len(_o)
+  for i in t._area_from[tile]..t._area_from[tile + 1]              # places for cars
+    n = t._areas[i]
+    if c.area_kind[n] != 13 or c.area_from[n + 1] - c.area_from[n] != 1: continue
+    f = c.ring_from[c.area_from[n]]
+    if _tile_of(t, c.area_points[f], c.area_points[f + 1]) != tile: continue
+    p = new f64[0]
+    for q in f..c.ring_from[c.area_from[n] + 1]: push(p, c.area_points[q] - (_x0 if (q - f) % 2 == 0 else _z0))
+    if _area(p) < 0.0
+      r = new f64[0]
+      for q in len(p) / 2
+        push(r, p[len(p) - 2 - q * 2])
+        push(r, p[len(p) - 1 - q * 2])
+      end
+      p = r
+    end
+    _shade = 0
+    _cap(p, 0, 1 + 11.5 / 16, _road_way(8, 1), 0)
+  end
+end
+
+fn _home(t Town, i, level)
+  c = t.city
+  h = t._houses[i]
+  _house(t, h, level)
+  k = c.house_kind[h]
+  if k > 1 and k != 4: ret
+  for q in 3 if k == 0 else 8                  # trees around homes
+    if _luck(h * 5 + q, 31) > 0.72: continue
+    r = max(c.house_long[h], c.house_wide[h]) / 2
+    g = 6.28 * _luck(h * 5 + q, 32)
+    far = (r * 0.8 + 3 + 5 * _luck(h * 5 + q, 33)) if k == 0 else r * _luck(h * 5 + q, 34) + 9
+    x = c.house_x[h] - _x0 + sin(g) * far
+    z = c.house_z[h] - _z0 + cos(g) * far
+    if _wide_free(x, z): _tree(x, z, h * 5 + q, level, 1 if k == 0 else 0)
+  end
+end
+
+fn _tree_row(t Town, i, level)
+  c = t.city
+  w = t._parts[i]
+  line = t._part_line[w]
+  if c.line_kind[line] != 23: ret
+  o = t._part_at[w] * 2
+  dx = c.points[o + 2] - c.points[o]
+  dz = c.points[o + 3] - c.points[o + 1]
+  n = max(int(sqrt(dx * dx + dz * dz) / t._part_many[w] / 6), 1)
+  for q in n
+    m = (t._part_no[w] + (q + 0.5) / n) / t._part_many[w]
+    if _wide_free(c.points[o] + dx * m - _x0, c.points[o + 1] + dz * m - _z0): _tree(c.points[o] + dx * m - _x0, c.points[o + 1] + dz * m - _z0, w * 9 + q, level, 0)
+  end
+end
+
+fn _park_tree(t Town, tile, level, i, mask Sheet3d)
+  x = (i % 28 + _luck(tile * 784 + i, 41)) * TILE / 28
+  z = (i / 28 + _luck(tile * 784 + i, 42)) * TILE / 28
+  g = _at(mask, x + _x0, z + _z0)
+  if (g & 0xFFFF) > 0x0505 or (g >> 16) < 0xE8: ret
+  if (g >> 16) < 0xFA and _luck(tile * 784 + i, 43) > 0.13: ret
+  if (g >> 16) >= 0xFA and _luck(tile * 784 + i, 43) > 0.75: ret
+  if _wide_free(x, z): _tree(x, z, tile * 784 + i, level, 2)
+end
+
+fn _start_piece(t Town, tile, level)
+  j = _Job(tile, level, 0, 0, null, null, null)
+  if level == 0: j.hard = new f64[0]
+  if level < 2: _begin_piece(t._west + tile % t._wide * TILE, t._north + tile / t._wide * TILE)
+  else
+    bw = t._wide / _BLOCK
+    _begin_piece(t._west + tile % bw * TILE * _BLOCK, t._north + tile / bw * TILE * _BLOCK)
+  end
+  _now_hard = j.hard
+  _job = j
+end
+
+# Goes on with it until that time. True: it is ready, in _job.made
+fn _go_on_piece(t Town, until f64) bool
+  j = _job
+  tile = j.tile
+  level = j.level
+  while seconds() < until
+    k = j.i
+    j.i = k + 1
+    if level == 2
+      if j.stage == 0
+        bw = t._wide / _BLOCK
+        n = (tile / bw * _BLOCK + k / _BLOCK) * t._wide + tile % bw * _BLOCK + k % _BLOCK
+        for i in t._house_from[n]..t._house_from[n + 1]: _house(t, t._houses[i], 2)
+        for i in t._part_from[n]..t._part_from[n + 1]: _part(t, t._parts[i], 2)
+        if k == _BLOCK * _BLOCK - 1: _next_stage(j)
+      else
+        j.made = _far_block(t, tile)
+        ret true
+      end
+      continue
+    end
+    if j.stage == 0
+      if k == 0: j.mask = new_sheet3d(256 if level == 0 else 128, 256 if level == 0 else 128, _x0 - 4, _z0 - 4, (256 if level == 0 else 128) / 264.0, 0)
+      if not _mask_step(t, tile, j.mask, k): _next_stage(j)
+    elif j.stage == 1
+      if k == 0: _busy = new_sheet3d(384, 384, _x0 - 64, _z0 - 64, 1, 0)       # pieces of streets reach over the edge
+      if not _busy_step(t, tile, _busy, k): _next_stage(j)
+    elif j.stage == 2
+      if k == 0
+        _grass = j.mask
+        _decks_of(t, tile)
+        _lights_near = false
+        for l in t._lights: if abs(l.x - _x0 - TILE / 2) < TILE / 2 + 45 and abs(l.z - _z0 - TILE / 2) < TILE / 2 + 45: _lights_near = true
+      else
+        _tile_ground(t, tile, level, j.mask)
+        _next_stage(j)
+      end
+    elif j.stage == 3
+      i = t._part_from[tile] + k
+      if i < t._part_from[tile + 1]: _part(t, t._parts[i], level)
+      else: _next_stage(j)
+    elif j.stage == 4
+      i = t._house_from[tile] + k
+      if i < t._house_from[tile + 1]: _home(t, i, level)
+      else: _next_stage(j)
+    elif j.stage == 5
+      for i in t._spot_from[tile]..t._spot_from[tile + 1]: _spot(t, t._spots[i], tile, level)
+      if level == 0: for o in t._lights: if o.tile == tile: _lights_here(t, o)
+      _next_stage(j)
+    elif j.stage == 6
+      i = t._part_from[tile] + k
+      if i < t._part_from[tile + 1]: _tree_row(t, i, level)
+      else: _next_stage(j)
+    elif j.stage == 7
+      for i in 28: _park_tree(t, tile, level, k * 28 + i, j.mask)
+      if k == 27: _next_stage(j)
+    elif j.stage == 8
+      _lies_from = len(_o)
+      _lay(t)
+      _next_stage(j)
+    else
+      j.made = _tile_done(t, level, j.mask)
+      if level == 0: t._hard[tile] = j.hard
+      ret true
+    end
+  end
+  ret false
+end
+
+fn _next_stage(j _Job)
+  j.stage += 1
+  j.i = 0
+end
+
+fn _tile_done(t Town, level, mask Sheet3d) Model
+  k = new Picture3d
+  if level == 0
+    k.width = 1024
+    k.height = 512
+    k.points = str_from(_paper, 1024 * 512 * 4)
+    free(_paper)
+    _paper = null
+  else
+    k.width = mask.width
+    k.height = mask.height
+    k.points = str_from(mask.points, mask.width * mask.height * 4)
+  end
+  m = _end_piece(t, k, TILE)
+  _busy = null
+  _grass = null
+  _now_hard = null
+  ret m
+end
+
+fn _wide_free(x f64, z f64) bool = _free(x, z) and _free(x + 1.6, z) and _free(x - 1.6, z) and _free(x, z + 1.6) and _free(x, z - 1.6)
+
+global _on_ground = false            # no bridges
+# The straight part of a road nearest to a place: x z on its middle, its direction, half its width; null if none is within `far`. In the city.
+fn _road_near(t Town, x f64, z f64, far f64, biggest) f64[]
+  c = t.city
+  tile = _tile_of(t, x, z)
+  best = far
+  let r f64[] = null
+  for row in max(tile / t._wide - 1, 0)..min(tile / t._wide + 2, t._high)
+    for col in max(tile % t._wide - 1, 0)..min(tile % t._wide + 2, t._wide)
+      n = row * t._wide + col
+      for i in t._part_from[n]..t._part_from[n + 1]
+        w = t._parts[i]
+        line = t._part_line[w]
+        k = c.line_kind[line]
+        if k > biggest and (k != 12 or biggest < 4) or k > 12: continue
+        if _on_ground and t._risen[line]: continue
+        o = t._part_at[w] * 2
+        ax = c.points[o]
+        az = c.points[o + 1]
+        dx = c.points[o + 2] - ax
+        dz = c.points[o + 3] - az
+        l = dx * dx + dz * dz
+        m = max(min(((x - ax) * dx + (z - az) * dz) / l, 1.0), 0.0)
+        ex = ax + dx * m - x
+        ez = az + dz * m - z
+        d = sqrt(ex * ex + ez * ez)
+        if d < best
+          best = d
+          l = sqrt(l)
+          r = [x + ex, z + ez, dx / l, dz / l, c.line_wide[line] / 2, float(line), d]
+        end
+      end
+    end
+  end
+  ret r
+end
+
+# --- traffic lights and signs ---
+# A face that looks against the way (dx, dz): half its width, from y0 to y1. what: the number of the picture for its paint.
+fn _face(x f64, z f64, dx f64, dz f64, half f64, y0 f64, y1 f64, what, row, kind f64)
+  ax = -dz * half
+  az = dx * half
+  _wall(x + ax, z + az, x - ax, z - az, y0, y1, what + 0.01, what + 0.99, row + 0.01, row + 0.99, kind, 1)
+end
+
+fn _light_head(x f64, z f64, dx f64, dz f64, y f64, when, big bool)
+  k = 1.25 if big else 1.0
+  _block(x + dx * 0.12, z + dz * 0.12, -dz, dx, 0.17 * k, 0.11, y, y + 0.98 * k, 23.5, 23.5)
+  for i in 3: _face(x - dx * 0.005, z - dz * 0.005, dx, dz, 0.135 * k, y + (0.69 - i * 0.31) * k, y + (0.96 - i * 0.31) * k, when, i, 21.5)
+  # how many seconds are left
+  bx = x + dz * 0.40 * k
+  bz = z - dx * 0.40 * k
+  _block(bx + dx * 0.12, bz + dz * 0.12, -dz, dx, 0.20 * k, 0.09, y + 0.60 * k, y + 0.98 * k, 23.5, 23.5)
+  _face(bx + dx * 0.015, bz + dz * 0.015, dx, dz, 0.18 * k, y + 0.62 * k, y + 0.96 * k, when, 3, 21.5)
+end
+
+fn _lights_here(t Town, l _Lights)
+  c = t.city
+  near = _roads_around(t, l.x, l.z, 62)
+  # plain asphalt in the middle
+  a0 = 5.2 - l.far[0]
+  a1 = l.far[1] - 5.2
+  b0 = 5.2 - l.far[2]
+  b1 = l.far[3] - 5.2
+  if a1 - a0 > 2.0 and b1 - b0 > 2.0
+    k = 0
+    for i, u in [a0, a0, a1, a1]
+      v = b0 if i == 0 or i == 3 else b1
+      q = _v(l.x - _x0 + l.ux * u - l.uz * v, 0, l.z - _z0 + l.uz * u + l.ux * v, 0, _road_way(12, 12.6), 0, 0, 0, 1 + 11.5 / 16)
+      if i == 0: k = q
+    end
+    _whole(k, 4)
+  end
+  for turn_ in 4
+    street = turn_ / 2
+    f = 1.0 if turn_ % 2 == 0 else -1.0
+    dx = (l.ux if street == 0 else -l.uz) * f    # those who drive this way see them
+    dz = (l.uz if street == 0 else l.ux) * f
+    far = l.stop[turn_]
+    cx = l.x - dx * far
+    cz = l.z - dz * far
+    best = 1.0e9
+    x = 0.0
+    z = 0.0
+    line = -1
+    for w in near
+      o = t._part_line[w]
+      q = t._part_at[w]
+      s = _step(c, q)
+      if s < 0.05: continue
+      px = (c.points[q * 2 + 2] - c.points[q * 2]) / s
+      pz = (c.points[q * 2 + 3] - c.points[q * 2 + 1]) / s
+      k = px * dx + pz * dz
+      if abs(k) < 0.8 or (k < 0.0 and c.line_flags[o] & 1 != 0): continue
+      m = ((cx - c.points[q * 2]) * dx + (cz - c.points[q * 2 + 1]) * dz) / k
+      if m < s * t._part_no[w] / t._part_many[w] - 0.5 or m > s * (t._part_no[w] + 1) / t._part_many[w] + 0.5: continue
+      ax = c.points[q * 2] + px * m
+      az = c.points[q * 2 + 1] + pz * m
+      off = abs((az - cz) * dx - (ax - cx) * dz)
+      if off > max(l.far[2 - street * 2], l.far[3 - street * 2]): continue
+      if c.line_kind[o] * 100 + off < best
+        best = c.line_kind[o] * 100 + off
+        x = ax
+        z = az
+        line = o
+      end
+    end
+    if line < 0 or t._risen[line]: continue
+    x -= _x0
+    z -= _z0
+    rx = -dz                                     # to the right
+    rz = dx
+    half = c.line_wide[line] / 2
+    one = c.line_flags[line] & 1 != 0
+    # the line where they stop
+    e = -half + 0.35 if one else 0.2
+    up = _road_way(half, 14)
+    a = _v(x - dx * 0.2 + rx * e, 0, z - dz * 0.2 + rz * e, 0, up, 0, 0, 0.9, 1 + 8.5 / 16)
+    _v(x - dx * 0.2 + rx * (half - 0.35), 0, z - dz * 0.2 + rz * (half - 0.35), 0, up, 0, 0, 0.9, 1 + 8.5 / 16)
+    _v(x + dx * 0.2 + rx * (half - 0.35), 0, z + dz * 0.2 + rz * (half - 0.35), 0, up, 0, 0, 0.9, 1 + 8.5 / 16)
+    _v(x + dx * 0.2 + rx * e, 0, z + dz * 0.2 + rz * e, 0, up, 0, 0, 0.9, 1 + 8.5 / 16)
+    _whole(a, 4)
+    # where people go over, if the map has none there
+    if not _walks_over(t, x + _x0 + dx * 2.5, z + _z0 + dz * 2.5, dx, dz, half + 4): _stripes(x + dx * 2.6, z + dz * 2.6, dx, dz, half - 0.3, 1.5)
+    # the post
+    px = 0.0
+    pz = 0.0
+    off = 0.0
+    for q in 9
+      off = half + 1.0 + q * 0.6
+      px = x + dx * 1.2 + rx * off
+      pz = z + dz * 1.2 + rz * off
+      if _free(px, pz): break
+      if q == 8: off = 0
+    end
+    if off == 0.0: continue
+    when = (l.when + street * _CYCLE / 2) % _CYCLE
+    _stand(px, pz)
+    if half > 4.6
+      reach = min(off + (half - 2.2 if one else -1.6), 7.5)
+      _block(px, pz, dx, dz, 0.09, 0.09, 0, 6.1, 18.5, 18.5)
+      _block(px - rx * reach / 2, pz - rz * reach / 2, rx, rz, reach / 2, 0.05, 5.95, 6.07, 18.5, 18.5)
+      _light_head(px - rx * reach - dx * 0.2, pz - rz * reach - dz * 0.2, dx, dz, 5.1, when, true)
+      _light_head(px - dx * 0.25, pz - dz * 0.25, dx, dz, 2.5, when, false)
+    else
+      _block(px, pz, dx, dz, 0.06, 0.06, 0, 3.5, 18.5, 18.5)
+      _light_head(px - dx * 0.22, pz - dz * 0.22, dx, dz, 2.5, when, false)
+    end
+    _solid(px, pz, 0, 0.2, 0.2, 3.4)
+  end
+end
+
+# Does the map have a crossing for people there, on a road with the direction dx dz?
+fn _walks_over(t Town, x f64, z f64, dx f64, dz f64, wide f64) bool
+  c = t.city
+  tile = _tile_of(t, x, z)
+  for row in max(tile / t._wide - 1, 0)..min(tile / t._wide + 2, t._high)
+    for col in max(tile % t._wide - 1, 0)..min(tile % t._wide + 2, t._wide)
+      for i in t._spot_from[row * t._wide + col]..t._spot_from[row * t._wide + col + 1]
+        o = t._spots[i]
+        ex = c.spot_x[o] - x
+        ez = c.spot_z[o] - z
+        if c.spot_kind[o] == 2 and abs(ex * dx + ez * dz) < 9.0 and abs(ez * dx - ex * dz) < wide: ret true
+      end
+    end
+  end
+  ret false
+end
+
+# Is this place of the city in the middle of a crossing with lights? There are no lines on the asphalt.
+fn _in_crossing(t Town, x f64, z f64, more f64) bool
+  for l in t._lights
+    ex = x - l.x
+    ez = z - l.z
+    if ex * ex + ez * ez > 3000.0: continue
+    u = ex * l.ux + ez * l.uz
+    v = ez * l.ux - ex * l.uz
+    if u > 5 - l.far[0] - more and u < l.far[1] - 5 + more and v > 5 - l.far[2] - more and v < l.far[3] - 5 + more: ret true
+  end
+  ret false
+end
+
+# White stripes over a road: its direction, half its width, half of how long they are.
+fn _stripes(x f64, z f64, ux f64, uz f64, h f64, l f64)
+  up = _road_way(h, 14)
+  a = _v(x - ux * l + uz * h, 0, z - uz * l - ux * h, 0, up, 0, 0, 0.3, 1 + 8.5 / 16)
+  _v(x - ux * l - uz * h, 0, z - uz * l + ux * h, 0, up, 0, 0, 0.3 + h * 2, 1 + 8.5 / 16)
+  _v(x + ux * l - uz * h, 0, z + uz * l + ux * h, 0, up, 0, 4, 0.3 + h * 2, 1 + 8.5 / 16)
+  _v(x + ux * l + uz * h, 0, z + uz * l - ux * h, 0, up, 0, 4, 0.3, 1 + 8.5 / 16)
+  _whole(a, 4)
+end
+
+# A sign on a post for those who go this way: 0 one way 1 no entry 2 crossing 3 bus stop 4 main road 5 give way 6 not faster than 60, 7 than 40
+fn _sign(x f64, z f64, dx f64, dz f64, what)
+  if not _free(x, z): ret
+  _stand(x, z)
+  _block(x + dx * 0.05, z + dz * 0.05, dx, dz, 0.03, 0.03, 0, 2.95, 18.5, 18.5)
+  _face(x, z, dx, dz, 0.33, 2.25, 2.91, what, 0, 22.5)
+  _face(x + dx * 0.012, z + dz * 0.012, -dx, -dz, 0.33, 2.25, 2.91, what, 1, 22.5)
+  _solid(x, z, 0, 0.15, 0.15, 2.9)
+end
+
+# Does the street go on behind its first or last place in the same way?
+fn _goes_on(t Town, line, end_ bool) bool
+  c = t.city
+  q = c.line_from[line + 1] / 2 - 1 if end_ else c.line_from[line] / 2
+  x = c.points[q * 2]
+  z = c.points[q * 2 + 1]
+  o = q - 1 if end_ else q
+  l = max(_step(c, o), 0.01)
+  ux = (c.points[o * 2 + 2] - c.points[o * 2]) / l
+  uz = (c.points[o * 2 + 3] - c.points[o * 2 + 1]) / l
+  for w in _roads_around(t, x, z, 5)
+    n = t._part_line[w]
+    if n == line or c.line_flags[n] & 1 == 0: continue
+    k = c.line_from[n] / 2 if end_ else c.line_from[n + 1] / 2 - 1
+    if abs(c.joints[k * 2] - c.joints[q * 2]) + abs(c.joints[k * 2 + 1] - c.joints[q * 2 + 1]) > 2.0: continue
+    s = max(_step(c, t._part_at[w]), 0.01)
+    p = t._part_at[w] * 2
+    if (c.points[p + 2] - c.points[p]) / s * ux + (c.points[p + 3] - c.points[p + 1]) / s * uz > 0.75: ret true
+  end
+  ret false
+end
+
+# One way streets: arrows on the asphalt, a blue sign where they begin, a red one where they end.
+fn _one_way(t Town, w, half f64, p f64[], l f64, from f64)
+  c = t.city
+  line = t._part_line[w]
+  ux = (p[4] - p[0]) / l
+  uz = (p[5] - p[1]) / l
+  many = max(int((half * 2 - 0.4) / 3.2), 1)
+  n = int(ceil((from - 14) / 42))
+  while n * 42.0 + 14 < from + l
+    at = n * 42.0 + 14 - from
+    for i in many
+      side = -half + (i + 0.5) * half * 2 / many
+      x = p[0] + ux * at - uz * side
+      z = p[1] + uz * at + ux * side
+      if _in_crossing(t, x + _x0, z + _z0, 8): continue
+      up = _road_way(half, 14)
+      a = _v(x - ux * 2 + uz * 0.6, 0, z - uz * 2 - ux * 0.6, 0, up, 0, -0.6, -2, 1 + 12.5 / 16)
+      _v(x - ux * 2 - uz * 0.6, 0, z - uz * 2 + ux * 0.6, 0, up, 0, 0.6, -2, 1 + 12.5 / 16)
+      _v(x + ux * 2 - uz * 0.6, 0, z + uz * 2 + ux * 0.6, 0, up, 0, 0.6, 2, 1 + 12.5 / 16)
+      _v(x + ux * 2 + uz * 0.6, 0, z + uz * 2 - ux * 0.6, 0, up, 0, -0.6, 2, 1 + 12.5 / 16)
+      _whole(a, 4)
+    end
+    n += 1
+  end
+  if l < 6.0: ret
+  q = t._part_at[w]
+  if q == c.line_from[line] / 2 and t._part_no[w] == 0 and not _goes_on(t, line, false)
+    _sign(p[0] + ux * 9 - uz * (half + 0.9), p[1] + uz * 9 + ux * (half + 0.9), ux, uz, 0)
+  end
+  if q == c.line_from[line + 1] / 2 - 2 and t._part_no[w] == t._part_many[w] - 1 and not _goes_on(t, line, true)
+    for f in [1.0, -1.0]: _sign(p[4] - ux * 9 - uz * (half + 0.9) * f, p[5] - uz * 9 + ux * (half + 0.9) * f, -ux, -uz, 1)
+  end
+end
+
+fn _spot(t Town, i, tile, level)
+  c = t.city
+  k = c.spot_kind[i]
+  x = c.spot_x[i]
+  z = c.spot_z[i]
+  if k == 6
+    if _wide_free(x - _x0, z - _z0): _tree(x - _x0, z - _z0, i * 3 + tile, level, 0)
+    ret
+  end
+  if k == 2
+    r = _road_near(t, x, z, 13, 5)
+    if r == null or r[6] > max(r[4] + 1.5, 6.0): ret
+    if _raised(t, r) > 0.1 or _in_crossing(t, x, z, -1.5): ret
+    for q in t._spot_from[tile]..t._spot_from[tile + 1]          # the map has one for each half of the street: only one of two close together
+      o = t._spots[q]
+      if o >= i or c.spot_kind[o] != 2: continue
+      ex = c.spot_x[o] - x
+      ez = c.spot_z[o] - z
+      if abs(ex * r[2] + ez * r[3]) < 8.0 and abs(ez * r[2] - ex * r[3]) < r[4] + 3: ret
+    end
+    h = min(r[4], 12.0) - 0.3
+    x = r[0] - _x0
+    z = r[1] - _z0
+    _stripes(x, z, r[2], r[3], h, 2)
+    if level == 0 and r[4] > 3.4                  # signs for both ways
+      for f in [1.0, -1.0]: _sign(x + (-r[3] * (r[4] + 0.9) - r[2] * 2.6) * f, z + (r[2] * (r[4] + 0.9) - r[3] * 2.6) * f, r[2] * f, r[3] * f, 2)
+    end
+    ret
+  end
+  if level > 0: ret
+  if k == 3
+    r = _road_near(t, x, z, 25, 5)
+    if r == null: ret
+    if _raised(t, r) > 0.1: ret
+    # on the side of the road where the map has it
+    f = 1.0 if (x - r[0]) * -r[3] + (z - r[1]) * r[2] >= 0.0 else -1.0
+    px = r[0] - _x0 - r[3] * (r[4] + 2.6) * f
+    pz = r[1] - _z0 + r[2] * (r[4] + 2.6) * f
+    ox = -r[3] * f
+    oz = r[2] * f
+    _stand(px, pz)
+    _low = -0.4
+    _block(px, pz, r[2], r[3], 2.4, 0.95, 2.45, 2.60, 18.5, 8.8)
+    _block(px + ox * 0.8, pz + oz * 0.8, r[2], r[3], 2.3, 0.03, 0.35, 2.3, 18.7, 18.5)
+    for q in 2
+      e = 2.25 if q == 0 else -2.25
+      _block(px + r[2] * e + ox * 0.8, pz + r[3] * e + oz * 0.8, r[2], r[3], 0.05, 0.05, 0, 2.45, 18.5, 18.5)
+      _block(px + r[2] * e - ox * 0.7, pz + r[3] * e - oz * 0.7, r[2], r[3], 0.05, 0.05, 0, 2.45, 18.5, 18.5)
+    end
+    _block(px + ox * 0.45, pz + oz * 0.45, r[2], r[3], 1.7, 0.2, 0.40, 0.46, 11.5, 11.5)
+    _solid(px + ox * 0.6, pz + oz * 0.6, atan2(r[3], r[2]), 4.6, 0.5, 2.5)
+    _low = 0
+    _sign(px - r[2] * f * 3.2, pz - r[3] * f * 3.2, r[2] * f, r[3] * f, 3)
+  end
+end
+
+# --- far away: only the big houses of a block, and one picture for the ground ---
+fn _far_block(t Town, b) Model       # its houses and roads are made already
+  bw = t._wide / _BLOCK
+  bh = t._high / _BLOCK
+  _lies_from = len(_o)
+  _ground_of(t, 16, b % bw * 256.0 / bw, b / bw * 256.0 / bh, (b % bw + 1) * 256.0 / bw, (b / bw + 1) * 256.0 / bh, 17.5)
+  ret _end_piece(t, t._picture, TILE * _BLOCK)
+end
+
+global _FAR_COLOR = [0, 0x7E7C62, 0x74783C, 0x4A5A26, 0x3A5A60, 0x807A6C, 0x8A877E, 0x74734C, 0x6E7A40, 0x8A7E54, 0x7C7A60, 0x988868, 0x7C7E40, 0x6A6966, 0x8A877E]
+fn _paint_far(t Town) Picture3d
+  c = t.city
+  w = 2048
+  scale = w / (t._wide * TILE)
+  h = int(t._high * TILE * scale)
+  s = new_sheet3d(w, h, t._west, t._north, scale, 0x8E8258)
+  for kind in _ORDER
+    for i, k in c.area_kind
+      if k == kind: sheet_fill3d(s, c.area_points, c.ring_from, c.area_from[i], c.area_from[i + 1], _FAR_COLOR[k], 1)
+    end
+  end
+  for i in len(c.house_x)                        # homes: roofs and trees between them
+    x = int((c.house_x[i] - t._west) * scale)
+    y = int((c.house_z[i] - t._north) * scale)
+    if x < 1 or y < 1 or x > w - 2 or y > h - 2: continue
+    p = s.points + (y * w + x) * 4
+    m = min(int(c.house_long[i] * c.house_wide[i] * scale * scale * 256), 220)
+    for k in 3: p[k] = p[k] + (([0x60, 0x66, 0x6E][k]) - p[k]) * m / 256
+    p[3] = 255                                   # lights at night
+    p = p + (w * 4 if i % 2 == 0 else 4)
+    for k in 3: p[k] = p[k] + (([0x26, 0x50, 0x46][k]) - p[k]) * 60 / 256
+  end
+  for i, k in c.line_kind
+    if k < 5 or k == 12: sheet_line3d(s, c.points, c.line_from[i], c.line_from[i + 1], max(c.line_wide[i], 7.0), 0x6C6A66, 0.9 if k < 4 else 0.5)
+    elif k == 17 or k == 18: sheet_line3d(s, c.points, c.line_from[i], c.line_from[i + 1], max(c.line_wide[i], 9.0), 0x3A5A60, 0.8)
+  end
+  p = new Picture3d
+  p.width = w
+  p.height = h
+  p.points = str_from(s.points, w * h * 4)
+  ret p
+end
+
+# The ground beyond the blocks that are made now: squares of 256 m, a little lower, so that it is hidden where a block is.
+fn _far_ground(t Town, col, row, reach)
+  if t._frame != null: free_model3d(t.root, t._frame)
+  _begin_piece(t._west, t._north)
+  w = t._wide + 1
+  used = new i32[w * (t._high + 1)]
+  for k in t._high
+    for i in t._wide
+      if abs(i / _BLOCK - col) < reach and abs(k / _BLOCK - row) < reach: continue
+      let p i32[4]
+      for q in 4
+        a = i + [0, 1, 1, 0][q]
+        b = k + q / 2
+        n = b * w + a
+        if used[n] == 0
+          at = b * 4 * t._across + a * 4
+          l = 1 / sqrt(1 + t._east[at] * t._east[at] + t._south[at] * t._south[at])
+          used[n] = _v(a * TILE, t._h[at] - 3, b * TILE, -t._east[at] * l, l, -t._south[at] * l, a * 256.0 / t._wide, b * 256.0 / t._high, 17.5) + 1
+        end
+        p[q] = used[n] - 1
+      end
+      _three(p[0], p[2], p[1])
+      _three(p[0], p[3], p[2])
+    end
+  end
+  if len(_o) == 0: _three(_v(0, -90, 0, 0, 1, 0, 1, 1, 17.5), _v(0, -90, 1, 0, 1, 0, 1, 1, 17.5), _v(1, -90, 0, 0, 1, 0, 1, 1, 17.5))
+  t._frame = _end_piece(t, t._picture, 0)
+  t._frame.visible = true
+end
+
+# The land around the city as far as one sees, the mountains too.
+fn _far_hills(t Town) Model
+  _begin_piece(t._west, t._north)
+  side = TILE * _BLOCK
+  w = t._wide / _BLOCK + 2 * _OUT + 1
+  h = t._high / _BLOCK + 2 * _OUT + 1
+  g = t._wild
+  for i in w * h
+    a = i - 1 if i % w > 0 else i
+    b = i + 1 if i % w < w - 1 else i
+    c = i - w if i >= w else i
+    d = i + w if i < w * h - w else i
+    east = (g[b] - g[a]) / side / (b - a)
+    south = (g[d] - g[c]) / side / ((d - c) / w)
+    l = 1 / sqrt(1 + east * east + south * south)
+    _v((i % w - _OUT) * side, g[i], (i / w - _OUT) * side, -east * l, l, -south * l, 1, 1, 17.5)
+  end
+  for i in w * h
+    a = i % w - _OUT
+    b = i / w - _OUT
+    if i % w == w - 1 or i >= w * h - w or (a >= 0 and b >= 0 and a < t._wide / _BLOCK and b < t._high / _BLOCK): continue
+    _three(i, i + w + 1, i + 1)
+    _three(i, i + w, i + w + 1)
+  end
+  # the edge of the city lies a little lower: closed from there down
+  m = _end_piece(t, t._picture, 0)
+  m.visible = true
+  ret m
+end
+
+# --- what is made, and when ---
+fn _clear_air()                                  # a city is seen from afar, except on a day with fog
+  if stage3d().fog > 150.0: fog(0)
+  look.dust = 0                                  # the streets are clean
+  if look.mist < 0.02
+    look.mist = min(max(look.mist, 0.00005), 0.00009)       # far hills turn blue
+    look.mist_height = 700
+  end
+end
+
+global _drawn = false                # a picture was made since the last look at what is solid
+
+fn _look(x f64, y f64, z f64)
+  _drawn = true
+  for t in _towns
+    _look_from(t, x + t.x, z + t.z)
+    near3d(max((y - town_height(t, x, z)) * 0.2, 0.15))
+  end
+end
+
+# Makes it, or goes on with it if there is time. False: not ready yet, or another one is being made.
+fn _piece(t Town, n, level, until f64) bool
+  if _job == null
+    if seconds() >= until: ret false
+    _start_piece(t, n, level)
+  end
+  if _job.tile != n or _job.level != level: ret false
+  if not _go_on_piece(t, until): ret false
+  to = [t._near, t._mid, t._blocks][level]
+  to[n] = _job.made
+  _job = null
+  ret true
+end
+
+fn _look_from(t Town, x f64, z f64)
+  began = seconds()
+  jump = abs((x - t._west) / TILE - t._tc - 0.5) > 2.0 or abs((z - t._north) / TILE - t._tr - 0.5) > 2.0
+  now = not t._ready or jump or filming3d()      # everything at once: at the beginning, somewhere else, and for a film
+  until = 1.0e9 if now else began + 0.0035
+  if _job != null: if not _piece(t, _job.tile, _job.level, until): ret
+  side = TILE * _BLOCK
+  bw = t._wide / _BLOCK
+  bh = t._high / _BLOCK
+  col = int(floor((x - t._west) / side))
+  row = int(floor((z - t._north) / side))
+  fx = (x - t._west) / side - t._col
+  fz = (z - t._north) / side - t._row
+  if not t._ready or fx < -0.1 or fx > 1.1 or fz < -0.1 or fz > 1.1
+    t._whole = false
+    t._col = col
+    t._row = row
+    _far_ground(t, col, row, int(t.far / side) + 1)
+  end
+  gx = (x - t._west) / TILE - t._tc
+  gz = (z - t._north) / TILE - t._tr
+  if not t._ready or gx < -0.15 or gx > 1.15 or gz < -0.15 or gz > 1.15
+    t._whole = false
+    t._tc = int(floor((x - t._west) / TILE))
+    t._tr = int(floor((z - t._north) / TILE))
+  end
+  if t._whole: ret
+  t._whole = true
+  # near ones, then the tiles around, then blocks
+  for i in 9
+    a = t._tc + [0, 1, -1, 0, 0, 1, 1, -1, -1][i]
+    b = t._tr + [0, 0, 0, 1, -1, 1, -1, 1, -1][i]
+    if a < 0 or b < 0 or a >= t._wide or b >= t._high: continue
+    n = b * t._wide + a
+    if t._near[n] != null: continue
+    if not _piece(t, n, 0, until): t._whole = false
+  end
+  for br in max(t._row - 1, 0)..min(t._row + 2, bh)
+    for bc in max(t._col - 1, 0)..min(t._col + 2, bw)
+      for i in _BLOCK * _BLOCK
+        n = (br * _BLOCK + i / _BLOCK) * t._wide + bc * _BLOCK + i % _BLOCK
+        if t._mid[n] != null: continue
+        if not _piece(t, n, 1, until): t._whole = false
+      end
+    end
+  end
+  reach = int(t.far / side) + 1
+  for br in max(t._row - reach, 0)..min(t._row + reach + 1, bh)
+    for bc in max(t._col - reach, 0)..min(t._col + reach + 1, bw)
+      b = br * bw + bc
+      if t._blocks[b] != null: continue
+      if not _piece(t, b, 2, until): t._whole = false
+    end
+  end
+  # what is seen, and what is not needed any more
+  for b, m in t._blocks
+    bc = b % bw - t._col
+    br = b / bw - t._row
+    whole = abs(bc) < 2 and abs(br) < 2
+    for i in _BLOCK * _BLOCK
+      n = (b / bw * _BLOCK + i / _BLOCK) * t._wide + b % bw * _BLOCK + i % _BLOCK
+      if t._mid[n] == null: whole = false
+    end
+    if m != null
+      m.visible = not whole and abs(bc) <= reach and abs(br) <= reach
+      if abs(bc) > reach + 1 or abs(br) > reach + 1
+        free_model3d(t.root, m)
+        t._blocks[b] = null
+      end
+    end
+    if abs(bc) > 3 and abs(br) > 3: continue
+    for i in _BLOCK * _BLOCK
+      n = (b / bw * _BLOCK + i / _BLOCK) * t._wide + b % bw * _BLOCK + i % _BLOCK
+      a = n % t._wide - t._tc
+      r = n / t._wide - t._tr
+      close = abs(a) < 2 and abs(r) < 2
+      if t._near[n] != null
+        t._near[n].visible = whole and close
+        if abs(a) > 2 or abs(r) > 2
+          free_model3d(t.root, t._near[n])
+          t._near[n] = null
+          t._hard[n] = null
+        end
+      end
+      if t._mid[n] != null
+        t._mid[n].visible = whole and not (close and t._near[n] != null)
+        if abs(bc) > 2 or abs(br) > 2
+          free_model3d(t.root, t._mid[n])
+          t._mid[n] = null
+        end
+      end
+    end
+  end
+  t._ready = true
+end
+
+# --- solid things near the camera ---
+fn _keep_solid(dt f64)
+  _clock += dt
+  if _clock > 4000.0: _clock -= 4000.0
+  lamp_clock3d(_clock)
+  _clear_air()
+  if dt < 0.0: ret
+  for t in _towns
+    t._next -= dt
+    if t._next > 0.0: continue
+    t._next = 0.15
+    s = stage3d()
+    e = eye3d()                                  # nothing was drawn there yet
+    if not t._ready or not _drawn: _look_from(t, e[0] + t.x, e[2] + t.z)
+    _drawn = false
+    x = s.look_x
+    z = s.look_z
+    i = 0
+    while i < len(t._bodies)                     # far ones go
+      b = t._bodies[i]
+      if abs(b.x - x) > 75.0 + b.model.sx * 50 or abs(b.z - z) > 75.0 + b.model.sx * 50
+        remove_body(b)
+        t._bodies[i] = t._bodies[-1]
+        t._body_of[i] = t._body_of[-1]
+        pop(t._bodies)
+        pop(t._body_of)
+      else: i += 1
+    end
+    for q in 9
+      a = t._tc + q % 3 - 1
+      r = t._tr + q / 3 - 1
+      if a < 0 or r < 0 or a >= t._wide or r >= t._high: continue
+      n = r * t._wide + a
+      h = t._hard[n]
+      if h == null: continue
+      ox = t._west + a * TILE - t.x
+      oz = t._north + r * TILE - t.z
+      for k in len(h) / 9
+        o = k * 9
+        far = 45 + h[o + 3] / 2
+        if abs(h[o] + ox - x) > far or abs(h[o + 1] + oz - z) > far: continue
+        name = n * 4096 + k
+        if name in t._body_of: continue
+        m = put(group(), h[o] + ox, h[o + 6] + h[o + 5] / 2, h[o + 1] + oz)
+        turn(m, h[o + 8], -h[o + 2] * 57.29577951308232, h[o + 7])
+        push(t._bodies, body_box(m, h[o + 3], h[o + 5], h[o + 4], 0, 0))
+        push(t._body_of, name)
+      end
+    end
+  end
+end
+
+# --- for your program ---
+fn town(c City, place str) Town
+  t = new Town
+  t.city = c
+  t.far = 5000
+  t._bodies = new Body[0]
+  t._body_of = new i32[0]
+  p = city_place(c, place) if place != "" else [0.0, 0.0]
+  if p == null
+    like = city_like(c, place)
+    if like != "": print(f"town: this city has no place named {place}; '{like}' is taken")
+    else: print(f"town: this city has no place named {place}, its middle is taken. Some of its places: {city_quarters(c, 12)}")
+    p = city_place(c, like) if like != "" else [0.0, 0.0]
+  end
+  t.x = floor(p[0])
+  t.z = floor(p[1])
+  _apart(c)
+  _index(t)
+  _heights(t)
+  _rise(t)
+  _land = t
+  _find_lights(t)
+  _find_signs(t)
+  t._picture = _paint_far(t)
+  t.root = show(group())
+  t._hills = _far_hills(t)
+  d = new f32[0]                                 # nothing to be seen, only how far the ground goes: physics asks _scene_high
+  for i in 18: push(d, (50000.0 if i % 6 != 1 else 4000.0) * (1.0 if i < 12 else -1.0) if i % 6 < 3 else 1.0 if i % 6 == 4 else 0.0)
+  show(land_shape(mesh3d(d, 0), 100000, _scene_high))
+  push(_towns, t)
+  if look == null: film("day")
+  on_view3d(_look)
+  sun_reach3d(110)
+  far_end3d(70000)
+  each_frame3d(_keep_solid)
+  ret t
+end
+
+fn town_far(t Town, metres f64)
+  t.far = metres
+  t._whole = false
+  if t._ready: _far_ground(t, t._col, t._row, int(t.far / (TILE * _BLOCK)) + 1)
+end
+
+fn town_place(t Town, name str) f64[]
+  p = city_place(t.city, name)
+  ret null if p == null else [p[0] - t.x, p[1] - t.z]
+end
+
+# Another time of the day and weather while the game goes on: day morning sunset night fog storm, and none rain snow dust.
+fn town_sky(t Town, name str, sky_ str)
+  bars = look.bars
+  blur = look.blur
+  weather("none")
+  mood(name)
+  look.bars = bars
+  look.blur = blur
+  weather(sky_)
+  _clear_air()
+end
+
+# How high the ground is there; 0 at 0,0.
+fn town_height(t Town, x f64, z f64) f64
+  _land = t
+  ret _high(x + t.x, z + t.z)
+end
+
+fn town_street(t Town, x f64, z f64) str
+  c = t.city
+  x += t.x
+  z += t.z
+  tile = _tile_of(t, x, z)
+  best = 0
+  far = 30.0
+  for q in 9
+    n = _near_tile(t, tile % t._wide - 1, tile / t._wide - 1, q)
+    if n < 0: continue
+    for i in t._part_from[n]..t._part_from[n + 1]
+      w = t._parts[i]
+      line = t._part_line[w]
+      if c.line_name[line] == 0 or c.line_kind[line] > 14: continue
+      o = t._part_at[w] * 2
+      d = _off_line(c.points[o], c.points[o + 1], c.points[o + 2], c.points[o + 3], x, z) - c.line_wide[line] / 2
+      if d < far
+        far = d
+        best = c.line_name[line]
+      end
+    end
+  end
+  ret c.names[best]
+end
+
+fn town_road(t Town, x f64, z f64) f64[]
+  let r f64[] = null
+  far = 40.0
+  _on_ground = true
+  while r == null and far < 260.0
+    r = _road_near(t, x + t.x, z + t.z, far, 4)
+    far = far * 2.5
+  end
+  _on_ground = false
+  if r == null: ret [x, z, 0.0]
+  side = max(r[4] * 0.5, 1.0)
+  ret [r[0] - t.x - r[3] * side, r[1] - t.z + r[2] * side, atan2(r[2], r[3]) * 57.29577951308232]
+end
+
+# What the car c does wrong just now: "red" it went over the line while the light is red, "way" it goes against a one-way street, "" nothing.
+# Ask before every picture.
+global _fault_time = 0.0
+global _fault_x = 0.0
+global _fault_z = 0.0
+global _fault_way = 0
+fn town_fault(t Town, c Car) str
+  x = c.x + t.x
+  z = c.z + t.z
+  mx = x - _fault_x
+  mz = z - _fault_z
+  _fault_x = x
+  _fault_z = z
+  step = sqrt(mx * mx + mz * mz)
+  if step > 8.0 or step < 0.01: ret ""                          # it was put somewhere else, or it stands
+  ux = mx / step
+  uz = mz / step
+  for l in t._lights
+    dx = x - l.x
+    dz = z - l.z
+    if abs(dx) > 60.0 or abs(dz) > 60.0: continue
+    for street in 2
+      f = ux * l.ux + uz * l.uz if street == 0 else uz * l.ux - ux * l.uz
+      if abs(f) < 0.75: continue
+      s = 1.0 if f > 0.0 else -1.0
+      u = (dx * l.ux + dz * l.uz if street == 0 else dz * l.ux - dx * l.uz) * s
+      v = dz * l.ux - dx * l.uz if street == 0 else dx * l.ux + dz * l.uz
+      far = l.stop[street * 2 + (0 if f > 0.0 else 1)] - 2.0      # its nose
+      if u < -far or u - step >= -far or abs(v) > max(l.far[2 - street * 2], l.far[3 - street * 2]): continue
+      if _light_now(l, street) == 0: ret "red"
+    end
+  end
+  now = seconds()
+  if now < _fault_time: ret ""
+  _fault_time = now + 0.2
+  city = t.city
+  tile = _tile_of(t, x, z)
+  against = false
+  right = false
+  for q in 9
+    n = _near_tile(t, tile % t._wide - 1, tile / t._wide - 1, q)
+    if n < 0: continue
+    for i in t._part_from[n]..t._part_from[n + 1]
+      w = t._parts[i]
+      line = t._part_line[w]
+      if city.line_kind[line] > 6 and city.line_kind[line] != 12: continue
+      o = t._part_at[w] * 2
+      p = city.points
+      if _off_line(p[o], p[o + 1], p[o + 2], p[o + 3], x, z) > city.line_wide[line] / 2: continue
+      lx = p[o + 2] - p[o]
+      lz = p[o + 3] - p[o + 1]
+      along = (lx * ux + lz * uz) / max(sqrt(lx * lx + lz * lz), 0.01)
+      if city.line_flags[line] & 1 != 0 and along < -0.8: against = true
+      else: right = true
+    end
+  end
+  _fault_way = _fault_way + 1 if against and not right and abs(c.speed) > 2.0 else 0
+  ret "way" if _fault_way > 2 else ""
+end
+
+# --- life: cars and people on the real streets around the camera ---
+struct Place
+  name str
+  x f64
+  z f64
+end
+
+struct _Driver
+  p Person
+  rides bool                         # in a car
+  way f64[]                          # x z of the places it goes along
+  line i32                           # where the way ends: a line, a point of it, 1 or -1
+  at i32
+  dir i32
+  lane i32
+  off f64
+end
+
+global _drivers _Driver[]
+global _seed = 1
+
+fn _chance() f64
+  _seed += 1
+  ret _luck(_seed, 77)
+end
+
+fn _middle() f64[]                   # what the camera looks at: the hero
+  s = stage3d()
+  ret [s.look_x, s.look_z]
+end
+
+# The way goes on along its line for some metres, and at its end into another street.
+fn _go_on(t Town, d _Driver, metres f64) bool                      # false: a dead end
+  c = t.city
+  gone = 0.0
+  let b f64[4]
+  if d.way == null: d.way = new f64[0]
+  for step in 200
+    if gone > metres: ret true
+    first = c.line_from[d.line] / 2
+    last = c.line_from[d.line + 1] / 2 - 1
+    _bend(c, d.line, d.at, b)
+    half = c.line_wide[d.line] / 2
+    side = half + 1.6
+    if d.rides
+      if c.line_flags[d.line] & 1 != 0
+        n = max(int((half * 2 - 0.4) / 3.2), 1)
+        side = -half + (min(d.lane, n - 1) + 0.5) * half * 2 / n
+      else
+        n = max(int((half - 0.2) / 3.2), 1)
+        side = (min(d.lane, n - 1) + 0.5) * half / n
+      end
+    end
+    side = (side + d.off) * (d.dir if d.rides or c.line_flags[d.line] & 1 == 0 else 1)
+    x = b[0] - t.x - b[2] * side
+    z = b[1] - t.z - b[3] * side
+    n = len(d.way)
+    if n > 1: gone += sqrt((x - d.way[n - 2]) * (x - d.way[n - 2]) + (z - d.way[n - 1]) * (z - d.way[n - 1]))
+    push(d.way, x)
+    push(d.way, z)
+    next = d.at + d.dir
+    if next >= first and next <= last
+      d.at = next
+      continue
+    end
+    if not _turn_into(t, d, d.at - d.dir): ret false
+  end
+  ret true
+end
+
+# At the end of a line: another one that begins, ends or passes there. false if there is none.
+fn _turn_into(t Town, d _Driver, from) bool
+  c = t.city
+  x = c.joints[d.at * 2]
+  z = c.joints[d.at * 2 + 1]
+  ux = x - c.joints[from * 2]
+  uz = z - c.joints[from * 2 + 1]
+  l = max(sqrt(ux * ux + uz * uz), 0.01)
+  best = 0.0
+  line = -1
+  at = 0
+  dir = 1
+  tile = _tile_of(t, x, z)
+  for row in max(tile / t._wide - 1, 0)..min(tile / t._wide + 2, t._high)
+    for col in max(tile % t._wide - 1, 0)..min(tile % t._wide + 2, t._wide)
+      n = row * t._wide + col
+      for i in t._part_from[n]..t._part_from[n + 1]
+        w = t._parts[i]
+        o = t._part_line[w]
+        k = c.line_kind[o]
+        if o == d.line or (k > 4 and k != 12) or c.line_flags[o] & 4 != 0: continue
+        for e in 4
+          q = t._part_at[w] + e % 2
+          if e < 2
+            if t._part_no[w] != (0 if e == 0 else t._part_many[w] - 1): continue    # not the end of this straight part
+            dx = c.joints[q * 2] - x
+            dz = c.joints[q * 2 + 1] - z
+            if dx * dx + dz * dz > 4.0: continue
+          else                               # it passes there without a place of its own
+            p = t._part_at[w] * 2
+            dx = c.joints[p + 2] - c.joints[p]
+            dz = c.joints[p + 3] - c.joints[p + 1]
+            m = max(sqrt(dx * dx + dz * dz), 0.01)
+            far = ((x - c.joints[p]) * dx + (z - c.joints[p + 1]) * dz) / m
+            if far < 2.0 or far > m - 2 or abs((x - c.joints[p]) * dz - (z - c.joints[p + 1]) * dx) / m > 1.3 or int(far / m * t._part_many[w]) != t._part_no[w]: continue
+          end
+          s = 1 if e % 2 == 0 else -1        # away from that point
+          if s < 0 and d.rides and c.line_flags[o] & 1 != 0: continue
+          vx = c.points[(q + s) * 2] - c.points[q * 2]
+          vz = c.points[(q + s) * 2 + 1] - c.points[q * 2 + 1]
+          m = max(sqrt(vx * vx + vz * vz), 0.01)
+          straight = (ux * vx + uz * vz) / l / m
+          if straight < -0.6: continue
+          score = (0.25 + _chance()) * (1.4 + straight) / (1 + 0.35 * abs(min(k, 5) - min(c.line_kind[d.line], 5)))
+          if score > best
+            best = score
+            line = o
+            at = q
+            dir = s
+          end
+        end
+      end
+    end
+  end
+  if line < 0: ret false
+  d.line = line
+  d.at = at + dir
+  d.dir = dir
+  ret true
+end
+
+# Puts it onto the nearest street at a place of the city, looking about (ux, uz).
+fn _on_street(t Town, d _Driver, x f64, z f64, ux f64, uz f64) bool
+  c = t.city
+  r = _road_near(t, x, z, 60, 4)
+  if r == null: ret false
+  line = int(r[5])
+  best = 1.0e9
+  at = c.line_from[line] / 2
+  for q in c.line_from[line] / 2..c.line_from[line + 1] / 2 - 1      # the straight part it is on
+    ax = c.points[q * 2]
+    az = c.points[q * 2 + 1]
+    dx = c.points[q * 2 + 2] - ax
+    dz = c.points[q * 2 + 3] - az
+    k = max(min(((r[0] - ax) * dx + (r[1] - az) * dz) / max(dx * dx + dz * dz, 0.0001), 1.0), 0.0)
+    e = abs(ax + dx * k - r[0]) + abs(az + dz * k - r[1])
+    if e < best
+      best = e
+      at = q
+    end
+  end
+  d.line = line
+  d.dir = 1 if c.line_flags[line] & 1 != 0 or r[2] * ux + r[3] * uz > 0.0 else -1
+  d.at = at + 1 if d.dir > 0 else at
+  ret true
+end
+
+fn _begin_way(t Town, d _Driver, low f64, high f64) bool
+  if _try_way(t, d, low, high): ret true
+  d.way = null
+  ret false
+end
+
+fn _try_way(t Town, d _Driver, low f64, high f64) bool             # somewhere on a street between so many metres from the camera
+  c = t.city
+  m = _middle()
+  a = _chance() * 6.2832
+  far = low + (high - low) * _chance()
+  r = _road_near(t, m[0] + t.x + sin(a) * far, m[1] + t.z + cos(a) * far, 45, 4)
+  if r == null: ret false
+  if _raised(t, r) > 0.1: ret false                                # not on a bridge
+  if (r[0] - t.x - m[0]) * (r[0] - t.x - m[0]) + (r[1] - t.z - m[1]) * (r[1] - t.z - m[1]) < low * low * 0.8: ret false
+  line = int(r[5])
+  flip = 1.0 if _chance() < 0.5 else -1.0
+  _on_street(t, d, r[0], r[1], r[2] * flip, r[3] * flip)
+  if _chance() < 0.5: d.dir = -d.dir
+  d.off = _chance() * 0.9 - 0.3
+  d.at = max(min(d.at, c.line_from[line + 1] / 2 - 1), c.line_from[line] / 2)
+  d.way = null
+  dir = d.dir                                    # at the end of the way it may be another one
+  if not _go_on(t, d, 120)
+    n = len(d.way)
+    if n < 4 or abs(d.way[n - 2] - d.way[0]) + abs(d.way[n - 1] - d.way[1]) < 40.0: ret false      # the street ends here
+    d.dir = -d.dir
+    _go_on(t, d, 200)
+  end
+  # from where it stands now
+  side = (r[4] + 1.6 + d.off) * (dir if c.line_flags[line] & 1 == 0 else 1)
+  x = r[0] - t.x - r[3] * side
+  z = r[1] - t.z + r[2] * side
+  for o in _drivers
+    if o != d and (o.p.x - x) * (o.p.x - x) + (o.p.z - z) * (o.p.z - z) < 2.0: ret false
+  end
+  d.p.y = town_height(t, x, z)
+  place_person(d.p, x, z, atan2(r[2] * dir, r[3] * dir) * 57.29577951308232)
+  walk_path(d.p, d.way, false)
+  ret true
+end
+
+fn _town_life(dt f64)
+  if dt < 0.0: ret
+  t = _towns[-1]
+  m = _middle()
+  for d in _drivers
+    x = d.p.x
+    z = d.p.z
+    far = abs(x - m[0]) + abs(z - m[1])
+    there = d.p.there
+    if far > 150.0 or (there and far > 60.0) or d.way == null
+      if far < 60.0 and d.way == null: continue
+      _begin_way(t, d, 45, 100)
+      continue
+    end
+    n = len(d.way)
+    if n < 4: continue
+    ex = d.way[n - 2] - x
+    ez = d.way[n - 1] - z
+    if ex * ex + ez * ez > 400.0 and not there: continue
+    # the rest of the way, and more
+    best = 1.0e9
+    at = 0
+    for i in n / 2
+      e = (d.way[i * 2] - x) * (d.way[i * 2] - x) + (d.way[i * 2 + 1] - z) * (d.way[i * 2 + 1] - z)
+      if e < best
+        best = e
+        at = i
+      end
+    end
+    d.way = d.way[min(at + 1, n / 2 - 1) * 2:]
+    if not _go_on(t, d, 100)                     # a dead end: back again on the other side
+      d.dir = -d.dir
+      _go_on(t, d, 200)
+    end
+    walk_path(d.p, d.way, false)
+  end
+end
+
+fn _more(t Town, d _Driver)
+  if _drivers == null
+    _drivers = new _Driver[0]
+    each_frame3d(_town_life)
+  end
+  push(_drivers, d)
+  for i in 30
+    if _begin_way(t, d, 6, 80): break
+  end
+end
+
+# The people of town_crowd.
+fn town_people() Person[]
+  all = new Person[0]
+  if _drivers == null: ret all
+  for d in _drivers: push(all, d.p)
+  ret all
+end
+
+# A way through the streets from a place on: for drive_path. ry: which way one looks there.
+fn town_way(t Town, x f64, z f64, ry f64, metres f64) f64[]
+  d = new _Driver
+  d.rides = true
+  a = ry * 0.017453292519943295
+  _on_street(t, d, x + t.x, z + t.z, sin(a), cos(a))
+  _go_on(t, d, metres)
+  ret d.way
+end
+
+# --- traffic: light cars that keep to their lanes, to each other and to the lights ---
+struct _Lights                       # a crossing with traffic lights, in the city
+  x f64
+  z f64
+  ux f64                             # the way of its bigger street
+  uz f64
+  far f64[]                          # so far from the middle the crossing goes: for those who come along that way, against it, and the same on the other street
+  stop f64[]                         # and so far they stop: before the stripes for people
+  when i32                           # its clock is so many seconds ahead
+  tile i32
+end
+
+struct _Auto
+  m Model
+  kind str
+  color i32
+  len_ f64
+  wide f64
+  high f64
+  front f64                          # its axles
+  rear f64
+  r f64
+  box Body                           # solid while the hero is near
+  d _Driver
+  qx f64[]                           # its way, a place every 2 metres: with corners,
+  qz f64[]
+  px f64[]                           #   made round,
+  py f64[]
+  pz f64[]
+  most f64[]                         #   how fast it may be there,
+  sign i32[]                         #   1 a bend to the left, 2 to the right
+  stop i32[]                         #   the lights that stand there: which one * 2 + its street + 1
+  big i32[]                          #   the kind of the street
+  ended bool                         # the way ends there
+  done f64                           # where its front axle is, metres
+  speed f64
+  cruise f64
+  hold f64                           # it lets others go: metres from its nose, below 0 nothing
+  red bool                           # stands at a red light
+  stuck f64
+  calm f64                           # so len_ it does not wait for others
+  steer f64
+  roll f64
+  lean f64
+  away bool                          # not on the street now
+end
+
+global _autos _Auto[]
+global _given Car[]                  # real cars that were light ones
+global _turn_of = 0
+global _clock = 0.0                  # of the traffic lights: 40 seconds until all begins again
+global _busy_hour = false
+const _CYCLE = 40
+
+# 0 red, 1 red and yellow, 2 green, 3 green that blinks, 4 yellow; r[0] the seconds until it changes
+fn _light_now(l _Lights, street) i32
+  s = _clock + l.when + street * _CYCLE / 2
+  s -= floor(s / _CYCLE) * _CYCLE
+  ret 2 if s < 13.0 else 3 if s < 16.0 else 4 if s < 19.0 else 0 if s < 38.0 else 1
+end
+
+fn _find_lights(t Town)
+  c = t.city
+  t._lights = new _Lights[0]
+  many = new i32[0]
+  for i, k in c.spot_kind
+    if k != 1: continue
+    x = c.spot_x[i]
+    z = c.spot_z[i]
+    found = -1
+    for n, l in t._lights
+      if (l.x - x) * (l.x - x) + (l.z - z) * (l.z - z) < 2300.0: found = n
+    end
+    if found < 0
+      l = new _Lights
+      l.x = x
+      l.z = z
+      push(t._lights, l)
+      push(many, 1)
+    else
+      l = t._lights[found]
+      n = many[found]
+      l.x = (l.x * n + x) / (n + 1)
+      l.z = (l.z * n + z) / (n + 1)
+      many[found] = n + 1
+    end
+  end
+  for i, l in t._lights
+    l.tile = _tile_of(t, l.x, l.z)
+    l.when = int(_luck(i, 5) * _CYCLE)
+    best = 1000.0
+    l.ux = 1
+    near = _roads_around(t, l.x, l.z, 38)
+    for w in near
+      line = t._part_line[w]
+      v = c.line_kind[line] * 10 - c.line_wide[line]
+      if v < best
+        best = v
+        q = t._part_at[w]
+        s = max(_step(c, q), 0.01)
+        l.ux = (c.points[q * 2 + 2] - c.points[q * 2]) / s
+        l.uz = (c.points[q * 2 + 3] - c.points[q * 2 + 1]) / s
+      end
+    end
+    l.far = [5.0, 5, 5, 5]
+    for w in near
+      line = t._part_line[w]
+      q = t._part_at[w]
+      s = max(_step(c, q), 0.01)
+      dx = (c.points[q * 2 + 2] - c.points[q * 2]) / s
+      dz = (c.points[q * 2 + 3] - c.points[q * 2 + 1]) / s
+      m = max(min((l.x - c.points[q * 2]) * dx + (l.z - c.points[q * 2 + 1]) * dz, s), 0.0)
+      ex = c.points[q * 2] + dx * m - l.x
+      ez = c.points[q * 2 + 1] + dz * m - l.z
+      if ex * ex + ez * ez > 900.0: continue
+      half = c.line_wide[line] / 2 + 5
+      k = 2 if abs(dx * l.ux + dz * l.uz) > 0.707 else 0
+      off = ez * l.ux - ex * l.uz if k == 2 else ex * l.ux + ez * l.uz
+      l.far[k] = max(l.far[k], min(half - off, 38.0))
+      l.far[k + 1] = max(l.far[k + 1], min(half + off, 38.0))
+    end
+    # cars stop before the stripes for people where the map has some
+    l.stop = l.far[:]
+    for r in max(l.tile / t._wide - 1, 0)..min(l.tile / t._wide + 2, t._high)
+      for q in max(l.tile % t._wide - 1, 0)..min(l.tile % t._wide + 2, t._wide)
+        for j in t._spot_from[r * t._wide + q]..t._spot_from[r * t._wide + q + 1]
+          o = t._spots[j]
+          if c.spot_kind[o] != 2: continue
+          ex = c.spot_x[o] - l.x
+          ez = c.spot_z[o] - l.z
+          u = ex * l.ux + ez * l.uz
+          v = ez * l.ux - ex * l.uz
+          for turn_ in 4
+            back = [-u, u, -v, v][turn_]
+            side = [v, -v, -u, u][turn_]          # to the right of those who come
+            street = turn_ / 2
+            if back > l.far[turn_] - 7 and back < l.far[turn_] + 14 and side > -4.0 and side < max(l.far[2 - street * 2], l.far[3 - street * 2]): l.stop[turn_] = max(l.stop[turn_], back + 3.3)
+          end
+        end
+      end
+    end
+  end
+end
+
+# The pieces of streets for cars that come nearer than so many metres. In the city.
+fn _roads_around(t Town, x f64, z f64, far f64) i32[]
+  c = t.city
+  list = new i32[0]
+  tile = _tile_of(t, x, z)
+  for row in max(tile / t._wide - 1, 0)..min(tile / t._wide + 2, t._high)
+    for col in max(tile % t._wide - 1, 0)..min(tile % t._wide + 2, t._wide)
+      n = row * t._wide + col
+      for i in t._part_from[n]..t._part_from[n + 1]
+        w = t._parts[i]
+        line = t._part_line[w]
+        if c.line_kind[line] > 4 or c.line_flags[line] & 6 != 0: continue
+        q = t._part_at[w]
+        s = max(_step(c, q), 0.01)
+        dx = (c.points[q * 2 + 2] - c.points[q * 2]) / s
+        dz = (c.points[q * 2 + 3] - c.points[q * 2 + 1]) / s
+        m = max(min((x - c.points[q * 2]) * dx + (z - c.points[q * 2 + 1]) * dz, s * (t._part_no[w] + 1) / t._part_many[w]), s * t._part_no[w] / t._part_many[w])
+        ex = c.points[q * 2] + dx * m - x
+        ez = c.points[q * 2 + 1] + dz * m - z
+        if ex * ex + ez * ez < far * far: push(list, w)
+      end
+    end
+  end
+  ret list
+end
+
+# How high the road of a line is at a place of the city, over bridges too.
+fn _way_high(t Town, line, x f64, z f64) f64
+  if not t._risen[line]: ret _high(x, z)
+  c = t.city
+  far = 0.0
+  best = 1.0e9
+  high = 0.0
+  for q in c.line_from[line] / 2..c.line_from[line + 1] / 2 - 1
+    l = _step(c, q)
+    dx = (c.points[q * 2 + 2] - c.points[q * 2]) / max(l, 0.01)
+    dz = (c.points[q * 2 + 3] - c.points[q * 2 + 1]) / max(l, 0.01)
+    s = max(min((x - c.points[q * 2]) * dx + (z - c.points[q * 2 + 1]) * dz, l), 0.0)
+    ex = c.points[q * 2] + dx * s - x
+    ez = c.points[q * 2 + 1] + dz * s - z
+    e = ex * ex + ez * ez
+    if e < best
+      best = e
+      high = _level(t, line, q, far, s, l, x, z, (x - c.points[q * 2]) * dz - (z - c.points[q * 2 + 1]) * dx)
+    end
+    far += l
+  end
+  ret high
+end
+
+# How far to the right of the middle of a line the lane is.
+fn _lane_side(c City, line, lane) f64
+  half = c.line_wide[line] / 2
+  if c.line_flags[line] & 1 != 0
+    n = max(int((half * 2 - 0.4) / 3.2), 1)
+    ret -half + (min(lane, n - 1) + 0.5) * half * 2 / n
+  end
+  n = max(int((half - 0.2) / 3.2), 1)
+  ret max((min(lane, n - 1) + 0.5) * half / n, 1.2)
+end
+
+# A straight piece from the last place of the way to x z, a place every 2 metres.
+fn _way_to(t Town, a _Auto, line, x f64, z f64)
+  n = len(a.qx) - 1
+  dx = x - a.qx[n]
+  dz = z - a.qz[n]
+  far = sqrt(dx * dx + dz * dz)
+  if far < 0.01: ret
+  x0 = a.qx[n] + 0.0
+  z0 = a.qz[n] + 0.0
+  for i in int(far / 2 + 0.3)
+    k = min((i + 1) * 2 / far, 1.0)
+    push(a.qx, x0 + dx * k)
+    push(a.qz, z0 + dz * k)
+    push(a.py, _way_high(t, line, x0 + dx * k + t.x, z0 + dz * k + t.z))
+    push(a.big, t.city.line_kind[line])
+    push(a.sign, 0)
+  end
+end
+
+# The way goes on for so many metres.
+fn _lay_way(t Town, a _Auto, metres f64)
+  c = t.city
+  d = a.d
+  _land = t
+  before = len(a.px)
+  want = len(a.qx) + int(metres / 2)
+  let b f64[4]
+  for pass in 60
+    if a.ended or len(a.qx) >= want: break
+    line = d.line
+    first = c.line_from[line] / 2
+    last = c.line_from[line + 1] / 2 - 1
+    end_ = last if d.dir > 0 else first
+    side = _lane_side(c, line, d.lane) * d.dir
+    q = d.at
+    ax = a.qx[-1] + 0.0
+    az = a.qz[-1] + 0.0
+    while q != end_ and len(a.qx) < want
+      _bend(c, line, q, b)
+      ax = b[0] - t.x - b[2] * side
+      az = b[1] - t.z - b[3] * side
+      _way_to(t, a, line, ax, az)
+      q += d.dir
+    end
+    if q != end_
+      d.at = q
+      break
+    end
+    _bend(c, line, end_, b)
+    ex = b[0] - t.x - b[2] * side                # where this street ends
+    ez = b[1] - t.z - b[3] * side
+    ux = (c.points[end_ * 2] - c.points[(end_ - d.dir) * 2])
+    uz = (c.points[end_ * 2 + 1] - c.points[(end_ - d.dir) * 2 + 1])
+    l = max(sqrt(ux * ux + uz * uz), 0.01)
+    ux = ux / l
+    uz = uz / l
+    d.at = end_
+    if not _turn_into(t, d, end_ - d.dir)
+      _way_to(t, a, line, ex, ez)
+      a.ended = true
+      break
+    end
+    n0 = d.at - d.dir                            # the other street, from its first place on
+    vx = c.points[d.at * 2] - c.points[n0 * 2]
+    vz = c.points[d.at * 2 + 1] - c.points[n0 * 2 + 1]
+    m = max(sqrt(vx * vx + vz * vz), 0.01)
+    vx = vx / m
+    vz = vz / m
+    s2 = _lane_side(c, d.line, d.lane)
+    fx = c.points[n0 * 2] - t.x - vz * s2
+    fz = c.points[n0 * 2 + 1] - t.z + vx * s2
+    cross = ux * vz - uz * vx                    # above 0: to the right
+    if abs(cross) > 0.35
+      k = ((fx - ex) * vz - (fz - ez) * vx) / cross
+      ix = ex + ux * k
+      iz = ez + uz * k
+      along = (ix - fx) * vx + (iz - fz) * vz
+      if k > 0.5 - l and k < 25.0 and along < m - 0.5 and along > -25.0
+        _way_to(t, a, line, ix, iz)
+      else
+        _way_to(t, a, line, ex, ez)
+        _way_to(t, a, d.line, fx, fz)
+      end
+      n = len(a.sign)
+      for i in max(n - 13, 0)..n: a.sign[i] = 2 if cross > 0.0 else 1
+    else
+      _way_to(t, a, line, ex, ez)
+      k = min(m * 0.6, 14.0)
+      _way_to(t, a, d.line, fx + vx * k, fz + vz * k)
+    end
+  end
+  # made round; the last places again, for they had no other side
+  n = len(a.qx)
+  from = max(before - 6, 0)
+  while len(a.px) > from
+    pop(a.px)
+    pop(a.pz)
+    pop(a.most)
+    pop(a.stop)
+  end
+  for i in from..n
+    x = 0.0
+    z = 0.0
+    for k in 7
+      o = max(min(i + k - 3, n - 1), 0)
+      w = 4 - abs(k - 3)
+      x += a.qx[o] * w
+      z += a.qz[o] * w
+    end
+    push(a.px, x / 16)
+    push(a.pz, z / 16)
+    push(a.most, 30)
+    push(a.stop, 0)
+  end
+  for i in max(from, 1)..n - 1                   # slower in a bend
+    ux = a.px[i] - a.px[i - 1]
+    uz = a.pz[i] - a.pz[i - 1]
+    vx = a.px[i + 1] - a.px[i]
+    vz = a.pz[i + 1] - a.pz[i]
+    l = sqrt(ux * ux + uz * uz)
+    m = sqrt(vx * vx + vz * vz)
+    if l * m < 0.01: continue
+    bend = abs(ux * vz - uz * vx) / (l * m) / max((l + m) / 2, 0.5)
+    a.most[i] = min(max(sqrt(2.4 / max(bend, 0.001)), 2.6), 30.0)
+  end
+  if a.ended: a.most[n - 1] = 0
+  i = n - 2
+  while i >= max(from - 40, 0)                   # and before it
+    a.most[i] = min(a.most[i], sqrt(a.most[i + 1] * a.most[i + 1] + 8.0))
+    i -= 1
+  end
+  for k, l in t._lights                          # where traffic lights stand
+    lx = l.x - t.x
+    lz = l.z - t.z
+    if abs(lx - a.px[n - 1]) > metres + 120.0 or abs(lz - a.pz[n - 1]) > metres + 120.0: continue
+    for i in max(from, 1)..n
+      x = a.px[i] - lx
+      z = a.pz[i] - lz
+      if x * x + z * z > 3600.0: continue
+      dx = a.px[i] - a.px[i - 1]
+      dz = a.pz[i] - a.pz[i - 1]
+      along = dx * l.ux + dz * l.uz
+      off = dx * -l.uz + dz * l.ux
+      street = 0 if abs(along) > abs(off) else 1
+      f = 1.0 if (along if street == 0 else off) > 0.0 else -1.0
+      u = (x * l.ux + z * l.uz) * f
+      v = (x * -l.uz + z * l.ux) * f
+      if street == 1
+        w = u
+        u = v
+        v = w
+      end
+      step = abs(along) if street == 0 else abs(off)
+      far = l.stop[street * 2 + (0 if f > 0.0 else 1)]
+      if abs(v) < max(l.far[2 - street * 2], l.far[3 - street * 2]) and u >= -far and u - step < -far: a.stop[i] = k * 2 + street + 1
+    end
+  end
+end
+
+# Where the way is after so many metres: x y z.
+fn _on_way(a _Auto, far f64, r f64[])
+  k = max(far / 2, 0.0)
+  i = min(int(k), len(a.px) - 2)
+  k = min(k - i, 1.0)
+  r[0] = a.px[i] + (a.px[i + 1] - a.px[i]) * k
+  r[1] = a.py[i] + (a.py[i + 1] - a.py[i]) * k
+  r[2] = a.pz[i] + (a.pz[i + 1] - a.pz[i]) * k
+end
+
+fn _show_auto(a _Auto, dt f64)
+  let f f64[3]
+  let r f64[3]
+  _on_way(a, a.done, f)
+  _on_way(a, a.done - (a.front - a.rear), r)
+  dx = f[0] - r[0]
+  dz = f[2] - r[2]
+  l = max(sqrt(dx * dx + dz * dz), 0.1)
+  m = a.m
+  k = a.front / (a.front - a.rear)
+  m.ry = atan2(dx, dz) * 57.29577951308232
+  m.rx = -atan2(f[1] - r[1], l) * 57.29577951308232 + a.lean
+  m.x = f[0] - dx * k
+  m.y = f[1] - (f[1] - r[1]) * k
+  m.z = f[2] - dz * k
+  # its front wheels look where the way goes
+  let g f64[3]
+  _on_way(a, a.done + 1.2, g)
+  w = atan2(g[0] - f[0], g[2] - f[2]) - m.ry * 0.017453292519943295
+  w -= floor(w / 6.283185307179586 + 0.5) * 6.283185307179586
+  a.steer += (max(min(w * 1.3, 0.6), -0.6) - a.steer) * min(dt * 8, 1.0)
+  a.roll += a.speed * dt / a.r
+  if a.roll > 6.283185307179586: a.roll -= 6.283185307179586
+  n = car_lamps(m)
+  n[0] = a.roll
+  n[1] = a.steer
+  n[2] = 1.0 if look.sun_power < 1.0 else 0.0
+end
+
+fn _pick_kind() i32
+  v = _chance() * 100
+  for i, w in _OFTEN
+    v -= w
+    if v < 0.0: ret i
+  end
+  ret 0
+end
+global _STREET_CARS = ["cobalt", "nexia", "camry", "lacetti", "accent", "matiz", "damas", "golf", "audi", "mercedes", "lada", "priora", "prado", "gazelle", "bus", "taxi"]
+global _OFTEN = [16.0, 13, 10, 8, 8, 6, 5, 5, 5, 4, 4, 4, 4, 4, 2, 2]
+global _STREET_COLORS = [0xF0F0EE, 0xF0F0EE, 0xEDEEEE, 0xC4C8CC, 0xB8BCC0, 0x16181A, 0x202428, 0x5A6068, 0x6E7276, 0x24406A, 0x7A1C20, 0x3A4A40, 0xB8A88C, 0x8C2A28]
+
+fn _new_auto() _Auto
+  a = new _Auto
+  a.kind = _STREET_CARS[_pick_kind()]
+  a.color = 0 if a.kind == "taxi" else 0xF0F0EE if a.kind == "gazelle" or a.kind == "damas" else 0x2E7A4A if a.kind == "bus" else _STREET_COLORS[int(_chance() * len(_STREET_COLORS))]
+  a.m = show(light_car(a.kind, a.color))
+  size = car_size(a.kind)
+  a.len_ = size[0]
+  a.wide = size[1]
+  a.high = size[2]
+  n = car_lamps(a.m)
+  a.front = n[7]
+  a.rear = n[8]
+  a.r = n[9]
+  a.d = new _Driver
+  a.d.rides = true
+  a.away = true
+  a.m.visible = false
+  ret a
+end
+
+# Onto a street between so many metres from the camera. false: no place found now.
+fn _start_auto(t Town, a _Auto, low f64, high f64) bool
+  c = t.city
+  m = _middle()
+  g = _chance() * 6.2832
+  far = low + (high - low) * sqrt(_chance())
+  r = _road_near(t, m[0] + t.x + sin(g) * far, m[1] + t.z + cos(g) * far, 60, 3 if _chance() < 0.72 else 4)
+  if r == null: ret false
+  x = r[0] - t.x - m[0]
+  z = r[1] - t.z - m[1]
+  if x * x + z * z < low * low * 0.8: ret false
+  if c.line_flags[int(r[5])] & 4 != 0: ret false
+  # rather towards the camera
+  f = 1.0 if (x * r[2] + z * r[3] < 0.0) == (_chance() < 0.68) else -1.0
+  d = a.d
+  _on_street(t, d, r[0], r[1], r[2] * f, r[3] * f)
+  d.lane = int(_chance() * 3)
+  side = _lane_side(c, d.line, d.lane) * d.dir
+  x = r[0] - t.x - r[3] * side
+  z = r[1] - t.z + r[2] * side
+  for o in _autos
+    if o == a or o.away: continue
+    if (o.m.x - x) * (o.m.x - x) + (o.m.z - z) * (o.m.z - z) < 150.0: ret false
+  end
+  for o in all_cars(): if (o.x - x) * (o.x - x) + (o.z - z) * (o.z - z) < 180.0: ret false
+  a.qx = [x]
+  a.qz = [z]
+  _land = t
+  a.py = [_way_high(t, d.line, x + t.x, z + t.z)]
+  a.px = new f64[0]
+  a.pz = new f64[0]
+  a.most = new f64[0]
+  a.stop = new i32[0]
+  a.sign = [0]
+  a.big = [c.line_kind[d.line]]
+  a.ended = false
+  _lay_way(t, a, 160)
+  if len(a.px) < 30: ret false
+  k = c.line_kind[d.line]
+  a.cruise = (14.5 if k < 3 else 12.0 if k == 3 else 8.0) * (0.82 + 0.3 * _chance()) * (0.8 if _busy_hour else 1.0)
+  a.done = a.front - a.rear + 1
+  a.speed = min(a.cruise * 0.8, a.most[4])
+  a.hold = -1
+  a.stuck = 0
+  a.calm = 0
+  a.red = false
+  a.away = false
+  a.m.visible = true
+  _show_auto(a, 0)
+  ret true
+end
+
+# How far it is free before the nose of a: the nearest one on its way, r[0] metres and r[1] how fast that one goes away.
+fn _free_way_of(a _Auto, x f64, z f64, ry f64, len_ f64, wide f64, speed f64, most f64, r f64[])
+  g = ry * 0.017453292519943295
+  sx = sin(g)
+  sz = cos(g)
+  half = max(len_ - wide, 0.0) / 2
+  near = a.wide / 2 + wide / 2 + (0.22 if cos(g - a.m.ry * 0.017453292519943295) > -0.85 else -0.1)      # who comes towards it may pass closely
+  nose = a.done + a.len_ / 2 - a.front
+  for k in int(most / 2) + 1
+    i = int((nose + k * 2) / 2 + 0.5)
+    if i >= len(a.px): ret
+    dx = a.px[i] - x
+    dz = a.pz[i] - z
+    s = max(min(dx * sx + dz * sz, half), -half)
+    dx -= sx * s
+    dz -= sz * s
+    if dx * dx + dz * dz < near * near
+      far = max(i * 2 - nose - sqrt(max(near * near - (dx * dx + dz * dz), 0.0)) * 0.7, 0.0)
+      if far < r[0]
+        h = a.m.ry * 0.017453292519943295
+        r[0] = far
+        r[1] = speed * (sx * sin(h) + sz * cos(h))
+      end
+      ret
+    end
+  end
+end
+
+# Do the ways of two cross before them? Then who goes first; the other gets `hold`.
+fn _let_go(a _Auto, b _Auto)
+  g = (a.m.ry - b.m.ry) * 0.017453292519943295
+  if abs(sin(g)) < 0.4 and cos(g) > 0.0: ret      # the same way: it only keeps its distance
+  na = a.done + a.len_ / 2 - a.front
+  nb = b.done + b.len_ / 2 - b.front
+  la = int(min(a.speed * 1.6 + 7, 24.0) / 2)
+  lb = int(min(b.speed * 2.2 + 6, 28.0) / 2)
+  near = (a.wide + b.wide) / 2 + 0.3
+  for i in la
+    p = int((na + i * 2) / 2 + 0.5)
+    if p >= len(a.px): ret
+    for k in lb
+      q = int((nb + k * 2) / 2 + 0.5)
+      if q >= len(b.px): break
+      dx = a.px[p] - b.px[q]
+      dz = a.pz[p] - b.pz[q]
+      if dx * dx + dz * dz > near * near: continue
+      # they meet i * 2 metres before a and k * 2 before b
+      if b.red and k > 1: ret
+      mine = i < 2
+      his = k < 2 and b.speed > 0.3
+      if mine and not his: ret
+      if not his
+        ka = a.big[p]
+        kb = b.big[q]
+        ta = a.sign[min(p, len(a.sign) - 1)] == 1
+        tb = b.sign[min(q, len(b.sign) - 1)] == 1
+        if ta != tb
+          if tb: ret                             # who turns to the left waits
+        elif ka != kb
+          if ka < kb: ret                        # the bigger street first
+        elif (dx * cos(b.m.ry * 0.017453292519943295) - dz * sin(b.m.ry * 0.017453292519943295) > 0.0) == (a.speed * 1.0 > b.speed): ret
+      end
+      far = max(i * 2 - 3.0, 0.0)
+      if a.hold < 0.0 or far < a.hold: a.hold = far
+      ret
+    end
+  end
+end
+
+fn _traffic_life(dt f64)
+  if dt <= 0.0: ret
+  t = _towns[-1]
+  m = _middle()
+  if hero_car() != null: m = [hero_car().x, hero_car().z]
+  _turn_of += 1
+  tries = 2
+  people = all_people()
+  cars = all_cars()
+  let r f64[2]
+  for i, a in _autos
+    if a.away
+      if tries > 0
+        tries -= 1
+        _start_auto(t, a, 130, 270)
+      end
+      continue
+    end
+    x = a.m.x - m[0]
+    z = a.m.z - m[1]
+    far = x * x + z * z
+    if far > 105000.0 or (a.ended and a.speed < 0.2 and far > 2500.0) or (a.stuck > 25.0 and far > 4900.0)
+      _hide_auto(a)
+      continue
+    end
+    nose = a.done + a.len_ / 2 - a.front
+    if a.done + 90 > len(a.px) * 2 - 2 and not a.ended
+      cut = int(a.done / 2) - 12                 # what lies behind is forgotten
+      if cut > 40
+        a.qx = a.qx[cut:]
+        a.qz = a.qz[cut:]
+        a.px = a.px[cut:]
+        a.py = a.py[cut:]
+        a.pz = a.pz[cut:]
+        a.most = a.most[cut:]
+        a.sign = a.sign[cut:]
+        a.stop = a.stop[cut:]
+        a.big = a.big[cut:]
+        a.done -= cut * 2
+        nose -= cut * 2
+      end
+      _lay_way(t, a, 120)
+    end
+    # who is before it
+    look_ = min(a.speed * 1.6 + a.speed * a.speed / 6 + 7, 48.0)
+    r[0] = 1000
+    r[1] = 0
+    let one f64[2]
+    if (i + _turn_of) % 3 == 0: a.hold = -1
+    for o in _autos
+      if o == a or o.away: continue
+      dx = o.m.x - a.m.x
+      dz = o.m.z - a.m.z
+      e = look_ + 8
+      if dx * dx + dz * dz > e * e: continue
+      if a.stuck > 14.0 and o.stuck > 6.0 and i % 5 < 4 and abs(sin((a.m.ry - o.m.ry) * 0.017453292519943295)) > 0.35: continue      # they would stand there for ever
+      _free_way_of(a, o.m.x, o.m.z, o.m.ry, o.len_, o.wide, o.speed, look_, r)
+      if (i + _turn_of) % 3 == 0 and a.calm <= 0.0 and dx * dx + dz * dz < 1200.0: _let_go(a, o)
+    end
+    for o in cars
+      dx = o.x - a.m.x
+      dz = o.z - a.m.z
+      if dx * dx + dz * dz < (look_ + 8) * (look_ + 8) and abs(o.y - a.m.y) < 3.0: _free_way_of(a, o.x, o.z, o.ry, 4.4, 1.8, o.speed, look_, r)
+    end
+    if far < 12000.0
+      for p in people
+        if p.aboard != null or not p.model.visible: continue
+        dx = p.x - a.m.x
+        dz = p.z - a.m.z
+        if dx * dx + dz * dz < (look_ + 4) * (look_ + 4) and abs(p.y - a.m.y) < 2.5: _free_way_of(a, p.x, p.z, 0, 0.8, 0.8, 0, look_, r)
+      end
+    end
+    gap = r[0]
+    other = r[1]
+    a.red = false
+    for k in int(nose / 2)..min(int((nose + look_) / 2) + 1, len(a.stop))      # lights
+      s = a.stop[k]
+      if s == 0: continue
+      v = _light_now(t._lights[(s - 1) / 2], (s - 1) % 2)
+      to = k * 2 - nose
+      if v == 2 or v == 3 or to < -0.6: continue
+      if v == 4 and a.speed * a.speed / 7 > to: continue                       # too late to stop
+      if to < gap
+        gap = max(to + 1.4, 0.0)
+        other = 0
+        a.red = true
+      end
+      break
+    end
+    if a.hold >= 0.0 and a.calm <= 0.0 and a.hold + 1.2 < gap
+      gap = a.hold + 1.2
+      other = 0
+    end
+    # as people drive: near the wish when free, a distance that grows with the speed
+    wish = max(min(a.cruise, a.most[min(int(a.done / 2) + 1, len(a.most) - 1)]), 0.0)
+    v = a.speed
+    push_ = 2.0 * (1 - pow(min(v / max(wish, 0.3), 2.0), 4.0))
+    if gap < 900.0
+      want = 1.6 + max(v * 1.05 + v * (v - other) / (2 * sqrt(2.0 * 3.0)), 0.0)
+      push_ = min(push_, 2.0) - 2.0 * (want / max(gap, 0.3)) * (want / max(gap, 0.3))
+    end
+    push_ = max(min(push_, 2.2), -7.5)
+    a.speed = max(v + push_ * dt, 0.0)
+    if a.speed < 0.03 and push_ <= 0.0: a.speed = 0
+    if gap < 0.25: a.speed = 0
+    a.done = min(a.done + a.speed * dt, len(a.px) * 2 - 2.5)
+    a.lean += (-push_ * 0.32 - a.lean) * min(dt * 5, 1.0) if a.speed > 0.0 else -a.lean * min(dt * 4, 1.0)
+    a.stuck = a.stuck + dt if a.speed < 0.3 and not a.red else 0.0
+    a.calm = max(a.calm - dt, 0.0)
+    if a.stuck > 5.0 + i % 4 and a.calm <= 0.0 and int(a.stuck) % 9 < 5: a.calm = 3
+    n = car_lamps(a.m)
+    n[3] = 1.0 if push_ < -0.7 or a.speed < 0.1 else max(n[3] - dt * 7, 0.0)
+    s = a.sign[min(int((nose + min(a.speed * 1.5 + 6, 24.0)) / 2), len(a.sign) - 1)]
+    if s == 0: s = a.sign[min(int(nose / 2), len(a.sign) - 1)]
+    on = int(_clock * 2.8 + i * 0.37) % 2 == 0
+    n[4] = 1.0 if s == 1 and on else 0.0
+    n[5] = 1.0 if s == 2 and on else 0.0
+    _show_auto(a, dt)
+    e = _eye_far(a.m.x, a.m.y, a.m.z)
+    a.m.parts[0].visible = e < 48.0
+    a.m.parts[1].visible = e >= 48.0
+    _solid_auto(a, far < 1600.0)
+    # one of the real cars is about to hit it: now it has to be a real one too
+    if far > 3600.0: continue
+    for o in cars
+      dx = o.x - a.m.x
+      dz = o.z - a.m.z
+      if dx * dx + dz * dz > 80.0 or abs(o.speed) + a.speed < 0.8: continue
+      if _hits(a, o, dt)
+        _real_car(a)
+        break
+      end
+    end
+  end
+  _tidy(m)
+end
+
+fn _hide_auto(a _Auto)
+  a.away = true
+  a.m.visible = false
+  _solid_auto(a, false)
+end
+
+fn _eye_far(x f64, y f64, z f64) f64
+  e = eye3d()
+  ret sqrt((x - e[0]) * (x - e[0]) + (y - e[1]) * (y - e[1]) + (z - e[2]) * (z - e[2]))
+end
+
+# So that nobody walks through it.
+fn _solid_auto(a _Auto, near bool)
+  if a.box == null
+    if not near: ret
+    k = group()
+    a.box = body_box(show(k), a.wide - 0.1, a.high - 0.35, a.len_ - 0.2, a.high / 2 + 0.15, 0)
+  end
+  k = a.box.model
+  if near: turn(put(k, a.m.x, a.m.y, a.m.z), a.m.rx, a.m.ry, 0)
+  elif k.y > -900.0: put(k, k.x, -1000, k.z)
+end
+
+# Will a real car be in it in two pictures from now?
+fn _hits(a _Auto, o Car, dt f64) bool
+  size = car_size(o.kind)
+  g = o.ry * 0.017453292519943295
+  h = a.m.ry * 0.017453292519943295
+  sx = sin(g)
+  sz = cos(g)
+  ux = sin(h)
+  uz = cos(h)
+  k = max(dt, 0.02) * 2.2
+  dx = a.m.x + ux * a.speed * k - o.x - sx * o.speed * k
+  dz = a.m.z + uz * a.speed * k - o.z - sz * o.speed * k
+  c = abs(sx * ux + sz * uz)
+  s = abs(sx * uz - sz * ux)
+  if abs(dx * sx + dz * sz) > size[0] / 2 + a.len_ / 2 * c + a.wide / 2 * s: ret false
+  if abs(dx * sz - dz * sx) > size[1] / 2 + a.len_ / 2 * s + a.wide / 2 * c: ret false
+  if abs(dx * ux + dz * uz) > a.len_ / 2 + size[0] / 2 * c + size[1] / 2 * s: ret false
+  ret abs(dx * uz - dz * ux) <= a.wide / 2 + size[0] / 2 * s + size[1] / 2 * c
+end
+
+# A light car becomes one with doors, a motor and a body that can be hit.
+fn _real_car(a _Auto) Car
+  c = car(a.kind, a.color)
+  place_car(c, a.m.x, a.m.z, a.m.ry)
+  c.model.y = a.m.y
+  c.y = a.m.y
+  c.lights = look.sun_power < 1.0
+  g = a.m.ry * 0.017453292519943295
+  _hide_auto(a)
+  throw(c.body, sin(g) * a.speed, 0, cos(g) * a.speed)
+  c.blink = "both" if a.speed > 0.5 else ""
+  steer_car(c, 0, 0, 0.6)
+  if _given == null: _given = new Car[0]
+  push(_given, c)
+  ret c
+end
+
+# Real cars that were light ones and are far now are taken away.
+fn _tidy(m f64[])
+  if _given == null or len(_given) == 0: ret
+  for i, c in _given
+    far = (c.x - m[0]) * (c.x - m[0]) + (c.z - m[1]) * (c.z - m[1])
+    if c == hero_car() or far < (22500.0 if len(_given) < 5 else 3000.0): continue
+    remove_car(c)
+    rest = new Car[0]
+    for o in _given: if o != c: push(rest, o)
+    _given = rest
+    ret
+  end
+end
+
+# The hero wants to get in: is a light car of the street nearer than that?
+fn _car_there(x f64, z f64, near f64) Car
+  let best _Auto = null
+  for a in _autos
+    if a.away or a.speed > 4.0: continue
+    # to its door
+    g = a.m.ry * 0.017453292519943295
+    d = sqrt((a.m.x + cos(g) * a.wide * 0.4 - x) * (a.m.x + cos(g) * a.wide * 0.4 - x) + (a.m.z - sin(g) * a.wide * 0.4 - z) * (a.m.z - sin(g) * a.wide * 0.4 - z))
+    if d < near
+      near = d
+      best = a
+    end
+  end
+  ret null if best == null else _real_car(best)
+end
+
+fn town_traffic(t Town, many)
+  if _autos == null
+    _autos = new _Auto[0]
+    each_frame3d(_traffic_life)
+    street_cars(_car_there)
+  end
+  while len(_autos) > many
+    _hide_auto(_autos[-1])
+    pop(_autos)
+  end
+  while len(_autos) < many
+    a = _new_auto()
+    push(_autos, a)
+    for i in 12: if _start_auto(t, a, 16, 240): break
+  end
+end
+
+# The crossing with traffic lights number i: x z of its middle, the way of its bigger street, metres from the middle to where one stops on that street and on the other. null: no more
+fn town_light(t Town, i) f64[]
+  if i < 0 or i >= len(t._lights): ret null
+  l = t._lights[i]
+  ret [l.x - t.x, l.z - t.z, l.ux, l.uz, l.far[0], l.far[2]]
+end
+
+# So many of them stand or drive somewhere now, and all together: how fast they are.
+fn town_cars(t Town) Model[]
+  all = new Model[0]
+  if _autos == null or t == null: ret all
+  for a in _autos: if not a.away: push(all, a.m)
+  ret all
+end
+
+# The rush hour: three times as many cars, and slower.
+fn town_rush(t Town, on bool)
+  _busy_hour = on
+  town_traffic(t, 64 if on else 24)
+end
+
+fn town_crowd(t Town, many)
+  for i in many
+    d = new _Driver
+    d.p = passer(i * 5 + 3)
+    ready_person(d.p)
+    _more(t, d)
+  end
+end
+
+# A known place between so many metres from here: a park, a school, a shop, a monument ...
+fn town_somewhere(t Town, x f64, z f64, low f64, high f64) Place
+  c = t.city
+  let found Place = null
+  best = 0.0
+  for i, name in c.spot_name
+    if name == 0 or c.spot_kind[i] < 5: continue
+    dx = c.spot_x[i] - t.x - x
+    dz = c.spot_z[i] - t.z - z
+    far = sqrt(dx * dx + dz * dz)
+    if far < low or far > high: continue
+    luck = _chance()
+    if luck <= best: continue
+    r = _road_near(t, c.spot_x[i], c.spot_z[i], 60, 4)
+    if r == null: continue
+    best = luck
+    side = max(r[4] * 0.5, 1.0)
+    found = Place(c.names[name], r[0] - t.x - r[3] * side, r[1] - t.z + r[2] * side)
+  end
+  if found == null                               # nothing known there: any street
+    a = _chance() * 6.2832
+    far = (low + high) / 2
+    p = town_road(t, x + sin(a) * far, z + cos(a) * far)
+    found = Place(town_street(t, p[0], p[1]), p[0], p[1])
+  end
+  ret found
+end
+
+global _goal Model
+fn town_goal(t Town, x f64, z f64)
+  if _goal == null
+    _goal = show(cylinder(1.6, 60, 0xFFB020))
+    _goal.glow = 1.2
+    _goal.clear = 0.72
+  end
+  _goal.visible = z > -99999.0
+  put(_goal, x, town_height(t, x, z) + 25, z)
+end
+
+fn _forget(t Town)                               # all pieces: somewhere else others are needed
+  for list in [t._near, t._mid, t._blocks]
+    for i, m in list
+      if m == null: continue
+      free_model3d(t.root, m)
+      list[i] = null
+    end
+  end
+  for i in len(t._hard): t._hard[i] = null
+  _job = null
+  t._ready = false
+  t._next = 0
+end
+
+fn town_go(t Town, x f64, z f64)
+  p = town_road(t, x, z)
+  c = hero_car()
+  h = hero_person()
+  if c != null: place_car(c, p[0], p[1], p[2])
+  elif h != null
+    near = 1.0e9
+    for o in all_cars()                          # his car comes along
+      d = abs(o.x - h.x) + abs(o.z - h.z)
+      if d < near
+        near = d
+        c = o
+      end
+    end
+    if c != null: place_car(c, p[0], p[1], p[2])
+    a = p[2] * 0.017453292519943295
+    h.y = town_height(t, p[0], p[1])
+    side = 2.2 if c != null else 0.0
+    place_person(h, p[0] - cos(a) * side, p[1] + sin(a) * side, p[2])
+  end
+  a = p[2] * 0.017453292519943295
+  y = town_height(t, p[0], p[1])
+  camera(p[0] - sin(a) * 6, y + 3, p[1] - cos(a) * 6, p[0], y + 1.3, p[1])
+  if hero_car() != null: behind(hero_car().model, 7.5, 3)
+  elif h != null
+    turn(put(h.model, h.x, h.y, h.z), 0, h.ry, 0)
+    behind(h.model, 4.2, 2.3)
+  end
+  if abs(p[0] + t.x - t._west - (t._tc + 0.5) * TILE) > 700.0 or abs(p[1] + t.z - t._north - (t._tr + 0.5) * TILE) > 700.0: _forget(t)
+  if _autos != null                              # other cars, there
+    for i in 2: for o in _autos
+      if i == 0: _hide_auto(o)
+      else: for q in 8: if o.away and _start_auto(t, o, 18, 240): break
+    end
+  end
+end
+
+# --- the map in the corner ---
+struct _Small
+  t Town
+  c Caption
+  name Caption
+  sheet Sheet3d                      # three by three tiles
+  tile i32
+  next f64
+  slow f64
+  coming Sheet3d                     # the next one, drawn up to this step
+  step i32
+end
+
+global _small _Small
+const _MAP = 230                     # points
+const _SCALE = 0.55                  # points in a metre
+
+fn town_map(t Town)
+  m = new _Small
+  m.t = t
+  m.tile = -1
+  m.c = screen_picture(18, 18, _MAP, _MAP)
+  m.name = screen_text(22, _MAP + 24, "", 22, 0xFFFFFF)
+  screen_text(22, _MAP + 52, CITY_THANKS, 13, 0xD8D8D8)
+  _small = m
+  each_frame3d(_map_step)
+end
+
+# The whole city, over the picture.
+struct _Big
+  c Caption
+  names Caption[]
+  sheet Sheet3d
+  open bool
+  held bool
+  pressed bool
+  x i32                              # its corner in the picture
+  y i32
+end
+global _big _Big
+
+fn _open_map(t Town, wide_, high)
+  b = _big
+  c = t.city
+  x0 = 1.0e9                                     # where the houses are
+  z0 = 1.0e9
+  x1 = -1.0e9
+  z1 = -1.0e9
+  for i in len(c.house_x)
+    x0 = min(x0, c.house_x[i] - 400)
+    x1 = max(x1, c.house_x[i] + 400)
+    z0 = min(z0, c.house_z[i] - 400)
+    z1 = max(z1, c.house_z[i] + 400)
+  end
+  scale = min((high - 40) / (z1 - z0), (wide_ - 40) / (x1 - x0))
+  w = int((x1 - x0) * scale) / 4 * 4
+  h = int((z1 - z0) * scale)
+  if b.sheet != null and (b.sheet.width != w or b.sheet.height != h)
+    b.c.visible = false
+    for n in b.names: n.visible = false
+    b.c = null
+  end
+  b.x = (wide_ - w) / 2
+  b.y = (high - h) / 2
+  if b.c == null
+    s = new_sheet3d(w, h, x0, z0, scale, 0x4A5040)
+    for kind in _ORDER
+      for i, k in c.area_kind
+        if k == kind: sheet_fill3d(s, c.area_points, c.ring_from, c.area_from[i], c.area_from[i + 1], _MAP_AREAS[kind], 1)
+      end
+    end
+    for i in len(c.house_x)
+      x = int((c.house_x[i] - x0) * scale)
+      y = int((c.house_z[i] - z0) * scale)
+      if x < 0 or y < 0 or x >= w or y >= h: continue
+      p = s.points + (y * w + x) * 4
+      m = min(int(c.house_long[i] * c.house_wide[i] * scale * scale * 300) + 20, 230)
+      for k in 3: p[k] = p[k] + (([0x8C, 0x98, 0xA0][k]) - p[k]) * m / 256
+    end
+    for pass in 2
+      for i, k in c.line_kind
+        if c.line_flags[i] & 4 != 0 or not (k < 5 or k == 12 or k == 17 or k == 18) or (k < 4) != (pass == 1): continue
+        sheet_line3d(s, c.points, c.line_from[i], c.line_from[i + 1], (2.2 if k < 3 else 1.5) / scale if k < 4 else 1.0 / scale, 0xF0C870 if k < 3 else 0xE4E2DA if k < 4 else 0x3E6C8C if k > 16 else 0xB4B2AA, 1.0 if k < 4 or k > 16 else 0.45)
+      end
+    end
+    b.sheet = s
+    b.c = screen_picture(b.x, b.y, w, h)
+    b.names = new Caption[0]
+    for i, k in c.spot_kind                      # quarters, where there is room for the name
+      if k != 4 or c.spot_name[i] == 0: continue
+      x = b.x + int((c.spot_x[i] - x0) * scale) + 5
+      y = b.y + int((c.spot_z[i] - z0) * scale) - 9
+      free_ = x > b.x + 4 and x < b.x + w - 90 and y > b.y + 4 and y < b.y + h - 20
+      for n in b.names
+        if abs(n.x - x) < 100 and abs(n.y - y) < 16: free_ = false
+      end
+      if free_: push(b.names, screen_text(x, y, c.names[c.spot_name[i]], 15, 0xFFFFFF))
+    end
+  end
+  b.c.visible = true
+  for n in b.names: n.visible = true
+  b.open = true
+end
+
+# Opens or closes the map of the whole city, as the key M does.
+fn town_big_map(t Town, open bool)
+  if _big == null: _big = new _Big
+  b = _big
+  if open
+    q = mouse3d()
+    _open_map(t, int(q[3]), int(q[4]))
+    ret
+  end
+  b.open = false
+  if b.c == null: ret
+  b.c.visible = false
+  for n in b.names: n.visible = false
+end
+
+fn _big_step(t Town, p f64[])
+  if _big == null: _big = new _Big
+  b = _big
+  k = key_down('M')
+  now = k and not b.held
+  b.held = k
+  if now: town_big_map(t, not b.open)
+  if not b.open: ret
+  q = mouse3d()
+  s = b.sheet
+  to = screen_points3d(b.c)
+  w = s.width
+  h = s.height
+  for y in h
+    from = s.points + (h - 1 - y) * w * 4
+    o = to + y * w * 4
+    for i in w: store(o + i * 4, load(from + i * 4) | 0xFF000000)
+  end
+  _dot(to, w, h, (p[0] + t.x - s.x) * s.scale, (p[1] + t.z - s.z) * s.scale, 0xFFFFD040, 6)
+  if _goal != null and _goal.visible: _dot(to, w, h, (_goal.x + t.x - s.x) * s.scale, (_goal.z + t.z - s.z) * s.scale, 0xFFFF3020, 5)
+  down = q[2] > 0.5
+  if down and not b.pressed
+    x = q[0] - b.x
+    y = q[1] - b.y
+    if x >= 0.0 and y >= 0.0 and x < w and y < h
+      town_go(t, x / s.scale + s.x - t.x, y / s.scale + s.z - t.z)
+      town_big_map(t, false)
+    end
+  end
+  b.pressed = down
+end
+
+fn _dot(to ptr, w, h, x f64, y f64, color, r)
+  for i in r * 2 + 1
+    for k in r * 2 + 1
+      a = int(x) + i - r
+      b = h - 1 - (int(y) + k - r)
+      d = (i - r) * (i - r) + (k - r) * (k - r)
+      if a < 0 or b < 0 or a >= w or b >= h or d > r * r: continue
+      store(to + (b * w + a) * 4, color if d < (r - 2) * (r - 2) + 1 else 0xFF101010)
+    end
+  end
+end
+
+fn _map_step(dt f64)
+  m = _small
+  m.next -= dt
+  m.slow -= dt
+  if m.coming != null                            # a new place: drawn a little at a time
+    until = seconds() + 0.0015
+    while seconds() < until
+      m.step += 1
+      if not _map_draw(m.t, m.tile, m.coming, m.step - 1)
+        m.sheet = m.coming
+        m.coming = null
+        break
+      end
+    end
+  end
+  if m.next > 0.0: ret
+  m.next = 0.05
+  t = m.t
+  p = _middle()
+  s = stage3d()
+  a = (s.side + 180) * 0.017453292519943295
+  if hero_car() != null
+    p = [hero_car().x, hero_car().z]
+    a = hero_car().ry * 0.017453292519943295
+  end
+  _big_step(t, p)
+  x = p[0] + t.x
+  z = p[1] + t.z
+  tile = _tile_of(t, x, z)
+  if tile != m.tile
+    m.tile = tile
+    m.coming = _map_sheet(t, tile)
+    m.step = 0
+    far = m.sheet == null or abs(x - m.sheet.x - TILE * 1.5) > TILE * 1.4 or abs(z - m.sheet.z - TILE * 1.5) > TILE * 1.4
+    if far                                       # nothing to show until then: all of it now
+      while _map_draw(t, tile, m.coming, m.step): m.step += 1
+      m.sheet = m.coming
+      m.coming = null
+    end
+  end
+  if m.slow <= 0.0
+    m.slow = 1
+    m.name.text = town_street(t, p[0], p[1])
+  end
+  from = m.sheet
+  to = screen_points3d(m.c)
+  ox = int((x - from.x) * _SCALE) - _MAP / 2
+  oy = int((z - from.z) * _SCALE) - _MAP / 2
+  for row in _MAP
+    y = oy + row
+    o = to + (_MAP - 1 - row) * _MAP * 4
+    for i in _MAP
+      q = ox + i
+      v = load(from.points + (y * from.width + q) * 4) & 0xFFFFFF if y >= 0 and y < from.height and q >= 0 and q < from.width else 0x4A5040
+      if row < 2 or i < 2 or row > _MAP - 3 or i > _MAP - 3: v = 0x181818
+      store(o + i * 4, v | 0xE6000000)
+    end
+  end
+  if _goal != null and _goal.visible             # a red point where to go, at the edge if it is farther
+    gx = max(min((_goal.x - p[0]) * _SCALE, _MAP / 2 - 9.0), 9.0 - _MAP / 2)
+    gy = max(min((_goal.z - p[1]) * _SCALE, _MAP / 2 - 9.0), 9.0 - _MAP / 2)
+    for row in 13
+      for i in 13
+        d = (row - 6) * (row - 6) + (i - 6) * (i - 6)
+        if d < 38: store(to + ((_MAP - 1 - (_MAP / 2 + int(gy) - 6 + row)) * _MAP + _MAP / 2 + int(gx) - 6 + i) * 4, 0xFFFF3020 if d < 22 else 0xFFFFFFFF)
+      end
+    end
+  end
+  # an arrow where one is
+  for row in 21
+    for i in 21
+      dx = (i - 10) * 1.0
+      dy = (row - 10) * 1.0
+      u = dx * sin(a) + dy * cos(a)
+      v = abs(dx * cos(a) - dy * sin(a))
+      if u > -7.0 and u < 9.5 and v < (9.5 - u) * 0.42 and (u > -4.0 or v > 1.5)
+        store(to + ((_MAP - 1 - (_MAP / 2 - 10 + row)) * _MAP + _MAP / 2 - 10 + i) * 4, 0xFFFFD040 if v < (9.5 - u) * 0.42 - 1.4 else 0xFF202020)
+      end
+    end
+  end
+end
+
+global _MAP_AREAS = [0, 0x4C5146, 0x46603E, 0x3C5C38, 0x3E6C8C, 0x55524C, 0x5C564E, 0x4A5A48, 0x46664A, 0x505440, 0x5A5848, 0x5A5444, 0x4C5C3C, 0x5A5A5E, 0x5E5E5A]
+fn _map_sheet(t Town, tile) Sheet3d
+  size = int(TILE * 3 * _SCALE)
+  ret new_sheet3d(size, size, t._west + (tile % t._wide - 1) * TILE, t._north + (tile / t._wide - 1) * TILE, _SCALE, 0x4A5040)
+end
+
+fn _map_draw(t Town, tile, s Sheet3d, step) bool           # a little of it; false: that was all
+  c = t.city
+  n = _near_tile(t, tile % t._wide - 1, tile / t._wide - 1, step % 9)
+  k0 = step / 9
+  kinds = len(_ORDER)
+  if n < 0: ret step < (kinds + 4) * 9 - 1
+  if k0 < kinds
+    kind = _ORDER[k0]
+    for i in t._area_from[n]..t._area_from[n + 1]
+      a = t._areas[i]
+      if c.area_kind[a] == kind: sheet_fill3d(s, c.area_points, c.ring_from, c.area_from[a], c.area_from[a + 1], _MAP_AREAS[kind], 1)
+    end
+  elif k0 == kinds
+    for i in t._house_from[n]..t._house_from[n + 1]
+      p = house_corners(c, t._houses[i])
+      sheet_fill3d(s, p, [0, len(p)], 0, 1, 0x7C766C, 1)
+    end
+  else
+    pass = k0 - kinds - 1
+    for i in t._part_from[n]..t._part_from[n + 1]
+      w = t._parts[i]
+      k = c.line_kind[t._part_line[w]]
+      class = 2 if k < 3 else 1 if k < 7 or k == 12 else 0
+      if class != pass or t._part_no[w] != 0 or (k > 13 and k < 15) or k > 19: continue
+      o = t._part_at[w] * 2
+      wide = c.line_wide[t._part_line[w]]
+      color = 0xF0C870 if class == 2 else 0xE4E2DA if k < 5 or k == 12 else 0xB4B2AA if class == 1 else 0x3E6C8C if k > 16 else 0x8C8A84
+      sheet_line3d(s, c.points, o, o + 4, max(wide, 9.0 if class == 2 else 6.0) if class > 0 else max(wide, 2.0), color, 1 if class > 0 or k > 16 else 0.6)
+    end
+  end
+  ret step < (kinds + 4) * 9 - 1
+end
+
+fn _near_tile(t Town, col, row, q) i32
+  a = col + q % 3
+  b = row + q / 3
+  ret -1 if a < 0 or b < 0 or a >= t._wide or b >= t._high else b * t._wide + a
+end

@@ -1,0 +1,81 @@
+# HTTP and HTTPS.
+#   page = http_get("https://example.com")                      the body, or null if it failed or the status is not 2xx
+#   r = http("POST", url, "Content-Type: application/json", body)
+#   r.status is 0 if there was no answer; r.body is the text; several headers are separated by "\r\n"
+use "std/text"
+
+struct Response
+  status i32
+  body str
+end
+
+extern _open "winhttp.dll" "WinHttpOpen" (ptr, i32, ptr, ptr, i32) ptr
+extern _connect "winhttp.dll" "WinHttpConnect" (ptr, ptr, i32, i32) ptr
+extern _request "winhttp.dll" "WinHttpOpenRequest" (ptr, ptr, ptr, ptr, ptr, ptr, i32) ptr
+extern _timeouts "winhttp.dll" "WinHttpSetTimeouts" (ptr, i32, i32, i32, i32) i32
+extern _send "winhttp.dll" "WinHttpSendRequest" (ptr, ptr, i32, ptr, i32, i32, i64) i32
+extern _receive "winhttp.dll" "WinHttpReceiveResponse" (ptr, ptr) i32
+extern _query "winhttp.dll" "WinHttpQueryHeaders" (ptr, i32, ptr, ptr, ptr, ptr) i32
+extern _read "winhttp.dll" "WinHttpReadData" (ptr, ptr, i32, ptr) i32
+extern _close "winhttp.dll" "WinHttpCloseHandle" (ptr) i32
+
+fn http_get(url str) str
+  r = http("GET", url, "", "")
+  if r.status < 200 or r.status > 299: ret null
+  ret r.body
+end
+
+fn http(method str, url str, headers str, body str) Response
+  r = Response(0, "")
+  secure = starts(url, "https://")
+  if not secure and not starts(url, "http://"): ret r
+  start = 7
+  port = 80
+  flags = 0
+  if secure
+    start = 8
+    port = 443
+    flags = 0x800000
+  end
+  # The host ends at the path, the query or the fragment.
+  stop = start
+  while stop < len(url) and url[stop] != '/' and url[stop] != '?' and url[stop] != '#': stop += 1
+  host = substr(url, start, stop - start)
+  path = split(substr(url, stop, len(url)), "#")[0]
+  if not starts(path, "/"): path = "/" + path
+  colon = find(host, ":")
+  if colon >= 0
+    port = int(substr(host, colon + 1, 9))
+    host = substr(host, 0, colon)
+  end
+  session = _open(wide("http-client"), 0, null, null, 0)
+  _timeouts(session, 10000, 10000, 30000, 30000)
+  connection = _connect(session, wide(host), port, 0)
+  request = _request(connection, wide(method), wide(path), null, null, null, flags)
+  let extra ptr = null
+  if len(headers) > 0: extra = wide(headers)
+  if _send(request, extra, -1, body, len(body), len(body), 0) != 0
+    if _receive(request, null) != 0: _answer(request, r)
+  end
+  _close(request)
+  _close(connection)
+  _close(session)
+  ret r
+end
+
+fn _answer(request ptr, r Response)
+  status = 0
+  size = 4
+  _query(request, 0x20000013, null, addr(status), addr(size), null)
+  t = new_text()
+  part = alloc(65536)
+  while true
+    got = 0
+    if _read(request, part, 65536, addr(got)) == 0: ret   # broken off: status stays 0
+    if got == 0: break
+    add(t, str_from(part, got))
+  end
+  free(part)
+  r.status = status
+  r.body = text_str(t)
+end

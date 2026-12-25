@@ -1,0 +1,93 @@
+# Files and folders. read_file(path) and write_file(path, text) need no module. A result of false means that it did not work.
+#   file_exists(path)  is_folder(path)  file_size(path)         -1 if there is no such file
+#   for name in list_files("folder")                            sorted; names of folders end with /
+#   append_file(path, text)  copy_file(from, to)  move_file(from, to)  delete_file(path)  make_folder(path)  delete_folder(path)
+#   read_lines(path)                                            without line ends; empty if there is no such file
+use "std/sort"
+
+extern _attributes "kernel32.dll" "GetFileAttributesW" (ptr) i32
+extern _attributes_ex "kernel32.dll" "GetFileAttributesExW" (ptr, i32, ptr) i32
+extern _first "kernel32.dll" "FindFirstFileW" (ptr, ptr) ptr
+extern _next "kernel32.dll" "FindNextFileW" (ptr, ptr) i32
+extern _stop "kernel32.dll" "FindClose" (ptr) i32
+extern _create "kernel32.dll" "CreateFileW" (ptr, i32, i32, ptr, i32, i32, ptr) ptr
+extern _write "kernel32.dll" "WriteFile" (ptr, ptr, i32, ptr, ptr) i32
+extern _close "kernel32.dll" "CloseHandle" (ptr) i32
+extern _copy "kernel32.dll" "CopyFileW" (ptr, ptr, i32) i32
+extern _move "kernel32.dll" "MoveFileExW" (ptr, ptr, i32) i32
+extern _delete "kernel32.dll" "DeleteFileW" (ptr) i32
+extern _make "kernel32.dll" "CreateDirectoryW" (ptr, ptr) i32
+extern _remove "kernel32.dll" "RemoveDirectoryW" (ptr) i32
+
+fn file_exists(path str) bool
+  a = _attributes(wide(path))
+  ret a != -1 and a & 16 == 0
+end
+
+fn is_folder(path str) bool
+  a = _attributes(wide(path))
+  ret a != -1 and a & 16 != 0
+end
+
+fn file_size(path str) i64
+  about = new bytes[36]
+  if not file_exists(path) or _attributes_ex(wide(path), 0, about) == 0: ret -1
+  ret i64(load(about + 28)) << 32 | i64(load(about + 32)) & 0xFFFFFFFF
+end
+
+fn list_files(folder str) str[]
+  names = new str[0]
+  found = new bytes[592]
+  handle = _first(wide(folder + "/*"), found)
+  if address(handle) == -1: ret names
+  while true
+    name = from_wide(found + 44)
+    if name != "." and name != ".."
+      if load(found) & 16 != 0: name = name + "/"
+      push(names, name)
+    end
+    if _next(handle, found) == 0: break
+  end
+  _stop(handle)
+  sort(names)
+  ret names
+end
+
+fn append_file(path str, text str) bool
+  file = _create(wide(path), 4, 1, null, 4, 128, null)
+  if address(file) == -1: ret false
+  done = 0
+  ok = _write(file, text, len(text), addr(done), null) != 0 and done == len(text)
+  _close(file)
+  ret ok
+end
+
+fn copy_file(from str, to str) bool = _copy(wide(from), wide(to), 0) != 0
+
+fn move_file(from str, to str) bool = _move(wide(from), wide(to), 3) != 0
+
+fn delete_file(path str) bool = _delete(wide(path)) != 0
+
+# Also makes the folders around it. True if it is there afterwards.
+fn make_folder(path str) bool
+  for i in 1..len(path)
+    if path[i] == '/' or path[i] == '\\': _make(wide(substr(path, 0, i)), null)
+  end
+  _make(wide(path), null)
+  ret is_folder(path)
+end
+
+# Only an empty folder.
+fn delete_folder(path str) bool = _remove(wide(path)) != 0
+
+fn read_lines(path str) str[]
+  text = read_file(path)
+  if text == null: ret new str[0]
+  lines = split(text, "\n")
+  if lines[len(lines) - 1] == "": pop(lines)
+  for i in len(lines)
+    n = len(lines[i])
+    if n > 0 and lines[i][n - 1] == '\r': lines[i] = substr(lines[i], 0, n - 1)
+  end
+  ret lines
+end

@@ -1,0 +1,310 @@
+# A web server: pages for a browser, or JSON for other programs.
+#   fn answer(r Request) Reply
+#     if r.path == "/": ret html("<h1>Hello, " + escape(query(r, "name")) + "</h1>")
+#     if r.path == "/api" and r.method == "POST": ret json(r.body)
+#     ret not_found()
+#   end
+#   serve(8080, answer)                    http://localhost:8080 - only this computer can reach it
+#   serve_network(8080, answer)            any computer of the network can
+# r.method  r.path  r.query  r.headers  r.body;  form(r, "name") reads a field of a sent form, header(r, "Accept") a header
+# Reply(status, type, body, more)  html(s)  json(s)  plain(s)  redirect("/")  not_found()  file_reply("public", r.path)
+# escape(s) makes text safe inside HTML: use it for everything that came from outside.
+# A program with pages (std/app) is seen on phones and other computers with one line and no HTML at all: ail help share
+# It answers one request after another, and refuses slow, oversized and malformed ones and those that other web sites send.
+use "std/text"
+
+struct Request
+  method str
+  path str                     # decoded, without the query
+  query str
+  headers str
+  body str
+end
+
+struct Reply
+  status i32
+  type str
+  body str
+  more str                     # more headers, each ending in \r\n
+end
+
+extern _startup "ws2_32.dll" "WSAStartup" (i32, ptr) i32
+extern _socket "ws2_32.dll" "socket" (i32, i32, i32) i64
+extern _option "ws2_32.dll" "setsockopt" (i64, i32, i32, ptr, i32) i32
+extern _bind "ws2_32.dll" "bind" (i64, ptr, i32) i32
+extern _listen "ws2_32.dll" "listen" (i64, i32) i32
+extern _accept "ws2_32.dll" "accept" (i64, ptr, ptr) i64
+extern _receive "ws2_32.dll" "recv" (i64, ptr, i32, i32) i32
+extern _send "ws2_32.dll" "send" (i64, ptr, i32, i32) i32
+extern _shut "ws2_32.dll" "shutdown" (i64, i32) i32
+extern _close "ws2_32.dll" "closesocket" (i64) i32
+
+const MOST_HEADERS = 32768
+const MOST_BODY = 10485760     # 10 MB
+
+fn html(s str) Reply = Reply(200, "text/html", s, "")
+fn json(s str) Reply = Reply(200, "application/json", s, "")
+fn plain(s str) Reply = Reply(200, "text/plain", s, "")
+fn not_found() Reply = Reply(404, "text/plain", "Not found", "")
+fn redirect(to str) Reply = Reply(303, "text/plain", "", "Location: " + _one_line(to) + "\r\n")
+
+fn serve(port, answer fn(Request) Reply): _serve(port, answer, false)
+fn serve_network(port, answer fn(Request) Reply): _serve(port, answer, true)
+
+fn escape(s str) str
+  t = new_text()
+  for c in s
+    if c == '<': add(t, "&lt;")
+    elif c == '>': add(t, "&gt;")
+    elif c == '&': add(t, "&amp;")
+    elif c == '"': add(t, "&quot;")
+    elif c == '\'': add(t, "&#39;")
+    else: add_byte(t, c)
+  end
+  ret text_str(t)
+end
+
+# --- reading ---
+fn _digit(c) i32
+  if c >= '0' and c <= '9': ret c - '0'
+  if c >= 'a' and c <= 'f': ret c - 'a' + 10
+  if c >= 'A' and c <= 'F': ret c - 'A' + 10
+  ret -1
+end
+
+fn decode_url(s str) str
+  t = new_text()
+  i = 0
+  while i < len(s)
+    c = s[i]
+    if c == '+': c = ' '
+    elif c == '%' and i + 2 < len(s)
+      a = _digit(s[i + 1])
+      b = _digit(s[i + 2])
+      if a >= 0 and b >= 0
+        c = a * 16 + b
+        i += 2
+      end
+    end
+    add_byte(t, c)
+    i += 1
+  end
+  ret text_str(t)
+end
+
+fn encode_url(s str) str
+  digits = "0123456789ABCDEF"
+  t = new_text()
+  for c in s
+    if c >= '0' and c <= '9' or c >= 'A' and c <= 'Z' or c >= 'a' and c <= 'z' or c == '-' or c == '_' or c == '.' or c == '~': add_byte(t, c)
+    else
+      add_byte(t, '%')
+      add_byte(t, digits[c >> 4])
+      add_byte(t, digits[c & 15])
+    end
+  end
+  ret text_str(t)
+end
+
+fn _field(s str, name str) str
+  for part in split(s, "&")
+    at = find(part, "=")
+    if at >= 0
+      if decode_url(substr(part, 0, at)) == name: ret decode_url(substr(part, at + 1, len(part)))
+    end
+  end
+  ret ""
+end
+
+# A value after the ? of the address: /page?name=value. "" if it is missing.
+fn query(r Request, name str) str = _field(r.query, name)
+
+# A value of a sent <form method="post">.
+fn form(r Request, name str) str = _field(r.body, name)
+
+# A header, whatever its case. "" if it is missing.
+fn header(r Request, name str) str
+  want = lower(name)
+  for line in split(r.headers, "\r\n")
+    at = find(line, ":")
+    if at > 0
+      if lower(substr(line, 0, at)) == want: ret trim(substr(line, at + 1, len(line)))
+    end
+  end
+  ret ""
+end
+
+# --- files ---
+fn _type(path str) str
+  names = [".html", ".htm", ".css", ".js", ".json", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".txt", ".pdf", ".wasm", ".mp3", ".mp4", ".webp"]
+  types = ["text/html", "text/html", "text/css", "text/javascript", "application/json", "image/png", "image/jpeg", "image/jpeg", "image/gif",
+           "image/svg+xml", "image/x-icon", "text/plain", "application/pdf", "application/wasm", "audio/mpeg", "video/mp4", "image/webp"]
+  for i in len(names)
+    if ends(lower(path), names[i]): ret types[i]
+  end
+  ret "application/octet-stream"
+end
+
+# A file of the folder, never one outside it; "/" gives index.html.
+fn file_reply(folder str, path str) Reply
+  name = path
+  if ends(name, "/"): name = name + "index.html"
+  if not starts(name, "/"): ret not_found()
+  for part in split(substr(name, 1, len(name)), "/")
+    if part == "" or part[0] == '.' or ends(part, ".") or ends(part, " "): ret not_found()
+    for c in part
+      if c < 32 or c == ':' or c == '\\' or c == '*' or c == '?' or c == '"' or c == '<' or c == '>' or c == '|' or c == '~': ret not_found()
+    end
+    base = lower(split(part, ".")[0])            # names of devices
+    if base == "con" or base == "nul" or base == "aux" or base == "prn" or len(base) == 4 and (starts(base, "com") or starts(base, "lpt")): ret not_found()
+  end
+  data = read_file(folder + name)
+  if data == null: ret not_found()
+  ret Reply(200, _type(name), data, "")
+end
+
+# --- one connection ---
+fn _one_line(s str) str = replace(replace(s, "\r", ""), "\n", "")
+
+fn _reason(status) str
+  if status == 200: ret "OK"
+  if status == 303: ret "See Other"
+  if status == 400: ret "Bad Request"
+  if status == 401: ret "Unauthorized"
+  if status == 403: ret "Forbidden"
+  if status == 404: ret "Not Found"
+  if status == 413: ret "Content Too Large"
+  if status == 429: ret "Too Many Requests"
+  if status == 500: ret "Internal Server Error"
+  ret "Status"
+end
+
+# All that is sent for a reply.
+fn reply_text(r Reply, method str) str
+  type = _one_line(r.type)
+  if starts(type, "text/") or type == "application/json": type = type + "; charset=utf-8"
+  s = "HTTP/1.1 " + str(r.status) + " " + _reason(r.status) + "\r\nContent-Type: " + type + "\r\nContent-Length: " + str(len(r.body))
+  s = s + "\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: same-origin\r\n"
+  s = s + r.more + "\r\n"
+  if method != "HEAD": s = s + r.body
+  ret s
+end
+
+fn _reply(socket i64, method str, r Reply)
+  s = reply_text(r, method)
+  at = 0
+  let p ptr = s
+  while at < len(s)
+    n = _send(socket, p + at, len(s) - at, 0)
+    if n <= 0: ret
+    at += n
+  end
+  _shut(socket, 1)
+end
+
+# What came with the request but is not a number is refused, as two programs could read it differently.
+fn _length(s str) i32
+  if s == "": ret 0
+  if len(s) > 9: ret -1
+  for c in s
+    if c < '0' or c > '9': ret -1
+  end
+  ret int(s)
+end
+
+fn body_size(r Request) i32 = _length(header(r, "Content-Length"))
+
+# Everything of a request but its body, out of text whose headers end at `stop`. Returns a refusal, or null.
+fn read_head(s str, stop, r Request, open bool, port) Reply
+  first = find(s, "\r\n")
+  words = split(substr(s, 0, first), " ")
+  bad = Reply(400, "text/plain", "Bad request", "")
+  if len(words) != 3: ret bad
+  if not starts(words[1], "/") or not starts(words[2], "HTTP/1."): ret bad
+  target = split(words[1], "?")
+  r.method = words[0]
+  r.path = decode_url(replace(target[0], "+", "%2B"))
+  r.query = ""
+  r.headers = ""
+  r.body = ""
+  if len(target) > 1: r.query = substr(words[1], len(target[0]) + 1, len(words[1]))
+  if stop > first: r.headers = substr(s, first + 2, stop - first - 2)
+  size = body_size(r)
+  if size < 0 or header(r, "Transfer-Encoding") != "" or find(r.path, "\0") >= 0: ret bad
+  if size > MOST_BODY: ret Reply(413, "text/plain", "The body is too long", "")
+  host = lower(header(r, "Host"))
+  if not open                                    # a web site may point its own name at this computer
+    name = split(host, ":")[0]
+    if name != "localhost" and name != "127.0.0.1": ret Reply(403, "text/plain", "Use http://localhost:" + str(port), "")
+  end
+  if r.method != "GET" and r.method != "HEAD"    # a form or script of another web site
+    origin = lower(header(r, "Origin"))
+    if origin != "" and origin != "http://" + host and origin != "https://" + host: ret Reply(403, "text/plain", "Sent by another web site", "")
+  end
+  ret null
+end
+
+# Read a request and answer it. Returns the refusal, or null if it was answered.
+fn _talk(socket i64, answer fn(Request) Reply, open bool, port) Reply
+  t = new_text()
+  part = new bytes[16384]
+  stop = -1
+  begun = time_ms()
+  while stop < 0
+    n = _receive(socket, part, 16384, 0)
+    if n <= 0 or time_ms() - begun > 10000: ret Reply(0, "", "", "")
+    add(t, str_from(part, n))
+    stop = find(text_str(t), "\r\n\r\n")
+    if stop < 0 and t.size > MOST_HEADERS: ret Reply(413, "text/plain", "The headers are too long", "")
+  end
+  s = text_str(t)
+  r = new Request
+  refusal = read_head(s, stop, r, open, port)
+  if refusal != null: ret refusal
+  size = body_size(r)
+  while t.size < stop + 4 + size
+    n = _receive(socket, part, 16384, 0)
+    if n <= 0 or time_ms() - begun > 60000: ret Reply(0, "", "", "")
+    add(t, str_from(part, n))
+  end
+  r.body = substr(text_str(t), stop + 4, size)
+  reply = answer(r)
+  if reply == null: reply = Reply(500, "text/plain", "No answer", "")
+  _reply(socket, r.method, reply)
+  ret null
+end
+
+fn _serve(port, answer fn(Request) Reply, open bool)
+  about = new bytes[408]
+  _startup(0x202, about)
+  listener = _socket(2, 1, 6)
+  let on i32[1]
+  on[0] = 1
+  _option(listener, 0xFFFF, -5, on, 4)           # SO_EXCLUSIVEADDRUSE: nobody else can take the port over
+  address = new bytes[16]
+  address[0] = 2
+  address[2] = port >> 8
+  address[3] = port
+  if not open
+    address[4] = 127
+    address[7] = 1
+  end
+  if _bind(listener, address, 16) != 0 or _listen(listener, 64) != 0
+    print("cannot serve on port", port, "- is another program using it?")
+    exit(3)
+  end
+  print("http://localhost:" + str(port))
+  let wait i32[1]
+  wait[0] = 5000
+  while true
+    socket = _accept(listener, null, null)
+    if socket == -1: continue
+    _option(socket, 0xFFFF, 0x1006, wait, 4)     # give up on a silent browser after 5 seconds
+    _option(socket, 0xFFFF, 0x1005, wait, 4)
+    refusal = _talk(socket, answer, open, port)
+    if refusal != null
+      if refusal.status > 0: _reply(socket, "GET", refusal)
+    end
+    _close(socket)
+  end
+end

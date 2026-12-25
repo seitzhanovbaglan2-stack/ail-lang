@@ -1,0 +1,632 @@
+# From the measures of an animal to its skin on bones: nets of its flesh, eyes with lids, ears, claws, hoofs, tongue, and how long its hair is everywhere. Your program uses "std/animal" instead.
+# What a place is made of stands in the length of its direction: 0.3 inside of the mouth, 0.6 nose and other bare skin, 0.8 inside of an ear, 1 .. 1.9 hair (1.9 the longest), 4 horn, 5 teeth, 6 eye
+use "std/3d"
+use "std/beast"
+use "std/steed"
+use "std/stride"
+
+const MOUTH = 0.3
+const LEATHER = 0.6
+const EARSIDE = 0.8
+
+struct Piece3d               # something with a net of its own that moves apart from the rest: jaw, tail
+  flesh Flesh3d
+  cell f64
+  fur fn(f64, f64, f64) f64
+end
+
+struct Eye3d                 # the left one
+  x f64
+  s f64
+  u f64
+  r f64                     # of the ball
+  slit f64[]                # half the opening: towards the nose, up, down
+  out f64[]                 # the way it looks: x s u
+  line f64[]                # from its hind corner to the front one
+end
+
+struct Ear3d
+  at f64[]                  # its root: x s u
+  way f64[]                 # where its tip goes, at the root and at the tip: x s u, x s u
+  open f64[]                # where its opening looks: x s u
+  long_ f64
+  wide f64[]                # half as wide, from the root to the tip
+  round f64[]               # degrees that it is curled to each side, from the root to the tip
+  fur f64
+end
+
+struct Kind3d
+  name str
+  k f64                     # its lengths against those of a horse
+  head f64[]                # the line of its face: y z where it begins, dy dz along it
+  flesh Flesh3d
+  chin Flesh3d              # the lower jaw, or null
+  pieces Piece3d[]
+  cells f64[]               # how fine the nets are: body, legs, head, feet
+  low f64                   # below this height the net of the legs, below that one the net of the feet
+  feet f64
+  soft f64                  # over how many metres neighbouring parts share their bones
+  fur fn(f64, f64, f64) f64
+  eye Eye3d
+  ears Ear3d[]              # one: the left ear; two: both, when they differ
+  plan Plan3d
+  hide Hide3d
+  far Hide3d                # the same with fewer, larger triangles: for an animal far from the camera
+  more fn(Hide3d, Kind3d)   # what else is sewn to its skin: claws, hoofs, teeth, tongue
+end
+
+fn head_at3d(k Kind3d, x f64, s f64, u f64) f64[] = [x, k.head[0] + s * k.head[2] + u * k.head[3], k.head[1] + s * k.head[3] - u * k.head[2]]
+fn head_way3d(k Kind3d, x f64, s f64, u f64) f64[]
+  l = sqrt(x * x + s * s + u * u)
+  ret [x / l, (s * k.head[2] + u * k.head[3]) / l, (s * k.head[3] - u * k.head[2]) / l]
+end
+fn head_s3d(k Kind3d, y f64, z f64) f64 = (y - k.head[0]) * k.head[2] + (z - k.head[1]) * k.head[3]
+fn head_u3d(k Kind3d, y f64, z f64) f64 = (y - k.head[0]) * k.head[3] - (z - k.head[1]) * k.head[2]
+
+# Rungs of a head: nine numbers each, s u above, s u below, half the width, where it is widest, how full above and below, 0
+fn head_rungs3d(k Kind3d, a f64[]) f64[]
+  r = new f64[0]
+  for i in len(a) / 9
+    o = i * 9
+    p = head_at3d(k, 0, a[o], a[o + 1])
+    q = head_at3d(k, 0, a[o + 2], a[o + 3])
+    for x in [p[1], p[2], q[1], q[2], a[o + 4], 0.0, a[o + 5], a[o + 6], a[o + 7], 0.0]: push(r, x)
+  end
+  ret r
+end
+
+# A rod along a line: y, z, half as thick, half as wide, how far beside the middle, for each place.
+fn rod3d(f Flesh3d, soft f64, a f64[]) Part3d
+  n = len(a) / 5
+  r = new f64[0]
+  for i in n
+    u = max(i - 1, 0) * 5
+    v = min(i + 1, n - 1) * 5
+    y = a[v] - a[u]
+    z = a[v + 1] - a[u + 1]
+    l = max(sqrt(y * y + z * z), 0.000001)
+    o = i * 5
+    t = a[o + 2]
+    for x in [a[o] + z / l * t, a[o + 1] - y / l * t, a[o] - z / l * t, a[o + 1] + y / l * t, a[o + 3], a[o + 4], 0.5, 2.0, 2.0, 0.0]: push(r, x)
+  end
+  ret part3d(f, soft, r)
+end
+
+# The same rungs, thicker all around.
+fn thicker3d(k f64, a f64[]) f64[]
+  for i in len(a) / 10
+    o = i * 10
+    for e in 2
+      m = (a[o + e] + a[o + 2 + e]) / 2
+      a[o + e] = m + (a[o + e] - m) * k
+      a[o + 2 + e] = m + (a[o + 2 + e] - m) * k
+    end
+    a[o + 4] = a[o + 4] * k
+  end
+  ret a
+end
+
+fn set_joint3d(j f64[], i, x f64, y f64, z f64)
+  j[i * 3] = x
+  j[i * 3 + 1] = y
+  j[i * 3 + 2] = z
+end
+
+# A part hangs on these bones one after the other. soft: over how many metres it bends at each joint; before: how much the bend looks back at the bone before it, 0 .. 1; y z: where the last bone ends.
+fn chain3d(p Part3d, j f64[], bones i32[], soft f64[], before f64[], y f64, z f64)
+  p.bones = bones
+  p.joints = new f64[0]
+  for i in len(bones) - 1
+    b = bones[i + 1] * 3
+    a = bones[i] * 3
+    ny = y
+    nz = z
+    if i + 2 < len(bones)
+      ny = j[bones[i + 2] * 3 + 1]
+      nz = j[bones[i + 2] * 3 + 2]
+    end
+    oy = ny - j[b + 1]
+    oz = nz - j[b + 2]
+    l = max(sqrt(oy * oy + oz * oz), 0.000001)
+    iy = j[b + 1] - j[a + 1]
+    iz = j[b + 2] - j[a + 2]
+    m = max(sqrt(iy * iy + iz * iz), 0.000001)
+    dy = oy / l + iy / m * before[i]
+    dz = oz / l + iz / m * before[i]
+    l = max(sqrt(dy * dy + dz * dz), 0.000001)
+    for x in [j[b + 1], j[b + 2], dy / l, dz / l, soft[i]]: push(p.joints, x)
+  end
+end
+
+fn _s(a f64, b f64, x f64) f64
+  t = max(0.0, min(1.0, (x - a) / (b - a)))
+  ret t * t * (3 - 2 * t)
+end
+fn smooth3d(a f64, b f64, x f64) f64 = _s(a, b, x)
+
+# --- on which bones a place hangs ---
+global _kind Kind3d
+global _flesh Flesh3d
+global _much f64[]
+fn _hang(x f64, y f64, z f64) f64[]
+  f = _flesh
+  flesh_at3d(f, x, y, z)
+  if _much == null: _much = new f64[BONES]
+  for i in BONES: _much[i] = 0
+  each = each_part3d()
+  n = len(f.parts)
+  least = 9.0
+  for i in n: least = min(least, each[i])
+  sum = 0.0
+  for i in n: sum += exp(-(each[i] - least) / _kind.soft)
+  for i, p in f.parts
+    left = exp(-(each[i] - least) / _kind.soft) / sum
+    if left < 0.002: continue
+    for q in len(p.joints) / 5
+      o = q * 5
+      w = p.joints[o + 4]
+      t = _s(-w, w, (y - p.joints[o]) * p.joints[o + 2] + (z - p.joints[o + 1]) * p.joints[o + 3])
+      _much[p.bones[q]] = _much[p.bones[q]] + left * (1 - t)
+      left = left * t
+      if left <= 0.0: break
+    end
+    b = p.bones[len(p.bones) - 1]
+    _much[b] = _much[b] + left
+  end
+  r = new f64[8]
+  sum = 0.0
+  for q in 4
+    b = 0
+    for i in BONES
+      if _much[i] > _much[b]: b = i
+    end
+    if _much[b] < 0.004: break
+    r[q * 2] = b
+    r[q * 2 + 1] = _much[b]
+    sum += _much[b]
+    _much[b] = 0
+  end
+  for q in 4: r[q * 2 + 1] = r[q * 2 + 1] / sum
+  ret r
+end
+
+# On which bones a place of the whole body hangs, for hair that is fastened there.
+fn hang_on3d(k Kind3d, x f64, y f64, z f64) f64[]
+  _kind = k
+  _flesh = k.flesh
+  ret _hang(x, y, z)
+end
+
+global _one = 0
+fn _stiff(x f64, y f64, z f64) f64[] = [_one, 1, 0, 0, 0, 0, 0, 0]
+
+fn _stuff(h Hide3d, i, k f64)
+  o = i * 3
+  l = max(sqrt(h.d[o] * h.d[o] + h.d[o + 1] * h.d[o + 1] + h.d[o + 2] * h.d[o + 2]), 0.000001)
+  for e in 3: h.d[o + e] = h.d[o + e] / l * k
+end
+
+# A net with hair on it, as long as `fur` says. inner: where it lies in this other flesh it is the inside of the mouth.
+fn _sew(h Hide3d, r Net3d, fur fn(f64, f64, f64) f64, inner Flesh3d)
+  mirror_net3d(r)
+  from = len(h.p) / 3
+  sew3d(h, r, 1, _hang, right_bone3d)
+  for i in len(r.p) / 3
+    x = r.p[i * 3]
+    y = r.p[i * 3 + 1]
+    z = r.p[i * 3 + 2]
+    m = fur(abs(x), y, z)
+    if inner != null and flesh_at3d(inner, x, y, z) < 0.001: m = MOUTH
+    _stuff(h, from + i, m)
+  end
+end
+
+fn _head_side(y f64, z f64) f64                            # how far into the head, over the line between ear and throat
+  k = _kind
+  if k.chin == null: ret -1
+  ret min(head_s3d(k, y, z) - k.k * 0.02, head_u3d(k, y, z) + k.k * 0.55)
+end
+fn _is_body(x f64, y f64, z f64) bool = y > _kind.low - _kind.cells[0] and _head_side(y, z) < _kind.cells[0]
+fn _is_legs(x f64, y f64, z f64) bool = y < _kind.low and y > _kind.feet - _kind.cells[1]
+fn _is_feet(x f64, y f64, z f64) bool = y < _kind.feet
+fn _is_head(x f64, y f64, z f64) bool = _head_side(y, z) > 0.0
+
+# The box of all parts.
+fn _room(f Flesh3d) f64[]
+  let b f64[] = [100.0, -100, 100, -100, -100]
+  for p in f.parts
+    for e in 5: b[e] = min(b[e], p.box[e]) if e == 0 or e == 2 else max(b[e], p.box[e])
+  end
+  ret b
+end
+
+# The skin of a kind of animals, calculated once for all of them.
+fn skin_of3d(k Kind3d) Hide3d
+  if k.hide == null: k.hide = _skin(k)
+  ret k.hide
+end
+fn far_skin_of3d(k Kind3d) Hide3d
+  if k.far != null: ret k.far
+  fine = k.cells
+  k.cells = _by(fine, 1.9)
+  if k.pieces != null
+    for p in k.pieces: p.cell = p.cell * 1.9
+  end
+  k.far = _skin(k)
+  k.cells = fine
+  if k.pieces != null
+    for p in k.pieces: p.cell = p.cell / 1.9
+  end
+  ret k.far
+end
+fn _skin(k Kind3d) Hide3d
+  _kind = k
+  _flesh = k.flesh
+  f = k.flesh
+  h = hide3d()
+  b = _room(f)
+  c = k.cells
+  for part in 4
+    let r Net3d = null
+    a = c[part] * 2
+    if part == 0: r = net_of3d(f, k.low - a * 2, b[1] + a, b[2] - a, b[3] + a, b[4] + a, c[0])
+    elif part == 1: r = net_of3d(f, k.feet - a * 2, k.low + a, b[2] - a, _ahead_below(f, k.low) + a, _wide_below(f, k.low) + a, c[1])
+    elif part == 2
+      if k.chin == null: continue
+      g = _head_box(k)
+      r = net_of3d(f, g[0] - a, g[1] + a, g[2] - a, g[3] + a, g[4] + a, c[2])
+    else: r = net_of3d(f, 0 - a, k.feet + a, b[2] - a, _ahead_below(f, k.feet) + a, _wide_below(f, k.feet) + a, c[3])
+    strokes3d(f, r)
+    cut_net3d(r, [_is_body, _is_legs, _is_head, _is_feet][part])
+    _sew(h, r, k.fur, k.chin if part == 2 else null)
+  end
+  if k.chin != null
+    b = _room(k.chin)
+    a = c[2] * 2
+    r = net_of3d(k.chin, b[0] - a, b[1] + a, b[2] - a, b[3] + a, b[4] + a, c[2])
+    _flesh = k.chin
+    _sew(h, r, k.fur, f)
+  end
+  if k.pieces != null
+    for p in k.pieces
+      b = _room(p.flesh)
+      a = p.cell * 2
+      r = net_of3d(p.flesh, b[0] - a, b[1] + a, b[2] - a, b[3] + a, b[4] + a, p.cell)
+      strokes3d(p.flesh, r)
+      _flesh = p.flesh
+      _sew(h, r, p.fur, null)
+    end
+  end
+  _flesh = f
+  if k.eye != null: _eyes(k, h)
+  if k.ears != null
+    for i, e in k.ears: _ear(k, h, e, i, len(k.ears) == 1)
+  end
+  k.more(h, k)
+  ret h
+end
+
+fn _ahead_below(f Flesh3d, y f64) f64
+  far = -9.0
+  for p in f.parts
+    for i in p.n
+      if min(p.a[i * 14], p.a[i * 14 + 2]) < y: far = max(far, max(p.a[i * 14 + 1], p.a[i * 14 + 3]))
+    end
+  end
+  ret far
+end
+fn _wide_below(f Flesh3d, y f64) f64
+  far = 0.0
+  for p in f.parts
+    for i in p.n
+      if min(p.a[i * 14], p.a[i * 14 + 2]) < y: far = max(far, p.a[i * 14 + 4] + p.a[i * 14 + 5])
+    end
+  end
+  ret far
+end
+fn _head_box(k Kind3d) f64[]
+  let b f64[] = [100.0, -100, 100, -100, 0]
+  for p in k.flesh.parts
+    for c in p.n * 4 - 3                                   # also between its rungs, and between the upper and the lower side
+      i = min(c / 4, p.n - 1)
+      n = min(i + 1, p.n - 1)
+      e = (c - i * 4) / 4.0
+      for q in 13
+        f = q / 12.0
+        y = (p.a[i * 14] * (1 - e) + p.a[n * 14] * e) * (1 - f) + (p.a[i * 14 + 2] * (1 - e) + p.a[n * 14 + 2] * e) * f
+        z = (p.a[i * 14 + 1] * (1 - e) + p.a[n * 14 + 1] * e) * (1 - f) + (p.a[i * 14 + 3] * (1 - e) + p.a[n * 14 + 3] * e) * f
+        if _head_side(y, z) < -0.01: continue
+        b[0] = min(b[0], y)
+        b[1] = max(b[1], y)
+        b[2] = min(b[2], z)
+        b[3] = max(b[3], z)
+        b[4] = max(b[4], max(p.a[i * 14 + 4] + p.a[i * 14 + 5], p.a[n * 14 + 4] + p.a[n * 14 + 5]))
+      end
+    end
+  end
+  ret b
+end
+
+fn _cross(a f64[], b f64[]) f64[]
+  c = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+  l = max(sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]), 0.000001)
+  ret [c[0] / l, c[1] / l, c[2] / l]
+end
+
+# Out of the eye, towards the nose, up: nine numbers.
+fn eye_of3d(k Kind3d) f64[]
+  e = k.eye
+  n = head_way3d(k, e.out[0], e.out[1], e.out[2])
+  w = head_way3d(k, e.line[0], e.line[1], e.line[2])
+  b = _cross(n, w)
+  up = head_way3d(k, 0, 0, 1)
+  if b[0] * up[0] + b[1] * up[1] + b[2] * up[2] < 0.0: b = [-b[0], -b[1], -b[2]]
+  a = _cross(b, n)
+  if a[0] * w[0] + a[1] * w[1] + a[2] * w[2] < 0.0: a = [-a[0], -a[1], -a[2]]
+  ret [n[0], n[1], n[2], a[0], a[1], a[2], b[0], b[1], b[2]]
+end
+
+# From a place along n until the skin.
+fn _to_skin(f Flesh3d, p f64[], n f64[], most f64) f64[]
+  let q f64[] = p[:]
+  for _ in 9
+    d = flesh_at3d(f, q[0], q[1], q[2])
+    d = max(-most, min(most, d))
+    for e in 3: q[e] = q[e] - n[e] * d
+  end
+  ret q
+end
+
+fn _solid(f Flesh3d) Flesh3d                              # without the holes for the eyes
+  s = flesh3d()
+  for p in f.parts: push(s.parts, p)
+  ret s
+end
+
+fn _eyes(k Kind3d, h Hide3d)
+  e = k.eye
+  c = head_at3d(k, e.x, e.s, e.u)
+  m = eye_of3d(k)
+  g = new f64[0]
+  for i in 10
+    a = i * 0.13 + 0.0001
+    for j in 24
+      t = j * 0.2617993877991494
+      for q in 3: push(g, c[q] + e.r * (m[q] * cos(a) + sin(a) * (m[3 + q] * cos(t) + m[6 + q] * sin(t))))
+    end
+  end
+  _one = HEAD
+  r = grid_net3d(g, 10, 24, true, false)
+  mirror_net3d(r)
+  sew3d(h, r, 6, _stiff, right_bone3d)
+  # the lids: from their edges on the ball out into the skin
+  solid = _solid(k.flesh)
+  g = new f64[0]
+  many = 32
+  z = e.r / 0.0268
+  for i in 8
+    for j in many
+      t = j * 6.283185307179586 / many
+      x = cos(t)
+      y = sin(t)
+      px = e.slit[0] * (x + (0.15 * x * x * x if x > 0.0 else 0.0))
+      py = (e.slit[1] * y if y > 0.0 else e.slit[2] * y) * (1 - 0.30 * x * x) - e.slit[2] * 0.25 * _s(0.3, 1, x)
+      far = [0.97, 1.04, 1.18, 1.36, 1.62, 1.95, 2.3, 2.6][i]
+      lift = e.r + [0.0003, 0.0028, 0.0040, 0.0030, 0, 0, 0, 0][i] * z
+      qx = px * far
+      qy = py * far * (1 + 0.10 * i)
+      l = sqrt(qx * qx + qy * qy)
+      up = sqrt(max(lift * lift - l * l, 0.00001 * z * z))
+      let p f64[] = new f64[3]
+      for q in 3: p[q] = c[q] + m[3 + q] * qx + m[6 + q] * qy + m[q] * (up if i < 4 else 0.018 * z)
+      if i > 2
+        q = _to_skin(solid, p, [m[0], m[1], m[2]], 0.012 * z)
+        w = [0.0, 0, 0, 0.45, 0.80, 0.95, 1, 1][i]
+        low = [0.0, 0, 0, 0, 0.0012, 0.0006, -0.0004, -0.0030][i] * z
+        for v in 3: p[v] = p[v] * (1 - w) + (q[v] + m[v] * low) * w
+      end
+      for v in 3: push(g, p[v])
+    end
+  end
+  r = grid_net3d(g, 8, many, true, true)
+  mirror_net3d(r)
+  from = len(h.p) / 3
+  sew3d(h, r, 1, _stiff, right_bone3d)
+  for s in 2
+    for i in 8
+      for j in many
+        t = j * 6.283185307179586 / many
+        w = max(sin(t), 0.0)
+        w = min(w * 1.5, 1.0) * [1.0, 1, 0.92, 0.65, 0.30, 0.10, 0, 0][i]
+        n = from + (i + s * 8) * many + j
+        o = n * 4
+        if w > 0.0
+          h.bones[o + 1] = LID + s
+          h.weights[o] = 1 - w
+          h.weights[o + 1] = w
+        end
+        y = k.fur(abs(h.p[n * 3]), h.p[n * 3 + 1], h.p[n * 3 + 2])
+        _stuff(h, n, LEATHER if i < 3 else 1 + max(y - 1, 0.0) * _s(3, 7, i))
+      end
+    end
+  end
+end
+
+fn _ear(k Kind3d, h Hide3d, e Ear3d, which, both bool)
+  g = new f64[0]
+  rows = 13
+  half = 11
+  long_ = e.long_
+  c = [e.at[0], e.at[1], e.at[2]]
+  for i in rows
+    t = i / (rows - 1.0)
+    let a f64[] = new f64[3]
+    l = 0.0
+    for q in 3
+      a[q] = e.way[q] * (1 - t) + e.way[3 + q] * t
+      l += a[q] * a[q]
+    end
+    for q in 3: a[q] = a[q] / sqrt(l)
+    o = [e.open[0], e.open[1], e.open[2]]
+    if len(e.open) > 3
+      for q in 3: o[q] = o[q] * (1 - t) + e.open[3 + q] * t
+    end
+    dot_ = o[0] * a[0] + o[1] * a[1] + o[2] * a[2]
+    for q in 3: o[q] = o[q] - a[q] * dot_
+    l = max(sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]), 0.000001)
+    for q in 3: o[q] = o[q] / l
+    s = _cross(a, o)
+    r = way_number(t, e.wide)
+    al = way_number(t, e.round) * 0.017453292519943295
+    thin = 0.0032 * k.k * 1.2
+    for side in 2
+      for j in half
+        f = (j / (half - 1.0) * 2 - 1) * (1 if side == 0 else -1)
+        w = al * f
+        d = r if side == 0 else max(r - thin * _s(1, 0.8, t), 0.0004)
+        back = (cos(w) - cos(al) * 0.5) * d * 0.86
+        out = sin(w) * d
+        p = head_at3d(k, c[0] - o[0] * back + s[0] * out, c[1] - o[1] * back + s[1] * out, c[2] - o[2] * back + s[2] * out)
+        for q in 3: push(g, p[q])
+      end
+    end
+    for q in 3: c[q] = c[q] + a[q] * long_ / (rows - 1.0)
+  end
+  r = grid_net3d(g, rows, half * 2, true, false)
+  # its hollow side looks to its opening
+  first = 5 * half * 2 + half / 2
+  o = head_way3d(k, e.open[0], e.open[1], e.open[2])
+  if r.d[first * 3] * o[0] + r.d[first * 3 + 1] * o[1] + r.d[first * 3 + 2] * o[2] > 0.0: r = grid_net3d(g, rows, half * 2, true, true)
+  if both: mirror_net3d(r)
+  else: r.mirror = new i32[0]
+  _one = EAR + which
+  from = len(h.p) / 3
+  sew3d(h, r, 1, _stiff, right_bone3d)
+  for s in (2 if both else 1)
+    for i in rows
+      for j in half * 2: _stuff(h, from + (i + s * rows) * half * 2 + j, e.fur if j < half else EARSIDE)
+    end
+  end
+end
+
+# A net of n lines with m points around, stiff on one bone, and its mirror.
+fn sew_grid3d(h Hide3d, g f64[], n, m, bone, stuff f64, turned bool)
+  r = grid_net3d(g, n, m, true, turned)
+  mirror_net3d(r)
+  _one = bone
+  sew3d(h, r, stuff, _stiff, right_bone3d)
+end
+
+# A cone that bends: claws, teeth, horns. From a to b, bent towards c by so much, r wide at its root, flat: how wide against how high.
+fn cone3d(h Hide3d, a f64[], b f64[], c f64[], r f64, flat f64, bone, stuff f64)
+  g = new f64[0]
+  let w f64[] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+  side = _cross(w, c)
+  up = _cross(side, w)
+  rows = 7
+  many = 10
+  for i in rows
+    t = i / (rows - 1.0)
+    k = r * (sqrt(max(1 - t, 0.0)) * 0.6 + 0.4 * (1 - t))
+    for j in many
+      v = j * 6.283185307179586 / many
+      for e in 3: push(g, a[e] + w[e] * t + c[e] * 4 * t * (1 - t) + side[e] * cos(v) * k * flat + up[e] * sin(v) * k)
+    end
+  end
+  r2 = grid_net3d(g, rows, many, true, false)
+  if r2.d[0] * side[0] + r2.d[1] * side[1] + r2.d[2] * side[2] < 0.0: r2 = grid_net3d(g, rows, many, true, true)
+  mirror_net3d(r2)
+  _one = bone
+  sew3d(h, r2, stuff, _stiff, right_bone3d)
+end
+
+# Half of a hoof, or a whole one: the middle x, z of the toe and the heel on the ground, half as wide there, z of front and back above, half as wide there, how high in front and behind.
+fn hoof3d(h Hide3d, cx f64, toe f64, heel f64, low f64, front f64, back f64, wide f64, high f64, high_back f64, bone)
+  g = new f64[0]
+  many = 24
+  mid = (toe + heel) / 2
+  for i in 8
+    t = [0.0, 0.04, 0.12, 0.4, 0.75, 1.0, 1.0, 1.0][i]
+    thin = [0.88, 0.99, 1.0, 1, 1, 1, 0.92, 0.05][i]
+    for j in many
+      a = j * 6.283185307179586 / many
+      z = cos(a)
+      x = sin(a)
+      zt = (front + back) / 2 + (front - back) / 2 * z
+      zb = mid + (toe - heel) / 2 * z
+      yt = (high + high_back) / 2 + (high - high_back) / 2 * z
+      zz = zt + (zb - zt) * t
+      xx = (wide + (low - wide) * t) * x * (1 - 0.18 * _s(0.0, 1, z))
+      m = mid if i > 4 else (front + back) / 2
+      push(g, cx + xx * thin)
+      push(g, yt * (1 - t) - (0.002 if i < 7 else 0.0))
+      push(g, m + (zz - m) * thin)
+    end
+  end
+  sew_grid3d(h, g, 8, many, bone, 4, true)
+end
+
+# --- the measures of its steps ---
+# A plan from its joints; its lengths and speeds follow the horse until somebody changes them. feet: z of the middle and of the toe of the front foot, then of the hind foot.
+fn plan_of3d(joints f64[], k f64, feet f64[]) Plan3d
+  h = stride3d().plan
+  p = new Plan3d
+  p.joints = joints
+  p.k = k
+  p.v = sqrt(k)
+  p.middle = _by(h.middle, k)
+  p.rest = [feet[0], feet[2]]
+  p.beside = [joints[(FORE + 5) * 3], joints[(HIND + 4) * 3]]
+  p.narrow = h.narrow[:]
+  p.stride = h.stride[:]
+  for i in 3
+    p.stride[i * 2] = p.stride[i * 2] * k
+    p.stride[i * 2 + 1] = p.stride[i * 2 + 1] * p.v
+  end
+  p.change = _by(h.change, p.v)
+  p.duty = h.duty[:]
+  p.beat = h.beat[:]
+  p.high = _by(h.high, k)
+  p.fold = h.fold[:]
+  p.bend = h.bend[:]
+  p.body = h.body[:]
+  p.neck = h.neck[:]
+  p.nose = h.nose[:]
+  p.tail = h.tail[:]
+  p.tail_up = h.tail_up[:]
+  p.tail_side = h.tail_side[:]
+  p.ears = h.ears
+  p.jaw = h.jaw
+  p.lid = h.lid
+  p.blade = joints[(FORE + 4) * 3 + 2] + 0.03 * k
+  p.act = h.act
+  p.once = h.once
+  p.once_long = h.once_long
+  p.moves_legs = h.moves_legs
+  p.eye = h.eye
+  p.foot = [feet[1] - feet[0]]
+  p.slope = h.slope[:]
+  for i in 2
+    a = (FORE + 4) * 3 if i == 0 else (HIND + 3) * 3
+    y = joints[a + 1] - joints[a + 4]
+    z = joints[a + 5] - joints[a + 2]
+    for x in [joints[a + 5] - feet[i * 2], joints[a + 4], sqrt(y * y + z * z)]: push(p.foot, x)
+    p.slope[i] = atan2(z, y) * 57.29577951308232
+  end
+  ret p
+end
+fn _by(a f64[], k f64) f64[]
+  r = a[:]
+  for i in len(r): r[i] = r[i] * k
+  ret r
+end
+
+# Between numbers by a table of places and values: way_table3d(x, [x0, v0, x1, v1, ...]), smoothly.
+fn way_table3d(x f64, a f64[]) f64
+  n = len(a) / 2
+  if x <= a[0]: ret a[1]
+  for i in n - 1
+    if x < a[i * 2 + 2]: ret a[i * 2 + 1] + (a[i * 2 + 3] - a[i * 2 + 1]) * _s(a[i * 2], a[i * 2 + 2], x)
+  end
+  ret a[n * 2 - 1]
+end

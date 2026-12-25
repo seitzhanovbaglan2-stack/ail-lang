@@ -1,0 +1,243 @@
+# os: a small operating system that needs no Windows: desktop, clock, calculator, notes, a game.  Try it: ail os.ail
+# For a computer: ail build os.ail -o os.img and write it to a USB stick, or -o os.vhd for a virtual machine.
+use "std/os"
+
+const BLUE = 0x2F5D8C
+const DARK = 0x1B2A3A
+const LIGHT = 0xF1F4F7
+const NOTES = "notes.txt"
+
+global message = ""
+
+fn two(n) str
+  if n < 10: ret "0" + str(n)
+  ret str(n)
+end
+
+# --- windows ---
+fn frame(title str)                            # an empty window over the whole desktop
+  clear(DARK)
+  draw_rect(40, 60, screen_width() - 80, screen_height() - 100, LIGHT)
+  draw_rect(40, 60, screen_width() - 80, 40, BLUE)
+  text_size(2)
+  draw_text(56, 72, title, 0xFFFFFF)
+  draw_text(screen_width() - 200, 72, "Esc: close", 0xCFE0F0)
+end
+
+fn desktop()
+  clear(DARK)
+  text_size(5)
+  draw_text(60, 70, "AIL OS", 0xFFFFFF)
+  text_size(2)
+  names = ["1  Calculator", "2  Notes", "3  Snake", "4  This computer", "R  Restart", "S  Shut down"]
+  colors = [0x2E7D32, 0xAD6B00, 0x6A3FA0, 0x2F5D8C, 0x555F6B, 0x9B2C2C]
+  for i in len(names)
+    x = 60 + i % 2 * 330
+    y = 160 + i / 2 * 90
+    draw_rect(x, y, 310, 70, colors[i])
+    draw_text(x + 20, y + 26, names[i], 0xFFFFFF)
+  end
+  draw_text(60, 450, message, 0xFFD54F)
+end
+
+fn show_clock()
+  c = clock()
+  s = str(c.year) + "-" + two(c.month) + "-" + two(c.day) + "  " + two(c.hour) + ":" + two(c.minute) + ":" + two(c.second)
+  text_size(2)
+  draw_rect(screen_width() - 330, 0, 330, 30, DARK)
+  draw_text(screen_width() - 320, 8, s, 0xFFFFFF)
+end
+
+# --- calculator: 2+3*4, with ( ) and points ---
+global at = 0
+
+fn skip_spaces(s str)
+  while s[at] == ' ': at += 1
+end
+
+fn number(s str) f64
+  skip_spaces(s)
+  if s[at] == '('
+    at += 1
+    x = plus_minus(s)
+    if s[at] == ')': at += 1
+    skip_spaces(s)
+    ret x
+  end
+  if s[at] == '-'
+    at += 1
+    ret -number(s)
+  end
+  from = at
+  while s[at] >= '0' and s[at] <= '9' or s[at] == '.': at += 1
+  x = float(substr(s, from, at - from))
+  skip_spaces(s)
+  ret x
+end
+
+fn times_over(s str) f64
+  x = number(s)
+  while s[at] == '*' or s[at] == '/'
+    at += 1
+    if s[at - 1] == '*': x = x * number(s)
+    else: x = x / number(s)
+  end
+  ret x
+end
+
+fn plus_minus(s str) f64
+  x = times_over(s)
+  while s[at] == '+' or s[at] == '-'
+    at += 1
+    if s[at - 1] == '+': x += times_over(s)
+    else: x -= times_over(s)
+  end
+  ret x
+end
+
+fn calculate(s str) f64
+  at = 0
+  ret plus_minus(s)
+end
+
+fn calculator()
+  typed = ""
+  lines = new str[0]
+  while true
+    frame("Calculator")
+    text_size(3)
+    first = max(0, len(lines) - 10)
+    for i in first..len(lines): draw_text(70, 130 + (i - first) * 34, lines[i], 0x37474F)
+    draw_text(70, 490, "> " + typed + "_", 0x0D47A1)
+    show_screen()
+    k = read_key()
+    if k == KEY_ESC: ret
+    if k == 13 and typed != ""
+      push(lines, typed + " = " + str(calculate(typed)))
+      typed = ""
+    elif k == 8: typed = substr(typed, 0, len(typed) - 1)
+    elif k >= 32 and k < 127 and len(typed) < 40: typed += chr(k)
+  end
+end
+
+# --- notes: one page of text, kept on the disk ---
+fn notes()
+  text = read_file(NOTES)
+  if text == null: text = ""
+  while true
+    frame("Notes")
+    lines = split(text + "_", "\n")
+    first = max(0, len(lines) - 26)
+    for i in first..len(lines): draw_text(60, 114 + (i - first) * 20, lines[i], 0x202830)
+    show_screen()
+    k = read_key()
+    if k == KEY_ESC
+      if write_file(NOTES, text): message = "Notes saved in " + NOTES
+      else: message = "This disk cannot be written"
+      ret
+    end
+    if k == 13: text += "\n"
+    elif k == 8: text = substr(text, 0, len(text) - 1)
+    elif k >= 32 and k < 127: text += chr(k)
+  end
+end
+
+# --- snake ---
+fn snake()
+  const_size = 24
+  columns = (screen_width() - 80) / const_size
+  rows = (screen_height() - 140) / const_size
+  xs = [5, 4, 3]
+  ys = [5, 5, 5]
+  dx = 1
+  dy = 0
+  food_x = 12
+  food_y = 8
+  while true
+    k = key_now()
+    if k == KEY_ESC: ret
+    if k == KEY_UP and dy == 0
+      dx = 0
+      dy = -1
+    elif k == KEY_DOWN and dy == 0
+      dx = 0
+      dy = 1
+    elif k == KEY_LEFT and dx == 0
+      dx = -1
+      dy = 0
+    elif k == KEY_RIGHT and dx == 0
+      dx = 1
+      dy = 0
+    end
+    x = xs[0] + dx
+    y = ys[0] + dy
+    hit = x < 0 or y < 0 or x >= columns or y >= rows
+    for i in len(xs)
+      if xs[i] == x and ys[i] == y: hit = true
+    end
+    if hit
+      message = "Snake: " + str(len(xs) - 3) + " eaten"
+      ret
+    end
+    if x == food_x and y == food_y
+      push(xs, 0)
+      push(ys, 0)
+      food_x = random(columns)
+      food_y = random(rows)
+    end
+    i = len(xs) - 1
+    while i > 0
+      xs[i] = xs[i - 1]
+      ys[i] = ys[i - 1]
+      i -= 1
+    end
+    xs[0] = x
+    ys[0] = y
+    frame("Snake " + str(len(xs) - 3))
+    draw_circle(40 + food_x * const_size, 100 + food_y * const_size, const_size, 0xD32F2F)
+    for i in len(xs): draw_rect(41 + xs[i] * const_size, 101 + ys[i] * const_size, const_size - 2, const_size - 2, 0x2E7D32)
+    show_screen()
+    sleep(110)
+  end
+end
+
+fn computer()
+  frame("This computer")
+  text_size(2)
+  draw_text(70, 130, "Screen: " + str(screen_width()) + " x " + str(screen_height()), 0x202830)
+  draw_text(70, 160, "Started without Windows, from one file written in AIL", 0x202830)
+  show_screen()
+  while read_key() != KEY_ESC: message = ""
+end
+
+fn work()
+  if not start_screen()
+    print("This computer has no graphics screen.")
+    ret
+  end
+  while true
+    desktop()
+    let k = -1
+    while k < 0                                # the clock goes on while nobody types
+      show_clock()
+      show_screen()
+      for i in 20
+        k = key_now()
+        if k >= 0: break
+        sleep(20)
+      end
+    end
+    message = ""
+    if k == '1': calculator()
+    elif k == '2': notes()
+    elif k == '3': snake()
+    elif k == '4': computer()
+    elif k == 'r' or k == 'R': restart()
+    elif k == 's' or k == 'S': shutdown()
+  end
+end
+
+work()
+
+test calculate("2+3*4") == 14
+test calculate("-(1 + 2) * 2 / 4") == -1.5

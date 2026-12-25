@@ -1,0 +1,849 @@
+# Windows, controls and drawing. Handlers are functions without parameters; share data through globals.
+#   w = window("Title", 300, 200)          inside size in pixels
+#   button(w, "Add", 10, 10, 80, 25, on_add)
+#   box = textbox(w, "", 10, 45, 200, 25)  also label(w, "text", x, y, width, height)
+#   get_text(box)  set_text(box, "new")    message("text")    if ask("Really?"): ...
+#   textarea(w, "", x, y, width, height)   several lines
+#   c = checkbox(w, "Sound", x, y, width, height, changed)     is_checked(c)  set_checked(c, true)
+#   c = choice(w, ["Red", "Blue"], x, y, width, height, changed)    opens downwards;  listbox(...) shows all at once
+#       selected(c) is the number of the chosen one, -1 if none;  choose(c, 0)  set_items(c, ["new", "items"])
+#   menu(w, "File", "Open", on_open)       adds an item to the menu File of the window; "-" is a line
+#   path = open_dialog("Text|*.txt|All|*.*")   save_dialog("name.txt", "Text|*.txt")    null if the user gave up
+#   enable(c, false)  show_control(c, false)  place(c, x, y, width, height)
+#   run_window(w)                          returns when the window is closed; close_window(w) closes it
+# Set before run_window:
+#   on_draw(paint)      in paint: draw_rect(x, y, width, height, 0xRRGGBB)  draw_line(x1, y1, x2, y2, color)  draw_text(x, y, s, color)
+#                       draw_circle(x, y, diameter, color)  draw_round(x, y, width, height, radius, color)  (smooth edges)
+#                       text_size(24) for the next texts  text_bold(24)  text_width(s)  text_height()   draw_icon(x, y, 20, 0xE74D, color)
+#                       draw_shape([x, y, x, y, ...], color)  draw_curve([x, y, ...], thick, color)  draw_slice(x, y, diameter, from, turn, color)
+#                       draw_glass(x, y, width, height, radius, color, 0.3)  shows what is behind it   draw_inside(x, y, width, height) keeps
+#                       all that follows within this place, draw_anywhere() ends it
+#   on_key(pressed)     fn(key): 37 left, 38 up, 39 right, 40 down, 32 space, 13 enter, 'A'..'Z'
+#   on_mouse(clicked)   fn(x, y)
+#   on_event(f)         fn(window ptr, message, a i64, b i64) bool: sees every Windows message first; true if it is dealt with
+#   while poll_window(): ...   instead of run_window, for a program that draws all the time
+#   on_resize(f)        fn(width, height): place(...) the controls again
+#   img = load_image("a.png")  then in paint: draw_image(img, x, y, width, height)     image_width(img)  image_height(img)
+#   sharp_windows()     before the first window: sizes are real points of the screen; it gives how many times larger things should be: 1.0, 1.25 ...
+#   picture(400, 300, paint)     what paint draws, without a window; as_png() makes a .png of it: write_file("a.png", as_png())
+#   every(16, tick)     repeat after so many milliseconds; redraw(w) asks for a new picture
+use "std/png"
+
+struct _Class
+  style i32
+  proc fn(ptr, i32, i64, i64) i64
+  extra i32
+  extra2 i32
+  instance ptr
+  icon ptr
+  cursor ptr
+  brush ptr
+  menu ptr
+  name ptr
+end
+
+struct _Rect
+  left i32
+  top i32
+  right i32
+  bottom i32
+end
+
+struct _Msg
+  window ptr
+  message i32
+  w i64
+  l i64
+  time i32
+  x i32
+  y i32
+end
+
+extern _module "kernel32.dll" "GetModuleHandleW" (ptr) ptr
+extern _attach "kernel32.dll" "AttachConsole" (i32) i32
+extern _register "user32.dll" "RegisterClassW" (_Class) i32
+extern _create "user32.dll" "CreateWindowExW" (i32, ptr, ptr, i32, i32, i32, i32, i32, ptr, i64, ptr, ptr) ptr
+extern _default "user32.dll" "DefWindowProcW" (ptr, i32, i64, i64) i64
+extern _show "user32.dll" "ShowWindow" (ptr, i32) i32
+extern _get_message "user32.dll" "GetMessageW" (_Msg, ptr, i32, i32) i32
+extern _peek "user32.dll" "PeekMessageW" (_Msg, ptr, i32, i32, i32) i32
+extern _is_dialog "user32.dll" "IsDialogMessageW" (ptr, _Msg) i32
+extern _translate "user32.dll" "TranslateMessage" (_Msg) i32
+extern _dispatch "user32.dll" "DispatchMessageW" (_Msg) i64
+extern _quit "user32.dll" "PostQuitMessage" (i32)
+extern _post "user32.dll" "PostMessageW" (ptr, i32, i64, i64) i32
+extern _send "user32.dll" "SendMessageW" (ptr, i32, i64, i64) i64
+extern _set_text "user32.dll" "SetWindowTextW" (ptr, ptr) i32
+extern _get_text "user32.dll" "GetWindowTextW" (ptr, ptr, i32) i32
+extern _text_length "user32.dll" "GetWindowTextLengthW" (ptr) i32
+extern _message "user32.dll" "MessageBoxW" (ptr, ptr, ptr, i32) i32
+extern _adjust "user32.dll" "AdjustWindowRect" (_Rect, i32, i32) i32
+extern _cursor "user32.dll" "LoadCursorW" (ptr, i64) ptr
+extern _icon "user32.dll" "LoadIconW" (ptr, i64) ptr
+extern _timer "user32.dll" "SetTimer" (ptr, i64, i32, fn(ptr, i32, i64, i32)) i64
+extern _invalidate "user32.dll" "InvalidateRect" (ptr, ptr, i32) i32
+extern _begin "user32.dll" "BeginPaint" (ptr, ptr) ptr
+extern _finish "user32.dll" "EndPaint" (ptr, ptr) i32
+extern _inside "user32.dll" "GetClientRect" (ptr, _Rect) i32
+extern _set_font "user32.dll" "SendMessageW" (ptr, i32, ptr, i64) i64
+extern _new_font "gdi32.dll" "CreateFontW" (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, ptr) ptr
+extern _copy_row "kernel32.dll" "RtlMoveMemory" (ptr, ptr, i64)
+extern _gdi_flush "gdi32.dll" "GdiFlush" () i32
+extern _pen "gdi32.dll" "CreatePen" (i32, i32, i32) ptr
+extern _select "gdi32.dll" "SelectObject" (ptr, ptr) ptr
+extern _delete "gdi32.dll" "DeleteObject" (ptr) i32
+extern _delete_dc "gdi32.dll" "DeleteDC" (ptr) i32
+extern _move "gdi32.dll" "MoveToEx" (ptr, i32, i32, ptr) i32
+extern _line "gdi32.dll" "LineTo" (ptr, i32, i32) i32
+extern _text_out "gdi32.dll" "TextOutW" (ptr, i32, i32, ptr, i32) i32
+extern _text_color "gdi32.dll" "SetTextColor" (ptr, i32) i32
+extern _extent "gdi32.dll" "GetTextExtentPoint32W" (ptr, ptr, i32, ptr) i32
+extern _extents "gdi32.dll" "GetTextExtentExPointW" (ptr, ptr, i32, i32, ptr, i32[], ptr) i32
+extern _gdip_start "gdiplus.dll" "GdiplusStartup" (ptr, ptr, ptr) i32
+extern _gdip_from "gdiplus.dll" "GdipCreateFromHDC" (ptr, ptr) i32
+extern _gdip_smooth "gdiplus.dll" "GdipSetSmoothingMode" (ptr, i32) i32
+extern _gdip_offset "gdiplus.dll" "GdipSetPixelOffsetMode" (ptr, i32) i32
+extern _gdip_delete "gdiplus.dll" "GdipDeleteGraphics" (ptr) i32
+extern _gdip_flush "gdiplus.dll" "GdipFlush" (ptr, i32) i32
+extern _gdip_brush "gdiplus.dll" "GdipCreateSolidFill" (i32, ptr) i32
+extern _gdip_color "gdiplus.dll" "GdipSetSolidFillColor" (ptr, i32) i32
+extern _gdip_ellipse "gdiplus.dll" "GdipFillEllipseI" (ptr, ptr, i32, i32, i32, i32) i32
+extern _gdip_rect "gdiplus.dll" "GdipFillRectangleI" (ptr, ptr, i32, i32, i32, i32) i32
+extern _gdip_path "gdiplus.dll" "GdipCreatePath" (i32, ptr) i32
+extern _gdip_no_path "gdiplus.dll" "GdipDeletePath" (ptr) i32
+extern _gdip_arc "gdiplus.dll" "GdipAddPathArc" (ptr, f32, f32, f32, f32, f32, f32) i32
+extern _gdip_close "gdiplus.dll" "GdipClosePathFigure" (ptr) i32
+extern _gdip_fill_path "gdiplus.dll" "GdipFillPath" (ptr, ptr, ptr) i32
+extern _gdip_polygon "gdiplus.dll" "GdipFillPolygon" (ptr, ptr, f32[], i32, i32) i32
+extern _gdip_pie "gdiplus.dll" "GdipFillPie" (ptr, ptr, f32, f32, f32, f32, f32, f32) i32
+extern _gdip_pen "gdiplus.dll" "GdipCreatePen1" (i32, f32, i32, ptr) i32
+extern _gdip_no_pen "gdiplus.dll" "GdipDeletePen" (ptr) i32
+extern _gdip_join "gdiplus.dll" "GdipSetPenLineJoin" (ptr, i32) i32
+extern _gdip_ends "gdiplus.dll" "GdipSetPenLineCap197819" (ptr, i32, i32, i32) i32
+extern _gdip_lines "gdiplus.dll" "GdipDrawLines" (ptr, ptr, f32[], i32) i32
+extern _gdip_clip "gdiplus.dll" "GdipSetClipRectI" (ptr, i32, i32, i32, i32, i32) i32
+extern _gdip_no_clip "gdiplus.dll" "GdipResetClip" (ptr) i32
+extern _clip "gdi32.dll" "SelectClipRgn" (ptr, ptr) i32
+extern _region "gdi32.dll" "CreateRectRgn" (i32, i32, i32, i32) ptr
+extern _sharp "user32.dll" "SetProcessDPIAware" () i32
+extern _device "gdi32.dll" "GetDeviceCaps" (ptr, i32) i32
+extern _screen_dc "user32.dll" "GetDC" (ptr) ptr
+extern _done_dc "user32.dll" "ReleaseDC" (ptr, ptr) i32
+extern _gdip_load "gdiplus.dll" "GdipLoadImageFromFile" (ptr, ptr) i32
+extern _gdip_width "gdiplus.dll" "GdipGetImageWidth" (ptr, ptr) i32
+extern _gdip_height "gdiplus.dll" "GdipGetImageHeight" (ptr, ptr) i32
+extern _gdip_image "gdiplus.dll" "GdipDrawImageRectI" (ptr, ptr, i32, i32, i32, i32) i32
+extern _enable "user32.dll" "EnableWindow" (ptr, i32) i32
+extern _place "user32.dll" "MoveWindow" (ptr, i32, i32, i32, i32, i32) i32
+extern _new_menu "user32.dll" "CreateMenu" () ptr
+extern _new_popup "user32.dll" "CreatePopupMenu" () ptr
+extern _append "user32.dll" "AppendMenuW" (ptr, i32, ptr, ptr) i32
+extern _set_menu "user32.dll" "SetMenu" (ptr, ptr) i32
+extern _get_menu "user32.dll" "GetMenu" (ptr) ptr
+extern _draw_menu "user32.dll" "DrawMenuBar" (ptr) i32
+extern _metric "user32.dll" "GetSystemMetrics" (i32) i32
+extern _bounds "user32.dll" "GetWindowRect" (ptr, _Rect) i32
+extern _ask_open "comdlg32.dll" "GetOpenFileNameW" (_FileDialog) i32
+extern _ask_save "comdlg32.dll" "GetSaveFileNameW" (_FileDialog) i32
+extern _new_style "kernel32.dll" "CreateActCtxW" (_Style) ptr
+extern _use_style "kernel32.dll" "ActivateActCtx" (ptr, ptr) i32
+extern _library "kernel32.dll" "LoadLibraryW" (ptr) ptr
+extern _system_folder "kernel32.dll" "GetSystemDirectoryW" (ptr, i32) i32
+extern _stock "gdi32.dll" "GetStockObject" (i32) ptr
+extern _back_mode "gdi32.dll" "SetBkMode" (ptr, i32) i32
+extern _memory_dc "gdi32.dll" "CreateCompatibleDC" (ptr) ptr
+extern _bitmap "gdi32.dll" "CreateDIBSection" (ptr, ptr, i32, ptr, ptr, i32) ptr
+extern _copy_bits "gdi32.dll" "BitBlt" (ptr, i32, i32, i32, i32, ptr, i32, i32, i32) i32
+
+struct _Style               # ACTCTXW
+  size i32
+  flags i32
+  source ptr
+  processor i64
+  folder ptr
+  name i64
+  application ptr
+  module ptr
+end
+
+struct _FileDialog          # OPENFILENAMEW
+  size i64
+  owner ptr
+  instance ptr
+  filter ptr
+  custom ptr
+  custom_size i32
+  filter_index i32
+  file ptr
+  file_size i64
+  title_only ptr
+  title_size i64
+  folder ptr
+  title ptr
+  flags i32
+  offsets i32
+  extension ptr
+  data i64
+  hook ptr
+  template ptr
+  reserved ptr
+  reserved2 i64
+end
+
+global _registered = false
+global _styled = false
+global _lists ptr[]         # the controls made by listbox
+global _menus str[]         # "window address/File" of the menus so far
+global _popups ptr[]
+global _resized fn(i32, i32)
+global _windows = 0
+global _clicks (fn())[]     # by control number
+global _ticks (fn())[]      # of the timers in _timers
+global _timers i64[]
+global _font ptr
+global _draw fn()
+global _key fn(i32)
+global _event fn(ptr, i32, i64, i64) bool
+global _mouse fn(i32, i32)
+global _gdip i64           # not 0 once GDI+ has started
+global _sizes i32[]        # text sizes used so far, and their fonts
+global _fonts ptr[]
+global _dc ptr              # what draw_... functions draw on: a picture in memory, kept from one paint to the next
+global _picture ptr
+global _bits ptr            # its points, 4 bytes each: blue, green, red, 0
+global _width = 0
+global _height = 0
+global _graphics ptr        # GDI+ drawing on the same picture
+global _fill_brush ptr
+global _left = 0            # nothing is drawn outside of this
+global _top = 0
+global _right = 100000
+global _bottom = 100000
+global _last = 0            # what drew last: 0 this program itself, 1 GDI, 2 GDI+
+
+fn window(title str, width, height) ptr
+  if not _registered
+    _registered = true
+    _attach(-1)             # so that print still reaches the terminal
+    c = new _Class
+    c.proc = _proc
+    c.instance = _module(null)
+    c.cursor = _cursor(null, 32512)
+    c.icon = _icon(c.instance, 1)            # the one that a line '# icon: car.png' of the program names
+    let grey ptr = null
+    c.brush = grey + 16
+    c.name = wide("AIL")
+    _register(c)
+    _font = _new_font(-14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+  end
+  _windows += 1
+  r = _Rect(0, 0, width, height)
+  style = 0x02CF0000        # with title bar and borders; drawing leaves the controls alone
+  _adjust(r, style, 0)
+  ret _create(0, wide("AIL"), wide(title), style, 0x80000000, 0x80000000, r.right - r.left, r.bottom - r.top, null, 0, _module(null), null)
+end
+
+# Controls as Windows draws them today, not as in 1995: a program says so in a manifest, and shell32.dll has one to share.
+fn _modern()
+  _styled = true
+  folder = new bytes[600]
+  _system_folder(folder, 300)
+  style = _Style(56, 0x1C, wide("shell32.dll"), 0, folder, 124, null, null)
+  _use_style(_new_style(style), folder)
+  _library(wide("comctl32.dll"))
+end
+
+fn _control(parent ptr, kind str, text str, style, x, y, width, height, id) ptr
+  if not _styled: _modern()
+  edge = 0
+  if kind == "EDIT": edge = 0x200
+  c = _create(edge, wide(kind), wide(text), 0x50000000 | style, x, y, width, height, parent, id, _module(null), null)
+  _set_font(c, 0x30, _font, 1)
+  ret c
+end
+
+fn button(parent ptr, text str, x, y, width, height, clicked fn()) ptr
+  push(_clicks, clicked)
+  ret _control(parent, "BUTTON", text, 0x10000, x, y, width, height, len(_clicks) + 99)
+end
+
+fn label(parent ptr, text str, x, y, width, height) ptr = _control(parent, "STATIC", text, 0, x, y, width, height, 0)
+
+fn textbox(parent ptr, text str, x, y, width, height) ptr = _control(parent, "EDIT", text, 0x10080, x, y, width, height, 0)
+
+fn textarea(parent ptr, text str, x, y, width, height) ptr
+  c = _control(parent, "EDIT", "", 0x211044, x, y, width, height, 0)
+  _send(c, 0xC5, 0, 0)      # no limit of 32 KB
+  set_text(c, text)
+  ret c
+end
+
+fn checkbox(parent ptr, text str, x, y, width, height, changed fn()) ptr
+  push(_clicks, changed)
+  ret _control(parent, "BUTTON", text, 0x10003, x, y, width, height, len(_clicks) + 99)
+end
+
+fn is_checked(control ptr) bool = _send(control, 0xF0, 0, 0) == 1
+
+fn set_checked(control ptr, on bool): _send(control, 0xF1, i64(int(on)), 0)
+
+fn listbox(parent ptr, items str[], x, y, width, height, changed fn()) ptr
+  push(_clicks, changed)
+  c = _control(parent, "LISTBOX", "", 0xA10101, x, y, width, height, len(_clicks) + 99)
+  push(_lists, c)
+  set_items(c, items)
+  ret c
+end
+
+fn choice(parent ptr, items str[], x, y, width, height, changed fn()) ptr
+  push(_clicks, changed)
+  c = _control(parent, "COMBOBOX", "", 0x210003, x, y, width, max(height, 24) + 240, len(_clicks) + 99)
+  set_items(c, items)
+  ret c
+end
+
+fn _is_list(control ptr) bool
+  for c in _lists
+    if c == control: ret true
+  end
+  ret false
+end
+
+fn set_items(control ptr, items str[])
+  clear = 0x14B
+  one_more = 0x143
+  if _is_list(control)
+    clear = 0x184
+    one_more = 0x180
+  end
+  _send(control, clear, 0, 0)
+  for s in items: _send(control, one_more, 0, address(wide(s)))
+end
+
+fn selected(control ptr) i32
+  if _is_list(control): ret int(_send(control, 0x188, 0, 0))
+  ret int(_send(control, 0x147, 0, 0))
+end
+
+fn choose(control ptr, number)
+  if _is_list(control): _send(control, 0x186, i64(number), 0)
+  else: _send(control, 0x14E, i64(number), 0)
+end
+
+fn enable(control ptr, on bool): _enable(control, int(on))
+
+fn show_control(control ptr, on bool): _show(control, int(on) * 5)
+
+fn place(control ptr, x, y, width, height): _place(control, x, y, width, height, 1)
+
+fn menu(w ptr, title str, text str, chosen fn())
+  bar = _get_menu(w)
+  if bar == null
+    bar = _new_menu()
+    _set_menu(w, bar)
+    r = new _Rect            # keep the space inside as it was asked for
+    _bounds(w, r)
+    _place(w, r.left, r.top, r.right - r.left, r.bottom - r.top + _metric(15), 1)
+  end
+  key = str(address(w)) + "/" + title
+  let popup ptr = null
+  for i in len(_menus)
+    if _menus[i] == key: popup = _popups[i]
+  end
+  if popup == null
+    popup = _new_popup()
+    push(_menus, key)
+    push(_popups, popup)
+    _append(bar, 16, popup, wide(title))
+  end
+  if text == "-": _append(popup, 0x800, null, null)
+  else
+    push(_clicks, chosen)
+    _append(popup, 0, pointer(i64(len(_clicks) + 99)), wide(text))
+  end
+  _draw_menu(w)
+end
+
+fn ask(question str) bool = _message(null, wide(question), wide(""), 0x24) == 6
+
+fn _dialog(name str, kinds str) _FileDialog
+  file = new bytes[4096]
+  from = wide(name)
+  i = 0
+  while i < 4000 and (from[i] != 0 or from[i + 1] != 0)
+    file[i] = from[i]
+    file[i + 1] = from[i + 1]
+    i += 2
+  end
+  filter = wide(kinds + "||")
+  i = 0
+  while filter[i] != 0 or filter[i + 1] != 0
+    if filter[i] == '|' and filter[i + 1] == 0: filter[i] = 0
+    i += 2
+    if filter[i] == 0 and filter[i + 1] == 0 and filter[i + 2] == '|': i += 2
+  end
+  d = new _FileDialog
+  d.size = 152
+  d.filter = filter
+  d.file = file
+  d.file_size = 2048
+  ret d
+end
+
+fn open_dialog(kinds str) str
+  d = _dialog("", kinds)
+  d.flags = 0x81808
+  if _ask_open(d) == 0: ret null
+  ret from_wide(d.file)
+end
+
+fn save_dialog(name str, kinds str) str
+  d = _dialog(name, kinds)
+  d.flags = 0x8080A
+  d.extension = wide(split(name + ".", ".")[1])
+  if _ask_save(d) == 0: ret null
+  ret from_wide(d.file)
+end
+
+fn on_resize(f fn(i32, i32)): _resized = f
+
+# --- pictures from files: PNG, JPEG, BMP, GIF ---
+fn load_image(path str) ptr
+  _start_gdip()
+  let image ptr = null
+  if _gdip_load(wide(path), addr(image)) != 0: ret null
+  ret image
+end
+
+fn image_width(image ptr) i32
+  n = 0
+  if image != null: _gdip_width(image, addr(n))
+  ret n
+end
+
+fn image_height(image ptr) i32
+  n = 0
+  if image != null: _gdip_height(image, addr(n))
+  ret n
+end
+
+fn draw_image(image ptr, x, y, width, height)
+  if image != null: _gdip_image(_smooth(0), image, x, y, width, height)
+end
+
+# Windows wants a carriage return before each new line.
+fn _lines(s str) str
+  if find(s, "\n") < 0: ret s
+  n = 0
+  for c in s
+    if c == '\n': n += 1
+  end
+  p = new bytes[len(s) + n + 1]
+  k = 0
+  for i in len(s)
+    if s[i] == '\n'
+      if i == 0 or s[max(i - 1, 0)] != '\r'
+        p[k] = '\r'
+        k += 1
+      end
+    end
+    p[k] = s[i]
+    k += 1
+  end
+  ret str_from(p, k)
+end
+
+fn set_text(control ptr, text str)
+  w = wide(_lines(text))
+  _set_text(control, w)
+  free(w)
+end
+
+fn get_text(control ptr) str
+  n = _text_length(control) + 1
+  w = alloc(n * 2)
+  _get_text(control, w, n)
+  k = 0
+  for i in n                # without the carriage returns
+    if w[i * 2] != 13 or w[i * 2 + 1] != 0
+      w[k] = w[i * 2]
+      w[k + 1] = w[i * 2 + 1]
+      k += 2
+    end
+  end
+  s = from_wide(w)
+  free(w)
+  ret s
+end
+
+fn message(text str): _message(null, wide(text), wide(""), 0)
+
+fn click(control ptr): _send(control, 0xF5, 0, 0)
+
+fn on_draw(f fn()): _draw = f
+
+fn on_key(f fn(i32)): _key = f
+
+fn on_mouse(f fn(i32, i32)): _mouse = f
+
+fn on_event(f fn(ptr, i32, i64, i64) bool): _event = f
+
+fn every(ms, f fn())
+  push(_ticks, f)
+  push(_timers, _timer(null, 0, ms, _tick))
+end
+
+# Windows calls this itself, so timers also run while a window is dragged or a message is open.
+fn _tick(w ptr, message, id i64, time)
+  for i in len(_timers)
+    if _timers[i] == id
+      f = _ticks[i]
+      f()
+      ret
+    end
+  end
+end
+
+fn redraw(w ptr): _invalidate(w, null, 0)
+
+fn close_window(w ptr): _post(w, 16, 0, 0)
+
+fn run_window(w ptr)
+  _show(w, 1)
+  m = new _Msg
+  while _windows > 0 and _get_message(m, null, 0, 0) > 0: _handle(w, m)
+end
+
+fn _handle(w ptr, m _Msg)
+  if m.message == 0x100 and _key != null
+    _key(int(m.w))
+  end
+  if _key != null or _is_dialog(w, m) == 0
+    _translate(m)
+    _dispatch(m)
+  end
+end
+
+# Deal with what has happened since the last call. False once the windows are closed.
+fn poll_window() bool
+  m = new _Msg
+  while _windows > 0 and _peek(m, null, 0, 0, 1) != 0: _handle(m.window, m)
+  free(m)
+  ret _windows > 0
+end
+
+fn _proc(w ptr, message, a i64, b i64) i64
+  if _event != null
+    if _event(w, message, a, b): ret 0
+  end
+  if message == 0x111       # a control reports
+    id = int(a & 0xFFFF) - 100
+    if a >> 16 <= 1 and id >= 0 and id < len(_clicks)      # 0: pressed, 1: another one is selected
+      f = _clicks[id]
+      if f != null: f()
+      ret 0
+    end
+  elif message == 2         # destroyed
+    _windows -= 1
+    if _windows == 0: _quit(0)
+    ret 0
+  elif message == 0x201 and _mouse != null
+    _mouse(int(b << 48 >> 48), int(b << 32 >> 48))
+    ret 0
+  elif message == 5 and _resized != null
+    if a != 1: _resized(int(b & 0xFFFF), int(b >> 16 & 0xFFFF))
+    ret 0
+  elif message == 15 and _draw != null
+    _paint(w)
+    ret 0
+  elif message == 20 and _draw != null: ret 1
+  elif message == 0x138 and _draw != null     # labels on the white picture
+    _back_mode(pointer(a), 1)
+    ret address(_stock(0))
+  end
+  ret _default(w, message, a, b)
+end
+
+# Draw into memory first, then copy: no flicker.
+fn _paint(w ptr)
+  ps = alloc(72)
+  screen = _begin(w, ps)
+  r = new _Rect
+  _inside(w, r)
+  if _dc == null or r.right != _width or r.bottom != _height: _resize(screen, r.right, r.bottom)
+  _select(_dc, _font)
+  draw_rect(0, 0, _width, _height, 0xFFFFFF)
+  _draw()
+  _turn(1)
+  _copy_bits(screen, 0, 0, _width, _height, _dc, 0, 0, 0xCC0020)
+  _finish(w, ps)
+  free(ps)
+  free(r)
+end
+
+fn _resize(screen ptr, width, height)
+  if _graphics != null: _gdip_delete(_graphics)
+  _graphics = null
+  if _dc != null
+    _delete_dc(_dc)
+    _delete(_picture)
+  end
+  _width = width
+  _height = height
+  _dc = _memory_dc(screen)
+  about = alloc(40)
+  store(about, 40)
+  store(about + 4, max(width, 1))
+  store(about + 8, -max(height, 1))      # from the top down
+  about[12] = 1
+  about[14] = 32
+  _picture = _bitmap(_dc, about, 0, addr(_bits), null, 0)
+  free(about)
+  _select(_dc, _picture)
+  _back_mode(_dc, 1)
+end
+
+# Each way of drawing first waits until the one before has finished.
+fn _turn(kind)
+  if _last == kind: ret
+  if _last == 1: _gdi_flush()
+  elif _last == 2: _gdip_flush(_graphics, 1)
+  _last = kind
+end
+
+# 0xRRGGBB to the order Windows uses.
+fn _color(c) = (c & 255) << 16 | c & 0xFF00 | c >> 16 & 255
+
+fn draw_rect(x, y, width, height, color)
+  left = max(max(x, _left), 0)
+  top = max(max(y, _top), 0)
+  n = min(min(x + width, _width), _right) - left
+  rows = min(min(y + height, _height), _bottom) - top
+  if n <= 0 or rows <= 0: ret
+  _turn(0)
+  first = _bits + (top * _width + left) * 4
+  for i in n: store(first + i * 4, color)
+  for i in 1..rows: _copy_row(first + i * _width * 4, first, n * 4)
+end
+
+# A QR code of std/qr as big as fits into that place, white around it as cameras want it.
+fn draw_qr(q bool[][], x, y, w, h)
+  size = max(1, min(w, h) / (len(q) + 8))
+  side = size * (len(q) + 8)
+  left = x + (w - side) / 2
+  draw_rect(left, y, side, side, 0xFFFFFF)
+  for iy, line in q: for ix, dark in line: if dark: draw_rect(left + (ix + 4) * size, y + (iy + 4) * size, size, size, 0)
+end
+
+fn draw_line(x1, y1, x2, y2, color)
+  _turn(1)
+  p = _pen(0, 1, _color(color))
+  before = _select(_dc, p)
+  _move(_dc, x1, y1, null)
+  _line(_dc, x2, y2)
+  _select(_dc, before)
+  _delete(p)
+end
+
+fn _start_gdip()
+  if _gdip != 0: ret
+  options = alloc(24)
+  options[0] = 1
+  _gdip_start(addr(_gdip), options, null)
+  _gdip_brush(0, addr(_fill_brush))
+end
+
+# GDI+ on the picture, with its brush in this color.
+fn _smooth(color) ptr
+  _start_gdip()
+  _turn(2)
+  if _graphics == null
+    _clip(_dc, null)                 # else it would never draw outside of what is allowed just now
+    _gdip_from(_dc, addr(_graphics))
+    _gdip_offset(_graphics, 4)       # whole numbers are edges of pixels, not their centres
+    if _right < 100000: _keep_inside()
+  end
+  _gdip_smooth(_graphics, 4)
+  _gdip_color(_fill_brush, 0xFF000000 | color)
+  ret _graphics
+end
+
+# A path around a rectangle with round corners.
+fn _round(x, y, width, height, radius) ptr
+  let path ptr = null
+  _gdip_path(0, addr(path))
+  size = min(radius * 2, min(width, height))
+  if size < 1: size = 1
+  right = x + width - size
+  bottom = y + height - size
+  _gdip_arc(path, x, y, size, size, 180, 90)
+  _gdip_arc(path, right, y, size, size, 270, 90)
+  _gdip_arc(path, right, bottom, size, size, 0, 90)
+  _gdip_arc(path, x, bottom, size, size, 90, 90)
+  _gdip_close(path)
+  ret path
+end
+
+# Fill a rectangle with round corners; the radius may be up to half its smaller side.
+fn draw_round(x, y, width, height, radius, color): draw_glass(x, y, width, height, radius, color, 1)
+
+# The same, but what is behind it shines through: `solid` 1 not at all, 0 it is not to be seen.
+fn draw_glass(x, y, width, height, radius, color, solid f64)
+  if width <= 0 or height <= 0: ret
+  g = _smooth(color)
+  _gdip_color(_fill_brush, int(solid * 255) << 24 | color & 0xFFFFFF)
+  path = _round(x, y, width, height, radius)
+  _gdip_fill_path(g, _fill_brush, path)
+  _gdip_no_path(path)
+end
+
+fn draw_shape(points f32[], color)
+  g = _smooth(color)
+  _gdip_polygon(g, _fill_brush, points, len(points) / 2, 0)
+end
+
+fn draw_curve(points f32[], thick f64, color)
+  if len(points) < 4: ret
+  g = _smooth(color)
+  let pen ptr = null
+  _gdip_pen(0xFF000000 | color, thick, 2, addr(pen))
+  _gdip_join(pen, 2)
+  _gdip_ends(pen, 2, 2, 0)
+  _gdip_lines(g, pen, points, len(points) / 2)
+  _gdip_no_pen(pen)
+end
+
+# A piece of a round cake: degrees, 0 is up, then as a clock goes.
+fn draw_slice(x, y, diameter, from f64, turn f64, color)
+  g = _smooth(color)
+  _gdip_pie(g, _fill_brush, x, y, diameter, diameter, from - 90, turn)
+end
+
+fn draw_inside(x, y, width, height)
+  _left = x
+  _top = y
+  _right = x + max(width, 0)
+  _bottom = y + max(height, 0)
+  _keep_inside()
+end
+
+fn draw_anywhere()
+  _left = 0
+  _top = 0
+  _right = 100000
+  _bottom = 100000
+  _keep_inside()
+end
+
+fn _keep_inside()
+  _turn(1)
+  r = _region(_left, _top, _right, _bottom)
+  _clip(_dc, r)
+  _delete(r)
+  if _graphics != null
+    _turn(2)
+    _gdip_clip(_graphics, _left, _top, _right - _left, _bottom - _top, 0)
+  end
+end
+
+fn draw_circle(x, y, diameter, color)
+  g = _smooth(color)
+  _gdip_ellipse(g, _fill_brush, x, y, diameter, diameter)
+end
+
+fn text_size(size): _use_font(size, 0)
+
+fn text_bold(size): _use_font(size, 1)
+
+fn _use_font(size, kind)                     # 0 plain, 1 bold, 2 signs
+  for i in len(_sizes)
+    if _sizes[i] == size * 4 + kind
+      _select(_dc, _fonts[i])
+      ret
+    end
+  end
+  push(_sizes, size * 4 + kind)
+  push(_fonts, _new_font(-size, 0, 0, 0, 600 if kind == 1 else 400, 0, 0, 0, 1, 0, 0, 5 if kind < 2 else 4, 0, wide("Segoe UI" if kind < 2 else "Segoe MDL2 Assets")))
+  _select(_dc, _fonts[len(_fonts) - 1])
+end
+
+# A sign of the Windows font "Segoe MDL2 Assets": 0xE74D a bin, 0xE710 a plus, 0xE721 a magnifying glass ... The size of text has to be set again after it.
+fn draw_icon(x, y, size, code, color)
+  _turn(1)
+  _use_font(size, 2)
+  sign = code
+  _text_color(_dc, _color(color))
+  _text_out(_dc, x, y, addr(sign), 1)
+end
+
+fn _measure(s str) i64
+  w = wide(s)
+  n = 0
+  while w[n * 2] != 0 or w[n * 2 + 1] != 0: n += 1
+  let size i64 = 0
+  _extent(_dc, w, n, addr(size))
+  ret size
+end
+
+fn text_width(s str) = int(_measure(s))
+
+# How far each place in a text is from its beginning: one more than it has bytes.
+fn text_places(s str) i32[]
+  places = new i32[len(s) + 1]
+  if len(s) == 0: ret places
+  w = wide(s)
+  far = new i32[len(s) + 1]
+  let size i64 = 0
+  n = 0
+  while w[n * 2] != 0 or w[n * 2 + 1] != 0: n += 1
+  _extents(_dc, w, n, 0, null, far, addr(size))
+  k = 0                                        # letters of Windows before byte i
+  for i in len(s)
+    c = int(s[i])
+    if c & 0xC0 == 0x80 and i > 0: places[i] = places[i - 1]       # the middle of a letter
+    else
+      places[i] = far[k - 1] if k > 0 else 0
+      k += 2 if c >= 0xF0 else 1
+    end
+  end
+  places[len(s)] = int(size)
+  free(w)
+  ret places
+end
+
+fn draw_width() = _width
+
+fn draw_height() = _height
+
+fn text_height() = int(_measure("A") >> 32)
+
+fn draw_text(x, y, s str, color)
+  w = wide(s)
+  n = 0
+  while w[n * 2] != 0 or w[n * 2 + 1] != 0: n += 1
+  _turn(1)
+  _text_color(_dc, _color(color))
+  _text_out(_dc, x, y, w, n)
+  free(w)
+end
+
+fn sharp_windows() f64
+  _sharp()
+  screen = _screen_dc(null)
+  n = _device(screen, 88)
+  _done_dc(null, screen)
+  ret n / 96.0
+end
+
+fn picture(width, height, paint fn())
+  if _font == null: _font = _new_font(-14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+  screen = _screen_dc(null)
+  if _dc == null or width != _width or height != _height: _resize(screen, width, height)
+  _done_dc(null, screen)
+  _select(_dc, _font)
+  draw_rect(0, 0, width, height, 0xFFFFFF)
+  paint()
+  _turn(0)
+end
+
+fn as_png() str = png(_bits, _width, _height, true, true)

@@ -1,0 +1,263 @@
+# JSON.
+#   j = json_parse(text)            null if the text is not valid
+#   json_get(j, "name")             a field, or null; j.items[i] is an array element
+#   j.kind: JNULL JBOOL JNUM JSTR JARR JOBJ, with the value in j.num (bool: 0 or 1) or j.text
+#   json_text(j)                    back to compact text
+#   j = json_new(JOBJ)   json_set(j, "name", json_str("Tea"))   json_set(j, "price", json_num(2.5))       builds an object
+#   a = json_new(JARR)   push(a.items, json_num(1))                                                       and an array
+use "std/text"
+const JNULL = 0
+const JBOOL = 1
+const JNUM = 2
+const JSTR = 3
+const JARR = 4
+const JOBJ = 5
+
+struct Json
+  kind i32
+  num f64
+  text str
+  keys str[]        # of an object, matching items
+  items Json[]
+end
+
+struct _Reader
+  s str
+  at i32
+  bad bool
+  depth i32
+end
+
+fn json_num(x f64) Json
+  j = new Json
+  j.kind = JNUM
+  j.num = x
+  ret j
+end
+
+fn json_str(s str) Json
+  j = new Json
+  j.kind = JSTR
+  j.text = s
+  ret j
+end
+
+fn json_new(kind) Json
+  j = new Json
+  j.kind = kind
+  ret j
+end
+
+fn json_get(j Json, key str) Json
+  if j == null: ret null
+  for i in len(j.keys)
+    if j.keys[i] == key: ret j.items[i]
+  end
+  ret null
+end
+
+fn json_set(j Json, key str, value Json)
+  for i in len(j.keys)
+    if j.keys[i] == key
+      j.items[i] = value
+      ret
+    end
+  end
+  push(j.keys, key)
+  push(j.items, value)
+end
+
+fn json_parse(s str) Json
+  r = _Reader(s, 0, false, 0)
+  j = _value(r)
+  _space(r)
+  if r.bad or r.at < len(s): ret null
+  ret j
+end
+
+fn _space(r _Reader)
+  while r.at < len(r.s) and (r.s[r.at] == ' ' or r.s[r.at] == '\n' or r.s[r.at] == '\r' or r.s[r.at] == '\t'): r.at += 1
+end
+
+# Skip spaces, then take `c` if it is next.
+fn _take(r _Reader, c) bool
+  _space(r)
+  if r.at >= len(r.s) or r.s[r.at] != c: ret false
+  r.at += 1
+  ret true
+end
+
+fn _word(r _Reader, w str) bool
+  if substr(r.s, r.at, len(w)) != w: ret false
+  r.at += len(w)
+  ret true
+end
+
+fn _fail(r _Reader) Json
+  r.bad = true
+  ret null
+end
+
+fn _value(r _Reader) Json
+  r.depth += 1
+  if r.depth > 1000: ret _fail(r)
+  j = _any(r)
+  r.depth -= 1
+  ret j
+end
+
+fn _any(r _Reader) Json
+  if _take(r, '{')
+    j = json_new(JOBJ)
+    if _take(r, '}'): ret j
+    while true
+      if not _take(r, '"'): ret _fail(r)
+      key = _string(r)
+      if not _take(r, ':'): ret _fail(r)
+      v = _value(r)
+      if r.bad: ret null
+      json_set(j, key, v)
+      if _take(r, '}'): ret j
+      if not _take(r, ','): ret _fail(r)
+    end
+  end
+  if _take(r, '[')
+    j = json_new(JARR)
+    if _take(r, ']'): ret j
+    while true
+      v = _value(r)
+      if r.bad: ret null
+      push(j.items, v)
+      if _take(r, ']'): ret j
+      if not _take(r, ','): ret _fail(r)
+    end
+  end
+  if _take(r, '"'): ret json_str(_string(r))
+  if _word(r, "null"): ret json_new(JNULL)
+  yes = _word(r, "true")
+  if yes or _word(r, "false")
+    j = json_new(JBOOL)
+    if yes: j.num = 1
+    ret j
+  end
+  ret _number(r)
+end
+
+fn _digits(r _Reader) bool
+  start = r.at
+  while r.at < len(r.s) and r.s[r.at] >= '0' and r.s[r.at] <= '9': r.at += 1
+  ret r.at > start
+end
+
+fn _next(r _Reader) i32
+  if r.at >= len(r.s): ret 0
+  ret r.s[r.at]
+end
+
+fn _number(r _Reader) Json
+  start = r.at
+  if _next(r) == '-': r.at += 1
+  if _next(r) == '0': r.at += 1
+  elif not _digits(r): ret _fail(r)
+  if _next(r) == '.'
+    r.at += 1
+    if not _digits(r): ret _fail(r)
+  end
+  if _next(r) == 'e' or _next(r) == 'E'
+    r.at += 1
+    if _next(r) == '+' or _next(r) == '-': r.at += 1
+    if not _digits(r): ret _fail(r)
+  end
+  ret json_num(float(substr(r.s, start, r.at - start)))
+end
+
+fn _hex4(r _Reader) i32
+  n = 0
+  for i in 4
+    c = _next(r)
+    r.at += 1
+    if c >= '0' and c <= '9': n = n * 16 + c - '0'
+    elif (c | 32) >= 'a' and (c | 32) <= 'f': n = n * 16 + (c | 32) - 'a' + 10
+    else: r.bad = true
+  end
+  ret n
+end
+
+# After the opening quote.
+fn _string(r _Reader) str
+  t = new_text()
+  while true
+    c = _next(r)
+    r.at += 1
+    if c == '"': ret text_str(t)
+    if c < 32
+      r.bad = true
+      ret ""
+    end
+    if c != '\\'
+      add_byte(t, c)
+      continue
+    end
+    c = _next(r)
+    r.at += 1
+    if c == 'n': add_byte(t, '\n')
+    elif c == 't': add_byte(t, '\t')
+    elif c == 'r': add_byte(t, '\r')
+    elif c == 'b': add_byte(t, 8)
+    elif c == 'f': add_byte(t, 12)
+    elif c == '"' or c == '\\' or c == '/': add_byte(t, c)
+    elif c == 'u'
+      n = _hex4(r)
+      if n >= 0xD800 and n < 0xDC00 and _word(r, "\\u"): n = 0x10000 + (n - 0xD800 << 10) + _hex4(r) - 0xDC00
+      if n == 0: r.bad = true
+      add_char(t, n)
+    else: r.bad = true
+    if r.bad: ret ""
+  end
+  ret ""
+end
+
+fn json_text(j Json) str
+  t = new_text()
+  _write(t, j)
+  ret text_str(t)
+end
+
+fn _quote(t Text, s str)
+  add_byte(t, '"')
+  for c in s
+    if c == '"' or c == '\\'
+      add_byte(t, '\\')
+      add_byte(t, c)
+    elif c == '\n': add(t, "\\n")
+    elif c == '\t': add(t, "\\t")
+    elif c == '\r': add(t, "\\r")
+    elif c < 32
+      add(t, "\\u00")
+      add_byte(t, "0123456789abcdef"[c >> 4])
+      add_byte(t, "0123456789abcdef"[c & 15])
+    else: add_byte(t, c)
+  end
+  add_byte(t, '"')
+end
+
+fn _write(t Text, j Json)
+  if j == null or j.kind == JNULL: add(t, "null")
+  elif j.kind == JBOOL: add(t, str(j.num != 0))
+  elif j.kind == JSTR: _quote(t, j.text)
+  elif j.kind == JNUM
+    if j.num == floor(j.num) and abs(j.num) < 1e15: add(t, str(i64(j.num)))
+    else: add(t, str(j.num))
+  else
+    add_byte(t, "[{"[j.kind - JARR])
+    for i in len(j.items)
+      if i > 0: add_byte(t, ',')
+      if j.kind == JOBJ
+        _quote(t, j.keys[i])
+        add_byte(t, ':')
+      end
+      _write(t, j.items[i])
+    end
+    add_byte(t, "]}"[j.kind - JARR])
+  end
+end

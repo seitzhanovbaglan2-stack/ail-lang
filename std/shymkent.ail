@@ -1,0 +1,11 @@
+# The city of Shymkent as it is: 167 000 houses, 28 000 streets, rivers and rails, 4 000 names, made of open map data (OpenStreetMap, December 2026), on its hills (heights: SRTM of NASA).
+#   c = shymkent()                         see std/city for all that a city can do
+use "std/city"
+
+const _DATA = embed("shymkent.dat")
+
+global _city City
+fn shymkent() City
+  if _city == null: _city = read_city(_DATA)
+  ret _city
+end

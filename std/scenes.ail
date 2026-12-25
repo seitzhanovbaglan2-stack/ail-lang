@@ -1,0 +1,2074 @@
+# Ready places and things: one line gives a street, a village, a forest, a room. Put people, cars and a camera into it, and it is a film or a game.
+#   use "std/3d"
+#   use "std/film"
+#   use "std/scenes"          it brings std/person, std/car and std/physics with it
+#   window3d("My film", 1280, 720)
+#   film("night")             first the light, so that lamps know whether to shine
+#   world("street")           street village forest park beach room pier coast desert winter hill.  The middle is 0,0; streets and paths run along z
+#                             pier: planks 3 m wide over the sea, from z -40 to its end at 12, rails at x -1.4, world_sea() is its water;  coast: a road, the sea on its left (x < 0)
+#                             desert: a straight road from the hills at z -600;  winter: a way between firs, best with weather("snow");  hill: high grass and a fence
+#   traffic(6)                cars that drive by themselves and stop at red lights      crowd(10)   people who walk around
+#   thing("bench", x, z, 90)  one thing on the ground, looking to 90 degrees (0 looks to +z). A solid for std/physics; it gives back the model
+#      outside: house cottage building tree pine birch palm bush flowers rock fence bench lamp traffic_light bin bus_stop well haystack fountain
+#               log (to sit on) tent yurt (a Kazakh felt house, 6 m wide, its door to +z) campfire crate barrel cone ball umbrella sunbed boat
+#      inside:  table chair sofa armchair bed shelf desk tv floor_lamp plant rug picture kitchen fridge
+#      crate barrel cone ball chair and bin fall over when something hits them; the other things stand fast
+#   scatter("tree", 30, x, z, 40)     30 of them, spread over a circle of 40 m, never closer than 6 m to its middle
+#   tint(m, 0xA03020)         another color for its main part        open_door(house, 80)   in degrees
+#   road([x, z, x, z, ...], 3, 0x8A7050, "sand")    a way through all these places, over hills too
+#   crossing("red")           holds the traffic lights of the street, "green", "" lets them change by themselves
+#   lights(true)              all lamps and windows of these things on or off
+#   hero(p)                   a game: the person p goes with W A S D or the arrows, Shift runs, Space jumps, E gets into the nearest car and out
+#                             again; the camera follows.   behind(model, far, high)   only the camera
+#                             hero_car() is the car it drives, or null;  hero_use() does what the key E does
+#   speedometer("km/h")       a round speedometer in the corner while the hero is in a car
+#   things_near(x, z, far)    the models of the things there
+use "std/3d"
+use "std/film"
+use "std/physics"
+use "std/person"
+use "std/car"
+use "std/sound"
+
+struct _Thing
+  name str
+  model Model               # its parts are joined
+  hard Model                # boxes for the physics
+  kg f64                    # 0 stands fast
+  main i32                  # the color of the part that tint() changes
+end
+
+global _things _Thing[]
+global _placed Model[]
+global _shining Model[]       # parts that give light, and how much
+global _shine_power f64[]
+global _bulbs Lamp3d[]
+global _bulb_power f64[]
+global _doors Model[]         # thing, its door, thing, its door
+global _lit = false
+global _known_light = false
+global _light_place = -1
+global _shine_place i32[]     # which place each of them belongs to
+global _bulb_place i32[]
+
+# numbers that are the same every time
+global _luck = 20011
+fn _any() f64
+  _luck = _luck * 1103515245 + 12345
+  ret float(_luck >> 8 & 0xFFFF) / 65536
+end
+
+fn _between(a f64, b f64) f64 = a + (b - a) * _any()
+
+fn _is_dark() bool
+  if not _known_light or _light_place != place_no3d()
+    _known_light = true
+    _light_place = place_no3d()
+    _lit = false
+    if look != null: _lit = look.sun_power < 1.2
+  end
+  ret _lit
+end
+
+fn _height_at(x f64, z f64) f64
+  y = 0.0
+  first = true
+  for l in lands3d()
+    h = land_height(l, x, z)
+    if h > -1000.0 and (first or h > y)
+      y = h
+      first = false
+    end
+  end
+  ret y
+end
+
+# --- parts, their lowest point at y ---
+fn _box(g Model, w f64, h f64, d f64, x f64, y f64, z f64, color, name str) Model
+  m = add(g, put(box(w, h, d, color), x, y + h / 2, z))
+  ret surface(m, name) if name != "" else m
+end
+
+fn _soft(g Model, w f64, h f64, d f64, x f64, y f64, z f64, color, name str) Model
+  m = add(g, put(soft_box(w, h, d, min(w, min(h, d)) * 0.28, 0.96, color), x, y + h / 2, z))
+  ret surface(m, name) if name != "" else m
+end
+
+fn _pole(g Model, r f64, r2 f64, h f64, x f64, y f64, z f64, color, name str) Model
+  m = add(g, put(tube(r, r2, h, color), x, y + h / 2, z))
+  ret surface(m, name) if name != "" else m
+end
+
+fn _hard(t _Thing, w f64, h f64, d f64, x f64, y f64, z f64): add(t.hard, put(box(w, h, d, 0), x, y + h / 2, z))
+
+const _LIGHT = 0xFFC98B         # a part of this color gives light when the lamps are on
+
+fn _bulb(g Model, m Model) Model
+  m.color = _LIGHT
+  m.glow = 0.01
+  ret add(g, m)
+end
+
+# --- plants ---
+fn _leaf(d f32[], x f64, y f64, z f64, nx f64, ny f64, nz f64, tx f64, ty f64, tz f64, long_ f64, wide f64)
+  # t is where the tip points, the side is across it
+  sx = ny * tz - nz * ty
+  sy = nz * tx - nx * tz
+  sz = nx * ty - ny * tx
+  k = wide / max(sqrt(sx * sx + sy * sy + sz * sz), 0.0001)
+  sx = sx * k
+  sy = sy * k
+  sz = sz * k
+  ax = x + tx * long_
+  ay = y + ty * long_
+  az = z + tz * long_
+  mx = x + tx * long_ * 0.45
+  my = y + ty * long_ * 0.45
+  mz = z + tz * long_ * 0.45
+  for side in 2
+    f = 1.0 if side == 0 else -1.0
+    for v in [x, y, z, mx + sx * f, my + sy * f, mz + sz * f, mx - sx * f, my - sy * f, mz - sz * f, mx - sx * f, my - sy * f, mz - sz * f, mx + sx * f, my + sy * f, mz + sz * f, ax, ay, az]
+      push(d, v)
+      if len(d) % 6 == 3
+        push(d, nx)
+        push(d, ny)
+        push(d, nz)
+      end
+    end
+  end
+end
+
+fn _leaves_on(d f32[], cx f64, cy f64, cz f64, rx f64, ry f64, many, size f64)
+  for i in many
+    a = _any() * 6.2832
+    u = _between(-0.85, 1)
+    q = sqrt(max(1 - u * u, 0.0))
+    nx = q * sin(a)
+    nz = q * cos(a)
+    r = _between(0.80, 1.06)
+    tx = _between(-1, 1) + nx * 0.6
+    ty = _between(-1.1, 0.5)
+    tz = _between(-1, 1) + nz * 0.6
+    n = 1 / max(sqrt(tx * tx + ty * ty + tz * tz), 0.01)
+    _leaf(d, cx + nx * rx * r, cy + u * ry * r, cz + nz * rx * r, nx, u, nz, tx * n, ty * n, tz * n, size * _between(0.7, 1.25), size * 0.34)
+  end
+end
+
+fn _blob(d f32[], cx f64, cy f64, cz f64, rx f64, ry f64)
+  g = new f64[9 * 13 * 3]
+  let bump f64[13]
+  for i in 9
+    b = i * 3.141592653589793 / 8
+    for k in 12: bump[k] = _between(0.86, 1.06)
+    bump[12] = bump[0]
+    for k in 13
+      a = k * 6.283185307179586 / 12
+      o = (i * 13 + k) * 3
+      g[o] = cx + rx * sin(b) * sin(a) * bump[k]
+      g[o + 1] = cy + ry * cos(b)
+      g[o + 2] = cz + rx * sin(b) * cos(a) * bump[k]
+    end
+  end
+  net3d(d, g, 9, 13, false)
+end
+
+# A round branch through places with a radius each: x y z r x y z r ..., from below to above.
+fn _branch(d f32[], p f64[])
+  n = len(p) / 4
+  m = 9
+  g = new f64[n * m * 3]
+  for i in n
+    a = max(i - 1, 0)
+    b = min(i + 1, n - 1)
+    tx = p[b * 4] - p[a * 4]
+    ty = p[b * 4 + 1] - p[a * 4 + 1]
+    tz = p[b * 4 + 2] - p[a * 4 + 2]
+    k = 1 / max(sqrt(tx * tx + ty * ty + tz * tz), 0.0001)
+    tx = tx * k
+    ty = ty * k
+    tz = tz * k
+    # u across, v = u x t
+    ux = 1 - tx * tx
+    uy = -tx * ty
+    uz = -tx * tz
+    k = 1 / max(sqrt(ux * ux + uy * uy + uz * uz), 0.0001)
+    ux = ux * k
+    uy = uy * k
+    uz = uz * k
+    vx = uy * tz - uz * ty
+    vy = uz * tx - ux * tz
+    vz = ux * ty - uy * tx
+    for q in m
+      s = sin(q * 6.283185307179586 / (m - 1)) * p[i * 4 + 3]
+      c = cos(q * 6.283185307179586 / (m - 1)) * p[i * 4 + 3]
+      o = ((n - 1 - i) * m + q) * 3
+      g[o] = p[i * 4] + ux * s + vx * c
+      g[o + 1] = p[i * 4 + 1] + uy * s + vy * c
+      g[o + 2] = p[i * 4 + 2] + uz * s + vz * c
+    end
+  end
+  net3d(d, g, n, m, false)
+end
+
+fn _make_tree(t _Thing, kind)                 # 0 broad, 1 birch
+  bark = new f32[0]
+  dark = new f32[0]
+  leaves = new f32[0]
+  h = 6.4 if kind == 0 else 7.6
+  thick = 0.20 if kind == 0 else 0.11
+  bend = _between(-0.25, 0.25)
+  _branch(bark, [0, -0.2, 0, thick * 1.7, 0, 0.12, 0, thick * 1.15, bend * 0.3, h * 0.2, 0, thick, bend, h * 0.45, 0.05, thick * 0.75, bend * 1.3, h * 0.75, 0, thick * 0.35, bend * 1.3, h * 0.9, 0, 0.02])
+  many = 7 if kind == 0 else 9
+  for i in many
+    a = i * 2.4 + _between(-0.3, 0.3)
+    up = i / (many - 1.0)
+    y0 = h * (0.30 + 0.38 * up)
+    far = (1.55 - 0.75 * up) * _between(0.85, 1.15) if kind == 0 else (0.85 - 0.45 * up) * _between(0.8, 1.2)
+    x = sin(a) * far + bend
+    z = cos(a) * far
+    y = y0 + (0.9 if kind == 0 else 0.7) + up * h * 0.12
+    _branch(bark, [bend * 0.8, y0, 0, thick * 0.42, x * 0.55, y0 + 0.40, z * 0.55, thick * 0.26, x, y, z, 0.015])
+    r = _between(1.0, 1.25) if kind == 0 else _between(0.62, 0.80)
+    _blob(dark, x, y, z, r * 0.74, r * 0.60)
+    _leaves_on(leaves, x, y, z, r * 0.84, r * 0.70, 130 if kind == 0 else 90, 0.26 if kind == 0 else 0.19)
+    _leaves_on(leaves, x, y, z, r, r * 0.84, 190 if kind == 0 else 130, 0.24 if kind == 0 else 0.17)
+  end
+  _blob(dark, bend, h * 0.82, 0, 0.95 if kind == 0 else 0.55, 0.80)
+  _leaves_on(leaves, bend, h * 0.84, 0, 1.2 if kind == 0 else 0.72, 1.0, 260 if kind == 0 else 170, 0.26 if kind == 0 else 0.19)
+  surface(add(t.model, mesh3d(leaves, 0x4C7A30 if kind == 0 else 0x7A9A3C)), "leaves")
+  surface(add(t.model, mesh3d(dark, 0x54803A if kind == 0 else 0x7E9C46)), "leaves")
+  surface(add(t.model, mesh3d(bark, 0x6A5442 if kind == 0 else 0xE4E0D6)), "bark")
+  _hard(t, 0.4, 3, 0.4, 0, 0, 0)
+end
+
+fn _make_pine(t _Thing)
+  bark = new f32[0]
+  leaves = new f32[0]
+  dark = new f32[0]
+  h = 9.0
+  _branch(bark, [0, -0.2, 0, 0.26, 0, 0.3, 0, 0.19, 0, h * 0.5, 0, 0.11, 0, h, 0, 0.015])
+  rows = 23
+  for i in rows
+    up = i / float(rows)
+    y = 0.95 + up * (h - 1.1)
+    far = (1 - up) * 1.95 + 0.16
+    many = 11 - int(up * 5)
+    for k in many
+      a = (k + i * 0.5) * 6.2832 / many + _between(-0.15, 0.15)
+      sa = sin(a)
+      ca = cos(a)
+      l = far * _between(0.85, 1.1)
+      for q in 6                               # sprays along the branch
+        w = (q + 0.4) / 6
+        droop = -0.34 * w * l * 0.5 + (0.10 if q == 5 else 0.0)
+        for side in 3
+          b = a + (side - 1) * 0.85
+          _leaf(leaves, sa * l * w * 0.9, y + droop, ca * l * w * 0.9, sa * 0.45, 0.85, ca * 0.45, sin(b), -0.22, cos(b), l * 0.24 + 0.10, 0.075 + 0.02 * l)
+        end
+      end
+    end
+  end
+  g = new f64[2 * 13 * 3]
+  for k in 13
+    a = k * 6.283185307179586 / 12
+    g[(13 + k) * 3] = sin(a) * 0.80
+    g[(13 + k) * 3 + 1] = 0.85
+    g[(13 + k) * 3 + 2] = cos(a) * 0.80
+    g[k * 3 + 1] = h * 0.90
+  end
+  net3d(dark, g, 2, 13, false)
+  surface(add(t.model, mesh3d(leaves, 0x3A5E36)), "leaves")
+  surface(add(t.model, mesh3d(dark, 0x4A7850)), "leaves")
+  surface(add(t.model, mesh3d(bark, 0x5A4232)), "bark")
+  _hard(t, 0.4, 4, 0.4, 0, 0, 0)
+end
+
+fn _make_palm(t _Thing)
+  bark = new f32[0]
+  leaves = new f32[0]
+  _branch(bark, [0, -0.2, 0, 0.24, 0.05, 0.4, 0, 0.17, 0.35, 2.4, 0, 0.13, 0.95, 4.6, 0, 0.115, 1.6, 6.2, 0, 0.12])
+  for i in 13
+    a = i * 2.4
+    lift = 0.75 - (i % 4) * 0.35
+    for k in 15
+      w = k / 14.0
+      x = 1.6 + sin(a) * 2.5 * w
+      z = cos(a) * 2.5 * w
+      y = 6.2 + lift * w * 1.6 - 1.9 * w * w
+      for side in 2
+        b = a + (1.05 if side == 0 else -1.05) * (1 - w * 0.6)
+        _leaf(leaves, x, y, z, sin(a) * 0.3, 0.95, cos(a) * 0.3, sin(b) * 0.9, -0.35 - w * 0.2, cos(b) * 0.9, 0.85 * (1 - w * w * 0.75), 0.055)
+      end
+    end
+    _branch(bark, [1.6, 6.15, 0, 0.03, 1.6 + sin(a) * 1.25, 6.2 + lift * 0.8 - 0.475, cos(a) * 1.25, 0.018, 1.6 + sin(a) * 2.5, 6.2 + lift * 1.6 - 1.9, cos(a) * 2.5, 0.006])
+  end
+  surface(add(t.model, mesh3d(leaves, 0x4E8A34)), "leaves")
+  surface(add(t.model, mesh3d(bark, 0x8A7458)), "bark")
+  for i in 4: surface(add(t.model, put(sphere(0.13, 0x5A3E22), 1.6 + sin(i * 1.7) * 0.2, 5.98, cos(i * 1.7) * 0.2)), "wood")
+  _hard(t, 0.35, 3, 0.35, 0.2, 0, 0)
+end
+
+fn _make_bush(t _Thing, flowers bool)
+  leaves = new f32[0]
+  dark = new f32[0]
+  if flowers
+    petals = new f32[0]
+    t.main = 0xE05070
+    for i in 26
+      x = _between(-0.7, 0.7)
+      z = _between(-0.7, 0.7)
+      h = _between(0.18, 0.40)
+      for k in 3: _leaf(leaves, x, 0, z, sin(k * 2.1), 0.4, cos(k * 2.1), sin(k * 2.1) * 0.35, 0.93, cos(k * 2.1) * 0.35, h * 0.9, 0.022)
+      for k in 6: _leaf(petals, x, h, z, 0, 1, 0, sin(k * 1.047) * 0.95, 0.3, cos(k * 1.047) * 0.95, 0.055, 0.020)
+    end
+    add(t.model, mesh3d(petals, 0xE05070))
+    surface(add(t.model, mesh3d(leaves, 0x4C7A30)), "leaves")
+    ret
+  end
+  for i in 4
+    a = i * 1.9
+    r = _between(0.34, 0.46)
+    _blob(dark, sin(a) * 0.36, 0.34, cos(a) * 0.32, r * 0.82, r * 0.8)
+    _leaves_on(leaves, sin(a) * 0.36, 0.36, cos(a) * 0.32, r, r, 130, 0.13)
+  end
+  surface(add(t.model, mesh3d(leaves, 0x4A7030)), "leaves")
+  surface(add(t.model, mesh3d(dark, 0x5C863C)), "leaves")
+end
+
+fn _make_rock(t _Thing)
+  d = new f32[0]
+  g = new f64[13 * 19 * 3]
+  for i in 13
+    b = i * 3.141592653589793 / 12
+    for k in 19
+      a = (k % 18) * 6.283185307179586 / 18
+      x = sin(b) * sin(a)
+      y = cos(b)
+      z = sin(b) * cos(a)
+      r = 1 + 0.16 * sin(x * 3.1 + y * 2.3 + 1) + 0.12 * sin(z * 4.3 + x * 2.7) + 0.05 * sin(x * 9 + z * 8 + y * 7)
+      o = (i * 19 + k) * 3
+      g[o] = x * r * 0.75
+      g[o + 1] = max(y * r * 0.5 + 0.22, -0.1)
+      g[o + 2] = z * r * 0.6
+    end
+  end
+  net3d(d, g, 13, 19, false)
+  surface(add(t.model, mesh3d(d, 0x8A867E)), "stone")
+  _hard(t, 1.2, 0.62, 0.95, 0, 0, 0)
+end
+
+# --- houses ---
+# A wall along x with holes: x from, x to, y from, y to for each, from left to right. Outside is +z.
+fn _wall(g Model, t _Thing, w f64, h f64, holes f64[], color, name str)
+  let thick = 0.24
+  x = -w / 2
+  for i in len(holes) / 4
+    a = holes[i * 4]
+    b = holes[i * 4 + 1]
+    low = holes[i * 4 + 2]
+    high = holes[i * 4 + 3]
+    _box(g, a - x, h, thick, (a + x) / 2, 0, -thick / 2, color, name)
+    if low > 0.01: _box(g, b - a, low, thick, (a + b) / 2, 0, -thick / 2, color, name)
+    if high < h: _box(g, b - a, h - high, thick, (a + b) / 2, high, -thick / 2, color, name)
+    x = b
+    if t != null and low < 0.0: ret
+  end
+  _box(g, w / 2 - x, h, thick, (w / 2 + x) / 2, 0, -thick / 2, color, name)
+end
+
+fn _window(g Model, x f64, y f64, w f64, h f64, frame, lit bool)
+  _box(g, w + 0.16, 0.07, 0.16, x, y - 0.07, 0, frame, "")
+  _box(g, w + 0.10, 0.07, 0.10, x, y + h, 0.02, frame, "")
+  for s in 2
+    f = 1.0 if s == 0 else -1.0
+    _box(g, 0.06, h, 0.10, x + f * (w / 2 + 0.02), y, 0.0, frame, "")
+    # curtains
+    _box(g, w * 0.17, h * 0.98, 0.03, x + f * w * 0.41, y, -0.30, 0xD8CDB8, "cloth")
+  end
+  _box(g, 0.045, h, 0.05, x, y, -0.09, frame, "")
+  _box(g, w, 0.045, 0.05, x, y + h * 0.62, -0.09, frame, "")
+  glass = _box(g, w, h, 0.01, x, y, -0.10, 0x1A2228, "glass")
+  glass.clear = 0.72
+  if lit: _bulb(g, put(box(w * 0.98, h, 0.01, 0), x, y + h / 2, -0.36))
+  else: _box(g, w * 0.98, h, 0.01, x, y, -0.36, 0x15171A, "")
+end
+
+fn _make_house(t _Thing, small bool)
+  g = t.model
+  w = 9.0 if not small else 6.4
+  d = 7.2 if not small else 5.2
+  h = 5.5 if not small else 2.75
+  wall = 0xD8CDB8 if not small else 0x8A6A48
+  name = "stone" if not small else "wood"
+  frame = 0xF0EEE8 if not small else 0xE6DCC8
+  t.main = wall
+  _box(g, w + 0.24, 0.35, d + 0.24, 0, -0.05, 0, 0x77736C, "stone")
+  for k in 4
+    long_ = w if k % 2 == 0 else d
+    s = add(g, turn(put(group(), sin(k * 1.5707963) * w / 2, 0.30, cos(k * 1.5707963) * d / 2), 0, k * 90.0, 0))
+    if k == 0
+      _wall(s, null, long_, h, [-long_ * 0.36, -long_ * 0.36 + 1.3, 0.9, 2.2, -0.5, 0.5, 0, 2.15, long_ * 0.36 - 1.3, long_ * 0.36, 0.9, 2.2] if small else [-long_ * 0.38, -long_ * 0.38 + 1.5, 0.9, 2.3, -0.5, 0.5, 0, 2.15, long_ * 0.38 - 1.5, long_ * 0.38, 0.9, 2.3], wall, name)
+      _window(s, -long_ * 0.36 + 0.65 if small else -long_ * 0.38 + 0.75, 0.9, 1.3 if small else 1.5, 1.3 if small else 1.4, frame, true)
+      _window(s, long_ * 0.36 - 0.65 if small else long_ * 0.38 - 0.75, 0.9, 1.3 if small else 1.5, 1.3 if small else 1.4, frame, small)
+      for q in 2: _box(s, 0.10, 2.2, 0.30, 0.55 if q == 0 else -0.55, 0, -0.12, frame, "")
+      _box(s, 1.20, 0.10, 0.30, 0, 2.15, -0.12, frame, "")
+    else
+      _wall(s, null, long_, h, [-0.75, 0.75, 0.9, 2.2] if small or k == 2 else [-long_ * 0.30, -long_ * 0.30 + 1.3, 0.9, 2.3, long_ * 0.30 - 1.3, long_ * 0.30, 0.9, 2.3], wall, name)
+      if small or k == 2: _window(s, 0, 0.9, 1.5, 1.3, frame, k == 1)
+      else
+        _window(s, -long_ * 0.30 + 0.65, 0.9, 1.3, 1.4, frame, k == 1)
+        _window(s, long_ * 0.30 - 0.65, 0.9, 1.3, 1.4, frame, false)
+      end
+    end
+    if not small                               # windows of the floor above stand on the wall
+      n = 3 if k % 2 == 0 else 2
+      for i in n
+        x = (i - (n - 1) / 2.0) * long_ * 0.33
+        _window(add(s, put(group(), 0, 0, 0.13)), x, 3.6, 1.2, 1.25, frame, (i + k) % 3 == 0)
+        _box(s, 1.2, 1.25, 0.02, x, 3.6, 0.005, 0x15171A, "")
+      end
+      _box(s, long_ + 0.1, 0.16, 0.07, 0, 2.86, 0.03, frame, "")
+    end
+  end
+  # roof with a gable at both ends
+  rise = 2.3 if not small else 1.9
+  slope = atan2(rise, d / 2)
+  long2 = (d / 2 + 0.55) / cos(slope)
+  for s in 2
+    f = 1.0 if s == 0 else -1.0
+    r = add(g, turn(put(box(w + 1.0, 0.14, long2, 0x7A3A2A if not small else 0x5A4A3C), 0, 0.30 + h + rise - sin(slope) * long2 / 2 + 0.10, f * cos(slope) * long2 / 2), f * slope * 57.29578, 0, 0))
+    surface(r, "tiles" if not small else "wood")
+    r.shine = 0.25
+    add(g, turn(put(box(w + 1.04, 0.16, 0.10, frame), 0, 0.30 + h + rise - sin(slope) * long2 + 0.08, f * cos(slope) * long2), 0, 0, 0))
+  end
+  surface(add(g, turn(put(roof(d - 0.02, rise, w - 0.04, wall), 0, 0.30 + h + rise / 2, 0), 0, 90, 0)), name)
+  _box(g, 0.7, 2.6, 0.7, w * 0.28, 0.30 + h + 0.4, -d * 0.18, 0x8A5040, "brick")
+  # step, porch
+  _box(g, 1.9, 0.16, 1.2, 0, 0, d / 2 + 0.55, 0x8A867E, "stone")
+  roof_ = add(g, turn(put(box(2.2, 0.10, 1.5, 0x7A3A2A if not small else 0x5A4A3C), 0, 2.95, d / 2 + 0.65), 10, 0, 0))
+  surface(roof_, "wood")
+  for s in 2: _box(g, 0.12, 2.75, 0.12, 0.95 if s == 0 else -0.95, 0.1, d / 2 + 1.2, frame, "wood")
+  _bulb(g, put(sphere(0.09, 0), 0.75, 2.55, d / 2 + 0.14))
+  # floor inside
+  _box(g, w - 0.4, 0.05, d - 0.4, 0, 0.29, 0, 0x8A6440, "wood")
+  _box(g, w - 0.3, 0.05, d - 0.3, 0, 0.30 + 2.72, 0, 0xE0DCD0, "")
+  # solids: walls with a gap for the door
+  _hard(t, w / 2 - 0.5, h, 0.24, -w / 4 - 0.25, 0.3, d / 2 - 0.12)
+  _hard(t, w / 2 - 0.5, h, 0.24, w / 4 + 0.25, 0.3, d / 2 - 0.12)
+  _hard(t, w, h, 0.24, 0, 0.3, -d / 2 + 0.12)
+  for s in 2: _hard(t, 0.24, h, d, (w / 2 - 0.12) * (1.0 if s == 0 else -1.0), 0.3, 0)
+  _hard(t, w, 0.34, d, 0, 0, 0)
+  add(t.hard, turn(put(roof(d + 0.6, rise, w + 0.6, 0), 0, 0.30 + h + rise / 2, 0), 0, 90, 0))
+end
+
+fn _add_door(m Model, name str)                # the door of a house can move: it is not joined with the rest
+  d = 3.6 if name == "house" else 2.6
+  door = add(m, put(group(), -0.5, 0.30, d - 0.14))
+  _box(door, 1.0, 2.15, 0.06, 0.5, 0, 0, 0x5A3420, "wood")
+  for i in 2: _box(door, 0.70, 0.75, 0.09, 0.5, 0.2 + i * 0.95, 0, 0x6A4028, "wood")
+  surface(add(door, put(sphere(0.035, 0xC8A050), 0.90, 1.05, 0.06)), "metal")
+  if _doors == null: _doors = new Model[0]
+  push(_doors, m)
+  push(_doors, door)
+end
+
+fn open_door(m Model, degrees f64)
+  noise3d("door", m.x, m.y + 1, m.z, 0.8, 1)
+  if _doors == null: ret
+  i = 0
+  while i < len(_doors)
+    if _doors[i] == m: _doors[i + 1].ry = degrees
+    i += 2
+  end
+end
+
+global _houses_made = 0
+fn _make_building(t _Thing)
+  g = t.model
+  k = _houses_made
+  _houses_made += 1
+  floors = [5, 8, 4, 6, 10, 5, 7][k % 7]
+  h = floors * 3.3 + 1.2
+  color = [0x8A7460, 0x9A9488, 0x7A4A3A, 0x8E8A92, 0xA88C68, 0x6E7278, 0xB0A48E][k % 7]
+  _box(g, 13, h, 11, 0, 0, 0, color, "windows")
+  _box(g, 13.5, 0.45, 11.5, 0, h, 0, 0xB0AA9E, "stone")
+  _box(g, 12.7, 0.5, 10.7, 0, h + 0.1, 0, 0x3A3A3C, "stone")
+  _box(g, 13.3, 0.22, 11.3, 0, 3.55, 0, 0xB0AA9E, "stone")
+  _box(g, 2.4, 1.6, 2.2, -3.4, h + 0.4, -2, 0x77736C, "metal")
+  _pole(g, 1.1, 1.1, 1.8, 3.2, h + 0.5, 1.5, 0x6A5A4A, "wood")
+  _pole(g, 0.03, 0.02, 3.2, 1, h + 0.5, -3, 0x303030, "metal")
+  for s in 2                                   # awnings and signs of shops on the side that looks to the street
+    x = 3.3 if s == 0 else -3.3
+    a = add(g, turn(put(box(4.6, 0.06, 1.35, [0xA03028, 0x2A5A40, 0x2A4070, 0xC08030][(k + s) % 4]), x, 2.85, 6.1), 20, 0, 0))
+    surface(a, "cloth")
+    for q in 6: surface(add(g, turn(put(box(0.38, 0.062, 1.352, 0xE8E2D4), x - 2.1 + q * 0.80, 2.852, 6.1), 20, 0, 0)), "cloth")
+    _box(g, 3.6, 0.5, 0.12, x, 3.05, 5.6, 0x202226, "")
+    _bulb(g, put(box(3.3, 0.06, 0.05, 0), x, 3.12, 5.68))
+  end
+  _box(g, 1.3, 2.4, 0.12, 0, 0.1, 5.52, 0x4A3426, "wood")
+  _hard(t, 13, h + 0.4, 11, 0, 0, 0)
+end
+
+fn _make_small(t _Thing, name str) bool
+  g = t.model
+  if name == "fence"
+    for i in 11: _box(g, 0.11, 1.05 + 0.06 * (i % 2), 0.025, -1.0 + i * 0.2, 0.05, 0.03, 0xD8D0C0, "wood")
+    for i in 2: _box(g, 2.2, 0.09, 0.04, 0, 0.30 + i * 0.50, 0, 0xC8C0B0, "wood")
+    for s in 2: _box(g, 0.10, 1.15, 0.10, -1.05 + s * 2.1, 0, -0.04, 0xC8C0B0, "wood")
+    _hard(t, 2.2, 1.1, 0.12, 0, 0, 0)
+  elif name == "bench"
+    for i in 4: _soft(g, 1.7, 0.045, 0.10, 0, 0.43, -0.16 + i * 0.12, 0x8A5A34, "wood")
+    for i in 3: add(g, turn(put(surface(box(1.7, 0.10, 0.035, 0x8A5A34), "wood"), 0, 0.58 + i * 0.14, -0.25 - i * 0.035), -14, 0, 0))
+    for s in 2
+      x = 0.72 if s == 0 else -0.72
+      _box(g, 0.05, 0.43, 0.05, x, 0, 0.18, 0x26282B, "metal")
+      add(g, turn(put(surface(box(0.05, 0.92, 0.05, 0x26282B), "metal"), x, 0.46, -0.24), -10, 0, 0))
+      _box(g, 0.05, 0.05, 0.46, x, 0.38, 0, 0x26282B, "metal")
+      _box(g, 0.05, 0.04, 0.40, x, 0.64, 0.02, 0x26282B, "metal")
+    end
+    _hard(t, 1.7, 0.47, 0.5, 0, 0, 0)
+    _hard(t, 1.7, 0.95, 0.08, 0, 0, -0.29)
+  elif name == "lamp"
+    _pole(g, 0.13, 0.09, 0.5, 0, 0, 0, 0x26282B, "metal")
+    _pole(g, 0.065, 0.045, 5.6, 0, 0.4, 0, 0x26282B, "metal")
+    _box(g, 0.07, 0.07, 1.5, 0, 5.9, 0.65, 0x26282B, "metal")
+    _soft(g, 0.26, 0.12, 0.66, 0, 5.86, 1.35, 0x303338, "metal")
+    _bulb(g, put(box(0.18, 0.03, 0.50, 0), 0, 5.85, 1.35))
+    _hard(t, 0.16, 5.9, 0.16, 0, 0, 0)
+  elif name == "bin"
+    _pole(g, 0.20, 0.25, 0.75, 0, 0.03, 0, 0x2E4A3A, "metal")
+    _pole(g, 0.27, 0.27, 0.05, 0, 0.77, 0, 0x26282B, "metal")
+    _pole(g, 0.26, 0.10, 0.12, 0, 0.82, 0, 0x2E4A3A, "metal")
+    _hard(t, 0.45, 0.9, 0.45, 0, 0, 0)
+    t.kg = 12
+  elif name == "bus_stop"
+    for s in 2: _box(g, 0.08, 2.4, 0.08, 1.75 if s == 0 else -1.75, 0, -0.6, 0x303338, "metal")
+    _box(g, 4.0, 0.10, 1.7, 0, 2.4, 0, 0x303338, "metal")
+    back = _box(g, 3.4, 1.8, 0.02, 0, 0.35, -0.6, 0x8AA0A8, "glass")
+    back.clear = 0.8
+    _box(g, 1.1, 1.7, 0.10, 1.85, 0.45, 0.2, 0x202226, "metal").ry = 90
+    _bulb(g, turn(put(box(0.95, 1.5, 0.01, 0), 1.79, 1.3, 0.2), 0, 90, 0))
+    _soft(g, 2.3, 0.06, 0.36, -0.4, 0.45, -0.35, 0x8A5A34, "wood")
+    for s in 2: _box(g, 0.06, 0.45, 0.25, -1.3 + s * 1.8, 0, -0.35, 0x303338, "metal")
+    _hard(t, 3.6, 2.4, 0.12, 0, 0, -0.6)
+    _hard(t, 2.3, 0.5, 0.36, -0.4, 0, -0.35)
+  elif name == "well"
+    surface(add(g, put(lathe([0.62, 0, 0.62, 0.85, 0.92, 0.85, 0.95, 0], 0x8A867E), 0, 0, 0)), "stone").sy = 1
+    _pole(g, 0.90, 0.90, 0.86, 0, 0, 0, 0x8A867E, "stone")
+    surface(add(g, put(cylinder(0.72, 0.02, 0x10202A), 0, 0.87, 0)), "water")
+    for s in 2: _box(g, 0.10, 2.0, 0.10, 0.85 if s == 0 else -0.85, 0, 0, 0x6A4A30, "wood")
+    surface(add(g, turn(put(roof(1.5, 0.6, 2.2, 0x5A4030), 0, 2.25, 0), 0, 90, 0)), "wood")
+    surface(add(g, turn(put(cylinder(0.05, 1.8, 0x6A4A30), 0, 1.6, 0), 0, 0, 90)), "wood")
+    _pole(g, 0.14, 0.17, 0.28, 0, 1.0, 0, 0x7A5A38, "wood")
+    _hard(t, 1.8, 0.88, 1.8, 0, 0, 0)
+  elif name == "haystack"
+    surface(add(g, put(lathe([1.35, 0, 1.45, 0.5, 1.25, 1.2, 0.75, 1.9, 0.25, 2.3, 0, 2.38], 0xA08850), 0, 0, 0)), "hair")
+    _hard(t, 2.2, 1.7, 2.2, 0, 0, 0)
+  elif name == "fountain"
+    surface(add(g, put(lathe([2.4, 0, 2.4, 0.45, 2.5, 0.55, 2.2, 0.55, 2.15, 0.2, 0, 0.2], 0xB8B2A6), 0, 0, 0)), "stone")
+    surface(add(g, put(cylinder(2.18, 0.04, 0x204048), 0, 0.42, 0)), "water")
+    surface(add(g, put(lathe([0.35, 0.2, 0.22, 0.7, 0.18, 1.2, 0.75, 1.45, 0.85, 1.55, 0.70, 1.55, 0.2, 1.45, 0.12, 1.9, 0.30, 2.05, 0.1, 2.1, 0, 2.1], 0xB8B2A6), 0, 0, 0)), "stone")
+    _hard(t, 4.2, 0.55, 4.2, 0, 0, 0)
+  elif name == "tent"
+    surface(add(g, put(roof(2.6, 1.7, 3.2, 0xC07030), 0, 0.85, 0)), "cloth")
+    add(g, put(roof(1.1, 1.15, 0.03, 0x181410), 0, 0.575, 1.605))
+    for s in 2: add(g, turn(put(surface(cylinder(0.02, 1.9, 0x6A4A30), "wood"), 0, 0.9, 1.62 if s == 0 else -1.62), 0, 0, 0))
+    _hard(t, 2.0, 1.2, 3.0, 0, 0, 0)
+  elif name == "yurt"
+    _yurt(g)
+    for i in 8                                 # round enough
+      a = i * 0.785398
+      if i != 0: add(t.hard, turn(put(box(2.3, 1.7, 0.4, 0), sin(a) * 2.75, 0.85, cos(a) * 2.75), 0, i * 45.0, 0))
+    end
+    for s in [-1.0, 1.0]: _hard(t, 0.75, 1.7, 0.4, s * 0.95, 0, 2.75)
+    _hard(t, 1.2, 1.7, 0.3, 0, 0, 2.97)
+  elif name == "campfire"
+    for i in 9: surface(add(g, put(scale(sphere(0.13, 0x77736C), 1.2, 0.8, 1), sin(i * 0.698) * 0.55, 0.06, cos(i * 0.698) * 0.55)), "stone")
+    for i in 5: surface(add(g, turn(put(cylinder(0.055, 0.85, 0x4A3222), sin(i * 1.257) * 0.16, 0.24, cos(i * 1.257) * 0.16), 58, i * 72.0, 0)), "bark")
+    _hard(t, 1.0, 0.2, 1.0, 0, 0, 0)
+  elif name == "log"
+    surface(add(g, turn(put(cylinder(0.20, 1.75, 0x5A4230), 0, 0.19, 0), 0, 0, 90)), "bark")
+    for s in 2: surface(add(g, turn(put(cylinder(0.185, 0.02, 0xB08A5C), 0.87 * (1.0 if s == 0 else -1.0), 0.19, 0), 0, 0, 90)), "wood")
+    surface(add(g, turn(put(cylinder(0.045, 0.22, 0x5A4230), 0.45, 0.30, -0.14), -50, 0, 12)), "bark")
+    _hard(t, 1.75, 0.39, 0.36, 0, 0, 0)
+  elif name == "crate"
+    _box(g, 0.76, 0.76, 0.76, 0, 0.02, 0, 0x9A7448, "wood")
+    for i in 2
+      for s in 2
+        y = 0.0 if i == 0 else 0.72
+        _box(g, 0.80, 0.08, 0.05, 0, y, 0.38 if s == 0 else -0.38, 0x7A5630, "wood")
+        _box(g, 0.05, 0.08, 0.80, 0.38 if s == 0 else -0.38, y, 0, 0x7A5630, "wood")
+        _box(g, 0.08, 0.80, 0.08, 0.37 if s == 0 else -0.37, 0, 0.37 if i == 0 else -0.37, 0x7A5630, "wood")
+      end
+    end
+    _hard(t, 0.8, 0.8, 0.8, 0, 0, 0)
+    t.kg = 18
+  elif name == "barrel"
+    surface(add(g, lathe([0, 0, 0.28, 0, 0.29, 0.03, 0.29, 0.28, 0.305, 0.30, 0.29, 0.32, 0.29, 0.58, 0.305, 0.60, 0.29, 0.62, 0.29, 0.87, 0.28, 0.90, 0.26, 0.88, 0, 0.88], 0x2A5A8A)), "paint")
+    add(t.hard, put(cylinder(0.295, 0.9, 0), 0, 0.45, 0))
+    t.kg = 30
+  elif name == "cone"
+    _box(g, 0.36, 0.03, 0.36, 0, 0, 0, 0xE05A18, "plastic")
+    _pole(g, 0.13, 0.025, 0.55, 0, 0.03, 0, 0xE05A18, "plastic")
+    _pole(g, 0.103, 0.078, 0.13, 0, 0.18, 0, 0xF0F0F0, "plastic")
+    _hard(t, 0.36, 0.03, 0.36, 0, 0, 0)
+    add(t.hard, put(tube(0.13, 0.025, 0.55, 0), 0, 0.305, 0))
+    t.kg = 2.5
+  elif name == "ball"
+    b = add(g, put(sphere(0.115, 0xF0F0F0), 0, 0.115, 0))
+    surface(b, "plastic")
+    for i in 6: add(g, put(scale(sphere(0.040, 0x181818), 1, 1, 1), sin(i * 1.9) * 0.082 * sin(i * 1.1 + 0.6), 0.115 + 0.082 * cos(i * 1.1 + 0.6), cos(i * 1.9) * 0.082 * sin(i * 1.1 + 0.6)))
+    add(t.hard, put(sphere(0.115, 0), 0, 0.115, 0))
+    t.kg = 0.43
+  elif name == "umbrella"
+    t.main = 0xD04030
+    _pole(g, 0.025, 0.02, 2.3, 0, 0, 0, 0xE8E2D4, "wood")
+    for i in 2: surface(add(g, put(tube(1.35 - i * 0.55, 0.80 - i * 0.78, 0.22 + 0.02 * i, 0xD04030 if i == 0 else 0xF0E8D8), 0, 2.16 + i * 0.22, 0)), "cloth")
+  elif name == "sunbed"
+    _soft(g, 0.65, 0.07, 1.35, 0, 0.32, 0.25, 0xF0E8D8, "cloth")
+    add(g, turn(put(surface(soft_box(0.65, 0.07, 0.80, 0.03, 1, 0xF0E8D8), "cloth"), 0, 0.55, -0.72), 38, 0, 0))
+    for s in 2: _box(g, 0.05, 0.32, 1.5, 0.28 if s == 0 else -0.28, 0, 0.1, 0xA88050, "wood")
+    _hard(t, 0.65, 0.39, 1.5, 0, 0, 0.2)
+  elif name == "boat"
+    t.main = 0x3A6A8A
+    d = new f32[0]
+    h_ = new f64[7 * 15 * 3]
+    for i in 7
+      for k in 15
+        u = -1 + k / 7.0
+        v = i / 6.0
+        o = (i * 15 + k) * 3
+        w = 0.75 * pow(max(1 - pow(abs(u), 2.6), 0.0), 0.6)
+        h_[o] = u * 2.1 * (1 - 0.10 * v)
+        h_[o + 1] = 0.62 - 0.55 * v + 0.22 * u * u * (1 - v)
+        h_[o + 2] = w * (1 - v * v * 0.75)
+      end
+    end
+    net3d(d, h_, 7, 15, false)
+    net3d(d, h_, 7, 15, true)
+    for i in 7 * 15: h_[i * 3 + 2] = -h_[i * 3 + 2]
+    net3d(d, h_, 7, 15, true)
+    net3d(d, h_, 7, 15, false)
+    surface(add(g, mesh3d(d, 0x3A6A8A)), "wood")
+    _box(g, 3.2, 0.04, 0.6, 0, 0.12, 0, 0x8A6440, "wood")
+    for i in 2: _box(g, 0.28, 0.05, 1.3, -0.7 + i * 1.5, 0.42, 0, 0x8A6440, "wood")
+    _hard(t, 3.8, 0.6, 1.3, 0, 0, 0)
+  else: ret _make_inside(t, name)
+  ret true
+end
+
+fn _legs(g Model, w f64, d f64, h f64, r f64, color)
+  for i in 4: _pole(g, r * 0.7, r, h, (w / 2 - r * 1.6) * (1.0 if i % 2 == 0 else -1.0), 0, (d / 2 - r * 1.6) * (1.0 if i < 2 else -1.0), color, "wood")
+end
+
+fn _make_inside(t _Thing, name str) bool
+  g = t.model
+  if name == "table"
+    _soft(g, 1.6, 0.05, 0.9, 0, 0.71, 0, 0x8A5E38, "wood")
+    _box(g, 1.4, 0.08, 0.72, 0, 0.63, 0, 0x7A5230, "wood")
+    _legs(g, 1.55, 0.85, 0.66, 0.035, 0x7A5230)
+    _hard(t, 1.6, 0.76, 0.9, 0, 0, 0)
+  elif name == "chair"
+    _soft(g, 0.44, 0.05, 0.44, 0, 0.42, 0, 0x8A5E38, "wood")
+    _soft(g, 0.40, 0.04, 0.40, 0, 0.46, 0, 0x7A3A30, "cloth")
+    _legs(g, 0.44, 0.44, 0.43, 0.02, 0x7A5230)
+    for s in 2: _box(g, 0.035, 0.50, 0.03, 0.19 if s == 0 else -0.19, 0.44, -0.20, 0x7A5230, "wood")
+    for i in 2: _box(g, 0.38, 0.10, 0.02, 0, 0.62 + i * 0.20, -0.20, 0x8A5E38, "wood")
+    _hard(t, 0.44, 0.48, 0.44, 0, 0, 0)
+    _hard(t, 0.44, 0.5, 0.05, 0, 0.44, -0.20)
+    t.kg = 6
+  elif name == "sofa" or name == "armchair"
+    w = 2.0 if name == "sofa" else 0.95
+    c = 0x5A6A72 if name == "sofa" else 0x9A5A3A
+    _soft(g, w, 0.28, 0.85, 0, 0.10, 0, c, "knit")
+    n = 2 if name == "sofa" else 1
+    for i in n
+      x = (i - (n - 1) / 2.0) * (w - 0.36) / n
+      _soft(g, (w - 0.38) / n, 0.16, 0.62, x, 0.32, 0.08, c, "knit")
+      add(g, turn(put(surface(soft_box((w - 0.38) / n, 0.44, 0.17, 0.06, 0.9, c), "knit"), x, 0.66, -0.23), -12, 0, 0))
+    end
+    _soft(g, w, 0.72, 0.20, 0, 0.12, -0.36, c, "knit")
+    for s in 2: _soft(g, 0.19, 0.50, 0.84, (w / 2 - 0.09) * (1.0 if s == 0 else -1.0), 0.12, 0, c, "knit")
+    _legs(g, w - 0.1, 0.75, 0.12, 0.025, 0x3A2A20)
+    _hard(t, w, 0.47, 0.85, 0, 0, 0)
+    _hard(t, w, 0.85, 0.24, 0, 0, -0.32)
+  elif name == "bed"
+    t.main = 0x4A6A8A
+    _box(g, 1.65, 0.24, 2.05, 0, 0.10, 0, 0x7A5230, "wood")
+    _soft(g, 1.60, 0.22, 2.0, 0, 0.32, 0, 0xE8E4DA, "cloth")
+    _soft(g, 1.68, 0.12, 1.35, 0, 0.47, 0.33, 0x4A6A8A, "knit")
+    for s in 2: _soft(g, 0.62, 0.14, 0.40, 0.40 if s == 0 else -0.40, 0.52, -0.72, 0xF4F2EC, "cloth")
+    _box(g, 1.70, 1.0, 0.07, 0, 0.05, -1.04, 0x7A5230, "wood")
+    _hard(t, 1.65, 0.56, 2.05, 0, 0, 0)
+  elif name == "shelf"
+    for s in 2: _box(g, 0.03, 1.95, 0.30, 0.48 if s == 0 else -0.48, 0, 0, 0x8A6440, "wood")
+    _box(g, 0.98, 1.95, 0.02, 0, 0, -0.14, 0x7A5638, "wood")
+    for i in 6
+      _box(g, 0.94, 0.025, 0.29, 0, 0.05 + i * 0.375, 0, 0x8A6440, "wood")
+      if i < 5
+        x = -0.44
+        while x < 0.30 + 0.05 * (i % 3)
+          w = _between(0.025, 0.055)
+          _box(g, w - 0.003, _between(0.21, 0.29), _between(0.17, 0.21), x + w / 2, 0.075 + i * 0.375, -0.02, [0x8A2A2A, 0x2A4A7A, 0xC8B070, 0x3A5A3A, 0x5A3A5A, 0xD8D0C0, 0x30343A][int(_any() * 6.99)], "cloth")
+          x += w
+        end
+      end
+    end
+    _hard(t, 1.0, 1.95, 0.32, 0, 0, 0)
+  elif name == "desk"
+    _soft(g, 1.4, 0.04, 0.70, 0, 0.71, 0, 0xB08A5C, "wood")
+    for s in 2: _box(g, 0.04, 0.71, 0.62, 0.64 if s == 0 else -0.64, 0, 0, 0xB08A5C, "wood")
+    for i in 3
+      _box(g, 0.40, 0.19, 0.03, 0.42, 0.08 + i * 0.21, 0.30, 0xC09A6C, "wood")
+      _box(g, 0.12, 0.015, 0.02, 0.42, 0.18 + i * 0.21, 0.325, 0x404040, "metal")
+    end
+    _box(g, 0.62, 0.37, 0.025, -0.1, 0.88, -0.15, 0x101113, "plastic")
+    _box(g, 0.05, 0.14, 0.03, -0.1, 0.75, -0.18, 0x101113, "plastic")
+    _soft(g, 0.24, 0.015, 0.18, -0.1, 0.75, -0.16, 0x101113, "plastic")
+    screen = add(g, put(box(0.59, 0.335, 0.004, 0x6AA0D8), -0.1, 1.065, -0.134))
+    screen.glow = 0.9
+    _soft(g, 0.44, 0.02, 0.14, -0.1, 0.75, 0.12, 0x202226, "plastic")
+    _soft(g, 0.06, 0.03, 0.10, 0.22, 0.75, 0.12, 0x202226, "plastic")
+    _hard(t, 1.4, 0.75, 0.70, 0, 0, 0)
+  elif name == "tv"
+    _box(g, 1.7, 0.40, 0.40, 0, 0.05, 0, 0x3A2E26, "wood")
+    _box(g, 1.30, 0.74, 0.04, 0, 0.55, 0, 0x0C0D0E, "plastic")
+    screen = add(g, put(box(1.24, 0.68, 0.004, 0x4A7AB0), 0, 0.92, 0.022))
+    screen.glow = 0.8
+    _hard(t, 1.7, 0.48, 0.40, 0, 0, 0)
+    _hard(t, 1.3, 0.8, 0.06, 0, 0.48, 0)
+  elif name == "floor_lamp"
+    _pole(g, 0.15, 0.14, 0.025, 0, 0, 0, 0x26282B, "metal")
+    _pole(g, 0.012, 0.012, 1.45, 0, 0.02, 0, 0xB89050, "metal")
+    _bulb(g, put(tube(0.20, 0.13, 0.26, 0), 0, 1.55, 0))
+    _hard(t, 0.2, 1.6, 0.2, 0, 0, 0)
+  elif name == "plant"
+    surface(add(g, lathe([0, 0, 0.13, 0, 0.17, 0.30, 0.185, 0.30, 0.185, 0.34, 0.16, 0.34, 0.155, 0.29, 0, 0.29], 0xB86A48)), "stone")
+    d = new f32[0]
+    for i in 34
+      a = i * 2.4
+      up = _between(0.35, 1.0)
+      _leaf(d, sin(a) * 0.03, 0.29 + up * 0.35, cos(a) * 0.03, sin(a) * 0.4, 0.9, cos(a) * 0.4, sin(a) * 0.75, 0.65 - 0.5 * (1 - up), cos(a) * 0.75, 0.48, 0.055)
+    end
+    surface(add(g, mesh3d(d, 0x3E7A3A)), "leaves")
+    _hard(t, 0.36, 0.5, 0.36, 0, 0, 0)
+  elif name == "rug"
+    t.main = 0x8A3A34
+    _box(g, 2.6, 0.015, 1.8, 0, 0, 0, 0x8A3A34, "knit")
+    _box(g, 2.3, 0.017, 1.5, 0, 0, 0, 0xC8A878, "knit")
+    _box(g, 2.1, 0.019, 1.3, 0, 0, 0, 0x8A3A34, "knit")
+  elif name == "picture"
+    _box(g, 0.95, 0.70, 0.03, 0, 1.25, 0, 0x3A2A1E, "wood")
+    _box(g, 0.85, 0.60, 0.034, 0, 1.30, 0, 0x9ABEDC, "")
+    _box(g, 0.85, 0.24, 0.036, 0, 1.30, 0, 0x5A8A4A, "")
+    add(g, turn(put(cylinder(0.07, 0.037, 0xF0D060), 0.22, 1.76, 0.0), 90, 0, 0))
+  elif name == "kitchen"
+    _box(g, 2.4, 0.85, 0.58, 0, 0.05, 0, 0xE0DCD0, "")
+    _box(g, 2.44, 0.04, 0.62, 0, 0.90, 0.01, 0x4A4642, "marble")
+    for i in 4
+      _box(g, 0.56, 0.76, 0.02, -0.90 + i * 0.60, 0.10, 0.295, 0xF0EEE6, "plastic")
+      _box(g, 0.16, 0.015, 0.03, -0.90 + i * 0.60, 0.78, 0.31, 0x909090, "metal")
+      _box(g, 0.56, 0.62, 0.30, -0.90 + i * 0.60, 1.50, -0.14, 0xF0EEE6, "plastic")
+    end
+    _box(g, 0.50, 0.01, 0.38, -0.6, 0.935, 0, 0x909498, "metal")
+    _pole(g, 0.012, 0.012, 0.26, -0.6, 0.94, -0.20, 0xC0C4C8, "metal")
+    for i in 4: surface(add(g, put(cylinder(0.075, 0.012, 0x101010), 0.48 + (i % 2) * 0.22, 0.948, -0.11 + (i / 2) * 0.22)), "metal")
+    _hard(t, 2.44, 0.94, 0.60, 0, 0, 0)
+  elif name == "fridge"
+    _soft(g, 0.62, 1.85, 0.62, 0, 0.02, 0, 0xD8DADC, "metal")
+    _box(g, 0.60, 0.008, 0.01, 0, 1.25, 0.31, 0x303030, "")
+    for i in 2: _box(g, 0.02, 0.34, 0.03, -0.25, 0.85 + i * 0.46, 0.33, 0x909498, "metal")
+    _hard(t, 0.62, 1.87, 0.62, 0, 0, 0)
+  else: ret false
+  ret true
+end
+
+# Felt over a frame of wood, with woven bands; the ring of the smoke hole on top.
+fn _yurt(g Model)
+  r = 2.95
+  surface(add(g, lathe([r, 0, r * 1.012, 0.9, r, 1.62], 0xD8CDB8)), "cloth")
+  surface(add(g, lathe([r * 1.03, 1.52, r * 1.02, 1.60, r * 0.90, 1.94, r * 0.70, 2.33, r * 0.45, 2.68, r * 0.215, 2.90, r * 0.20, 2.90], 0xE4DAC6)), "cloth")
+  dark = 0x5A1418
+  thread = 0xD8A848
+  s = [r, r, r]
+  for b in [1.26, 0.02]                        # around the wall
+    high = 0.30 if b > 1.0 else 0.20
+    add(g, crown3d(s, [b + high - 0.052, 0.050, 1, 0, 0, b - 0.052, 0.050, 1, 0, 1], 0, floor(18.8 / (high * 2)), ornament3d("strip", dark, thread), 0))
+  end
+  add(g, crown3d(s, [1.92, 0, 0.862, 0, 0, 1.74, 0, 0.932, 0, 1], 0, 40, ornament3d("strip", dark, thread), 0))
+  for i in 12                                  # ropes from the ring down to the wall
+    a = (i + 0.5) * 0.5235988
+    for k in 4
+      q = [2.655, 1.64, 2.07, 2.36, 1.33, 2.71, 0.64, 2.93]
+      if k == 3: continue
+      x0 = q[k * 2]
+      y0 = q[k * 2 + 1]
+      x1 = q[k * 2 + 2]
+      y1 = q[k * 2 + 3]
+      if k == 0: x0 = 2.98
+      l = sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))
+      c = add(g, put(box(0.05, l + 0.02, 0.012, 0x8A2A24), sin(a) * (x0 + x1) / 2, (y0 + y1) / 2 + 0.045, cos(a) * (x0 + x1) / 2))
+      surface(turn(c, -atan2(x0 - x1, y1 - y0) * 57.29578, a * 57.29578, 0), "cloth")
+    end
+  end
+  surface(add(g, lathe([0.56, 2.86, 0.68, 2.88, 0.70, 2.96, 0.62, 3.00, 0.55, 2.97], 0x7A3420)), "wood")
+  for i in 6                                   # the bent sticks of the shanyrak
+    for k in 6
+      a0 = k * 0.5235988
+      x = -cos(a0 + 0.2617994) * 0.60
+      c = add(g, box(0.035, 0.33, 0.035, 0x7A3420))
+      w = (i % 3 - 1) * 0.11
+      y = 2.96 + sin(a0 + 0.2617994) * 0.26
+      up = atan2(sin(a0 + 0.2617994) * 0.60, cos(a0 + 0.2617994) * 0.26) * 57.29578
+      if i < 3: turn(put(c, x, y, w), 0, 0, -up)
+      else: turn(put(c, w, y, x), up, 0, 0)
+      surface(c, "wood")
+    end
+  end
+  _box(g, 1.20, 1.66, 0.24, 0, 0, 2.97, 0x6A2A1C, "wood")                                 # the door, its frame first
+  for s2 in [-1.0, 1.0]
+    _box(g, 0.44, 1.42, 0.06, 0.225 * s2, 0.08, 3.08, 0x9A4A24, "wood")
+    for y in [0.18, 0.86]
+      d = add(g, put(box(0.30, 0.50, 0.03, 0xB87A34), 0.225 * s2, y + 0.25, 3.115))
+      surface(d, "wood")
+    end
+    b = add(g, put(sphere(0.022, 0xD8A848), 0.045 * s2, 0.80, 3.13))
+    b.metal = 1
+    b.shine = 0.8
+  end
+  _box(g, 1.32, 0.12, 0.34, 0, 1.62, 2.99, 0x7A3420, "wood")
+end
+
+const _NAMES = "house cottage building tree pine birch palm bush flowers rock fence bench lamp traffic_light bin bus_stop well haystack fountain tent yurt campfire log crate barrel cone ball umbrella sunbed boat table chair sofa armchair bed shelf desk tv floor_lamp plant rug picture kitchen fridge"
+
+fn _built(name str) _Thing
+  if _things == null: _things = new _Thing[0]
+  kept = 0
+  let last _Thing = null
+  most = 3 if name == "tree" or name == "birch" else 7 if name == "building" else 2 if name == "shelf" or name == "bush" or name == "flowers" else 1
+  for t in _things
+    if t.name == name
+      kept += 1
+      if last == null or _any() * kept < 1.0: last = t
+    end
+  end
+  if kept >= most: ret last
+  t = _Thing(name, group(), group(), 0, -1)
+  if name == "tree": _make_tree(t, 0)
+  elif name == "birch": _make_tree(t, 1)
+  elif name == "pine": _make_pine(t)
+  elif name == "palm": _make_palm(t)
+  elif name == "bush" or name == "flowers": _make_bush(t, name == "flowers")
+  elif name == "rock": _make_rock(t)
+  elif name == "house" or name == "cottage": _make_house(t, name == "cottage")
+  elif name == "building": _make_building(t)
+  elif not _make_small(t, name)
+    print("no thing", name + "; there are: " + _NAMES)
+    exit(1)
+  end
+  t.model = bake(t.model)
+  for i in len(t.model.parts)                  # the part for tint() comes first
+    if t.model.parts[i].color == t.main
+      first = t.model.parts[0]
+      t.model.parts[0] = t.model.parts[i]
+      t.model.parts[i] = first
+      break
+    end
+  end
+  push(_things, t)
+  ret t
+end
+
+fn thing(name str, x f64, z f64, ry f64) Model
+  _new_place()
+  if name == "traffic_light": ret _traffic_light(x, z, ry)
+  t = _built(name)
+  m = copy(t.model)
+  y = _height_at(x, z)
+  if name == "tree" or name == "pine" or name == "birch" or name == "palm" or name == "bush" or name == "rock"
+    s = _between(0.80, 1.20)
+    scale(m, s, s * _between(0.92, 1.08), s)
+  end
+  turn(put(m, x, y, z), 0, ry, 0)
+  show(m)
+  if name == "house" or name == "cottage": _add_door(m, name)
+  if _placed == null: _placed = new Model[0]
+  push(_placed, m)
+  # lamps
+  for p in m.parts
+    if p.color == _LIGHT and p.glow > 0.0
+      if _shining == null
+        _shining = new Model[0]
+        _shine_power = new f64[0]
+        _shine_place = new i32[0]
+      end
+      push(_shining, p)
+      push(_shine_place, place_no3d())
+      push(_shine_power, 6.0 if name == "lamp" else 1.6 if name == "building" or name == "bus_stop" else 1.1)
+    end
+  end
+  if name == "lamp": _new_bulb(lamp3d(m, 0, 5.80, 1.35, 0, 0, 2.0, 135, 0xFFB56B, 0), 70)
+  if name == "floor_lamp": _new_bulb(lamp3d(m, 0, 1.55, 0, 0, 0, 0, 0, 0xFFC98A, 0), 5)
+  if name == "house": _new_bulb(lamp3d(m, 0.75, 2.4, 4.0, 0, 0, 0, 0, 0xFFC98A, 0), 5)
+  if name == "cottage": _new_bulb(lamp3d(m, 0.75, 2.4, 3.0, 0, 0, 0, 0, 0xFFC98A, 0), 5)
+  if name == "campfire"                        # flames as high as somebody who sits there, light for all around
+    fire(0, 0.22, 0, 0.6).holder = m           # both go along when it is moved
+    l = lamp(0, 0.8, 0, 0xFF8B3D, 4.5)
+    l.flicker = 0.4
+    l.holder = m
+  end
+  if name == "fountain"
+    if _springs == null: _springs = new Model[0]
+    push(_springs, m)
+  end
+  _switch_lights()
+  if len(t.hard.parts) > 0
+    if t.kg > 0.0
+      h = copy(t.hard)
+      for p in h.parts: p.clear = 1
+      b = body(add(m, h), t.kg)                # only to weigh it: the thing itself is the body
+      remove_body(b)
+      m.parts = m.parts[:len(m.parts) - 1]
+      _loose(m, t)
+    else
+      h = copy(t.hard)
+      turn(put(h, x, y, z), 0, ry, 0)
+      scale(h, m.sx, m.sy, m.sz)
+      made = stuff3d(m)
+      wall = solid(h)
+      if made != "": wall.sound = made
+    end
+  end
+  ret m
+end
+
+# A thing that can fall over: a body with the form of its hard parts.
+fn _loose(m Model, t _Thing)
+  shown = m.parts
+  h = copy(t.hard)
+  m.parts = h.parts
+  b = body(m, t.kg)
+  m.parts = shown
+  b.grip = 0.6
+  if t.name == "ball"
+    b.bounce = 0.7
+    b.drag = 0.2
+  end
+end
+
+fn _new_bulb(l Lamp3d, power f64)
+  if _bulbs == null
+    _bulbs = new Lamp3d[0]
+    _bulb_power = new f64[0]
+    _bulb_place = new i32[0]
+  end
+  push(_bulbs, l)
+  push(_bulb_place, place_no3d())
+  push(_bulb_power, power)
+end
+
+fn _switch_lights()
+  on = _is_dark()
+  if _shining != null
+    for i in len(_shining)
+      if _shine_place[i] == place_no3d(): _shining[i].glow = _shine_power[i] if on else 0.01
+    end
+  end
+  if _bulbs != null
+    for i in len(_bulbs)
+      if _bulb_place[i] == place_no3d(): _bulbs[i].power = _bulb_power[i] if on else 0.0
+    end
+  end
+end
+
+fn lights(on bool)
+  _known_light = true
+  _light_place = place_no3d()
+  _lit = on
+  _switch_lights()
+end
+
+fn tint(m Model, color) Model
+  if len(m.parts) > 0: m.parts[0].color = color
+  else: m.color = color
+  ret m
+end
+
+fn things_near(x f64, z f64, far f64) Model[]
+  all = new Model[0]
+  if _placed == null: ret all
+  for m in _placed
+    if (m.x - x) * (m.x - x) + (m.z - z) * (m.z - z) < far * far: push(all, m)
+  end
+  ret all
+end
+
+fn scatter(name str, many, x f64, z f64, far f64)
+  for i in many
+    a = i * 2.39996 + _between(-0.3, 0.3)
+    r = max(far * sqrt((i + 0.5) / many) * _between(0.93, 1.07), 6.0)
+    if far <= 8.0: r = far * sqrt((i + 0.5) / many)
+    for try_ in 4                              # not on a road, not into a house
+      if _free(x + sin(a) * r, z + cos(a) * r, 1.6 if name == "tree" or name == "pine" else 0.9)
+        thing(name, x + sin(a) * r, z + cos(a) * r, _any() * 360)
+        break
+      end
+      a += 0.25
+      r += 0.8
+    end
+  end
+end
+
+global _ways f64[]             # places on roads: x, z, half of the width
+global _free_place = -1
+fn _new_place()                                # another place has its own roads and things
+  if _free_place == place_no3d(): ret
+  _free_place = place_no3d()
+  _ways = null
+  _placed = null
+end
+
+fn _free(x f64, z f64, far f64) bool
+  if _ways != null
+    for i in len(_ways) / 3
+      dx = _ways[i * 3] - x
+      dz = _ways[i * 3 + 1] - z
+      r = _ways[i * 3 + 2] + far
+      if dx * dx + dz * dz < r * r: ret false
+    end
+  end
+  if _placed != null
+    for m in _placed
+      if abs(m.x - x) < 14.0 and abs(m.z - z) < 14.0
+        b = _reach_of(m) + far
+        if (m.x - x) * (m.x - x) + (m.z - z) * (m.z - z) < b * b: ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn _reach_of(m Model) f64                      # how wide a thing is, trees by their trunk
+  for p in m.parts
+    if p.pattern == 14: ret 1.2
+  end
+  r = 0.0
+  for p in m.parts
+    b = bounds3d(p)
+    if b != null: r = max(r, max(max(b[3], -b[0]), max(b[5], -b[2])))
+  end
+  ret r
+end
+
+# A way over the ground through places x z x z ...
+fn road(points f64[], width f64, color, name str) Model
+  _new_place()
+  n = len(points) / 2
+  most = 0.0
+  for i in n - 1: most = max(most, abs(points[i * 2 + 2] - points[i * 2]) + abs(points[i * 2 + 3] - points[i * 2 + 1]))
+  steps = max(12, int(most / 1.2))
+  rows = (n - 1) * steps + 1
+  if _ways == null: _ways = new f64[0]
+  m = 7
+  g = new f64[rows * m * 3]
+  for i in rows
+    k = min(i / steps, n - 2)
+    t = (i - k * steps) / float(steps)
+    let p f64[4]                               # place, and a bit further
+    for q in 2
+      a = points[max(k - 1, 0) * 2 + q]
+      b = points[k * 2 + q]
+      c = points[(k + 1) * 2 + q]
+      e = points[min(k + 2, n - 1) * 2 + q]
+      p[q] = 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - e) * t * t + (3 * b - a - 3 * c + e) * t * t * t)
+      p[2 + q] = 0.5 * (c - a + 2 * (2 * a - 5 * b + 4 * c - e) * t + 3 * (3 * b - a - 3 * c + e) * t * t)
+    end
+    l = 1 / max(sqrt(p[2] * p[2] + p[3] * p[3]), 0.0001)
+    if i % 2 == 0
+      for v in [p[0], p[1], width / 2]: push(_ways, v)
+    end
+    for j in m
+      w = (j / 6.0 - 0.5) * width
+      x = p[0] - p[3] * l * w
+      z = p[1] + p[2] * l * w
+      o = (i * m + j) * 3
+      g[o] = x
+      g[o + 1] = _height_at(x, z) + (0.06 if j > 0 and j < 6 else -0.08)
+      g[o + 2] = z
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, rows, m, true)
+  ret surface(show(mesh3d(d, color)), name)
+end
+
+# --- traffic lights ---
+struct _Signal
+  lens Model[]
+  light Lamp3d
+  along_z bool
+end
+global _signals _Signal[]
+global _signal_clock = 0.0
+global _crossing = false                       # there is a crossing with traffic lights in the middle
+
+fn _traffic_light(x f64, z f64, ry f64) Model
+  g = group()
+  _pole(g, 0.06, 0.05, 3.3, 0, 0, 0, 0x26282B, "metal")
+  _box(g, 0.32, 0.95, 0.24, 0, 2.55, 0, 0x181A1C, "plastic")
+  b = bake(g)
+  s = _Signal(new Model[3], lamp3d(b, 0, 3.1, 0.35, 0, 0, 0, 0, 0xFF2010, 0), abs(cos(ry * 0.017453292519943295)) > 0.5)
+  for i in 3
+    l = add(b, turn(put(cylinder(0.105, 0.03, 0x200808), 0, 3.32 - i * 0.29, 0.125), 90, 0, 0))
+    l.shine = 0.8
+    s.lens[i] = l
+  end
+  turn(put(b, x, _height_at(x, z), z), 0, ry, 0)
+  show(b)
+  if _signals == null
+    _signals = new _Signal[0]
+    each_frame3d(_signals_step)
+  end
+  push(_signals, s)
+  solid(turn(put(box(0.14, 3.3, 0.14, 0), x, b.y + 1.65, z), 0, ry, 0))
+  _signals_step(0)
+  ret b
+end
+
+# 0 green, 1 yellow, 2 red for the way along z or along x
+global _held = -1
+# crossing("red") holds the traffic lights of the way along z (and the others on green), crossing("green"), crossing("") lets them go on
+fn crossing(name str): _held = 2 if name == "red" else 0 if name == "green" else 1 if name == "yellow" else -1
+
+fn _signal_state(along_z bool) i32
+  if _held >= 0: ret _held if along_z else 2 - _held
+  t = _signal_clock / 24
+  t = (t - floor(t)) * 24
+  if not along_z: t = t - 12 if t >= 12.0 else t + 12
+  if t < 9.0: ret 0
+  if t < 11.0: ret 1
+  ret 2
+end
+
+fn _signals_step(dt f64)
+  _signal_clock += dt
+  for s in _signals
+    now_ = _signal_state(s.along_z)
+    s.light.power = [4.5, 6.0, 8.0][now_] if _is_dark() else 0.0
+    s.light.color = [0x58F090, 0xFFA020, 0xFF2010][now_]
+    s.light.y = 2.74 + now_ * 0.29
+    for i in 3
+      on = i == 2 - now_
+      s.lens[i].glow = 9 if on else 0.0
+      s.lens[i].color = ([0xFF2010, 0xFFA010, 0x10FF50] if on else [0x300A08, 0x302008, 0x083014])[i]
+    end
+  end
+  if not _crossing: ret
+  for c in all_cars()
+    c.stop_in = -1
+    a = c.ry * 0.017453292519943295
+    along = abs(cos(a)) > 0.7
+    forward = cos(a) if along else sin(a)
+    if abs(cos(a)) < 0.95 and abs(sin(a)) < 0.95: continue
+    if abs(c.x if along else c.z) > 4.0: continue
+    gap = -7.9 - ((c.z if along else c.x) * (1.0 if forward > 0.0 else -1.0) + c._l / 2)
+    now_ = _signal_state(along)
+    if gap > -0.8 and gap < 45.0 and (now_ == 2 or (now_ == 1 and gap > c.speed * c.speed / 10)): c.stop_in = max(gap, 0.0)
+  end
+end
+
+# --- whole places ---
+global _lanes f64[][]          # where cars drive: from x z to x z
+global _walks f64[][]          # where people walk round and round
+fn _lane(x f64, z f64, x2 f64, z2 f64)
+  if _lanes == null: _lanes = new f64[][0]
+  push(_lanes, [x, z, x2, z2])
+end
+
+fn _walk_way(points f64[])
+  if _walks == null: _walks = new f64[][0]
+  push(_walks, points)
+end
+
+fn world(name str)
+  _new_place()
+  if _named == null: _named = new str[0]
+  while len(_named) < place_no3d() + 2: push(_named, "")
+  first = len(_named) == place_no3d() + 2 and _worlds == 0
+  _worlds += 1
+  _named[place_no3d() + 1] = name
+  sounds()
+  floor3d(_ground_at)
+  space(name if name == "street" or name == "forest" or name == "room" else "none")
+  if first: each_frame3d(_air)
+  if name == "street": _street()
+  elif name == "village": _village()
+  elif name == "forest": _forest()
+  elif name == "park": _park()
+  elif name == "beach": _beach()
+  elif name == "room": _room()
+  elif name == "pier": _pier()
+  elif name == "coast": _coast()
+  elif name == "desert": _desert()
+  elif name == "winter": _winter()
+  elif name == "hill": _hill()
+  else
+    print("no world", name + "; there are: street village forest park beach room pier coast desert winter hill")
+    exit(1)
+  end
+end
+
+global _named str[]          # the world of each place
+global _worlds = 0
+fn _here() str
+  n = place_no3d() + 1
+  ret _named[n] if _named != null and n < len(_named) else ""
+end
+
+global _springs Model[]
+
+fn _ground_at(x f64, z f64) str
+  here = _here()
+  if here == "pier" and (z > 12.1 or z < -40.1 or abs(x) > 1.6): ret "water"
+  if here == "room" or here == "pier": ret "wood"
+  if here == "beach" or (here == "desert" and abs(x) > 3.2): ret "sand"
+  if here == "winter": ret "snow"
+  if here == "street" or here == "desert" or (here == "coast" and abs(x) < 3.0): ret "stone"
+  if here == "park" and x * x + z * z < 52.0: ret "stone"
+  if _ways != null
+    for i in len(_ways) / 3
+      dx = x - _ways[i * 3]
+      dz = z - _ways[i * 3 + 1]
+      if dx * dx + dz * dz < _ways[i * 3 + 2] * _ways[i * 3 + 2]: ret "stone" if here == "park" else "sand"
+    end
+  end
+  ret "grass"
+end
+
+# The sound of the place itself: birds by day, crickets by night, the town, the sea.
+fn _air(dt f64)
+  if dt <= 0.0 or sounding3d() == 2: ret
+  here = _here()
+  if here == "room" or here == "": ret
+  dark = _is_dark()
+  dry = not _raining()
+  if here == "street": hum3d("city", null, 0.6 if dark else 0.9, 1)
+  if here == "beach" or here == "pier": hum3d("sea", null, 1, 1)
+  if here == "coast": hum3d("sea", null, 0.6, 1)
+  if here == "desert": hum3d("wind", null, 0.35, 1.1)
+  if here == "winter": hum3d("wind", null, 0.55, 0.8)
+  if dry and here in ["street", "village", "forest", "park", "hill", "coast"]
+    green = 0.25 if here == "street" or here == "coast" else 0.9
+    if not dark: hum3d("birds", null, green, 1)
+    elif here != "street": hum3d("crickets", null, 0.9, 1)
+  end
+  if here == "forest": hum3d("wind", null, 0.22, 0.85)
+  if _springs != null
+    for m in _springs: hum3d("fountain", m, 0.9, 1)
+  end
+end
+
+fn _street()
+  surface(show(ground(0x3A3C40)), "stone")
+  _crossing = true
+  surface(show(put(box(8, 0.02, 260, 0x3C3E42), 0, 0.01, 0)), "road")
+  for s in 2: surface(show(put(box(126, 0.02, 8, 0x3C3E42), 67.0 * (1.0 if s == 0 else -1.0), 0.01, 0)), "road")
+  surface(show(put(box(8.1, 0.012, 15.6, 0x3C3E42), 0, 0.02, 0)), "stone")
+  marks = group()
+  for k in 4                                   # zebra crossings
+    for i in 8
+      m = add(marks, put(box(0.48, 0.008, 2.6, 0xD0CEC6), (i - 3.5) * 0.98, 0.026, 5.8 * (1.0 if k % 2 == 0 else -1.0)))
+      if k > 1: put(m, 5.8 * (1.0 if k == 2 else -1.0), 0.026, (i - 3.5) * 0.98).ry = 90
+    end
+  end
+  show(bake(marks))
+  for sx in 2
+    for sz in 2
+      fx = 1.0 if sx == 0 else -1.0
+      fz = 1.0 if sz == 0 else -1.0
+      solid(surface(show(put(box(3.4, 0.15, 121, 0x8A867E), fx * 5.7, 0.075, fz * 64.5)), "tiles")).model.shine = 0.4
+      solid(surface(show(put(box(118, 0.15, 3.4, 0x8A867E), fx * 66.4, 0.075, fz * 5.7)), "tiles")).model.shine = 0.4
+      surface(show(put(box(0.16, 0.17, 121, 0xA8A49A), fx * 4.05, 0.085, fz * 64.5)), "stone")
+      surface(show(put(box(118, 0.17, 0.16, 0xA8A49A), fx * 66.4, 0.085, fz * 4.05)), "stone")
+      surface(show(put(box(120, 0.12, 120, 0x6A6A66), fx * 67.3, 0.06, fz * 67.3)), "tiles").shine = 0.3
+      for i in 7: thing("building", fx * 13.2, fz * (14.2 + i * 13.6), -90 * fx)
+      for i in 3: thing("building", fx * (28.0 + i * 13.6), fz * 13.2, 180 if fz > 0.0 else 0)
+      for i in 5: thing("lamp", fx * 4.5, fz * (11 + i * 21.0) + fx * 5, -90 * fx)
+      for i in 4: thing("tree" if i % 2 == 0 else "birch", fx * 4.75, fz * (20 + i * 21.0) + fx * 5, i * 70.0).y = 0.15
+      thing("bench", fx * 6.9, fz * 13.5, -90 * fx).y = 0.15
+      thing("bin", fx * 6.8, fz * 11.8, 0)
+      _walk_way([fx * 5.7, fz * 9, fx * 5.7, fz * 72, fx * 6.3, fz * 72, fx * 6.3, fz * 9])
+      _walk_way([fx * 9, fz * 5.8, fx * 60, fz * 5.8, fx * 60, fz * 6.4, fx * 9, fz * 6.4])
+    end
+  end
+  thing("bus_stop", -6.4, 30, 90).y = 0.15
+  thing("traffic_light", -4.5, -7.4, 180)
+  thing("traffic_light", 4.5, 7.4, 0)
+  thing("traffic_light", -7.4, 4.5, -90)
+  thing("traffic_light", 7.4, -4.5, 90)
+  thing("building", 0, 142, 180)
+  thing("building", 0, -142, 0)
+  _lane(-2, -118, -2, 118)
+  _lane(2, 118, 2, -118)
+  _lane(-118, 2, 118, 2)
+  _lane(118, -2, -118, -2)
+end
+
+fn _village()
+  hills = surface(show(land(520, 26, 5, 0x586E38)), "grass")
+  road([-110, 6, -60, 1, -30, 0, 0, 0, 30, 0, 60, 2, 110, 8], 5, 0x9A8262, "sand")
+  road([0, 2, 0.5, 12, 3, 26, 2, 50], 2.6, 0x9A8262, "sand")
+  for i in 4
+    x = -36.0 + i * 20 + (8 if i > 1 else 0)
+    for s in 2
+      f = 1.0 if s == 0 else -1.0
+      h = thing("house" if (i + s) % 2 == 0 else "cottage", x + f * 3, f * 13.5, 180 if s == 0 else 0)
+      tint(h, [0xD8CDB8, 0xC8A878, 0xB8C0B8, 0xD8B8A0][(i + s * 2) % 4] if (i + s) % 2 == 0 else [0x8A6A48, 0x7A5A44][i % 2])
+      road([x + f * 3, f * 9, x + f * 3, f * 6, x + f * 3, f * 2], 1.3, 0xA8987C, "sand")
+      for q in 6
+        if q == 2 or q == 3: continue
+        thing("fence", x + f * 3 + (q - 2.5) * 2.2, f * 6.2, 0 if s == 0 else 180)
+      end
+      thing("flowers", x + f * 3 + 3, f * 9.0, 0)
+      thing("bush", x + f * 3 - 3.2, f * 8.8, 0)
+      thing("tree", x + f * 3 + 7.5, f * 17, 0)
+    end
+  end
+  thing("well", 6, 6.5, 0)
+  thing("haystack", -8, -24, 0)
+  thing("haystack", -12, -26, 0)
+  thing("bench", -4, 5, 180)
+  for i in 5: thing("lamp", -34.0 + i * 17, 3.2, 180)
+  scatter("tree", 26, 0, 0, 95)
+  scatter("birch", 14, 0, 0, 70)
+  scatter("pine", 26, 0, -60, 90)
+  for s in 2
+    grass = show(put(meadow(34, 0.28, 30000, 0x5A7A38), 0, 0.02, 23.5 * (1.0 if s == 0 else -1.0)))
+    grass.y = 0
+  end
+  _lane(-105, 6.6, 105, 8.8)
+  _lane(105, 5.8, -105, 4)
+  _walk_way([-34, 3.0, 34, 3.0, 34, 3.8, -34, 3.8])
+  _walk_way([-30, -3.0, 32, -3.0, 32, -3.8, -30, -3.8])
+  _walk_way([0.6, 8, 3, 25, 4, 25, 1.2, 8])
+  _floor = hills
+end
+
+global _floor Model
+
+fn _forest()
+  _floor = surface(show(land(420, 22, 11, 0x4A5A30)), "grass")
+  road([0, 60, -1.5, 36, 1.5, 18, 0, 0, -2, -18, 1.5, -40, 0, -70], 2.4, 0x7A6448, "sand")
+  scatter("pine", 120, 0, 0, 75)
+  scatter("birch", 34, 0, 0, 50)
+  scatter("tree", 26, 0, 0, 60)
+  scatter("bush", 30, 0, 0, 34)
+  scatter("rock", 14, 0, 0, 36)
+  show(meadow(26, 0.30, 26000, 0x4E6A30)).y = 0
+  _walk_way([0, 30, 0, -30, 1, -30, 1, 30])
+end
+
+fn _park()
+  _floor = surface(show(land(400, 12, 7, 0x587038)), "grass")
+  for k in 4
+    a = k * 1.5707963
+    road([sin(a) * 6.5, cos(a) * 6.5, sin(a) * 20, cos(a) * 20, sin(a) * 46, cos(a) * 46], 3, 0xB0A48C, "tiles")
+    for s in 2
+      b = a + (0.16 if s == 0 else -0.16)
+      thing("bench", sin(b) * 13, cos(b) * 13, a * 57.29578 + (-90 if s == 0 else 90))
+      thing("lamp", sin(b * 1.0) * 19, cos(b) * 19, a * 57.29578 + (-90 if s == 0 else 90))
+      thing("flowers", sin(a + (0.42 if s == 0 else -0.42)) * 8.5, cos(a + (0.42 if s == 0 else -0.42)) * 8.5, 0)
+      _walk_way([sin(a) * 9 + cos(a) * (s - 0.5), cos(a) * 9 - sin(a) * (s - 0.5), sin(a) * 44 + cos(a) * (s - 0.5), cos(a) * 44 - sin(a) * (s - 0.5)])
+    end
+  end
+  plaza = surface(show(put(cylinder(7.2, 0.10, 0xB0A48C), 0, 0.02, 0)), "tiles")
+  solid(plaza)
+  thing("fountain", 0, 0, 0)
+  for k in 4
+    a = k * 1.5707963 + 0.785
+    scatter("tree", 5, sin(a) * 33, cos(a) * 33, 13)
+    scatter("bush", 4, sin(a) * 14, cos(a) * 14, 5)
+    show(put(meadow(15, 0.16, 12000, 0x5E8038), sin(a) * 17, 0, cos(a) * 17))
+  end
+  for k in 8                                   # trees further away
+    a = k * 0.785398 + 0.39
+    scatter("birch" if k % 2 == 0 else "tree", 8, sin(a) * 66, cos(a) * 66, 24)
+  end
+end
+
+fn _beach()
+  surface(show(ground(0xD8C090)), "sand").y = -1.4
+  solid(surface(show(put(box(900, 1, 400, 0xD8C090), 0, -0.5, 201.3)), "sand"))
+  show(put(water(900, 0x1A6A7A), 0, -0.10, -445))
+  # the shore goes gently into the water
+  g = new f64[13 * 9 * 3]
+  for i in 13
+    for k in 9
+      o = (i * 9 + k) * 3
+      g[o] = (k - 4) * 60.0
+      g[o + 1] = -0.9 * pow(max(1 - i / 9.0, 0.0), 1.4)
+      g[o + 2] = -22.0 + i * 1.95
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, 13, 9, false)
+  surface(show(mesh3d(d, 0xD8C090)), "sand")
+  for i in 9: thing("palm", (i - 4) * 9.5 + _between(-2, 2), 9 + _between(0, 6), _any() * 360)
+  scatter("palm", 16, 0, 34, 26)
+  scatter("bush", 14, 0, 24, 22)
+  for i in 5
+    x = (i - 2) * 6.0
+    thing("umbrella", x, 1.5, 0)
+    tint(things_near(x, 1.5, 0.1)[0], [0xE8E2D4, 0xD04030, 0x2A7A9A, 0xE0A030][i % 4])
+    thing("sunbed", x - 0.8, 1.2, 180)
+    thing("sunbed", x + 0.8, 1.2, 180)
+  end
+  thing("boat", 15, -5, 25)
+  scatter("rock", 5, -24, -8, 7)
+  thing("ball", 1, 5, 0)
+  _walk_way([-30, -3, 30, -3, 30, -2, -30, -2])
+  _walk_way([-20, 5, 22, 5.5, 22, 6.5, -20, 6])
+end
+
+global _sea Model
+global _seas Model[]        # of each place
+fn _wet_place(y f64)
+  if _seas == null: _seas = new Model[0]
+  while len(_seas) < place_no3d() + 2: push(_seas, null)
+  _seas[place_no3d() + 1] = _sea
+  water_level(y)
+  water_waves(_sea_here)
+end
+
+fn _sea_here(x f64, z f64) f64
+  m = _seas[min(place_no3d() + 1, len(_seas) - 1)]
+  ret sea_height(m, x, z) if m != null else -1000000.0
+end
+
+fn world_sea() Model = _sea                    # the water of the last pier or coast, for sea_height()
+
+# Planks over the sea. The water stands 2.2 m below them.
+fn _pier()
+  _sea = put(show(sea(1800, 0.32, 0x24444E)), 0, -2.2, 0)
+  _wet_place(-2.2)
+  boards = new Model[0]
+  for c in [0x6A6056, 0x5A5148, 0x766A5E]: push(boards, group())
+  z = -40.0
+  i = 0
+  while z < 12.0
+    w = 0.17 + 0.03 * _any()
+    b = _box(boards[i % 3], 3.0 + 0.10 * _any(), 0.05, w, 0, -0.052 + 0.007 * _any(), z + w / 2, 0, "")
+    b.x = _between(-0.03, 0.03)
+    b.rx = _between(-0.5, 0.5)
+    z += w + 0.010
+    i += 1
+  end
+  for k in 3
+    for m in boards[k].parts: m.color = [0x6A6056, 0x5A5148, 0x766A5E][k]
+    show(surface(bake(boards[k]), "wood"))
+  end
+  beams = group()
+  for s in 3: _box(beams, 0.16, 0.24, 52, (s - 1) * 1.25, -0.30, -14, 0x4A4038, "")
+  for k in 14
+    at = -39.0 + k * 3.9
+    _box(beams, 3.1, 0.22, 0.20, 0, -0.52, at, 0x4A4038, "")
+    for s in 2
+      x = 1.34 * (s * 2.0 - 1)
+      _pole(beams, 0.14, 0.125, 6.3 if s == 0 and at < 3.0 else 5.0, x, -5.1, at, 0x453C34, "")
+    end
+  end
+  show(surface(bake(beams), "bark"))
+  rails = group()
+  for y in [0.47, 0.90]
+    for k in 11
+      r = turn(put(cylinder(0.045, 3.98, 0x40372F), -1.36 + _between(-0.02, 0.02), y + _between(-0.02, 0.02), -37.05 + k * 3.9), 90, 0, 0)
+      add(rails, r)
+    end
+  end
+  show(surface(bake(rails), "bark"))
+  solid(put(box(3, 0.3, 52, 0), 0, -0.15, -14))
+end
+
+# A road along the sea, which lies to the left of it.
+fn _coast()
+  _sea = put(show(sea(2400, 0.45, 0x1E4C5E)), -30, -7, 0)
+  _wet_place(-7)
+  surface(show(put(box(110, 1, 420, 0x8A7A58), 52.3, -0.51, 0)), "sand")
+  solid(put(box(110, 1, 420, 0), 47.6, -0.5, 0))
+  surface(show(put(box(5.4, 0.04, 420, 0x6E6A62), 0, 0.0, 0)), "road")
+  bank = new f64[70 * 8 * 3]                   # the land goes down from the road, then falls to the water
+  for i in 70
+    for j in 8
+      o = (i * 8 + j) * 3
+      bank[o] = -2.6 - j * 1.05 - _between(0, 0.4) * (0.0 if j < 4 else 2.0)
+      bank[o + 1] = -0.02 - j * 0.17 - pow(max(j - 3.0, 0), 2) * 0.42 - _between(0, 0.4) * (0.0 if j < 4 else 1.0)
+      bank[o + 2] = (i - 35) * 6.0
+    end
+  end
+  d = new f32[0]
+  net3d(d, bank, 70, 8, true)
+  surface(show(mesh3d(d, 0x7A6A4A)), "stone")
+  for k in 3
+    c = [0x8A8A44, 0xA89A58, 0x6A7A38][k]
+    show(put(grass(3.4, 130, [0.55, 0.70, 0.42][k], 24000, c), -4.6, -0.36, 0)).rz = 9.2
+    show(put(grass(5.0, 130, [0.42, 0.55, 0.35][k], 16000, c), 5.8, 0, 0))
+  end
+  stones = group()
+  for i in 40: _soft(stones, 0.26, 0.62, 0.22, -3.05, 0, (i - 20) * 5.0, 0x9A948A, "")
+  show(surface(bake(stones), "stone"))
+  for i in 26
+    thing("flowers", -4.2 - _any() * 1.4, (i - 13) * 4.6 + _any() * 2, _any() * 360).y = -0.35
+    if i % 3 == 0: thing("bush", -5.4, (i - 13) * 4.6 + 2, _any() * 360).y = -0.75
+  end
+  scatter("bush", 24, 34, 0, 26)
+  scatter("tree", 14, 52, 0, 36)
+end
+
+fn _desert_height(x f64, z f64) f64
+  far = max(-z - 70.0, 0.0) / 530
+  y = far * far * 46 * (1.35 - 0.35 * far)
+  off = max(abs(x) - 7, 0.0)
+  a = sin(x * 0.061 + 1.3) * sin(z * 0.043) + 0.6 * sin(x * 0.13 + z * 0.09) + 0.3 * sin(x * 0.31 - z * 0.27 + 2)
+  y += (a + 0.5) * min(off / 40, 1.0) * 1.5
+  mesa = sin(x * 0.0085 + 2.0) * sin(z * 0.0070 + 0.7) + 0.25 * sin(x * 0.031) * sin(z * 0.027 + 1)
+  k = max(0.0, min(1.0, (mesa - 0.30) * 6)) * min(max(off - 110, 0.0) / 60, 1.0)
+  ret y + k * k * (3 - 2 * k) * (34 + 8 * sin(x * 0.02))
+end
+
+fn _desert()
+  n = 121
+  m = 121
+  g = new f64[n * m * 3]
+  for i in n
+    for j in m
+      u = (j - 60) / 60.0
+      x = u * (8 + 592 * u * u)
+      z = 160 - 960 * pow(i / 120.0, 1.7)
+      if j % 6 == 0 and abs(u) < 0.2: x = u * 60
+      o = (i * m + j) * 3
+      g[o] = x
+      g[o + 1] = _desert_height(x, z) - 0.02
+      g[o + 2] = z
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, m, true)
+  surface(show(land_shape(mesh3d(d, 0xC29A6C), 1190, _desert_height)), "sand")
+  way = new f64[160 * 5 * 3]
+  for i in 160
+    z = 160.0 - 800 * pow(i / 159.0, 1.5)
+    for j in 5
+      o = (i * 5 + j) * 3
+      way[o] = (j - 2) * 1.5
+      way[o + 1] = _desert_height(0, z) + 0.03 + 0.0004 * max(-z, 0.0)
+      way[o + 2] = z
+    end
+  end
+  d2 = new f32[0]
+  net3d(d2, way, 160, 5, true)
+  surface(show(mesh3d(d2, 0x7A7268)), "road")
+  poles = group()
+  wires = new f32[0]
+  for i in 15
+    z = 55.0 - i * 34
+    y = _desert_height(8.5, z)
+    _pole(poles, 0.13, 0.09, 8.5, 8.5, y - 0.3, z, 0x5A4636, "")
+    _box(poles, 2.2, 0.12, 0.12, 8.5, y + 7.3, z, 0x5A4636, "")
+    if i == 14: continue
+    y2 = _desert_height(8.5, z - 34)
+    for w in 2                                 # wires hang a little
+      x = 8.5 + (w * 2 - 1) * 0.95
+      line = new f64[9 * 5 * 3]
+      for a in 9
+        t = a / 8.0
+        for b in 5
+          c = b * 1.5707963
+          o = (a * 5 + b) * 3
+          line[o] = x + sin(c) * 0.014
+          line[o + 1] = (y + 7.45) * (1 - t) + (y2 + 7.45) * t - 4 * t * (1 - t) * 0.75 + cos(c) * 0.014
+          line[o + 2] = z - 34 * t
+        end
+      end
+      net3d(wires, line, 9, 5, false)
+    end
+  end
+  show(surface(bake(poles), "wood"))
+  show(mesh3d(wires, 0x18181A))
+  for i in 60                                  # dry bushes
+    s = 1.0 if i % 2 == 0 else -1.0
+    x = s * (6 + _any() * _any() * 60)
+    z = 30.0 - _any() * 190
+    b = thing("bush", x, z, _any() * 360)
+    b.y = _desert_height(x, z) - 0.05
+    k = _between(0.35, 0.75)
+    scale(b, k, k * 0.8, k)
+    for p in b.parts: p.color = [0x8A7A48, 0x9A8450, 0x75683E][i % 3]
+  end
+  for i in 26
+    s = 1.0 if i % 2 == 0 else -1.0
+    x = s * (5 + _any() * 40)
+    z = 30.0 - _any() * 150
+    r = thing("rock", x, z, _any() * 360)
+    r.y = _desert_height(x, z)
+    k = _between(0.12, 0.5)
+    scale(r, k, k, k)
+    tint(r, 0xA07850)
+  end
+end
+
+fn _snow_height(x f64, z f64) f64
+  off = max(abs(x) - 2.9, 0.0)
+  bank = 0.34 * (1 - exp(-off * off * 0.5)) + 0.22 * sin(z * 0.7 + x * 0.4) * min(off * 0.2, 1.0) + 0.14 * sin(z * 1.9 + x) * min(off * 0.25, 0.6)
+  ret bank + off * 0.030 + 0.012 * sin(z * 3.1 + x * 5)
+end
+
+# A white way between firs; snow lies high on both sides.
+fn _winter()
+  n = 90
+  m = 41
+  g = new f64[n * m * 3]
+  for i in n
+    for j in m
+      u = (j - 20) / 20.0
+      x = u * (11 + 59 * u * u)
+      z = (i - 45) * 2.6
+      o = (i * m + j) * 3
+      g[o] = x
+      g[o + 1] = _snow_height(x, z)
+      g[o + 2] = z
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, m, false)
+  surface(show(land_shape(mesh3d(d, 0xDCE2EA), 138, _snow_height)), "snow")
+  surface(show(ground(0xDCE2EA)), "snow").y = -0.56
+  for i in 74
+    s = 1.0 if i % 2 == 0 else -1.0
+    x = s * (6.5 + _any() * 26)
+    z = (i - 37) * 2.6 + _between(-2, 2)
+    t = thing("pine", x, z, _any() * 360)
+    t.y = 0.3
+    k = _between(0.75, 1.45)
+    scale(t, k, k, k)
+  end
+  for i in 12                                  # poles that show the way
+    p = show(put(cylinder(0.035, 1.9, 0xB03020), 2.75 * (1.0 if i % 2 == 0 else -1.0), 0.95, (i - 6) * 9.0))
+    p.shine = 0.3
+  end
+end
+
+# High grass on a hill, a fence with wires, and the sky.
+fn _hill()
+  surface(show(land(700, 14, 21, 0x55502F)), "grass")
+  for k in 3: show(put(grass(26, 22, [0.30, 0.44, 0.22][k], 26000, [0x7A7040, 0x8E8250, 0x5A5830][k]), 0, 0, 0))
+  posts = group()
+  for i in 13
+    p = _pole(posts, 0.065, 0.055, 1.75, (i - 6) * 3.4, -0.2, -2.2, 0x4A4038, "")
+    p.rz = _between(-3, 3)
+    p.rx = _between(-3, 3)
+  end
+  show(surface(bake(posts), "bark"))
+  for y in [0.55, 0.95, 1.35]: show(turn(put(cylinder(0.006, 41, 0x2A2A2C), 0, y, -2.2), 0, 0, 90)).shine = 0.5
+  scatter("bush", 8, 0, -14, 12)
+end
+
+# A room 7 x 5.5 m, open towards +z, where the camera is. The window is on the left, the door on the right.
+fn _room()
+  t = _Thing("", group(), group(), 0, 0)
+  g = t.model
+  _box(g, 7, 0.1, 5.5, 0, -0.1, 0, 0x9A7048, "wood")
+  _box(g, 7.4, 0.12, 5.7, 0, 2.8, 0, 0xE8E4DA, "")
+  wall = 0xC8CCC0
+  back = add(g, put(group(), 0, 0, -2.75))
+  _wall(back, null, 7.0, 2.8, new f64[0], wall, "")
+  left = add(g, turn(put(group(), -3.5, 0, 0), 0, 90, 0))
+  _wall(left, null, 5.5, 2.8, [-1.1, 1.1, 0.85, 2.35], wall, "")
+  right = add(g, turn(put(group(), 3.5, 0, 0), 0, -90, 0))
+  _wall(right, null, 5.5, 2.8, [0.6, 1.6, 0, 2.1], wall, "")
+  for i in 3: _box(g, 7.0 if i == 0 else 0.03, 0.10, 0.03 if i == 0 else 5.5, 0 if i == 0 else 3.48 * (i * 2 - 3), 0, -2.73 if i == 0 else 0.0, 0xF0EEE8, "wood")
+  frame = 0xF4F2EC
+  w = add(g, turn(put(group(), -3.62, 0, 0), 0, 90, 0))
+  for i in 3: _box(w, 0.06, 1.5, 0.08, (i - 1) * 1.08, 0.85, 0, frame, "")
+  for i in 2: _box(w, 2.2, 0.06, 0.08, 0, 0.85 + i * 1.44, 0, frame, "")
+  _box(w, 2.4, 0.04, 0.30, 0, 0.82, 0.18, frame, "")
+  for s in 2
+    for i in 5: _soft(w, 0.10, 2.2, 0.08, (1.25 + i * 0.08) * (1.0 if s == 0 else -1.0), 0.35, 0.20 + 0.03 * (i % 2), 0xD8B890, "cloth")
+  end
+  door = add(g, turn(put(group(), 3.56, 0, 1.1), 0, -90, 0))
+  _box(door, 1.0, 2.1, 0.05, 0, 0, 0, 0xE8E0D0, "wood")
+  for i in 2: _box(door, 0.7, 0.72, 0.08, 0, 0.2 + i * 0.95, 0, 0xF0E8D8, "wood")
+  surface(add(door, put(sphere(0.035, 0xC8A050), 0.40, 1.02, 0.06)), "metal")
+  show(bake(g))
+  outside = surface(show(put(box(200, 0.1, 200, 0x5A7A3A), 0, -0.4, 0)), "grass")
+  outside.shine = 0
+  for s in 3
+    h = put(box(7 if s == 0 else 0.24, 2.8, 0.24 if s == 0 else 5.5, 0), 0 if s == 0 else 3.6 * (s * 2 - 3), 1.4, -2.87 if s == 0 else 0.0)
+    solid(h)
+  end
+  solid(put(box(7, 0.2, 5.5, 0), 0, -0.1, 0))
+  thing("rug", 0, 0.1, 0)
+  thing("sofa", 0, -1.55, 0)
+  thing("armchair", -2.3, -0.4, 60)
+  thing("shelf", 2.3, -2.55, 0)
+  thing("floor_lamp", -1.55, -2.2, 0)
+  thing("plant", 3.0, -1.9, 0)
+  thing("plant", -3.0, -2.2, 0)
+  thing("picture", 0, -2.72, 0)
+  thing("table", 1.9, 0.9, 0)
+  thing("chair", 1.5, 0.2, 0)
+  thing("chair", 2.4, 1.6, 180)
+  l = lamp3d(g, 0, 2.55, 0.2, 0, 0, 0, 0, 0xFFE0B8, 0)
+  _new_bulb(l, 9)
+  b = show(put(scale(sphere(0.17, 0xFFF0D8), 1, 0.6, 1), 0, 2.72, 0.2))
+  b.glow = 0.01
+  if _shining == null
+    _shining = new Model[0]
+    _shine_power = new f64[0]
+    _shine_place = new i32[0]
+  end
+  push(_shining, b)
+  push(_shine_place, place_no3d())
+  push(_shine_power, 3.0)
+  _switch_lights()
+  _walk_way([-2, 1.6, 2.6, 2.3, 0.5, 2.2])
+end
+
+# --- life ---
+global _drivers Car[]
+global _drives f64[][]
+
+fn traffic(many)
+  if _lanes == null
+    print("traffic: first a world with a road: world(\"street\") or world(\"village\")")
+    exit(1)
+  end
+  if _drivers == null
+    _drivers = new Car[0]
+    _drives = new f64[][0]
+    each_frame3d(_traffic_step)
+  end
+  kinds = ["sedan", "taxi", "hatch", "van", "suv", "sport", "sedan", "pickup"]
+  colors = [0x30343A, 0xB02828, 0xC8CCD0, 0x24507A, 0x3A4A3A, 0xE0E2E4, 0x7A7068, 0x8A2A40]
+  for i in many
+    k = len(_drivers)
+    l = _lanes[k % len(_lanes)]
+    c = car(kinds[k % 8], colors[k * 5 % 8])
+    c.lights = _is_dark()
+    c.wipers = look != null and _raining()
+    c.cruise = _between(10, 14)
+    push(_drivers, c)
+    push(_drives, l)
+    row = k / len(_lanes)
+    _start_car(c, l, 0.20 + float((row * 23 + (k % len(_lanes)) * 7) % 70) / 100)
+    sit_in(c, passer(k * 3 + 1), 0)
+  end
+end
+
+fn _raining() bool = look.wet > 0.05
+
+fn _start_car(c Car, l f64[], from f64)
+  dx = l[2] - l[0]
+  dz = l[3] - l[1]
+  far = sqrt(dx * dx + dz * dz)
+  place_car(c, l[0] + dx * from, l[1] + dz * from, atan2(dx, dz) * 57.29577951308232)
+  throw(c.body, dx / far * c.cruise * 0.8, 0, dz / far * c.cruise * 0.8)
+  drive_path(c, [l[2], l[3], l[2] + dx, l[3] + dz], false)
+end
+
+fn _traffic_step(dt f64)
+  if dt < 0.0: ret
+  for i in len(_drivers)
+    c = _drivers[i]
+    if c._path == null: continue               # somebody else drives it now
+    l = _drives[i]
+    dx = l[2] - l[0]
+    dz = l[3] - l[1]
+    done = ((c.x - l[0]) * dx + (c.z - l[1]) * dz) / (dx * dx + dz * dz)
+    if done > 0.95
+      free = true
+      for o in _drivers
+        if o != c and (o.x - l[0]) * (o.x - l[0]) + (o.z - l[1]) * (o.z - l[1]) < 200.0: free = false
+      end
+      if free: _start_car(c, l, 0)
+    end
+  end
+end
+
+global _walkers = 0
+fn crowd(many)
+  if _walks == null
+    print("crowd: first a world: world(\"street\")")
+    exit(1)
+  end
+  for i in many
+    p = passer(_walkers * 5 + 3)
+    w = _walks[(_walkers * 3 + _walkers / len(_walks)) % len(_walks)]
+    n = len(w) / 2
+    k = int(_any() * n * 0.999)
+    t = _any()
+    next = (k + 1) % n
+    off = _between(-0.25, 0.25)
+    place_person(p, w[k * 2] + (w[next * 2] - w[k * 2]) * t + off, w[k * 2 + 1] + (w[next * 2 + 1] - w[k * 2 + 1]) * t + off, 0)
+    way = new f64[0]
+    for q in n
+      for o in 2: push(way, w[(next + q) % n * 2 + o] + off)
+    end
+    p.floor = _floor
+    if _crossing: p.y = 0.15
+    walk_path(p, way, true)
+    _walkers += 1
+  end
+end
+
+# --- games ---
+global _chased Model
+global _chase_far f64
+global _chase_high f64
+global _eye_x f64
+global _eye_z f64
+global _hero Person
+global _hero_car Car
+global _held_e = false
+
+fn behind(m Model, far f64, high f64)
+  if _chased == null: each_frame3d(_chase_step)
+  a = m.ry * 0.017453292519943295
+  _eye_x = m.x - sin(a) * far
+  _eye_z = m.z - cos(a) * far
+  _chased = m
+  _chase_far = far
+  _chase_high = high
+  _chase_step(0)
+end
+
+fn _chase_step(dt f64)
+  # the eye is drawn along on a string; behind something that turns it comes round
+  m = _chased
+  a = m.ry * 0.017453292519943295
+  pull = min(dt * (1.6 if _hero_car != null or _hero == null else 0.25), 1.0)
+  _eye_x += (m.x - sin(a) * _chase_far - _eye_x) * pull
+  _eye_z += (m.z - cos(a) * _chase_far - _eye_z) * pull
+  dx = _eye_x - m.x
+  dz = _eye_z - m.z
+  far = max(sqrt(dx * dx + dz * dz), 0.01)
+  _eye_x = m.x + dx / far * _chase_far
+  _eye_z = m.z + dz / far * _chase_far
+  y = max(m.y + _chase_high, _height_at(_eye_x, _eye_z) + 0.4)
+  # a wall between them: nearer
+  top = m.y + 1.4
+  far = _chase_far
+  h = ray(m.x + dx / far * 0.6, top, m.z + dz / far * 0.6, dx, y - top, dz, far)
+  k = 1.0
+  if h != null and _hero_car == null: k = max(h.far / far - 0.05, 0.25)
+  camera(m.x + (_eye_x - m.x) * k, top + (y - top) * k, m.z + (_eye_z - m.z) * k, m.x, top - 0.1, m.z)
+end
+
+fn hero(p Person)
+  _hero = p
+  turn(put(p.model, p.x, p.y, p.z), 0, p.ry, 0)
+  steer(p, 0, 0)
+  behind(p.model, 4.2, 2.3)
+  each_frame3d(_hero_step)
+end
+
+fn hero_car() Car = _hero_car
+fn hero_person() Person = _hero
+
+# --- the round speedometer ---
+const _DIAL = 232                    # points
+struct _Gauge
+  c Caption
+  back ptr                           # without its needle
+  far f32[]                          # of each point: from the middle, and which way in degrees, 0 up
+  way f32[]
+  speed Caption
+  gear Caption
+  others Caption[]                   # what is written on it: the word, 0 20 40 ...
+  shown i32
+  wide i32
+  high i32
+end
+global _gauge _Gauge
+
+# While the hero is in a car: how fast it goes, the gear, the turns of the motor around it. unit: what stands under the number.
+fn speedometer(unit str)
+  if _gauge != null: ret
+  g = new _Gauge
+  g.shown = -1
+  g.c = screen_picture(0, 0, _DIAL, _DIAL)
+  n = _DIAL * _DIAL
+  g.back = new bytes[n * 4]
+  g.far = new f32[n]
+  g.way = new f32[n]
+  for i in n
+    x = i % _DIAL - _DIAL / 2 + 0.5
+    y = i / _DIAL - _DIAL / 2 + 0.5
+    r = sqrt(x * x + y * y)
+    a = atan2(x, y) * 57.29577951308232
+    g.far[i] = r
+    g.way[i] = a
+    w = a + 135                                  # 0 .. 270: 0 .. 200 km/h
+    color = 0x12161C
+    solid = 0.66 * max(0.0, min(1.0, _DIAL / 2 - r))
+    ring = max(0.0, min(1.0, 2.0 - abs(r - _DIAL / 2 + 3)))
+    if ring > 0.0
+      color = 0xC8CED6
+      solid = max(solid, ring * 0.85)
+    elif w > -1.5 and w < 271.5 and r > 80.0
+      near = w / 13.5
+      off = abs(near - floor(near + 0.5)) * 13.5 * 0.0174533 * r            # points beside the nearest line
+      whole = int(floor(near + 0.5)) % 2 == 0
+      k = min(1.0, max(0.0, (1.4 if whole else 0.8) - off + 0.5)) if r < 101.0 and r > (87.0 if whole else 93.0) else 0.0
+      if k > 0.0
+        color = 0xFFFFFF if w < 175.0 else 0xFF6A50
+        solid = max(solid, k)
+      end
+    end
+    store(g.back + i * 4, int(solid * 255) << 24 | color)
+  end
+  g.speed = screen_text(0, 0, "0", 44, 0xFFFFFF)
+  g.gear = screen_text(0, 0, "N", 22, 0xFFD860)
+  g.others = [screen_text(0, 0, unit, 15, 0xB8C0CA)]
+  for i in 11: push(g.others, screen_text(0, 0, f"{i * 20}", 13, 0xE6EAF0))
+  _gauge = g
+  each_frame3d(_gauge_step)
+end
+
+fn _gauge_step(dt f64)
+  g = _gauge
+  c = _hero_car
+  g.c.visible = c != null
+  g.speed.visible = c != null
+  g.gear.visible = c != null
+  for o in g.others: o.visible = c != null
+  if c == null or dt < 0.0: ret
+  m = mouse3d()
+  if int(m[3]) != g.wide or int(m[4]) != g.high
+    g.wide = int(m[3])
+    g.high = int(m[4])
+    g.c.x = g.wide - _DIAL - 18
+    g.c.y = g.high - _DIAL - 18
+    g.shown = -1
+  end
+  x = g.c.x + _DIAL / 2
+  y = g.c.y + _DIAL / 2
+  fast = abs(c.speed) * 3.6
+  number = f"{int(fast + 0.5)}"
+  g.speed.text = number
+  g.speed.x = x - len(number) * 12
+  g.speed.y = y + 22
+  g.gear.text = "R" if c.speed < -0.5 else "N" if fast < 1.0 else f"{gear3d(c.engine)}"
+  g.gear.x = x - 7
+  g.gear.y = y - 52
+  g.others[0].x = x - caption_width3d(g.others[0]) / 2
+  g.others[0].y = y + 70
+  for i in 1..12
+    a = ((i - 1) * 27 - 135) * 0.017453292519943295
+    g.others[i].x = x + int(sin(a) * 72) - caption_width3d(g.others[i]) / 2
+    g.others[i].y = y - int(cos(a) * 72) - 9
+  end
+  turns = int(max(c.engine.rpm, 0.0)) / 60
+  now = int(fast * 2) * 200 + turns
+  if now == g.shown: ret
+  g.shown = now
+  to = screen_points3d(g.c)
+  a = (min(fast, 204.0) * 1.35 - 135) * 0.017453292519943295
+  nx = sin(a)
+  ny = cos(a)
+  full = min(turns * 60 / 7000.0, 1.0) * 270 - 135
+  for i in _DIAL * _DIAL
+    p = load(g.back + i * 4)
+    r = g.far[i] + 0.0
+    if r < 112.0 and r > 104.0 and g.way[i] > -135.0 and g.way[i] < 135.0      # the turns of the motor
+      k = min(1.0, min(112 - r, r - 104))
+      p = int(k * 235) << 24 | (0x3A424C if g.way[i] > full else 0xFF5030 if g.way[i] > 85.0 else 0x40C8F0)
+    elif r < 90.0
+      px = i % _DIAL - _DIAL / 2 + 0.5
+      py = i / _DIAL - _DIAL / 2 + 0.5
+      along = px * nx + py * ny
+      off = abs(px * ny - py * nx)
+      k = 3.2 - max(along, 0.0) * 0.024 - off + 0.5 if along > -16.0 else 0.0
+      k = max(min(k, 1.0), min(max(10.5 - r, 0.0), 1.0))
+      if k > 0.0 and (along > 34.0 or r < 11.0 or py > -8.0)
+        b = p >> 24 & 255
+        solid = k + b / 255.0 * (1 - k)
+        q = k / max(solid, 0.01)
+        red = int(255 * q + (p >> 16 & 255) * (1 - q))
+        green = int(76 * q + (p >> 8 & 255) * (1 - q))
+        blue = int(44 * q + (p & 255) * (1 - q))
+        p = int(solid * 255) << 24 | red << 16 | green << 8 | blue
+      end
+    end
+    store(to + i * 4, p)
+  end
+end
+
+global _more_cars fn(f64, f64, f64) Car
+fn street_cars(f fn(f64, f64, f64) Car): _more_cars = f      # for std/town: gives a car nearer than so many metres to x z, or null
+
+# What the key E does: into the nearest car, or out of it.
+fn hero_use()
+  p = _hero
+  if _hero_car != null
+    get_out(_hero_car, p, 0)
+    steer_car(_hero_car, 0, 0, 1)
+    _hero_car = null
+    turn(put(p.model, p.x, p.y, p.z), 0, p.ry, 0)
+    steer(p, 0, 0)
+    behind(p.model, 4.2, 2.3)
+    ret
+  end
+  let best Car = null
+  near = 4.0
+  for c in all_cars()
+    d = sqrt((c.x - p.x) * (c.x - p.x) + (c.z - p.z) * (c.z - p.z))
+    if d < near
+      near = d
+      best = c
+    end
+  end
+  if _more_cars != null
+    o = _more_cars(p.x, p.z, near)
+    if o != null: best = o
+  end
+  if best == null: ret
+  sit_in(best, p, 0)
+  _hero_car = best
+  steer_car(best, 0, 0, 0)
+  game_car(best)
+  behind(best.model, 7.5, 3)
+end
+
+fn _hero_step(dt f64)
+  up = key_down('W') or key_down(38)
+  down = key_down('S') or key_down(40)
+  left = key_down('A') or key_down(37)
+  right = key_down('D') or key_down(39)
+  p = _hero
+  e = key_down('E')
+  if e and not _held_e: hero_use()
+  _held_e = e
+  if _hero_car != null
+    c = _hero_car
+    gas = (1.0 if up else 0.0) - (1.0 if down else 0.0)
+    brake = 1.0 if key_down(32) or (down and c.speed > 1.0) or (up and c.speed < -1.0) else 0.0
+    steer_car(c, gas, (1.0 if right else 0.0) - (1.0 if left else 0.0), brake)
+    ret
+  end
+  # forward is away from the camera
+  dx = p.x - _eye_x
+  dz = p.z - _eye_z
+  k = 1 / max(sqrt(dx * dx + dz * dz), 0.01)
+  dx = dx * k
+  dz = dz * k
+  f = (1.0 if up else 0.0) - (1.0 if down else 0.0)
+  s = (1.0 if right else 0.0) - (1.0 if left else 0.0)
+  vx = dx * f - dz * s
+  vz = dz * f + dx * s
+  n = sqrt(vx * vx + vz * vz)
+  v = 4.2 if key_down(16) else 1.6
+  if n > 0.0: v = v / n
+  steer(p, vx * v, vz * v)
+  if key_down(32): leap(p, 4)
+  if dt < 0.0: ret
+end

@@ -1,0 +1,84 @@
+# 3d: a 3D scene to drive in: a car, houses, trees, coins and a score
+use "std/3d"
+
+global car Model
+global wheels Model[]
+global coins Model[]
+global speed = 0.0
+global score = 0
+global board Caption
+
+fn tree(x f64, z f64)
+  t = group()
+  add(t, put(cylinder(0.15, 1.2, 0x7A5230), 0, 0.6, 0))
+  add(t, put(cone(0.9, 1.6, 0x2E7D32), 0, 1.8, 0))
+  add(t, put(cone(0.65, 1.2, 0x388E3C), 0, 2.6, 0))
+  show(put(t, x, 0, z))
+end
+
+fn house(x f64, z f64, color)
+  h = group()
+  add(h, put(box(4, 2.4, 4, color), 0, 1.2, 0))
+  add(h, put(roof(4.6, 1.6, 4.6, 0x8D3B2B), 0, 3.2, 0))
+  add(h, put(box(0.9, 1.6, 0.1, 0x4E342E), 0, 0.8, 2.02))
+  show(put(h, x, 0, z))
+end
+
+fn make_car() Model
+  c = group()
+  add(c, put(box(1.4, 0.4, 2.6, 0xC62828), 0, 0.5, 0))
+  add(c, put(box(1.2, 0.45, 1.2, 0x90CAF9), 0, 0.9, 0.1))
+  wheels = new Model[0]
+  for side in [-1, 1]
+    for end_z in [-1, 1]
+      w = turn(put(cylinder(0.3, 0.2, 0x212121), side * 0.75, 0.3, end_z * 0.85), 0, 0, 90)
+      add(c, w)
+      push(wheels, w)
+    end
+  end
+  ret c
+end
+
+fn step(dt f64)                                # before every picture; dt = seconds since the last one
+  if key_down(38): speed = min(speed + 8 * dt, 12.0)
+  elif key_down(40): speed = max(speed - 12 * dt, -4.0)
+  else: speed = speed * (1 - dt)
+  if key_down(37): car.ry += 90 * dt * min(abs(speed), 3.0) / 3
+  if key_down(39): car.ry -= 90 * dt * min(abs(speed), 3.0) / 3
+  a = car.ry * 3.14159265 / 180
+  car.x -= sin(a) * speed * dt
+  car.z -= cos(a) * speed * dt
+  for w in wheels: w.rx += speed * dt * 190
+  for c in coins
+    c.ry += 120 * dt
+    if c.visible and abs(c.x - car.x) < 1.2 and abs(c.z - car.z) < 1.2
+      c.visible = false
+      score += 1
+      board.text = f"Coins: {score} / {len(coins)}"
+    end
+  end
+  camera(car.x + sin(a) * 9, 5, car.z + cos(a) * 9, car.x, 1, car.z)
+end
+
+window3d("Drive", 960, 600)
+sky(0x4A90D9, 0xDCEBF7)
+sun(0.5, 0.8, 0.4)
+fog(140)
+show(ground(0x7CB05A))
+show(put(box(6, 0.04, 90, 0x55595E), 0, 0.02, 0))
+for i in 9
+  tree(-5, i * 9 - 40)
+  tree(6, i * 10 - 42)
+end
+house(-11, -12, 0xF2D7A0)
+house(-11, 8, 0xCFE3C8)
+house(12, -4, 0xE8C4C4)
+for i in 10
+  coin = turn(put(cylinder(0.4, 0.08, 0xFFC107), i % 3 * 2 - 2, 0.8, i * 7 - 34), 90, 0, 0)
+  coin.shine = 0.8
+  push(coins, show(coin))
+end
+car = show(make_car())
+board = screen_text(20, 14, "Arrows drive. Coins: 0 / 10", 24, 0xFFFFFF)
+on_frame(step)
+run3d()

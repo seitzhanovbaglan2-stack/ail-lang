@@ -1,0 +1,438 @@
+# Snakes that crawl as real ones do: the body goes where the head went, and they rise like a cobra.
+#   use "std/film"
+#   use "std/snake"
+#   s = snake(2.4, "snake.jpg")         2.4 m long, a picture of its scales goes around it; "" and s.model.color = 0x4A6A2E without a picture
+#   place_snake(s, x, z, 90)            its head is here and looks to +x (0 looks to +z). s.y = height of the floor
+#   snake_go(s, x, z, 0.8)              crawls there with 0.8 m a second        snake_way(s, [x, z, x, z], 0.8)  along these places
+#   snake_up(s, 0.9)                    lifts its head 0.9 m high and spreads its neck, 0 lies down again.   s.hood = 0 no wide neck
+#   snake_look(s, x, z)                 turns to this place while it is up
+#   snake_statue(1.2, 0xE0A840)         a risen cobra of metal, 1.2 m high, looking to +z
+#   s.head  a Model at its head: for lamps, sounds and cameras.   s.thick = 0.05 (before the first picture) its thickness
+use "std/3d"
+use "std/film"
+
+struct Snake
+  model Model
+  head Model
+  length f64
+  thick f64
+  y f64
+  hood f64
+  speed f64
+  up f64                    # how high the head is now
+  _up_to f64
+  _ways f64[]
+  _trail f64[]              # x z of where the head was, newest last
+  _gone f64
+  _dir f64
+  _look f64[]
+  _turn f64
+  _tongue Model
+  _eyes Model[]
+  _time f64
+  _data f32[]
+  _order i32[]
+  _no i32
+end
+
+const _RINGS = 84
+const _ROUND = 21
+global _snakes Snake[]
+
+fn snake(length f64, picture str) Snake
+  s = new Snake
+  s.length = length
+  s.thick = length * 0.021
+  s.hood = 1
+  s.model = group()
+  order = new i32[0]
+  at = new f32[0]
+  for i in _RINGS
+    for k in _ROUND
+      push(at, float(k) / (_ROUND - 1))
+      push(at, _along(i) * length / (s.thick * 6.2832) * 0.5)
+      push(at, 0)
+    end
+  end
+  for i in _RINGS - 1
+    for k in _ROUND - 1
+      a = i * _ROUND + k
+      for v in [a, a + 1, a + _ROUND, a + 1, a + _ROUND + 1, a + _ROUND]: push(order, v)
+    end
+  end
+  s._order = order
+  let paint Paint3d = null
+  if picture == ""
+    paint = new Paint3d
+    paint.strong = 1
+    paint.tint = 0xFFFFFF
+  else: paint = pictured(box(1, 1, 1, 0), picture, 1).paint
+  s.model = painted3d(new f32[_RINGS * _ROUND * 6], at, order, paint)
+  s.model.shine = 0.55
+  show(s.model)
+  s.head = show(group())
+  s._eyes = new Model[0]
+  for side in [-1.0, 1.0]
+    e = add(s.head, sphere(1, 0xB8761A))
+    e.shine = 0.97
+    push(s._eyes, e)
+    q = add(e, sphere(0.55, 0x050302))
+    put(q, side * 0.60, 0.05, 0.22)
+    scale(q, 0.8, 1.35, 0.42)
+    q.shine = 0.97
+  end
+  s._tongue = add(s.head, group())
+  for side in [-1.0, 1.0]
+    b = put(add(s._tongue, box(0.10, 0.03, 1.0, 0x3A0A12)), side * 0.03, 0, 0.5)
+    b.shine = 0.7
+    c = put(add(s._tongue, box(0.07, 0.03, 0.7, 0x3A0A12)), side * 0.17, 0, 1.28)
+    c.ry = side * 22
+  end
+  if _snakes == null
+    _snakes = new Snake[0]
+    each_frame3d(_all_snakes)
+  end
+  s._no = len(_snakes)
+  push(_snakes, s)
+  place_snake(s, 0, 0, 0)
+  ret s
+end
+
+fn snake_statue(high f64, color) Model
+  s = snake(high * 2.3, "")
+  s.model.visible = false
+  s.head.visible = false
+  s.thick = high * 0.055
+  place_snake(s, 0, 0, 0)
+  s.up = high
+  s._no = 0
+  _bend_snake(s)
+  p = s._data
+  o = s._order
+  d = new f32[0]
+  for i in o
+    for k in 6: push(d, p[i * 6 + k] - (0.0 if k != 2 else 0.35 * high))
+  end
+  g = group()
+  surface(add(g, mesh3d(d, color)), "gold")
+  for k in 2
+    e = add(g, sphere(high * 0.013, 0xFF3020))
+    put(e, s._eyes[k].x + s.head.x, s.head.y + s._eyes[k].y, s.head.z + s._eyes[k].z - 0.35 * high)
+    e.glow = 1.5
+  end
+  ret g
+end
+
+fn _along(i) f64                                # 0 at the mouth, 1 at the end of the tail: more rings at the head
+  t = float(i) / (_RINGS - 1)
+  ret t * (0.30 + 0.70 * t)
+end
+
+fn place_snake(s Snake, x f64, z f64, ry f64)
+  s._dir = ry * 0.0174532925
+  s._trail = new f64[0]
+  s._ways = new f64[0]
+  s._gone = 0
+  n = 160
+  part = s.length * 1.25 / n
+  px = x
+  pz = z
+  back = new f64[0]
+  for i in n
+    push(back, px)
+    push(back, pz)
+    a = s._dir + _swing(s, 0 - i * part)
+    px -= sin(a) * part
+    pz -= cos(a) * part
+  end
+  i = n - 1
+  while i >= 0
+    push(s._trail, back[i * 2])
+    push(s._trail, back[i * 2 + 1])
+    i -= 1
+  end
+end
+
+fn _swing(s Snake, d f64) f64 = 0.80 * cos(d * 6.2832 / (s.length * 0.42) + s._no * 1.7)
+
+fn snake_go(s Snake, x f64, z f64, speed f64): snake_way(s, [x, z], speed)
+
+fn snake_way(s Snake, way f64[], speed f64)
+  s._ways = new f64[0]
+  for v in way: push(s._ways, v)
+  s.speed = speed
+end
+
+fn snake_up(s Snake, high f64): s._up_to = high
+
+fn snake_look(s Snake, x f64, z f64): s._look = [x, z]
+
+fn _all_snakes(dt f64)
+  for s in _snakes
+    if s.model.visible: _crawl(s, dt)
+    s.head.visible = s.model.visible
+  end
+end
+
+fn _crawl(s Snake, dt f64)
+  s._time += dt
+  n = len(s._trail)
+  x = s._trail[n - 2]
+  z = s._trail[n - 1]
+  if len(s._ways) > 0
+    dx = s._ways[0] - x
+    dz = s._ways[1] - z
+    if sqrt(dx * dx + dz * dz) < s.length * 0.09
+      let rest f64[] = new f64[0]
+      for i in 2..len(s._ways): push(rest, s._ways[i])
+      s._ways = rest
+    else
+      to = atan2(dx, dz) - s._dir
+      while to > 3.14159265: to -= 6.2831853
+      while to < -3.14159265: to += 6.2831853
+      step = s.speed * dt
+      s._dir += max(-1.0, min(1.0, to)) * min(step / (s.length * 0.16), 1.0)
+      s._gone += step
+      a = s._dir + _swing(s, s._gone)
+      x += sin(a) * step
+      z += cos(a) * step
+      far = s.length / 130
+      ox = x - s._trail[n - 4]
+      oz = z - s._trail[n - 3]
+      if ox * ox + oz * oz < far * far
+        s._trail[n - 2] = x
+        s._trail[n - 1] = z
+      else
+        push(s._trail, x)
+        push(s._trail, z)
+      end
+      if len(s._trail) > 1400
+        let kept f64[] = new f64[0]
+        for i in len(s._trail) - 700..len(s._trail): push(kept, s._trail[i])
+        s._trail = kept
+      end
+    end
+  end
+  s.up += (s._up_to - s.up) * min(dt * 2.4, 1.0)
+  _bend_snake(s)
+end
+
+# The line of a risen cobra from the ground to the mouth: forward and up, 1 is the height of its head.
+fn _risen(t f64) f64[]
+  line = [0.0, 0.0, 0.14, 0.03, 0.21, 0.13, 0.17, 0.32, 0.08, 0.55, 0.045, 0.78, 0.085, 0.94, 0.19, 1.0, 0.33, 0.985]
+  k = max(0.0, min(7.9999, t * 8))
+  i = int(k)
+  f = k - i
+  a = max(i - 1, 0) * 2
+  b = i * 2
+  c = (i + 1) * 2
+  d = min(i + 2, 8) * 2
+  q = [0.0, 0.0]
+  for v in 2
+    p0 = line[a + v]
+    p1 = line[b + v]
+    p2 = line[c + v]
+    p3 = line[d + v]
+    q[v] = 0.5 * (2 * p1 + (p2 - p0) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (3 * p1 - p0 - 3 * p2 + p3) * f * f * f)
+  end
+  ret q
+end
+
+fn _bend_snake(s Snake)
+  L = s.length
+  r = s.thick
+  g = s._trail
+  high = max(s.up, 0.0001)
+  front = high * 1.42                           # so much of the body is in the air
+  rise = min(high / (L * 0.12), 1.0)
+  rise = rise * rise * (3 - 2 * rise)
+  # places along the trail
+  px = new f64[_RINGS]
+  py = new f64[_RINGS]
+  pz = new f64[_RINGS]
+  side = new f64[_RINGS]                        # the angle its back looks away from
+  at = len(g) / 2 - 1
+  x = g[at * 2]
+  z = g[at * 2 + 1]
+  gone = 0.0
+  for i in _RINGS
+    want = _along(i) * L
+    while at > 0
+      dx = g[at * 2 - 2] - x
+      dz = g[at * 2 - 1] - z
+      d = sqrt(dx * dx + dz * dz)
+      if gone + d >= want or at == 1
+        k = (want - gone) / max(d, 0.000001)
+        x += dx * k
+        z += dz * k
+        gone = want
+        break
+      end
+      gone += d
+      at -= 1
+      x = g[at * 2]
+      z = g[at * 2 + 1]
+    end
+    px[i] = x
+    pz[i] = z
+  end
+  base = 0
+  while base < _RINGS - 2 and _along(base) * L < front: base += 1
+  bx = px[base]
+  bz = pz[base]
+  yaw = atan2(px[max(base - 2, 0)] - px[min(base + 2, _RINGS - 1)], pz[max(base - 2, 0)] - pz[min(base + 2, _RINGS - 1)])
+  if s._look != null
+    to = atan2(s._look[0] - bx, s._look[1] - bz) - yaw
+    while to > 3.14159265: to -= 6.2831853
+    while to < -3.14159265: to += 6.2831853
+    s._turn += (to - s._turn) * 0.06
+    yaw += s._turn * rise
+  end
+  sway = sin(s._time * 1.15 + s._no * 2.1) * 0.05 * high
+  for i in _RINGS
+    w = _along(i) * L
+    thin = _thick_at(w / L, w / r)
+    py[i] = s.y + r * thin * 0.80
+    a = 0.0
+    if i > 0 and i < _RINGS - 1: a = atan2(px[i - 1] - px[i + 1], pz[i - 1] - pz[i + 1])
+    elif i == 0: a = atan2(px[0] - px[1], pz[0] - pz[1])
+    else: a = atan2(px[i - 1] - px[i], pz[i - 1] - pz[i])
+    side[i] = a
+    if rise > 0.0 and w < front
+      t = 1 - w / front
+      q = _risen(t)
+      k = rise * min((front - w) / (front * 0.10), 1.0)
+      f = q[0] * high
+      o = sway * t * t
+      tx = bx + sin(yaw) * f + cos(yaw) * o
+      tz = bz + cos(yaw) * f - sin(yaw) * o
+      px[i] += (tx - px[i]) * k
+      pz[i] += (tz - pz[i]) * k
+      py[i] += q[1] * high * k
+      e = yaw - a
+      while e > 3.14159265: e -= 6.2831853
+      while e < -3.14159265: e += 6.2831853
+      side[i] = a + e * k
+    end
+  end
+  d = new f32[_RINGS * _ROUND * 6]
+  hx = 0.0
+  hy = 0.0
+  hz = 0.0
+  for i in _RINGS
+    a = max(i - 1, 0)
+    b = min(i + 1, _RINGS - 1)
+    tx = px[a] - px[b]                          # to the head
+    ty = py[a] - py[b]
+    tz = pz[a] - pz[b]
+    l = 1 / max(sqrt(tx * tx + ty * ty + tz * tz), 0.0000001)
+    tx *= l
+    ty *= l
+    tz *= l
+    rx = cos(side[i])                           # to its left
+    rz = 0 - sin(side[i])
+    l = rx * tx + rz * tz
+    rx -= tx * l
+    ry = 0 - ty * l
+    rz -= tz * l
+    l = 1 / max(sqrt(rx * rx + ry * ry + rz * rz), 0.0000001)
+    rx *= l
+    ry *= l
+    rz *= l
+    ux = ty * rz - tz * ry                      # out of its back
+    uy = tz * rx - tx * rz
+    uz = tx * ry - ty * rx
+    if i == 6
+      hx = tx
+      hy = ty
+      hz = tz
+    end
+    w = _along(i) * L
+    thin = _thick_at(w / L, w / r)
+    wide_ = r * thin * _head_wide(w / r)
+    tall = r * thin * _head_tall(w / r) * 0.88
+    if rise > 0.0 and s.hood > 0.0 and w < front
+      t = w / front
+      k = max(0.0, 1 - pow((t - 0.27) / 0.19, 2.0)) * rise * s.hood
+      wide_ *= 1 + 2.1 * k
+      tall *= 1 - 0.42 * k
+    end
+    if i == 0
+      wide_ *= 0.05
+      tall *= 0.05
+    end
+    for k in _ROUND
+      c = 0 - float(k) / (_ROUND - 1) * 6.2831853 - 1.5707963
+      m = cos(c) * wide_
+      h = sin(c) * tall
+      if h < 0.0: h *= 0.82                     # flat below
+      o = (i * _ROUND + k) * 6
+      d[o] = px[i] + rx * m + ux * h
+      d[o + 1] = py[i] + ry * m + uy * h
+      d[o + 2] = pz[i] + rz * m + uz * h
+      m = cos(c) / max(wide_, 0.00001)
+      h = sin(c) / max(tall, 0.00001)
+      l = 1 / max(sqrt(m * m + h * h), 0.0000001)
+      d[o + 3] = (rx * m + ux * h) * l
+      d[o + 4] = (ry * m + uy * h) * l
+      d[o + 5] = (rz * m + uz * h) * l
+      if i < 3                                  # the nose looks forward
+        f = 1.0 - i * 0.3
+        d[o + 3] = d[o + 3] * (1 - f) + tx * f
+        d[o + 4] = d[o + 4] * (1 - f) + ty * f
+        d[o + 5] = d[o + 5] * (1 - f) + tz * f
+      end
+    end
+  end
+  s._data = d
+  remesh3d(s.model, d)
+  let room f64[] = [px[0], py[0], pz[0], px[0], py[0], pz[0]]
+  for i in _RINGS
+    p = [px[i], py[i], pz[i]]
+    for k in 3
+      room[k] = min(room[k], p[k] - r * 3.5)
+      room[k + 3] = max(room[k + 3], p[k] + r * 3.5)
+    end
+  end
+  room3d(s.model, room)
+  # eyes and tongue
+  put(s.head, px[0], py[0], pz[0])
+  s.head.ry = atan2(hx, hz) * 57.29578
+  s.head.rx = 0 - atan2(hy, sqrt(hx * hx + hz * hz)) * 57.29578
+  s.head.rz = 0
+  for i, e in s._eyes
+    o = -1.0 if i == 0 else 1.0
+    put(e, o * r * 0.55, r * 0.30, -r * 1.55)
+    scale(e, r * 0.19, r * 0.19, r * 0.21)
+  end
+  t = s._time * 0.9 + s._no * 0.37
+  t -= floor(t)
+  out = max(0.0, sin(min(t * 3.2, 1.0) * 3.14159265))
+  scale(s._tongue, r * 0.7, r * 0.7, max(r * 1.6 * out, 0.0001))
+  put(s._tongue, 0, -r * 0.05, -r * 0.1)
+  s._tongue.rx = 16 * sin(s._time * 40) * out
+  s._tongue.visible = out > 0.05
+end
+
+fn _thick_at(t f64, far f64) f64                # of the body: thin neck, thick middle, a tail like a needle
+  a = 0.62 + 0.38 * _even(4, 18, far)
+  if t > 0.55: a *= pow(max(1 - (t - 0.55) / 0.45, 0.0), 0.8) * 0.985 + 0.015
+  ret a
+end
+
+fn _head_wide(far f64) f64                      # far: thicknesses from the mouth
+  if far > 6.0: ret 1.0
+  a = 0.52 + 1.02 * _even(0, 2.6, far)
+  ret a + (1.0 - a) * _even(3.0, 5.6, far)
+end
+
+fn _head_tall(far f64) f64
+  if far > 6.0: ret 1.0
+  a = 0.42 + 0.62 * _even(0, 2.2, far)
+  ret a + (1.0 - a) * _even(3.0, 5.6, far)
+end
+
+fn _even(a f64, b f64, x f64) f64
+  t = max(0.0, min(1.0, (x - a) / (b - a)))
+  ret t * t * (3 - 2 * t)
+end

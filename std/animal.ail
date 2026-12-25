@@ -1,0 +1,593 @@
+# Wolf, dog, sheep and camel: body, hair and every step are calculated here, no file is needed.
+#   use "std/3d"
+#   use "std/animal"
+#   a = animal("wolf")               in the scene at once: wolf dog sheep camel, or қасқыр ит қой түйе нар.  "nar" is a camel with one hump
+#   a = animal("dog black")          with a color: wolf grey white black   dog yellow black white brown grey spotted   sheep white black brown grey blackhead   camel brown white dark red
+#   place_animal(a, x, z, 90)        where, and the way it looks in degrees: 0 to +z, 90 to +x.  a.x a.y a.z a.ry may also be changed at any time
+#   animal_go(a, x, z, 1.2)          goes there, so many metres a second: 1.2 walks, 3 trots, 8 gallops; a.there is true when it has come
+#   animal_way(a, [x, z, x, z], 3)   through these places
+#   a.speed = 3                      straight on, a.ry steers it.  a.on_the_spot = true: its legs go, the ground should move under it
+#   animal_act(a, "eat")             until the next one: stand eat lie fall, dog and wolf also sit.  Once: call (it barks, howls, bleats, groans) nod, dog and wolf also bark howl
+#   animal_look_at(a, other)         turns its head to a person, an animal, a car    animal_look(a, x, y, z)  to a place    animal_look_ahead(a)
+#   h = herd("sheep", 12, x, z, 6)   twelve of them around a place, no further than 6 m from it: each goes, eats and rests by itself    herd_go(h, x, z, 1.2)
+#   ride_animal(p, a)                a person of std/person sits on a camel; get_off_animal(p, a)
+#   speak(a.speaker, "Сәлем!", "neutral")      of std/voice: it talks as in a fairy tale, its mouth moves
+#   a.size  1 is a usual one, 0.5 a young one     a.floor = land(...) to go on hills     a.wag = 1 a dog is glad: its tail
+use "std/3d"
+use "std/person"
+use "std/beast"
+use "std/steed"
+use "std/stride"
+use "std/creature"
+use "std/canine"
+use "std/grazer"
+
+struct Animal
+  model Model
+  kind str                  # wolf dog sheep camel
+  x f64
+  y f64
+  z f64
+  ry f64
+  size f64
+  speed f64
+  there bool
+  on_the_spot bool
+  floor Model
+  wag f64
+  speaker Person
+  rider Person
+  coat f64[]                # its colors, see FUR_VERTEX in std/film_shaders
+  _of Kind3d
+  _actor Actor3d
+  _steps Stride3d
+  _hide Hide3d
+  _far Hide3d               # with fewer triangles, for when the camera is far
+  _drawn bool
+  _paint Paint3d
+  _goals f64[]
+  _want f64
+  _lean f64
+  _pitch f64
+  _before f64
+  _stood i32
+  _act str
+  _look f64[]
+  _looks bool
+  _neck f64[]
+  _clock f64
+  _jaw f64
+  _calls f64[]              # when it will be heard
+  _voice str
+  _feet f64[]
+  _big bool                 # a camel
+  _home f64[]               # of its herd: x, z, how far it goes from there
+  _next f64
+end
+
+global _animals Animal[]
+
+fn _word(list str[], w str) i32
+  for i, names in list
+    if w in split(names, " "): ret i
+  end
+  ret -1
+end
+fn _all(list str[]) str
+  r = ""
+  for names in list: r = r + split(names, " ")[0] + " "
+  ret r
+end
+
+global _KINDS = ["wolf қасқыр бөрі", "dog ит төбет", "sheep қой", "camel түйе", "nar нар"]
+# Of each: name; then colors of back, sides, below, legs, face, cheeks, ends of the hairs, ears, end of the tail, bare skin, iris
+global _WOLF = ["grey сұр боз", "white ақ", "black қара"]
+global _WOLF_C = [0x5C564D, 0x84796A, 0xAA9F8E, 0x9A8567, 0x74695A, 0xB9AF9F, 0x1A1714, 0x74593F, 0x1C1917, 0x1A1614, 0xB98A3C,
+  0xCFC8BA, 0xDDD7CB, 0xE6E1D7, 0xDDD6C8, 0xD2CABB, 0xE8E4DB, 0xA79F90, 0xC3B8A4, 0xBDB4A4, 0x1A1614, 0xB98A3C,
+  0x26231F, 0x312D28, 0x4A443C, 0x2E2A25, 0x25221E, 0x4C463E, 0x0C0B0A, 0x231F1B, 0x100E0D, 0x12100F, 0xC29038]
+global _DOG = ["yellow сары", "black қара", "white ақ", "brown қоңыр", "grey көк сұр", "spotted ала"]
+global _DOG_C = [0x917553, 0xA98F6C, 0xCDBFA5, 0xB59D7A, 0x8C7152, 0xC4B091, 0x54412C, 0x7C6242, 0x9C825F, 0x1A1614, 0x5A3418,
+  0x1D1A18, 0x211E1B, 0x2C2723, 0x4A3220, 0x1C1917, 0x5B3E26, 0x0C0B0A, 0x171513, 0x12100F, 0x12100F, 0x4A2A14,
+  0xDAD4C7, 0xE2DDD2, 0xE8E4DB, 0xE0DACE, 0xDAD3C5, 0xE8E4DB, 0xC4BBAA, 0xCDC2AE, 0xDAD4C7, 0x1A1614, 0x4E2E18,
+  0x50321C, 0x5E3C22, 0x7A5534, 0x68442A, 0x4A2E1A, 0x7C5838, 0x2A1A0E, 0x40280F, 0x3C2614, 0x1C1512, 0x5E3A1C,
+  0x5E5E5E, 0x737270, 0x98958F, 0x8C8378, 0x565554, 0xA39E95, 0x26262A, 0x4A4948, 0x3C3C3D, 0x151413, 0x5A3A20,
+  0x2A2420, 0x352D27, 0x4A4037, 0x3A3029, 0x282320, 0x5A4C40, 0x120F0D, 0x221D1A, 0x1D1917, 0x151211, 0x50301A]
+global _SHEEP = ["white ақ", "black қара", "brown қоңыр", "grey көк", "blackhead қарабас"]
+global _SHEEP_C = [0xC6BAA3, 0xCDC2AD, 0xB3A68E, 0xA8947A, 0xAE9A80, 0xC4B49C, 0xD2C7B2, 0xA08A70, 0xC6BAA3, 0x54403A, 0x9A7638,
+  0x2A2320, 0x2F2824, 0x2A2420, 0x1D1917, 0x1C1816, 0x241F1C, 0x4A3C34, 0x1C1816, 0x2A2320, 0x1A1614, 0x8A6430,
+  0x5E4230, 0x6A4A35, 0x5A3E2C, 0x4A3222, 0x46301F, 0x553B28, 0x8A6A4E, 0x46301F, 0x5E4230, 0x2A1E18, 0x92692F,
+  0x8B8780, 0x98948C, 0x86817A, 0x3A3633, 0x34302D, 0x45403C, 0xA8A49C, 0x34302D, 0x8B8780, 0x211D1B, 0x92692F,
+  0xD0C6B2, 0xD8CFBD, 0xC2B7A2, 0x2A2420, 0x1F1B19, 0x2A2522, 0xD8CFBD, 0x1F1B19, 0xD0C6B2, 0x1A1614, 0x8A6430]
+global _CAMEL = ["brown қоңыр", "white ақ", "dark қара", "red жирен қызыл"]
+global _CAMEL_C = [0x4E3A29, 0x7C644A, 0x65503A, 0x8A745A, 0x74604A, 0x968266, 0x35261A, 0x65503A, 0x382818, 0x3A2C24, 0x2E1A0E,
+  0xCDBFA4, 0xDACDB4, 0xCFC0A5, 0xDACEB8, 0xD2C4AA, 0xE0D6C2, 0xBBA988, 0xC9B898, 0xC6B696, 0x6A5648, 0x3A2212,
+  0x33241A, 0x463224, 0x3E2C1F, 0x4E3A2A, 0x3E2C20, 0x5A4634, 0x20160F, 0x36261A, 0x261A12, 0x241B17, 0x22130A,
+  0x7E4626, 0xA8683C, 0x985C34, 0xB27C50, 0x9C6238, 0xBA8A62, 0x5E3018, 0x8C5430, 0x62341A, 0x40302A, 0x2E1A0E]
+
+fn animal(words_ str) Animal
+  words = split(trim(words_), " ")
+  n = _word(_KINDS, words[0])
+  if n < 0
+    print("no animal", words[0] + "; there are:", _all(_KINDS) + "and horse(\"bay\") of std/horse")
+    exit(1)
+  end
+  a = new Animal
+  a.kind = split(_KINDS[n], " ")[0]
+  a._of = _kind_of(n)
+  names = [_WOLF, _DOG, _SHEEP, _CAMEL, _CAMEL][n]
+  c = 0
+  if len(words) > 1
+    c = _word(names, words[1])
+    if c < 0
+      print("no", a.kind, words[1] + "; there are:", _all(names))
+      exit(1)
+    end
+  end
+  a._paint = new Paint3d
+  _dress(a, [_WOLF_C, _DOG_C, _SHEEP_C, _CAMEL_C, _CAMEL_C][n], c)
+  a.model = show(group())
+  a._hide = same_hide3d(a._of.hide, a._paint)
+  k = a._of.k
+  room3d(a._hide.model, [-1.2 * k, -0.5 * k, -1.8 * k, 1.2 * k, 2.9 * k, 2.4 * k])
+  a._hide.model.shine = 0.30
+  add(a.model, a._hide.model)
+  a._steps = stride_of3d(a._of.plan)
+  _begin(a)
+  ret a
+end
+
+fn _kind_of(n) Kind3d
+  if n < 2: ret canine3d(n == 1)
+  if n == 2: ret sheep3d()
+  ret camel3d(n == 4)
+end
+
+fn _bright(c, e) f64 = pow((c >> (16 - e * 8) & 255) / 255.0, 2.2)
+
+fn _dress(a Animal, table i32[], c)
+  k = a._of
+  a.coat = new f64[60]
+  t = a.coat
+  for i in 11
+    for e in 3: t[9 + i * 3 + e] = _bright(table[c * 11 + i], e)
+  end
+  t[3] = k.head[0]
+  t[4] = k.head[1]
+  t[6] = k.head[2]
+  t[7] = k.head[3]
+  t[42] = k.eye.x
+  t[43] = k.eye.s
+  t[44] = k.eye.u
+  m = eye_of3d(k)
+  # the frame of the eye, against the head: x s u
+  for i in 3
+    o = i * 3
+    t[45 + o] = m[o]
+    t[46 + o] = m[o + 1] * k.head[2] + m[o + 2] * k.head[3]
+    t[47 + o] = m[o + 1] * k.head[3] - m[o + 2] * k.head[2]
+  end
+  t[54] = k.eye.r
+  let look f64[] = [1.0, 0.088, 620, 0.95, 0.42, 0.62, 0.75, 0]
+  if a.kind == "dog": look = [1.0, 0.052, 640, 0.95, 0.42, 0.68, 0.45, 0]
+  if a.kind == "sheep": look = [2.0, 0.070, 330, 0.25, 0.60, 0.25, 0.25, 0.9]
+  if a.kind == "camel" or a.kind == "nar": look = [3.0, 0.170, 250, 0.35, 0.95, 0.70, 0.30, 0.40]
+  t[0] = look[0]
+  t[1] = look[1]
+  t[2] = look[2]
+  t[55] = look[3]
+  t[56] = look[4]
+  t[57] = look[5]
+  t[58] = look[6]
+  t[59] = look[7]
+  if a.kind == "dog" and c == 5
+    t[5] = 0.56
+    t[8] = (0 if _animals == null else len(_animals)) * 5.37 + 1.3
+  end
+  a._paint.coat = t
+  a._paint.tint = table[c * 11 + 1]
+end
+
+fn _begin(a Animal)
+  a.size = 1
+  a.there = true
+  a._big = a.kind == "camel" or a.kind == "nar"
+  a._calls = new f64[0]
+  a._feet = new f64[4]
+  a._act = "stand"
+  a._neck = new f64[2]
+  a._look = new f64[3]
+  a._actor = actor3d(a.model, a.kind)
+  a._actor.head = add(a.model, group())
+  a._actor.eyes = [add(a.model, group()), add(a.model, group())]
+  a._actor.eyes_from = 35 if a.kind == "wolf" or a.kind == "dog" else 65
+  a.speaker = voice_person3d("male2")
+  if _animals == null
+    _animals = new Animal[0]
+    before_people3d(_animals_step)
+  end
+  a._clock = len(_animals) * 3.7
+  a._steps.clock = a._clock
+  push(_animals, a)
+  _step_of(a, 0)
+end
+
+fn place_animal(a Animal, x f64, z f64, ry f64)
+  a.x = x
+  a.z = z
+  a.ry = ry
+  a.speed = 0
+  a._goals = null
+  a.there = true
+  a._lean = 0
+  a._before = ry
+  a._actor.placed = true
+  placed3d(a._actor)
+  if a._stood != place_no3d()
+    a.y = 0
+    a._stood = place_no3d()
+  end
+  a.y = _ground_of(a, x, z)
+  _step_of(a, 0)
+end
+
+fn animal_go(a Animal, x f64, z f64, speed f64): animal_way(a, [x, z], speed)
+
+fn animal_way(a Animal, points f64[], speed f64)
+  a._goals = points[:]
+  a._want = speed
+  a.there = false
+  if a._act != "stand": animal_act(a, "stand")
+end
+
+fn _canine(a Animal) bool = a.kind == "wolf" or a.kind == "dog"
+
+fn animal_act(a Animal, name str)
+  once = name == "call" or name == "nod" or _canine(a) and (name == "bark" or name == "howl")
+  if once
+    what = name
+    if name == "call" and _canine(a): what = "bark" if a.kind == "dog" else "howl"
+    stride_once3d(a._steps, what)
+    a._voice = "camel" if a._big else "bleat" if a.kind == "sheep" else what
+    let calls f64[] = [0.05]
+    if what == "bark": calls = [0.14, 0.58, 1.02]
+    if what == "nod": calls = new f64[0]
+    for i, t in calls: calls[i] = t + a._clock
+    a._calls = calls
+    ret
+  end
+  if name != "stand" and name != "eat" and name != "lie" and name != "fall" and not (_canine(a) and name == "sit")
+    print("no", a.kind, "can", name + "; there are: stand eat lie fall" + (" sit" if _canine(a) else "") + ", and once: call nod" + (" bark howl" if _canine(a) else ""))
+    exit(1)
+  end
+  a._act = name
+  stride_act3d(a._steps, name)
+  if name != "stand"
+    a.speed = 0
+    a._goals = null
+  end
+end
+
+fn animal_look(a Animal, x f64, y f64, z f64)
+  a._look = [x, y, z]
+  a._looks = true
+end
+fn animal_look_at<T>(a Animal, other T): animal_look(a, other.x, other.y + head_high3d(other.model), other.z)      # a person, another animal, a car
+fn animal_look_ahead(a Animal): a._looks = false
+
+# --- where its parts are ---
+# A place of its body in the world: "head" "mouth" "back" "eye" "tail" "front left foot" "hind right foot", or the name of a bone.
+fn of_animal(a Animal, name str) f64[]
+  k = a._of
+  j = k.plan.joints
+  i = -1
+  let p f64[] = null
+  if name == "head"
+    i = HEAD
+    p = head_at3d(k, 0, k.eye.s, k.eye.u)
+  elif name == "mouth"
+    i = HEAD
+    p = head_at3d(k, 0, k.eye.s * 2.1, k.eye.u * 2.6)
+  elif name == "eye"
+    i = HEAD
+    p = head_at3d(k, k.eye.x, k.eye.s, k.eye.u)
+  elif name == "back"
+    i = TRUNK
+    p = [0.0, 1.70 if a._big else j[PELVIS * 3 + 1] * 1.09, 0]
+  else
+    w = name
+    if name == "tail": w = "tail4"
+    for n, x in ["front left foot", "front right foot", "hind left foot", "hind right foot"]
+      if x == name: w = ["hoof_fl", "hoof_fr", "hoof_bl", "hoof_br"][n]
+    end
+    for n, x in bone_names3d()
+      if x == w: i = n
+    end
+    if i < 0
+      print("no", a.kind, "has a", name + "; there are: head mouth eye back tail, front left foot, front right foot, hind left foot, hind right foot, and", join_names(bone_names3d()))
+      exit(1)
+    end
+    p = [j[i * 3], j[i * 3 + 1], j[i * 3 + 2]]
+    if w[:4] == "hoof": p[1] = 0
+  end
+  q = place_on3d(a._steps, i, p[0], p[1], p[2])
+  ret _out(a, q[0] * a.size, q[1] * a.size, q[2] * a.size)
+end
+fn join_names(names str[]) str
+  r = ""
+  for n in names: r = r + n + " "
+  ret trim(r)
+end
+
+fn _out(a Animal, x f64, y f64, z f64) f64[]
+  m = _turned(a.model.rx, a.model.ry, a.model.rz)
+  ret [a.model.x + m[0] * x + m[1] * y + m[2] * z, a.model.y + m[3] * x + m[4] * y + m[5] * z, a.model.z + m[6] * x + m[7] * y + m[8] * z]
+end
+
+fn _turned(x f64, y f64, z f64) f64[]
+  a = x * 0.017453292519943295
+  b = y * 0.017453292519943295
+  c = z * 0.017453292519943295
+  sa = sin(a)
+  ca = cos(a)
+  sb = sin(b)
+  cb = cos(b)
+  sc = sin(c)
+  cc = cos(c)
+  ret [cb * cc + sb * sa * sc, sb * sa * cc - cb * sc, sb * ca, ca * sc, ca * cc, -sa, cb * sa * sc - sb * cc, sb * sc + cb * sa * cc, cb * ca]
+end
+
+fn _ground_of(a Animal, x f64, z f64) f64
+  if a.floor != null: ret land_height(a.floor, x, z)
+  ret stand3d(x, a.y, z)
+end
+fn _round(a f64) f64 = a - floor((a + 180) / 360) * 360
+
+# --- a moment ---
+fn _animals_step(dt f64)
+  for a in _animals
+    if a.model.visible: _step_of(a, dt)
+  end
+end
+
+fn _go(a Animal, dt f64)
+  if a._goals == null: ret
+  k = a._of.k * a.size
+  dx = a._goals[0] - a.x
+  dz = a._goals[1] - a.z
+  far = sqrt(dx * dx + dz * dz)
+  last = len(a._goals) == 2
+  want = a._want
+  if last: want = min(want, 0.25 + sqrt(far * 4.0))
+  if far < 0.12 + (0.0 if last else k + a.speed * 0.25)
+    if last
+      a._goals = null
+      a.there = true
+      a.speed = 0
+      ret
+    end
+    a._goals = a._goals[2:]
+  end
+  b = _round(atan2(dx, dz) * 57.29577951308232 - a.ry)
+  most = 150 - min(a.speed, 9.0) * 6
+  a.ry += max(-most * dt, min(most * dt, b * min(dt * 5, 1.0)))
+  if abs(b) > 60.0: want = min(want, 0.9)
+  a.speed += max(-7 * dt, min(5 * dt, want - a.speed))
+end
+
+fn _step_of(a Animal, dt f64)
+  m = a.model
+  if moved3d(a._actor)
+    a.x = m.x
+    a.y = m.y
+    a.z = m.z
+    a.ry = m.ry
+  end
+  a._clock += dt
+  if a._home != null and dt > 0.0: _live(a, dt)
+  _go(a, dt)
+  r = a.ry * 0.017453292519943295
+  if not a.on_the_spot
+    a.x += sin(r) * a.speed * dt
+    a.z += cos(r) * a.speed * dt
+  end
+  d = 0.6 * a._of.k * a.size
+  front = _ground_of(a, a.x + sin(r) * d, a.z + cos(r) * d)
+  hind = _ground_of(a, a.x - sin(r) * d, a.z - cos(r) * d)
+  k = 1.0 if dt <= 0.0 else 1 - exp(-dt * 12)
+  a.y += ((front + hind) / 2 - a.y) * k
+  a._pitch += (-atan2(front - hind, d * 2) * 57.29577951308232 - a._pitch) * k
+  if dt > 0.0
+    w = _round(a.ry - a._before) / dt * 0.0174533
+    a._lean += (max(-14.0, min(14.0, w * a.speed * 3.2)) - a._lean) * (1 - exp(-dt * 5))
+  end
+  a._before = a.ry
+  turn(put(m, a.x, a.y, a.z), a._pitch, a.ry, -a._lean)
+  scale(m, a.size, a.size, a.size)
+  placed3d(a._actor)
+  a._actor.vx = sin(r) * a.speed
+  a._actor.vz = cos(r) * a.speed
+  _head_of(a, dt)
+  s = a._steps
+  w = _turned(m.rx, m.ry, m.rz)
+  for i in 9: w[i] = w[i] * a.size
+  for x in [m.x, m.y, m.z, a.size]: push(w, x)
+  stride_step3d(s, a.speed, dt, w, a.on_the_spot)
+  _show_skin(a)
+  _marks(a)
+  if dt > 0.0: _heard(a)
+  if a.rider != null: _seat(a)
+  a.speaker.x = a.x + a._actor.head.x * a.size
+  a.speaker.y = a.y - 0.1
+  a.speaker.z = a.z
+end
+
+# --- somebody rides a camel ---
+fn ride_animal(p Person, a Animal)
+  if not a._big
+    print("nobody can ride a", a.kind + "; there are: camel nar, and horse(\"bay\") of std/horse")
+    exit(1)
+  end
+  if a.rider != null: get_off_animal(a.rider, a)
+  a.rider = p
+  _seat(a)
+end
+fn get_off_animal(p Person, a Animal)
+  if a.rider != p: ret
+  a.rider = null
+  saddle3d(p, null)
+  r = a.ry * 0.017453292519943295
+  place_person(p, a.x + cos(r) * 0.9 * a.size, a.z - sin(r) * 0.9 * a.size, a.ry)
+  p.y = a.y
+end
+fn _seat(a Animal)
+  p = a.rider
+  z = -0.08 if a.kind == "camel" else 0.37
+  b = place_on3d(a._steps, TRUNK, 0, 1.70, z)
+  c = place_on3d(a._steps, TRUNK, 0, 1.70, z + 0.2)
+  k = a.size / p.size
+  lean = atan2(b[1] - c[1], c[2] - b[2]) * 57.29577951308232
+  saddle3d(p, [6 - lean * 0.6, 0.015, 0.36 * k, 0.72 * k])
+  up = 0.95 * p.size
+  m = _turned(a.model.rx + lean * 0.75, a.model.ry, a.model.rz)
+  q = _out(a, b[0] * a.size, b[1] * a.size + 0.125 * p.size, b[2] * a.size)
+  float_person(p, q[0] - m[1] * up, q[1] - m[4] * up, q[2] - m[7] * up, a.model.rx + lean * 0.75, a.model.ry, a.model.rz)
+  p._actor.vx = a._actor.vx
+  p._actor.vz = a._actor.vz
+end
+
+# Near the camera the fine skin, far away the light one. If nobody looks: later.
+fn _show_skin(a Animal)
+  if not watched3d() and a._drawn: ret
+  a._drawn = true
+  e = eye3d()
+  k = a._of.k * a.size
+  d = sqrt((e[0] - a.x) * (e[0] - a.x) + (e[1] - a.y - k) * (e[1] - a.y - k) + (e[2] - a.z) * (e[2] - a.z)) / k
+  near = d < (10.0 if a._far != null and a._far.model.visible else 11.0)
+  if not near and a._far == null
+    a._far = same_hide3d(far_skin_of3d(a._of), a._paint)
+    a._far.model.shine = 0.30
+    k = a._of.k
+    room3d(a._far.model, [-1.2 * k, -0.5 * k, -1.8 * k, 1.2 * k, 2.9 * k, 2.4 * k])
+    add(a.model, a._far.model)
+  end
+  a._hide.model.visible = near
+  if a._far != null: a._far.model.visible = not near
+  bend_hide3d(a._hide if near else a._far, a._steps.b)
+end
+
+fn _head_of(a Animal, dt f64)
+  yaw = 0.0
+  pitch = 0.0
+  h = a._of.head
+  if a._looks
+    b = _out(a, 0, h[0] * a.size, h[1] * 0.7 * a.size)
+    x = a._look[0] - b[0]
+    y = a._look[1] - b[1]
+    z = a._look[2] - b[2]
+    yaw = max(-95.0, min(95.0, _round(atan2(x, z) * 57.29577951308232 - a.ry)))
+    pitch = max(-35.0, min(45.0, atan2(-y, sqrt(x * x + z * z)) * 57.29577951308232))
+  end
+  n = a._neck
+  k = 1 - exp(-dt * 4.0)
+  n[0] = n[0] + (yaw - n[0]) * k
+  n[1] = n[1] + (pitch - n[1]) * k
+  o = mouth_open3d(a.speaker)
+  a._jaw += (o - a._jaw) * (1 - exp(-dt * 22))
+  t = a._clock
+  talk = min(a._jaw * 3, 1.0)
+  s = a._steps
+  s.yaw = n[0]
+  s.pitch = n[1] + talk * 3 * sin(t * 2.7)
+  s.jaw = a._jaw
+  s.ear_l = 14 * sin(floor(t * 0.7) * 5.1) + 5 * sin(t * 0.9)
+  s.ear_r = 14 * sin(floor(t * 0.6 + 0.4) * 3.7) + 5 * sin(t * 1.1 + 1)
+  s.wag = a.wag * 38 * sin(t * 13)
+  s.tail_more = a.wag * 45
+  b = t * 0.23 + 0.13 * sin(t * 0.7)
+  b = (b - floor(b)) / 0.23
+  s.lid = max(0.0, 1 - abs(b - 0.12) / 0.12)
+  if a._act == "fall": s.lid = 1
+end
+
+fn _marks(a Animal)
+  b = _on_head(a, 0, 0.7)
+  turn(put(a._actor.head, b[0], b[1], b[2]), 0, a._neck[0], 0)
+  for i in 2
+    b = _on_head(a, 1 if i == 0 else -1, 1)
+    put(a._actor.eyes[i], b[0], b[1], b[2])
+  end
+end
+fn _on_head(a Animal, side f64, s f64) f64[]
+  k = a._of
+  p = head_at3d(k, k.eye.x * side, k.eye.s * s, k.eye.u)
+  ret place_on3d(a._steps, HEAD, p[0], p[1], p[2])
+end
+
+fn _heard(a Animal)
+  p = a._actor.head
+  for i, t in a._calls
+    if t > a._clock or t < a._clock - 0.5: continue
+    a._calls[i] = -1
+    q = _out(a, p.x * a.size, p.y * a.size, p.z * a.size)
+    noise3d(a._voice, q[0], q[1], q[2], 1, a.size)
+  end
+  f = a._steps.foot
+  for i in 4
+    on = f[i * 10 + 7]
+    if on > 0.5 and a._feet[i] < 0.5 and a.speed > 0.3
+      what = under3d(a.x, a.z)
+      if a.kind == "sheep" and (what == "stone" or what == "grass"): what = "hoof_" + what
+      else: what = "step_" + what
+      noise3d(what, a.x, a.y, a.z, (0.5 if a._big else 0.16) + a.speed * 0.03, a.size)
+    end
+    a._feet[i] = on
+  end
+end
+
+# --- many of them ---
+fn herd(words str, many, x f64, z f64, far f64) Animal[]
+  r = new Animal[0]
+  for i in many
+    a = animal(words)
+    q = i * 2.399963
+    d = far * 0.9 * sqrt((i + 0.6) / many)
+    a.size = 0.90 + 0.17 * ((i * 7 + 3) % 11) / 10
+    place_animal(a, x + cos(q) * d, z + sin(q) * d, i * 137 % 360)
+    a._home = [x, z, far]
+    a._next = (i * 5 % 7) * 0.9
+    push(r, a)
+  end
+  ret r
+end
+
+fn herd_go(h Animal[], x f64, z f64, speed f64)
+  for i, a in h
+    if a._home == null: continue
+    dx = a.x - a._home[0]
+    dz = a.z - a._home[1]
+    animal_go(a, x + dx * 0.8, z + dz * 0.8, speed * (0.9 + 0.2 * (i * 3 % 5) / 4))
+    a._next = 1000000
+  end
+  for a in h
+    if a._home != null: a._home = [x, z, a._home[2]]
+  end
+end
+
+fn _live(a Animal, dt f64)
+  if a._next > 100000.0
+    if a.there: a._next = 1 + a._clock % 3
+    ret
+  end
+  a._next -= dt
+  if a._next > 0.0: ret
+  c = int(a._clock * 7.3) + int(a.x * 13)
+  if a._act == "eat" and c % 3 > 0
+    q = c * 2.399963
+    d = a._home[2] * (0.2 + 0.7 * (c % 10) / 10)
+    animal_go(a, a._home[0] + cos(q) * d, a._home[1] + sin(q) * d, 0.7)
+    a._next = 5 + c % 4
+  else
+    animal_act(a, "eat")
+    a._next = 7 + c % 9
+  end
+end

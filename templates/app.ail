@@ -1,0 +1,58 @@
+# app: a program for work: pages, tables in a database, search, sums, charts, Excel, PDF, printing. Change the names and columns
+use "std/records"
+
+app("My shop")
+app_data("shop.db")
+
+page_icon(page("Today"), 0xE80F)
+card("Sold today", "")
+card("Goods in store", "")
+card("Not paid", "")
+row()
+g = chart("bar", [], [])
+g.label = "Last 7 days"
+g.money = true
+g.wide = 1.6
+g = chart("pie", [], [])
+g.label = "What sells best"
+g.money = true
+end_row()
+on_show(count_all)
+
+page_icon(page("Sales"), 0xE7BF)
+records("sales", "Day: day, Goods!: from goods, Count: number, Price: price, Sum: money = Count * Price, Paid: yes, Note: long")
+on_form("sales", fill_price)
+on_check("sales", enough)
+
+page_icon(page("Goods"), 0xE719)
+records("goods", "Name, Kind: Milk|Bread|Meat|Other, Price: price, Bought: number, Left: number = Bought - (select coalesce(sum(Count), 0) from sales where sales.Goods = goods.Name)")
+
+# role("Seller", "Sales: add, Goods: see")     with  use "std/staff"  above: names, PINs and rights for each worker; everything:  ail help staff
+# staff()
+# share_app(8080)            with  use "std/share"  above: also on phones and other computers, all with the same data
+run_app()
+
+# Each time the first page opens.
+fn count_all()
+  part("Sold today").text = money_text(sum_of("sales", "Sum", "Day = ?", [today()]))
+  part("Goods in store").text = money_text(sum_of("goods", "Left * Price", "", []))
+  part("Not paid").text = money_text(sum_of("sales", "Sum", "Paid = 0", []))
+  chart_days(part("Last 7 days"), "sales", "Day", "Sum", 7)
+  chart_of(part("What sells best"), "sales", "Goods", "Sum", "", [])
+end
+
+# In the form of a sale the price comes from the goods as soon as they are chosen.
+fn fill_price()
+  if form_text("Goods") != "" and form_number("Price") == 0
+    set_form("Price", db_value(app_db(), "select Price from goods where Name = ?", [form_text("Goods")]))
+  end
+  if form_is_new() and form_number("Count") == 0: set_form("Count", "1")
+end
+
+# Before a sale is saved: is there so much?
+fn enough()
+  if form_text("Goods") == "": ret
+  left = sum_of("goods", "Left", "Name = ?", [form_text("Goods")])
+  if form_text("Goods") == form_before("Goods"): left += number_of(form_before("Count"))      # an old sale is changed
+  if form_number("Count") > left: form_error("Count", "There are only " + number_text(left))
+end

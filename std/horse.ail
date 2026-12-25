@@ -1,0 +1,987 @@
+# Horses that walk, trot, gallop, rear, eat, talk and carry a rider: body, coat, mane and every step are calculated here, no file is needed.
+#   use "std/3d"
+#   use "std/horse"
+#   h = horse("bay")                 in the scene at once: bay chestnut black grey white buckskin palomino pinto roan brown, or торы жирен қара көк ақ құла сары ала бурыл қоңыр
+#   saddle(h, "kazakh")              saddle, blanket, bridle, reins, stirrups; "plain"; with a color: "kazakh blue" (red blue green black brown white); "none" takes them off
+#   horse_white(h, 0.03, 0.2, 0, 0.1, 0)       white on its face, how wide in metres, and on its feet, how high: left right in front, left right behind
+#   h.color = 0x4A2A18  h.hair = 0x14100E  h.legs = 0x120E0C, then horse_paint(h)        colors of your own: coat, mane and tail, dark legs
+#   save_horse(h, "horse.glb", "stand walk trot gallop eat lie fall rear nod kick rise")     a file with bones, colors, saddle and these movements, for other programs
+#   h = horse_from("horse.glb")      a horse out of such a file, or of another with bones and the movements Idle Walk Trot Run
+#   place_horse(h, x, z, 90)         where, and the way it looks in degrees: 0 to +z, 90 to +x.  h.x h.y h.z h.ry may also be changed at any time
+#   horse_go(h, x, z, 1.6)           goes there, so many metres a second: 1.6 walks, 3.5 trots, 9 gallops; h.there is true when it has come
+#   horse_way(h, [x, z, x, z], 9)    through these places
+#   h.speed = 8                      gallops straight on, h.ry steers it.  h.on_the_spot = true: its legs go, the ground should move under it
+#   horse_act(h, "rear")             once, then over: rear nod kick rise.  Until the next one: stand eat fall lie
+#   ride(p, h)                       a person of std/person sits on it and goes along; get_off(p, h) stands beside it
+#   horse_look(h, x, y, z)           turns its head to a place    horse_look_ahead(h)
+#   speak(h.speaker, "Төстік!", "neutral")     of std/voice: it talks, its mouth moves. h.speaker.voice = "male2"
+#   float_horse(h, x, y, z, rx, ry, rz)        in the air, leaning forward and to its right by so many degrees: falling, flying. place_horse() puts it down again
+#   h.size  1.1 is a usual one       h.floor = land(...) to go on hills       h.wind = 1 how much its hair is blown
+use "std/3d"
+use "std/glb"
+use "std/person"
+use "std/beast"
+use "std/steed"
+use "std/stride"
+use "std/mane"
+use "std/tack"
+use "std/unwrap"
+use "std/skin"
+use "std/film_shaders"
+
+struct Horse
+  model Model               # everything together
+  x f64
+  y f64
+  z f64
+  ry f64
+  size f64
+  speed f64                 # metres a second it goes
+  there bool
+  on_the_spot bool
+  floor Model
+  wind f64
+  speaker Person
+  rider Person
+  rig Rig                   # of a horse out of a file, else null
+  color i32                 # of its coat, its mane and tail, its dark legs
+  hair i32
+  legs i32
+  coat f64[]                # see horse_white and std/film_shaders
+  _actor Actor3d
+  _goals f64[]
+  _want f64
+  _lean f64                 # into the turn
+  _pitch f64                # uphill
+  _before f64
+  _stood i32                # the place (scene) where it was put last
+  _float f64[]              # rx, rz in the air
+  _act str
+  _look f64[]
+  _looks bool
+  _neck f64[]               # yaw, pitch
+  _hair f64[]               # place and speed of its loose ends
+  _last f64[]
+  _hoofs f64[]              # how high each was
+  _clock f64
+  _jaw f64
+  _bounce f64
+  _steps Stride3d           # of a horse calculated here
+  _hide Hide3d
+  _mane Mane3d
+  _paint Paint3d
+  _tack Tack3d
+  _made f64                 # the size its model has as it was made
+  _w f64[]                  # its place and turning a moment ago
+end
+
+global _horses Horse[]
+
+# The colors: name, coat, mane, legs, how high the legs are dark, dapples, light belly, white hairs, skin, eye, horn
+global _COATS = ["bay торы", "chestnut жирен", "black қара", "grey көк", "white ақ", "buckskin құла", "palomino сары", "pinto ала", "roan бурыл", "brown қоңыр"]
+global _COLORS = [0x4A2A18, 0x14100E, 0x120E0C, 0x6A3416, 0x6E3A1A, 0x5E2E14, 0x17130F, 0x0E0B0A, 0x0E0B0A, 0x8E8C88, 0x7A7874, 0x3A3836, 0xD6D0C4, 0xDCD6CA, 0xD6D0C4,
+  0x8E744E, 0x18120E, 0x181210, 0xB4966A, 0xDDD0B4, 0xA88A60, 0x5C3018, 0x1A1410, 0x18120E, 0x5C4A40, 0x2A201C, 0x241C18, 0x33201A, 0x120E0C, 0x120E0C]
+global _LOOKS f64[] = [0.60, 0, 0.35, 0, 0, 0, 0.25, 0, 0, 0, 0, 0, 0.34, 0.85, 0.2, 0.30, 0, 0, 0, 0, 0.56, 0, 0.5, 0, 0, 0.12, 0.4, 0, 0.30, 0, 0.1, 0, 0.45, 0, 0.2, 0.55, 0.60, 0.15, 0.55, 0]
+
+# One word makes a horse: horse("bay"). Its colors: bay chestnut black grey white buckskin palomino pinto roan brown, or in Kazakh: торы жирен қара көк ақ құла сары ала бурыл қоңыр.
+fn horse(kind str) Horse
+  h = new Horse
+  words = split(trim(kind), " ")
+  c = -1
+  for i, names in _COATS
+    if words[0] in split(names, " "): c = i
+  end
+  if c < 0
+    all = ""
+    for names in _COATS: all = all + split(names, " ")[0] + " "
+    print("no horse", words[0] + "; there are:", all)
+    exit(1)
+  end
+  h.model = show(group())
+  h.color = _COLORS[c * 3]
+  h.hair = _COLORS[c * 3 + 1]
+  h.legs = _COLORS[c * 3 + 2]
+  h.coat = new f64[24]
+  for k in 3: h.coat[3 + k] = _LOOKS[c * 4 + k]
+  h.coat[14] = _LOOKS[c * 4 + 3]
+  dark = [0.045, 0.036, 0.034]
+  if words[0] == "white" or words[0] == "ақ": dark = [0.13, 0.085, 0.075]
+  for k in 3
+    h.coat[15 + k] = dark[k]
+    h.coat[18 + k] = [0.020, 0.0085, 0.004][k]
+    h.coat[21 + k] = [0.050, 0.042, 0.036][k]
+  end
+  n = 0 if _horses == null else len(_horses)                                      # each has its own white
+  if n % 3 != 2 and c != 4: horse_white(h, [0.022, 0.012, 0, 0.034, 0.016][n % 5], [0, 0, 0.18, 0.12, 0][n % 5], [0, 0, 0, 0.13, 0.16][n % 5], [0.28, 0, 0.16, 0.30, 0][n % 5], [0.20, 0.14, 0, 0.33, 0][n % 5])
+  if c == 7
+    h.coat[12] = 0.56
+    h.coat[13] = n * 7.31 + 2.4
+    horse_white(h, 0.040, 0.45, 0.42, 0.50, 0.46)
+  end
+  h._paint = new Paint3d
+  h._hide = same_hide3d(steed_hide3d(), h._paint)
+  h._hide.model.shine = 0.50
+  add(h.model, h._hide.model)
+  h._mane = mane3d(h.hair)
+  add(h.model, h._mane.model)
+  h._steps = stride3d()
+  h._made = _MADE
+  horse_paint(h)
+  _begin(h)
+  ret h
+end
+
+# Saddle, bridle and all that belongs to them: saddle(h, "kazakh") or "plain"; with a color if you like: "kazakh blue" (red blue green black brown white). "none" takes them off.
+fn saddle(h Horse, kind str)
+  if h._steps == null
+    print("saddle() is for horses made with horse(\"bay\"), not for those out of a file")
+    exit(1)
+  end
+  if h._tack != null: h._tack.model.visible = false
+  h._tack = null
+  if kind == "none": ret
+  words = split(trim(kind), " ")
+  if words[0] != "kazakh" and words[0] != "plain"
+    print("no saddle", words[0] + "; there are: kazakh plain none, and a color behind it: kazakh blue")
+    exit(1)
+  end
+  h._tack = tack3d(trim(kind))
+  add(h.model, h._tack.model)
+  _step_of(h, 0)
+end
+
+# White on the face, how wide in metres, and on the feet, how high: left and right in front, left and right behind.
+fn horse_white(h Horse, face f64, left f64, right f64, left_behind f64, right_behind f64)
+  h.coat[6] = left
+  h.coat[7] = right
+  h.coat[8] = left_behind
+  h.coat[9] = right_behind
+  h.coat[10] = face
+  h.coat[11] = 0.50 if face > 0.018 else 0.24
+end
+
+# After a change of h.color, h.hair or h.legs.
+fn horse_paint(h Horse)
+  k = h._paint
+  k.tint = h.color
+  k.coat = h.coat
+  for e in 3: h.coat[e] = _bright(h.legs >> (16 - e * 8) & 255)
+  h._mane.model.paint.tint = h.hair
+end
+fn _bright(c) f64
+  x = c / 255.0
+  ret x * x * (0.8 + 0.2 * x)
+end
+
+fn horse_from(path str) Horse
+  h = new Horse
+  h.model = show(group())
+  h.rig = rig_in(h.model, path)
+  h.rig.driven = true
+  for name in ["Idle", "Walk", "Trot", "Run"]: clip_length(h.rig, name)            # says which is missing
+  play_clip(h.rig, "Idle")
+  h._made = _MADE if bone_of(h.rig, "neck2") >= 0 and bone_of(h.rig, "cannon_fl") >= 0 else 1.0        # save_horse made it
+  _begin(h)
+  ret h
+end
+
+fn _begin(h Horse)
+  h.size = 1.1
+  h.wind = 0.4
+  h.there = true
+  h._act = "stand"
+  h._neck = new f64[2]
+  h._look = new f64[3]
+  h._hair = new f64[6]
+  h._hoofs = new f64[4]
+  h._actor = actor3d(h.model, "horse")
+  head = add(h.model, group())
+  h._actor.head = head
+  h._actor.eyes = [add(h.model, group()), add(h.model, group())]
+  h._actor.eyes_from = 62
+  h.speaker = voice_person3d("male2")
+  if _horses == null
+    _horses = new Horse[0]
+    before_people3d(_horses_step)
+  end
+  h._clock = len(_horses) * 2.9
+  push(_horses, h)
+  _step_of(h, 0)
+end
+
+fn place_horse(h Horse, x f64, z f64, ry f64)
+  h.x = x
+  h.z = z
+  h.ry = ry
+  h.speed = 0
+  h._goals = null
+  h._float = null
+  h._last = null
+  h.there = true
+  h._lean = 0
+  h._before = ry
+  h._actor.placed = true
+  placed3d(h._actor)
+  if h._stood != place_no3d()
+    h.y = 0
+    h._stood = place_no3d()
+  end
+  h.y = _ground_of(h, x, z)
+  if h._steps != null: _step_of(h, 0)
+end
+
+fn float_horse(h Horse, x f64, y f64, z f64, rx f64, ry f64, rz f64)
+  h.x = x
+  h.y = y
+  h.z = z
+  h.ry = ry
+  h._float = [rx, rz]
+  h._goals = null
+  h._actor.placed = true
+end
+
+fn horse_go(h Horse, x f64, z f64, speed f64): horse_way(h, [x, z], speed)
+
+fn horse_way(h Horse, points f64[], speed f64)
+  h._goals = points[:]
+  h._want = speed
+  h.there = false
+  if h._act != "stand": horse_act(h, "stand")
+end
+
+fn horse_act(h Horse, name str)
+  if h._steps != null
+    if name == "rear" or name == "nod" or name == "kick" or name == "rise"
+      stride_once3d(h._steps, name)
+      if name == "rise"
+        h._act = "stand"
+        h._steps.act = "stand"
+        h._steps.act_much = 0
+      end
+      ret
+    end
+    if name != "stand" and name != "eat" and name != "fall" and name != "lie": _no_act(name)
+    h._act = name
+    stride_act3d(h._steps, name)
+    if name != "stand"
+      h.speed = 0
+      h._goals = null
+    end
+    ret
+  end
+  if name == "rear" or name == "nod" or name == "kick": play_once(h.rig, name)
+  elif name == "rise"
+    h._act = "stand"
+    play_clip(h.rig, "Idle")
+    play_once(h.rig, "Rise")
+  elif name == "stand" or name == "eat" or name == "fall" or name == "lie"
+    h._act = name
+    if name != "stand"
+      h.speed = 0
+      h._goals = null
+      play_clip(h.rig, name)
+    end
+  else: _no_act(name)
+end
+
+fn _no_act(name str)
+  print("no horse can", name + "; there are: stand eat lie fall, and once: rear nod kick rise")
+  exit(1)
+end
+
+fn horse_look(h Horse, x f64, y f64, z f64)
+  h._look = [x, y, z]
+  h._looks = true
+end
+
+fn horse_look_ahead(h Horse): h._looks = false
+
+fn ride(p Person, h Horse)
+  if h.rider != null: get_off(h.rider, h)
+  h.rider = p
+  _seat(h)
+end
+
+fn get_off(p Person, h Horse)
+  if h.rider != p: ret
+  h.rider = null
+  saddle3d(p, null)
+  a = h.ry * 0.017453292519943295
+  place_person(p, h.x + cos(a) * 0.62 * h.size, h.z - sin(a) * 0.62 * h.size, h.ry)
+  p.y = h.y
+end
+
+# A place of its model in the world.
+fn of_horse(h Horse, name str) f64[]
+  b = _bone_at(h, name)
+  if b == null: ret [h.x, h.y + h.size, h.z]
+  ret _out(h, b[0] * h.size, b[1] * h.size, b[2] * h.size)
+end
+
+const _MADE = 1.1            # the size it was calculated in
+
+fn _bone_at(h Horse, name str) f64[]
+  if h._steps == null
+    q = bone_place(h.rig, _its_name(h, name))
+    if q == null or h._made == 1.0: ret q
+    ret [q[0] / h._made, q[1] / h._made, q[2] / h._made]
+  end
+  j = joints_of3d()
+  let p f64[] = null
+  i = 0
+  if name == "Seat" or name == "back"
+    p = [0.0, 1.545, 0.06]
+    if h._tack != null: p = [0.0, 1.580, 0.02]
+  elif name == "Seat2"
+    p = [0.0, 1.545, 0.26]
+    if h._tack != null: p = [0.0, 1.580, 0.22]
+    i = TRUNK
+  elif name == "Bone_032" or name == "head"
+    i = HEAD
+    p = [0.0, head_y3d(0.12, -0.03), head_z3d(0.12, -0.03)]
+  elif name == "mouth"
+    i = HEAD
+    p = [0.0, head_y3d(0.60, -0.10), head_z3d(0.60, -0.10)]
+  elif name == "Eye_l" or name == "Eye_r"
+    i = HEAD
+    p = [j[LID * 3] * (1 if name == "Eye_l" else -1), j[LID * 3 + 1], j[LID * 3 + 2]]
+  elif name[:4] == "Hoof"
+    n = 0
+    for k, x in ["Hoof_fl", "Hoof_fr", "Hoof_bl", "Hoof_br"]
+      if x == name: n = k
+    end
+    i = FORE + n * 6 + 5 if n < 2 else HIND + (n - 2) * 5 + 4
+    p = [j[i * 3], 0.01, j[i * 3 + 2] + 0.04]
+  else
+    i = -1
+    for k, x in bone_names3d()
+      if x == name: i = k
+    end
+    if i < 0: ret null
+    p = [j[i * 3], j[i * 3 + 1], j[i * 3 + 2]]
+  end
+  q = place_on3d(h._steps, i, p[0], p[1], p[2])
+  for e in 3: q[e] = q[e] / _MADE
+  ret q
+end
+
+fn _out(h Horse, x f64, y f64, z f64) f64[]
+  m = _turned(h.model.rx, h.model.ry, h.model.rz)
+  ret [h.model.x + m[0] * x + m[1] * y + m[2] * z, h.model.y + m[3] * x + m[4] * y + m[5] * z, h.model.z + m[6] * x + m[7] * y + m[8] * z]
+end
+
+fn _turned(x f64, y f64, z f64) f64[]
+  a = x * 0.017453292519943295
+  b = y * 0.017453292519943295
+  c = z * 0.017453292519943295
+  sa = sin(a)
+  ca = cos(a)
+  sb = sin(b)
+  cb = cos(b)
+  sc = sin(c)
+  cc = cos(c)
+  ret [cb * cc + sb * sa * sc, sb * sa * cc - cb * sc, sb * ca, ca * sc, ca * cc, -sa, cb * sa * sc - sb * cc, sb * sc + cb * sa * cc, cb * ca]
+end
+
+fn _ground_of(h Horse, x f64, z f64) f64
+  if h.floor != null: ret land_height(h.floor, x, z)
+  ret stand3d(x, h.y, z)
+end
+
+fn _round(a f64) f64 = a - floor((a + 180) / 360) * 360
+
+fn _horses_step(dt f64)
+  for h in _horses
+    if h.model.visible: _step_of(h, dt)
+  end
+end
+
+fn _go(h Horse, dt f64)
+  if h._goals == null: ret
+  dx = h._goals[0] - h.x
+  dz = h._goals[1] - h.z
+  far = sqrt(dx * dx + dz * dz)
+  last = len(h._goals) == 2
+  want = h._want
+  if last: want = min(want, 0.3 + sqrt(far * 5.0))            # it needs some way to stop
+  if far < 0.15 + (0.0 if last else 1.5 + h.speed * 0.25)
+    if last
+      h._goals = null
+      h.there = true
+      h.speed = 0
+      ret
+    end
+    h._goals = h._goals[2:]
+  end
+  a = _round(atan2(dx, dz) * 57.29577951308232 - h.ry)
+  most = 110 - min(h.speed, 9.0) * 5
+  h.ry += max(-most * dt, min(most * dt, a * min(dt * 4, 1.0)))
+  if abs(a) > 60.0: want = min(want, 1.2)
+  h.speed += max(-7 * dt, min(4.5 * dt, want - h.speed))
+end
+
+fn _gait(h Horse)
+  r = h.rig
+  if h._act != "stand" or r._back >= 0
+    r.speed = 1
+    ret
+  end
+  v = h.speed / h.size
+  now = clip_now3d(r)
+  name = "Idle" if v < 0.12 else "Walk" if v < 2.1 else "Trot" if v < 4.6 else "Run"
+  if now == "Trot" and v > 1.8 and v < 5.0: name = now         # not to and fro between two of them
+  if now == "Run" and v > 4.1: name = now
+  if now != name: play_clip(r, name)
+  s = clip_speed(r, name)
+  r.speed = 1.0 if s < 0.1 else max(min(v / s, 1.6), 0.55)
+end
+
+fn _step_of(h Horse, dt f64)
+  m = h.model
+  if h._float == null and moved3d(h._actor)
+    h.x = m.x
+    h.y = m.y
+    h.z = m.z
+    h.ry = m.ry
+  end
+  h._clock += dt
+  a = h.ry * 0.017453292519943295
+  if h._float == null
+    _go(h, dt)
+    a = h.ry * 0.017453292519943295
+    if not h.on_the_spot
+      h.x += sin(a) * h.speed * dt
+      h.z += cos(a) * h.speed * dt
+    end
+    d = 0.62 * h.size
+    front = _ground_of(h, h.x + sin(a) * d, h.z + cos(a) * d)
+    hind = _ground_of(h, h.x - sin(a) * d, h.z - cos(a) * d)
+    k = 1.0 if dt <= 0.0 else 1 - exp(-dt * 12)
+    h.y += ((front + hind) / 2 - h.y) * k
+    h._pitch += (-atan2(front - hind, d * 2) * 57.29577951308232 - h._pitch) * k
+    if dt > 0.0
+      w = _round(h.ry - h._before) / dt * 0.0174533                          # it leans into the turn
+      h._lean += (max(-14.0, min(14.0, w * h.speed * 3.2)) - h._lean) * (1 - exp(-dt * 5))
+    end
+    h._before = h.ry
+    turn(put(m, h.x, h.y, h.z), h._pitch, h.ry, -h._lean)
+  else: turn(put(m, h.x, h.y, h.z), h._float[0], h.ry, h._float[1])
+  k = h.size / h._made
+  scale(m, k, k, k)
+  placed3d(h._actor)
+  h._actor.vx = sin(a) * h.speed
+  h._actor.vz = cos(a) * h.speed
+  if h._steps == null: _gait(h)
+  _head_of(h, dt)
+  if h._steps == null
+    _blow(h, dt)
+    rig_step3d(h.rig, dt)
+  else: _own_step(h, dt)
+  _marks(h)
+  if dt > 0.0: _hoofs_heard(h)
+  if h.rider != null: _seat(h)
+  h.speaker.x = h._actor.head.x * h.size / _unit(h) + h.x
+  h.speaker.y = h.y - 0.1
+  h.speaker.z = h.z
+end
+
+# Head and jaw, on top of the movement.
+fn _head_of(h Horse, dt f64)
+  yaw = 0.0
+  pitch = 0.0
+  if h._looks
+    b = _out(h, 0, 1.45 * h.size, 0.55 * h.size)
+    x = h._look[0] - b[0]
+    y = h._look[1] - b[1]
+    z = h._look[2] - b[2]
+    yaw = max(-85.0, min(85.0, _round(atan2(x, z) * 57.29577951308232 - h.ry)))
+    pitch = max(-25.0, min(40.0, atan2(-y, sqrt(x * x + z * z)) * 57.29577951308232))
+  end
+  n = h._neck
+  k = 1 - exp(-dt * 3.2)
+  n[0] = n[0] + (yaw - n[0]) * k
+  n[1] = n[1] + (pitch - n[1]) * k
+  o = mouth_open3d(h.speaker)
+  h._jaw += (o - h._jaw) * (1 - exp(-dt * 22))
+  t = h._clock
+  talk = min(h._jaw * 3, 1.0)
+  if h._steps != null
+    s = h._steps
+    s.yaw = n[0]
+    s.pitch = n[1] + talk * 3 * sin(t * 2.7)
+    s.jaw = h._jaw
+    s.ear_l = 16 * sin(floor(t * 0.7) * 5.1) + 6 * sin(t * 0.9)
+    s.ear_r = 16 * sin(floor(t * 0.6 + 0.4) * 3.7) + 6 * sin(t * 1.1 + 1)
+    b = t * 0.27 + 0.13 * sin(t * 0.7)                                       # it blinks
+    b = (b - floor(b)) / 0.27
+    s.lid = max(0.0, 1 - abs(b - 0.12) / 0.12)
+    if h._act == "fall": s.lid = 1
+    ret
+  end
+  r = h.rig
+  turn_bone(r, _its_name(h, "Bone_034"), n[1] * 0.35, n[0] * 0.38, 0)
+  turn_bone(r, _its_name(h, "Bone_033"), n[1] * 0.25, n[0] * 0.30, n[0] * -0.05)
+  turn_bone(r, _its_name(h, "Bone_032"), n[1] * 0.40 + talk * 3.5 * sin(t * 2.7) - h._jaw * 3, n[0] * 0.32 + 2 * sin(t * 0.5), 0)
+  turn_bone(r, "Jaw", h._jaw * 21 + 0.4 * sin(t * 1.3), 0, 0)
+  e = 10 * sin(floor(t * 0.7) * 5.1)                                         # the ears hear something now and then
+  turn_bone(r, _its_name(h, "Bone_049"), 0, e, 0)
+  turn_bone(r, _its_name(h, "Bone_051"), 0, 10 * sin(floor(t * 0.6 + 0.4) * 3.7), 0)
+end
+
+# The horse calculated here: its joints, its skin, its hair.
+fn _own_step(h Horse, dt f64)
+  m = h.model
+  k = h.size / _MADE
+  w = _turned(m.rx, m.ry, m.rz)
+  for i in 9: w[i] = w[i] * k
+  for x in [m.x, m.y, m.z, k]: push(w, x)
+  s = h._steps
+  s.gather = 0.6 if h.rider != null else 0.0
+  stride_step3d(s, h.speed, dt, w, h.on_the_spot)
+  if h.model.visible or dt <= 0.0
+    bend_hide3d(h._hide, s.b)
+    a = wind3d()
+    mane_step3d(h._mane, s.b, w, dt, [a[0] * 0.25 * h.wind + sin(h._clock * 0.9) * 0.10 * h.wind, 0, a[1] * 0.25 * h.wind + sin(h._clock * 0.7 + 1) * 0.08 * h.wind], 0, 0)
+    if h._tack != null
+      let hands f64[] = null
+      let feet f64[] = null
+      if h.rider != null and h._w != null
+        hands = _of_rider(h, "hand", -0.02, -0.06, 0.02)
+        feet = _of_rider(h, "foot", 0, -0.035, 0.02)
+      end
+      tack_step3d(h._tack, s, h.speed, dt, hands, feet)
+    end
+  end
+  h._w = w if h.rider != null else null
+end
+
+# Hands or feet of the rider as places of the horse. The rider is moved after the horse, so both are taken from a moment ago.
+fn _of_rider(h Horse, what str, x f64, y f64, z f64) f64[]
+  w = h._w
+  r = new f64[0]
+  for side in ["left ", "right "]
+    q = part_of3d(h.rider, side + what, x if side == "left " else -x, y, z)
+    for e in 3: q[e] = q[e] - w[9 + e]
+    for e in 3: push(r, (w[e] * q[0] + w[3 + e] * q[1] + w[6 + e] * q[2]) / (w[12] * w[12]))
+  end
+  ret r
+end
+
+# Mane and tail: they stay behind when it goes faster, hang, and swing.
+fn _blow(h Horse, dt f64)
+  if dt <= 0.0: ret
+  if h._last == null: h._last = [h.x, h.y, h.z]
+  vx = (h.x - h._last[0]) / dt
+  vy = (h.y - h._last[1]) / dt
+  vz = (h.z - h._last[2]) / dt
+  h._last = [h.x, h.y, h.z]
+  if abs(vx) + abs(vy) + abs(vz) > 90.0                                      # it was put elsewhere
+    vx = 0
+    vy = 0
+    vz = 0
+  end
+  if h.on_the_spot
+    a = h.ry * 0.017453292519943295
+    vx = sin(a) * h.speed
+    vz = cos(a) * h.speed
+  end
+  w = wind3d()
+  x = w[0] * 0.02 * h.wind + sin(h._clock * 0.9) * 0.03 * h.wind - vx * 0.055
+  y = 0 - vy * 0.055
+  z = w[1] * 0.02 * h.wind + sin(h._clock * 0.7 + 1) * 0.02 * h.wind - vz * 0.055
+  l = sqrt(x * x + y * y + z * z)
+  k = 0.62 * (1 - exp(-l * 1.7)) / max(l, 0.0001)                            # hair has an end
+  m = _turned(h.model.rx, h.model.ry, h.model.rz)
+  g = [(m[0] * x + m[3] * y + m[6] * z) * k, (m[1] * x + m[4] * y + m[7] * z) * k, (m[2] * x + m[5] * y + m[8] * z) * k]
+  far = sqrt(g[0] * g[0] + g[2] * g[2])
+  g[1] = g[1] + far * 0.55                                                   # what flies back is higher
+  for i in 3
+    s = h._hair
+    s[3 + i] = s[3 + i] + ((g[i] - s[i]) * 42 - s[3 + i] * 5.5) * min(dt, 0.02)
+    s[i] = s[i] + s[3 + i] * min(dt, 0.02)
+    h.rig.blown[i] = s[i]
+  end
+  h.rig.blown[3] = 0.008 + min(l, 0.7) * 0.045
+end
+
+fn _unit(h Horse) f64 = h._made                    # its model is measured in these
+
+fn _marks(h Horse)
+  b = _bone_at(h, "Bone_032")
+  if b != null: turn(put(h._actor.head, b[0] * _unit(h), b[1] * _unit(h), b[2] * _unit(h)), 0, h._neck[0], 0)
+  for i, name in ["Eye_l", "Eye_r"]
+    b = _bone_at(h, name)
+    if b != null: put(h._actor.eyes[i], b[0] * _unit(h), b[1] * _unit(h), b[2] * _unit(h))
+  end
+end
+
+fn _hoofs_heard(h Horse)
+  if h._float != null: ret
+  for i, name in ["Hoof_fl", "Hoof_fr", "Hoof_bl", "Hoof_br"]
+    b = _bone_at(h, name)
+    if b == null: continue
+    y = b[1] + 0.0
+    if y < 0.05 and h._hoofs[i] >= 0.05 and (h.speed > 0.3 or h._act != "stand" or h.rig != null and h.rig._back >= 0)
+      q = _out(h, b[0] * h.size, 0, b[2] * h.size)
+      noise3d("hoof_" + under3d(q[0], q[2]), q[0], q[1], q[2], 0.5 + min(h.speed, 9.0) * 0.13, h.size)
+      if h.speed > 3.0: effect3d("hit", q[0], q[1] + 0.03, q[2], -h._actor.vx * 0.12, 0.5 + h.speed * 0.09, -h._actor.vz * 0.12, h.speed * 1.4, 0.035)
+    end
+    h._hoofs[i] = y
+  end
+end
+
+fn _seat(h Horse)
+  p = h.rider
+  b = _bone_at(h, "Seat")
+  c = _bone_at(h, "Seat2")                                             # a little ahead of it: how the back leans
+  if b == null or c == null: ret
+  k = 1 / p.size
+  lean = atan2(b[1] - c[1], c[2] - b[2]) * 57.29577951308232
+  fast = min(h.speed / h.size / 9, 1.1)
+  saddle3d(p, [3 + 19 * fast + lean * -0.6, 0.015 + fast * 0.05, 0.31 * h.size * k, 0.60 * h.size * k + fast * 0.03])
+  up = 0.95 * p.size
+  m = _turned(h.model.rx + lean * 0.75, h.model.ry, h.model.rz)
+  q = _out(h, b[0] * h.size, b[1] * h.size + 0.105 * p.size, b[2] * h.size)
+  float_person(p, q[0] - m[1] * up, q[1] - m[4] * up, q[2] - m[7] * up, h.model.rx + lean * 0.75, h.model.ry, h.model.rz)
+  p._actor.vx = h._actor.vx
+  p._actor.vz = h._actor.vz
+end
+
+# Bones of a horse that save_horse wrote have plain names.
+fn _its_name(h Horse, name str) str
+  if h._made == 1.0: ret name
+  for i, x in ["Bone_034", "Bone_033", "Bone_032", "Bone_049", "Bone_051"]
+    if x == name: ret ["neck2", "neck3", "head", "ear_l", "ear_r"][i]
+  end
+  ret name
+end
+
+# --- a horse as a file ---
+# A .glb with bones, colors, what it wears and movements, for other programs and for horse_from: save_horse(h, "horse.glb", "stand walk trot gallop eat lie fall rear nod kick rise")
+fn save_horse(h Horse, path str, movements str) bool
+  if h._steps == null
+    print("save_horse:", h.rig.path, "is a file already")
+    ret false
+  end
+  o = glb_out()
+  k = h.size / _MADE
+  j = joints_of3d()
+  glb_node(o, "horse", -1, [0, 0, 0, 0, 0, 0, 1, k, k, k])
+  names = bone_names3d()
+  rest = j[:]
+  let tack Tack3d = null
+  if h._tack != null
+    tack = tack3d(h._tack.kind)
+    b = stirrup_place3d()
+    for i in 2
+      push(names, ["stirrup_l", "stirrup_r"][i])
+      for e in 3: push(rest, b[e] * (-1 if i == 1 and e == 0 else 1))
+    end
+  end
+  n = len(names)
+  back = new f32[n * 16]
+  for i in n
+    u = _above(i)
+    r = new f64[10]
+    for e in 3
+      r[e] = rest[i * 3 + e] - (rest[u * 3 + e] if u >= 0 else 0.0)
+      r[7 + e] = 1
+      back[i * 16 + 12 + e] = -rest[i * 3 + e]
+    end
+    r[6] = 1
+    for e in 4: back[i * 16 + e * 5] = 1
+    glb_node(o, names[i], u + 1, r)
+  end
+  skin_ = glb_skin(o, 1, n, back)
+  # places others look for
+  saddle_ = 1.580 if tack != null else 1.545
+  marks = ["Seat", "Seat2", "Eye_l", "Eye_r", "Hoof_fl", "Hoof_fr", "Hoof_bl", "Hoof_br"]
+  on = [TRUNK, TRUNK, LID, LID + 1, FORE + 5, FORE + 11, HIND + 4, HIND + 9]
+  for i, name in marks
+    u = HEAD if i == 2 or i == 3 else on[i]
+    let q f64[] = [j[on[i] * 3], 0.01, j[on[i] * 3 + 2] + 0.04]
+    if i < 2: q = [0.0, saddle_, 0.02 + i * 0.2]
+    elif i < 4: q = j[on[i] * 3:on[i] * 3 + 3]
+    glb_node(o, name, u + 1, [q[0] - j[u * 3], q[1] - j[u * 3 + 1], q[2] - j[u * 3 + 2], 0, 0, 0, 1, 1, 1, 1])
+  end
+
+  s = stride3d()                                          # standing as it was made
+  for i in BONES
+    for e in 3: s.b[i * 12 + e * 4] = 1
+  end
+  w = [1.0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+  parts = _hide_parts(o, h)
+  push(parts, _mane_part(o, h, s, w))
+  if tack != null
+    tack_step3d(tack, s, 0, 0, null, null)
+    for i, q in tack.parts: push(parts, _hung_part(o, q.p, q.d, tack.at[i], q.order, q.bones, q.weights, q.model))
+    push(parts, _rein_part(o, tack))
+  end
+  glb_mesh(o, glb_node(o, "body", 0, null), parts, skin_, null)
+
+  for name in split(movements, " ")
+    if name != "": _horse_clip(o, name, rest, n, tack, w)
+  end
+  ret glb_write(o, path)
+end
+
+fn _above(i) i32 = TRUNK if i >= BONES else hangs_on3d(i)
+
+fn _hung_part(o GlbOut, p f64[], d f64[], at f32[], order i32[], bones i32[], weights f64[], m Model) str
+  n = len(p) / 3
+  c = new f32[n * 16]
+  for i in n
+    a = i * 16
+    for e in 3
+      c[a + e] = p[i * 3 + e]
+      c[a + 3 + e] = d[i * 3 + e]
+    end
+    c[a + 6] = at[i * 3]
+    c[a + 7] = at[i * 3 + 1]
+    for e in 4
+      c[a + 8 + e] = bones[i * 4 + e] if weights[i * 4 + e] > 0.0 else 0
+      c[a + 12 + e] = weights[i * 4 + e]
+    end
+  end
+  ret glb_sheet(o, c, 16, order, true, true, 0, glb_paint(o, m))
+end
+
+# The skin: laid flat, its coat painted on a picture. The eyes shine by themselves.
+fn _hide_parts(o GlbOut, h Horse) str[]
+  q = h._hide
+  f = flat3d(q.p, q.d, q.order, 0.0024)
+  n = len(f.who)
+  points = new f32[n * 6]
+  on = new f32[n * 3]
+  p = new f64[n * 3]
+  d = new f64[n * 3]
+  at = new f32[n * 3]
+  bones = new i32[n * 4]
+  weights = new f64[n * 4]
+  eye = new bool[n]
+  for i in n
+    a = f.who[i]
+    for e in 2
+      points[i * 6 + e] = f.at[i * 2 + e]
+      at[i * 3 + e] = f.at[i * 2 + e]
+    end
+    l = 0.0
+    for e in 3
+      points[i * 6 + 3 + e] = q.d[a * 3 + e]
+      on[i * 3 + e] = q.p[a * 3 + e]
+      p[i * 3 + e] = q.p[a * 3 + e]
+      d[i * 3 + e] = q.d[a * 3 + e]
+      l += q.d[a * 3 + e] * q.d[a * 3 + e]
+    end
+    eye[i] = l > 30.0
+    for e in 4
+      bones[i * 4 + e] = q.bones[a * 4 + e]
+      weights[i * 4 + e] = q.weights[a * 4 + e]
+    end
+  end
+  size = 2048
+  picture = new Picture3d
+  picture.width = size
+  picture.height = size
+  hidden3d()
+  paint_coat3d(picture, painted3d(points, on, f.order, new Paint3d), COAT_FLAT_PIXEL, h.coat, h.color)
+  look_ = new Paint3d
+  look_.color = new Picture3d
+  look_.color.width = size
+  look_.color.height = size
+  look_.color.points = str_from(points_of3d(picture, 0), size * size * 4)
+  look_.tint = 0xFFFFFF
+  body = new i32[0]
+  eyes = new i32[0]
+  for t in len(f.order) / 3
+    for e in 3
+      if eye[f.order[t * 3]]: push(eyes, f.order[t * 3 + e])
+      else: push(body, f.order[t * 3 + e])
+    end
+  end
+  m = mesh3d(new f32[18], 0xFFFFFF)
+  m.paint = look_
+  m.shine = 0.42
+  r = [_hung_part(o, p, d, at, body, bones, weights, m)]
+  m.shine = 0.94
+  push(r, _hung_part(o, p, d, at, eyes, bones, weights, m))
+  ret r
+end
+
+# Mane and tail as they hang when it stands; seen from both sides.
+fn _mane_part(o GlbOut, h Horse, s Stride3d, w f64[]) str
+  q = mane3d(h.hair)
+  q.mane_long = h._mane.mane_long
+  q.tail_long = h._mane.tail_long
+  for _ in 90: mane_step3d(q, s.b, w, 0.02, [0.0, 0, 0], 0, 0)
+  r = q.ribbons
+  many = len(r) / 6 / 16                                  # 8 places along each, two corners at each
+  p = new f64[0]
+  d = new f64[0]
+  at = new f32[0]
+  bones = new i32[0]
+  weights = new f64[0]
+  order = new i32[0]
+  j = joints_of3d()
+  from = picture_places3d(q.model)
+  for i in many
+    a = i * 16 * 6
+    root = hang_of3d(r[a], r[a + 1], r[a + 2])
+    tail = r[a + 2] < -0.6
+    for side in 2
+      for c in 16
+        v = i * 16 + c
+        k = c / 2
+        lo = (i * 16 + max(k - 1, 0) * 2) * 6
+        hi = (i * 16 + min(k + 1, 7) * 2) * 6
+        x = (i * 16 + k * 2) * 6
+        let g f64[] = [0.0, 0, 0]
+        for e in 3
+          e1 = (e + 1) % 3
+          e2 = (e + 2) % 3
+          g[e] = (r[hi + e1] - r[lo + e1]) * (r[x + 6 + e2] - r[x + e2]) - (r[hi + e2] - r[lo + e2]) * (r[x + 6 + e1] - r[x + e1])
+        end
+        l = max(sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]), 0.000000001) * (1 if side == 0 else -1)
+        for e in 3
+          push(p, r[v * 6 + e])
+          push(d, g[e] / l)
+          push(at, from[v * 3 + e])
+        end
+        if tail
+          t = max(0.0, min(2.999, (j[TAIL * 3 + 1] - r[v * 6 + 1]) / 0.11))
+          for b in [TAIL + int(t), TAIL + int(t) + 1, 0, 0]: push(bones, b)
+          for b in [1 - t + int(t), t - int(t), 0.0, 0.0]: push(weights, b)
+        else
+          for e in 4
+            push(bones, int(root[e * 2]))
+            push(weights, root[e * 2 + 1])
+          end
+        end
+      end
+      a0 = (i * 2 + side) * 16
+      for k in 7
+        b = a0 + k * 2
+        for e in ([0, 1, 3, 0, 3, 2] if side == 1 else [0, 3, 1, 0, 2, 3]): push(order, b + e)
+      end
+    end
+  end
+  ret _hung_part(o, p, d, at, order, bones, weights, q.model)
+end
+
+fn _rein_part(o GlbOut, t Tack3d) str
+  n = len(t.line) / 6
+  half = n / 4                                            # places along one of them
+  p = new f64[0]
+  d = new f64[0]
+  at = new f32[0]
+  bones = new i32[0]
+  weights = new f64[0]
+  order = new i32[0]
+  for side in 2
+    for i in n
+      u = (i / 2) % half / (half - 1.0)
+      for e in 3
+        push(p, t.line[i * 6 + e])
+        push(d, t.line[i * 6 + 3 + e] * (1 if side == 0 else -1))
+      end
+      for x in [(i / 2) % half * 1.0, i % 2, 0.0]: push(at, x)
+      for b in [HEAD, NECK + 1, TRUNK, 0]: push(bones, b)
+      for x in [max(1 - u * 2, 0.0), 1 - abs(u * 2 - 1), max(u * 2 - 1, 0.0), 0.0]: push(weights, x)
+    end
+    for s in 2
+      for i in half - 1
+        b = side * n + (s * half + i) * 2
+        for e in ([0, 1, 3, 0, 3, 2] if (side + s) % 2 == 1 else [0, 3, 1, 0, 2, 3]): push(order, b + e)
+      end
+    end
+  end
+  ret _hung_part(o, p, d, at, order, bones, weights, t.reins)
+end
+
+fn _horse_clip(o GlbOut, name str, rest f64[], n, tack Tack3d, w f64[])
+  s = stride3d()
+  v = 0.0
+  long_ = 6.0
+  goes = -1
+  for i, x in ["walk", "trot", "gallop"]
+    if x == name: goes = i
+  end
+  once = name == "rear" or name == "nod" or name == "kick" or name == "rise"
+  if not once and goes < 0 and name != "stand" and name != "eat" and name != "lie" and name != "fall"
+    print("no movement", name + "; there are: stand walk trot gallop eat lie fall rear nod kick rise")
+    exit(1)
+  end
+  if goes >= 0: v = [1.6, 3.5, 9.0][goes]
+  if name == "rise": stride_act3d(s, "lie")
+  elif goes < 0 and not once: stride_act3d(s, name)
+  for _ in 200: _clip_step(s, tack, v, 0.02, w)
+  if goes >= 0: long_ = stride_long3d(s) / v
+  if once
+    long_ = once_long3d(name)
+    if name == "rise": stride_act3d(s, "stand")
+    stride_once3d(s, name)
+  end
+  many = max(int(long_ * 30 + 0.5), 8)
+  all = len(o.names)
+  times = new f64[many + 1]
+  poses = new f64[(many + 1) * all * 10]
+  for i in many + 1
+    times[i] = long_ * i / many
+    if i > 0: _clip_step(s, tack, v, long_ / many, w)
+    at = i * all * 10
+    for x in all * 10: poses[at + x] = o.rest[x]
+    _pose_of(s.b if tack == null else tack.bones, rest, n, poses, at + 10)
+  end
+  if not once                                             # its end goes over into its beginning
+    over = 1 if goes >= 0 else many / 6
+    for i in many - over + 1..many + 1
+      t = (i - many + over) / (over + 0.0)
+      for b in n
+        a = (i * all + 1 + b) * 10
+        z = (1 + b) * 10
+        dot_ = 0.0
+        for e in 3..7: dot_ += poses[a + e] * poses[z + e]
+        l = 0.0
+        for e in 7
+          f = -1.0 if e > 2 and dot_ < 0.0 else 1.0
+          poses[a + e] = poses[a + e] * (1 - t) + poses[z + e] * f * t
+          if e > 2: l += poses[a + e] * poses[a + e]
+        end
+        for e in 3..7: poses[a + e] = poses[a + e] / sqrt(l)
+      end
+    end
+  end
+  glb_clip(o, ["Walk", "Trot", "Run"][goes] if goes >= 0 else "Idle" if name == "stand" else name, times, poses, v)
+end
+
+fn _clip_step(s Stride3d, tack Tack3d, v f64, dt f64, w f64[])
+  stride_step3d(s, v, dt, w, true)
+  if tack != null: tack_step3d(tack, s, v, dt, null, null)
+end
+
+# Of each bone, seen from the one it hangs on: place, turning.
+fn _pose_of(m f64[], rest f64[], n, r f64[], at)
+  let d f64[9]
+  for i in n
+    u = _above(i)
+    a = i * 12
+    let p f64[] = new f64[3]
+    for e in 3: p[e] = m[a + e * 3] * rest[i * 3] + m[a + e * 3 + 1] * rest[i * 3 + 1] + m[a + e * 3 + 2] * rest[i * 3 + 2] + m[a + 9 + e]
+    if u < 0
+      for e in 3: r[at + i * 10 + e] = p[e]
+      quaternion3d(m, a, r, at + i * 10 + 3)
+      continue
+    end
+    b = u * 12
+    for e in 3: p[e] = p[e] - m[b + e * 3] * rest[u * 3] - m[b + e * 3 + 1] * rest[u * 3 + 1] - m[b + e * 3 + 2] * rest[u * 3 + 2] - m[b + 9 + e]
+    for e in 3
+      r[at + i * 10 + e] = m[b + e] * p[0] + m[b + 3 + e] * p[1] + m[b + 6 + e] * p[2]
+      for c in 3: d[e * 3 + c] = m[b + e] * m[a + c] + m[b + 3 + e] * m[a + 3 + c] + m[b + 6 + e] * m[a + 6 + c]
+    end
+    if i >= BONES                                         # a strap may be a little longer
+      l = sqrt(d[1] * d[1] + d[4] * d[4] + d[7] * d[7])
+      for e in 3: d[e * 3 + 1] = d[e * 3 + 1] / l
+    end
+    quaternion3d(d, 0, r, at + i * 10 + 3)
+  end
+end

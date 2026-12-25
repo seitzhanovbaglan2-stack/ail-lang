@@ -1,0 +1,148 @@
+# .zip files, which .xlsx and .docx are too.
+#   write_file("a.zip", zip(["one.txt", "folder/two.txt"], [text1, text2]))      names and what is in them
+#   zip_names(read_file("a.zip"))      the names in it, null if it is no zip file      unzip(data, "one.txt")     what is in one of them, null if it is not there
+use "std/png"
+use "std/text"
+
+global _table i32[]
+
+fn check_number(s str) i32               # CRC-32
+  if _table == null
+    _table = new i32[256]
+    for i in 256
+      c = i
+      for _ in 8: c = 0xEDB88320 ^ c >> 1 & 0x7FFFFFFF if c & 1 != 0 else c >> 1 & 0x7FFFFFFF
+      _table[i] = c
+    end
+  end
+  c = -1
+  for b in s: c = _table[(c ^ int(b)) & 255] ^ c >> 8 & 0xFFFFFF
+  ret ~c
+end
+
+fn _two(t Text, v)
+  add_byte(t, v & 255)
+  add_byte(t, v >> 8 & 255)
+end
+
+fn _four(t Text, v)
+  _two(t, v & 0xFFFF)
+  _two(t, v >> 16 & 0xFFFF)
+end
+
+fn zip(names str[], data str[]) str
+  t = new_text()
+  list = new_text()
+  for i, name in names
+    s = data[i]
+    room = alloc(len(s) + len(s) / 8 + 1000)
+    n = pack(s, len(s), room) if len(s) > 60 else len(s)
+    small = n < len(s)
+    if not small: n = len(s)
+    at = t.size
+    check = check_number(s)
+    for k in 2                                   # once before the data, once in the list at the end
+      o = t if k == 0 else list
+      _four(o, 0x04034B50 if k == 0 else 0x02014B50)
+      if k == 1: _two(o, 20)
+      _two(o, 20)
+      _two(o, 0x800)                             # names are UTF-8
+      _two(o, 8 if small else 0)
+      _two(o, 0)
+      _two(o, 0x21)
+      _four(o, check)
+      _four(o, n)
+      _four(o, len(s))
+      _two(o, len(name))
+      _two(o, 0)
+      if k == 1
+        for _ in 3: _two(o, 0)
+        _four(o, 0)
+        _four(o, at)
+      end
+      add(o, name)
+    end
+    add(t, str_from(room, n) if small else s)
+  end
+  at = t.size
+  add(t, text_str(list))
+  _four(t, 0x06054B50)
+  _four(t, 0)
+  _two(t, len(names))
+  _two(t, len(names))
+  _four(t, list.size)
+  _four(t, at)
+  _two(t, 0)
+  ret text_str(t)
+end
+
+fn _get(s str, at, n) i32
+  v = 0
+  for i in n: if at + i < len(s): v = v | int(s[at + i]) << i * 8
+  ret v
+end
+
+# Where the list of names begins, or -1.
+fn _list(s str) i32
+  i = len(s) - 22
+  while i >= 0 and i > len(s) - 66000
+    if _get(s, i, 4) == 0x06054B50
+      at = _get(s, i + 16, 4)
+      ret at if at >= 0 and at < len(s) else -1
+    end
+    i -= 1
+  end
+  ret -1
+end
+
+fn zip_names(data str) str[]
+  at = _list(data) if data != null else -1
+  if at < 0: ret null
+  names = new str[0]
+  while at + 46 <= len(data) and _get(data, at, 4) == 0x02014B50
+    n = _get(data, at + 28, 2)
+    push(names, substr(data, at + 46, n))
+    at += 46 + n + _get(data, at + 30, 2) + _get(data, at + 32, 2)
+  end
+  ret names
+end
+
+fn unzip(data str, name str) str
+  at = _list(data) if data != null else -1
+  if at < 0: ret null
+  while at + 46 <= len(data) and _get(data, at, 4) == 0x02014B50
+    n = _get(data, at + 28, 2)
+    if substr(data, at + 46, n) == name
+      way = _get(data, at + 10, 2)
+      small = _get(data, at + 20, 4)
+      size = _get(data, at + 24, 4)
+      from = _get(data, at + 42, 4)
+      if from < 0 or from + 30 > len(data) or size < 0 or small < 0 or size > 1000000000: ret null
+      from += 30 + _get(data, from + 26, 2) + _get(data, from + 28, 2)
+      if i64(from) + small > len(data): ret null
+      if way == 0: ret substr(data, from, small) if small == size else null
+      if way != 8: ret null
+      to = alloc(size + 8)
+      if unpack(pointer(address(data) + from), small, to, size) != size: ret null
+      s = str_from(to, size)
+      ret s if check_number(s) == _get(data, at + 16, 4) else null
+    end
+    at += 46 + n + _get(data, at + 30, 2) + _get(data, at + 32, 2)
+  end
+  ret null
+end
+
+test check_number("123456789") == -873187034
+
+test "in and out again"
+  long = ""
+  for i in 300: long += f"line {i}\n"
+  z = zip(["a.txt", "ә/b.txt", "empty"], ["hello", long, ""])
+  assert len(z) < len(long)
+  assert len(zip_names(z)) == 3
+  assert unzip(z, "ә/b.txt") == long
+  assert unzip(z, "a.txt") == "hello"
+  assert unzip(z, "empty") == ""
+  assert unzip(z, "no") == null
+  assert zip_names("nothing of this kind") == null
+end

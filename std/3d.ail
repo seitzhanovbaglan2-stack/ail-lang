@@ -1,0 +1,2518 @@
+# 3D pictures drawn by the graphics card, with sun, shadows and fog. y is up; sizes and places are f64, angles are degrees.
+#   window3d("Title", 960, 640)
+#   show(ground(0x6FA04F))                    show(m) puts a model in the scene, hide(m) takes it away
+#   b = show(put(box(2, 1, 3, 0xB04030), 0, 0.5, 0))
+# Shapes, their centre at 0,0,0:  box(width, height, depth, color)  sphere(radius, color)  cylinder(radius, height, color)
+#   cone(radius, height, color)  tube(bottom_radius, top_radius, height, color)  ring(radius, thickness, color)
+#   roof(width, height, depth, color) is a wedge, its ridge along z.  triangles([x,y,z, ...], color) takes any surface,
+#   soft_box(width, height, depth, edge, top, color) has round edges; top 1 is straight, 0.7 narrower above: cars, furniture, stones
+#   each triangle counterclockwise from outside.  land(size, height, seed, color) is hilly ground, flat in the middle,
+#   land_height(m, x, z) its height there.  lathe([radius,y, radius,y, ...], color) turns an outline, bottom to top
+# Joining: car = group(), then add(car, wheel); parts move with their group.  copy(m) is a cheap second one
+# Each returns the model: put(m, x, y, z)  turn(m, rx, ry, rz)  scale(m, sx, sy, sz)
+# Fields to change at any time: m.x m.y m.z  m.rx m.ry m.rz (ry turns on the spot)  m.sx m.sy m.sz  m.color  m.visible
+#   m.shine (0 matt .. 1 polished)  m.glow (0 .. 1 gives its own light)
+# pictured(m, "stone.jpg", 2)    a picture (.jpg .png) on a model and its parts, repeated every 2 metres: walls, carpets, signs.   bake(m) joins many parts into few: faster
+# load_model("car.obj", color)   a model saved by Blender and others as .obj; the colors of its .mtl file win over `color`
+# t = screen_text(20, 20, "Score: 0", 24, 0xFFFFFF)     letters in front of the scene; then t.text = "Score: 5"  t.x t.y t.size t.color t.visible   c = screen_box(x, y, width, height, color, 0.5)  a dark place behind them: make it first
+# camera(x, y, z, look_x, look_y, look_z)   dragging the mouse turns it and the wheel zooms
+# sun(x, y, z) is where light comes from    sky(top_color, horizon_color)    fog(distance), 0 for none
+# wind(x, z) in metres a second moves grass, smoke, rain, cloth (std/film, std/physics)
+# on_frame(step)  fn step(dt f64), called before each picture with the seconds passed;  key_down(37) is true while held
+# m = mouse3d()   where the mouse is in the picture: m[0] m[1], m[2] is 1 while its left button is held, m[3] m[4] the size of the picture
+# run3d()         returns when the window is closed; on_key and on_mouse of std/window work too
+# save_picture("a.png") draws the scene once into a file
+# Light, camera work and video as in a film: std/film
+use "std/window"
+use "std/png"
+
+struct Model
+  x f64
+  y f64
+  z f64
+  rx f64
+  ry f64
+  rz f64
+  sx f64
+  sy f64
+  sz f64
+  color i32
+  visible bool
+  shine f64
+  glow f64
+  metal f64                 # these three are for std/film: 0 .. 1,
+  clear f64                 # how transparent,
+  pattern i32               # and what surface() chose
+  parts Model[]
+  paint Paint3d             # pictures on it instead of one color: std/glb gives them
+  _mesh _Mesh
+  _place f32[]              # 4x4 matrix, column after column: from the model to the world
+  _was f32[]                # the same when the last picture was drawn
+  who i32                   # its number, if it is somebody: see actor3d
+end
+
+# A picture that lies on models. `file` is a .png or .jpg as bytes until it is first drawn.
+struct Picture3d
+  id i32                    # its number on the graphics card
+  file str
+  points str                # or blue, green, red, how solid for each point, from the top row down
+  width i32
+  height i32
+  make fn(Picture3d)        # paints it when it is first needed: gives it an id
+end
+
+struct Paint3d
+  color Picture3d
+  bumps Picture3d           # null without
+  rough Picture3d           # green: how rough, blue: how much metal
+  shines Picture3d          # what gives light
+  strong f64                # how deep the bumps are, 1 as made
+  cut f64                   # holes where the picture is less solid than this: hair, leaves; 0 none
+  both bool                 # seen from both sides
+  tint i32                  # mixed into the color; 0xFFFFFF leaves it
+  weave f64                 # threads of cloth seen from near: how many over the whole picture; 0 none
+  hair bool                 # ribbons of std/hair: light runs along them; with weave 1 they are a mane, without a head below them
+  file Paint3d              # the same as a .glb wants it
+  human bool                # all of it is skin of std/skin: its bumps also say how rough it is, its color how open a place is
+  coat f64[]                # the hair of an animal, calculated from the place on its body: 8 times 3 numbers, see std/steed
+  town bool                 # a piece of a city of std/town: its spots say what each corner belongs to
+  cells f64[]               # its triangles in groups that can be left out when not seen: the first index, how many lie on the ground, how many stand, the middle x y z, half the size x y z
+  car f64[]                 # a light_car of std/car in one piece: its wheels and lamps now
+end
+
+# Somebody or something films are about: a person, a bird, a car. For cameras that find it by themselves and for the checks of std/film.
+struct Actor3d
+  model Model
+  name str
+  head Model                # null if it has none
+  eyes Model[]              # left, right
+  eyes_from f64             # degrees from which they are seen best: 25 for people, 80 if they are at the sides of the head
+  number i32
+  vx f64                    # metres a second, kept by its module
+  vz f64
+  heavy bool                # it stands on the ground: a car, a bicycle
+  placed bool               # somebody gave it a place
+  _put f64[]                # x y z ry its module gave the model
+end
+
+struct Caption
+  x i32
+  y i32
+  text str
+  size i32
+  color i32
+  visible bool
+  _drawn str                # what _points show
+  _drawn_size i32
+  _drawn_color i32
+  _points ptr               # blue, green, red and how solid, from the bottom row up
+  _width i32
+  _height i32
+end
+
+struct _Mesh
+  key str
+  data f32[]                # x y z and the direction of the surface, for each corner of each triangle
+  count i32
+  buffer i32                # its number on the graphics card, 0 until first drawn
+  size f64[]                # the lowest x y z, then the highest; null until measured
+  bent f32[]                # its corners now, if remesh3d changes them
+  at f32[]                  # for a painted one: where each corner lies on the picture (two numbers), and how much it is skin
+  order i32[]               # and which three corners make a triangle
+  at_buffer i32
+  order_buffer i32
+  links i32                 # how long `order` is
+end
+
+struct _Land                # hilly ground
+  model Model
+  size f64
+  high f64[]                # the height at each corner of its squares, one more around
+  shape fn(f64, f64) f64    # or how high it is at x,z
+end
+
+struct Stage3d              # what std/film needs to know
+  window ptr
+  dc ptr
+  root Model
+  look_x f64
+  look_y f64
+  look_z f64
+  far f64
+  side f64
+  up f64
+  sun_x f64
+  sun_y f64
+  sun_z f64
+  sky_top i32
+  sky_low i32
+  fog f64
+end
+
+extern _get_dc "user32.dll" "GetDC" (ptr) ptr
+extern _release_dc "user32.dll" "ReleaseDC" (ptr, ptr) i32
+extern _destroy "user32.dll" "DestroyWindow" (ptr) i32
+extern _show_window "user32.dll" "ShowWindow" (ptr, i32) i32
+extern _size "user32.dll" "GetClientRect" (ptr, ptr) i32
+extern _validate "user32.dll" "ValidateRect" (ptr, ptr) i32
+extern _capture "user32.dll" "SetCapture" (ptr) ptr
+extern _uncapture "user32.dll" "ReleaseCapture" () i32
+extern _key_state "user32.dll" "GetAsyncKeyState" (i32) i32
+extern _front "user32.dll" "GetForegroundWindow" () ptr
+extern _cursor "user32.dll" "GetCursorPos" (ptr) i32
+extern _in_window "user32.dll" "ScreenToClient" (ptr, ptr) i32
+extern _scratch "user32.dll" "CreateWindowExA" (i32, str, str, i32, i32, i32, i32, i32, ptr, i64, ptr, ptr) ptr
+extern _ticks "kernel32.dll" "QueryPerformanceCounter" (ptr) i32
+extern _tick_rate "kernel32.dll" "QueryPerformanceFrequency" (ptr) i32
+extern _choose "gdi32.dll" "ChoosePixelFormat" (ptr, ptr) i32
+extern _set_format "gdi32.dll" "SetPixelFormat" (ptr, i32, ptr) i32
+extern _swap "gdi32.dll" "SwapBuffers" (ptr) i32
+extern _context "opengl32.dll" "wglCreateContext" (ptr) ptr
+extern _current "opengl32.dll" "wglMakeCurrent" (ptr, ptr) i32
+extern _drop "opengl32.dll" "wglDeleteContext" (ptr) i32
+extern _clear "opengl32.dll" "glClear" (i32)
+extern _enable "opengl32.dll" "glEnable" (i32)
+extern _disable "opengl32.dll" "glDisable" (i32)
+extern _viewport "opengl32.dll" "glViewport" (i32, i32, i32, i32)
+extern _draw_arrays "opengl32.dll" "glDrawArrays" (i32, i32, i32)
+extern _draw_order "opengl32.dll" "glDrawElements" (i32, i32, i32, i64)
+extern _stream "shlwapi.dll" "SHCreateMemStream" (ptr, i32) ptr
+extern _plus_start "gdiplus.dll" "GdiplusStartup" (ptr, ptr, ptr) i32
+extern _plus_open "gdiplus.dll" "GdipCreateBitmapFromStream" (ptr, ptr) i32
+extern _plus_wide "gdiplus.dll" "GdipGetImageWidth" (ptr, ptr) i32
+extern _plus_high "gdiplus.dll" "GdipGetImageHeight" (ptr, ptr) i32
+extern _plus_lock "gdiplus.dll" "GdipBitmapLockBits" (ptr, i32[], i32, i32, ptr) i32
+extern _plus_free "gdiplus.dll" "GdipBitmapUnlockBits" (ptr, ptr) i32
+extern _plus_drop "gdiplus.dll" "GdipDisposeImage" (ptr) i32
+extern _tex_float "opengl32.dll" "glTexParameterf" (i32, i32, f32)
+extern _gen_textures "opengl32.dll" "glGenTextures" (i32, ptr)
+extern _bind_texture "opengl32.dll" "glBindTexture" (i32, i32)
+extern _whole_number "opengl32.dll" "glGetIntegerv" (i32, ptr)
+extern _tex_back "opengl32.dll" "glGetTexImage" (i32, i32, i32, i32, ptr)
+extern _tex_image "opengl32.dll" "glTexImage2D" (i32, i32, i32, i32, i32, i32, i32, i32, ptr)
+extern _tex_set "opengl32.dll" "glTexParameteri" (i32, i32, i32)
+extern _draw_buffer "opengl32.dll" "glDrawBuffer" (i32)
+extern _read_buffer "opengl32.dll" "glReadBuffer" (i32)
+extern _read_pixels "opengl32.dll" "glReadPixels" (i32, i32, i32, i32, i32, i32, ptr)
+extern _blend "opengl32.dll" "glBlendFunc" (i32, i32)
+extern _draw_pixels "opengl32.dll" "glDrawPixels" (i32, i32, i32, i32, ptr)
+extern _memory_dc "gdi32.dll" "CreateCompatibleDC" (ptr) ptr
+extern _new_font "gdi32.dll" "CreateFontW" (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, ptr) ptr
+extern _select "gdi32.dll" "SelectObject" (ptr, ptr) ptr
+extern _extent "gdi32.dll" "GetTextExtentPoint32W" (ptr, ptr, i32, i32[]) i32
+extern _bitmap "gdi32.dll" "CreateDIBSection" (ptr, ptr, i32, ptr, ptr, i32) ptr
+extern _letters "gdi32.dll" "SetTextColor" (ptr, i32) i32
+extern _back_mode "gdi32.dll" "SetBkMode" (ptr, i32) i32
+extern _text_out "gdi32.dll" "TextOutW" (ptr, i32, i32, ptr, i32) i32
+extern _delete_pictures "opengl32.dll" "glDeleteTextures" (i32, ptr)
+extern _delete "gdi32.dll" "DeleteObject" (ptr) i32
+extern _delete_dc "gdi32.dll" "DeleteDC" (ptr) i32
+extern _transfer "opengl32.dll" "glPixelTransferf" (i32, f32)
+extern _offset "opengl32.dll" "glPolygonOffset" (f32, f32)
+
+# Newer functions are asked for by name; the result type says how each is called.
+extern _find "opengl32.dll" "wglGetProcAddress" (str) ptr
+extern _find_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32)
+extern _find_i_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32) i32
+extern _find__i "opengl32.dll" "wglGetProcAddress" (str) fn() i32
+extern _find_ii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32)
+extern _find_ip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, ptr)
+extern _find_if "opengl32.dll" "wglGetProcAddress" (str) fn(i32, f32)
+extern _find_ifff "opengl32.dll" "wglGetProcAddress" (str) fn(i32, f32, f32, f32)
+extern _find_iip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, ptr)
+extern _find_iis "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, str)
+extern _find_is_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32, str) i32
+extern _find_iipp "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, ptr, ptr)
+extern _find_iiip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, ptr)
+extern _find_ilpi "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i64, ptr, i32)
+extern _find_iiiiil "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, i32, i32, i64)
+extern _find_iiiii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, i32, i32)
+extern _find_format "opengl32.dll" "wglGetProcAddress" (str) fn(ptr, ptr, ptr, i32, ptr, ptr) i32
+
+global _use_program fn(i32)
+global _uniform_f fn(i32, f32)
+global _uniform_3f fn(i32, f32, f32, f32)
+global _uniform_matrix fn(i32, i32, i32, ptr)
+global _bind_buffer fn(i32, i32)
+global _attribute fn(i32, i32, i32, i32, i32, i64)
+global _bind_frame fn(i32, i32)
+global _use_attribute fn(i32)
+global _no_attribute fn(i32)
+global _uniform_i fn(i32, i32)
+global _texture_unit fn(i32)
+global _at_used = false
+global _painted_at = 0
+global _shadow_painted_at = 0
+global _plus ptr
+
+global _window ptr
+global _dc ptr
+global _scene Model
+global _meshes _Mesh[]
+global _captions Caption[]
+global _step fn(f64)
+global _workers (fn(f64))[]   # what modules such as std/physics do before each picture
+global _wind_x = 0.0
+global _wind_z = 0.0
+global _painter fn(i32, i32)
+global _start i64
+global _program = 0         # draws models
+global _shadow_program = 0  # draws only how far they are from the sun
+global _sky_program = 0
+global _place_at = 0        # where the programs keep their numbers
+global _color_at = 0
+global _shine_at = 0
+global _glow_at = 0
+global _shadow_place_at = 0
+global _shadow_frame = 0    # 0 where the graphics card cannot make shadows
+global _shadow_picture = 0
+global _full _Mesh          # one triangle that covers the window
+
+global _look_x = 0.0        # the camera looks here
+global _look_y = 1.0
+global _look_z = 0.0
+global _far = 12.0          # from this distance
+global _side = 30.0         # and from this side and height, in degrees
+global _up = 25.0
+global _sun_x = 0.45
+global _sun_y = 0.75
+global _sun_z = 0.5
+global _sky_top = 0x4C8FD6
+global _sky_low = 0xDCE8F0
+global _fog = 120.0
+global _drag_x = 0
+global _drag_y = 0
+global _dragging = false
+
+const _SHADOW = 2048
+
+const _VERTEX = ("#version 120\nattribute vec3 p,n,t;uniform mat4 view,place,shade;uniform float painted;varying vec3 w,v;varying vec4 s;varying vec2 g;" +
+  "void main(){g=painted>4.5?p.xy:t.xy;vec4 q=place*vec4(p,1.);vec3 a=place[0].xyz,b=place[1].xyz,c=place[2].xyz;w=q.xyz;" +
+  "v=mat3(cross(b,c),cross(c,a),cross(a,b))*n;s=shade*q;gl_Position=view*q;}")
+
+const _PIXEL = ("#version 120\nuniform vec3 color,sun,eye,top,low;uniform float shine,glow,fog,size,painted;uniform sampler2D dark,skin;" +
+  "varying vec3 w,v;varying vec4 s;varying vec2 g;vec3 lin(vec3 c){return pow(c,vec3(2.2));}" +
+  "float lit(float k){vec3 q=s.xyz*.5+.5;if(size==0.||q.z>1.||abs(s.x)>.99||abs(s.y)>.99)return 1.;float t=0.;float b=.0006+.0025*(1.-k);" +
+  "for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++)t+=step(q.z-b,texture2D(dark,q.xy+vec2(i,j)*.8/size).r);" +
+  "return mix(1.,t/25.,smoothstep(.99,.85,max(abs(s.x),abs(s.y))));}" +
+  "void main(){vec3 n=normalize(v),e=normalize(eye-w),c=lin(color);if(painted>4.5){float r=length(g),a=atan(g.y,g.x);c*=1.8*(.8+.35*sin(a*23.)*sin(a*9.+2.))*(1.-.6*smoothstep(.28,.38,r))*smoothstep(.13,.16,r);" +
+  "c=mix(c,vec3(.60,.63,.65)*(1.-.35*smoothstep(.45,1.,r)),smoothstep(.37,.41,r));}else if(painted>0.){vec4 x=texture2D(skin,g);if(x.a<fract(painted))discard;c*=lin(x.rgb);if(painted>2.){n=normalize(e-n*dot(e,n)+sun*.6);}else if(!gl_FrontFacing)n=-n;}float k=max(dot(n,sun),0.);float l=k>0.?k*lit(k):0.;" +
+  "vec3 a=mix(vec3(.20,.18,.15),lin(mix(top,low,.55))*.75,n.y*.5+.5);" +
+  "vec3 r=c*(a+vec3(1.,.93,.80)*1.05*l);vec3 h=normalize(sun+e);" +
+  "r+=shine*(pow(max(dot(n,h),0.),mix(12.,140.,shine))*l*1.2+pow(1.-max(dot(n,e),0.),4.)*.35*lin(low));" +
+  "r=mix(r,c*1.2,glow);if(fog>0.){float d=length(eye-w)/fog;r=mix(lin(low),r,exp(-d*d));}" +
+  "gl_FragColor=vec4(pow(r,vec3(1./2.2)),1.);}")
+
+const _SKY_VERTEX = ("#version 120\nattribute vec3 p;uniform vec3 ahead,right,above;varying vec3 r;" +
+  "void main(){r=ahead+right*p.x+above*p.y;gl_Position=vec4(p.xy,1.,1.);}")
+
+const _SKY_PIXEL = ("#version 120\nuniform vec3 top,low,sun;varying vec3 r;void main(){vec3 d=normalize(r);" +
+  "float k=max(dot(d,sun),0.);vec3 c=mix(low,top,pow(clamp(d.y,0.,1.),.55));" +
+  "gl_FragColor=vec4(c+vec3(1.,.9,.7)*(pow(k,12.)*.10+smoothstep(.9990,.9994,k)*.8),1.);}")
+
+const _SHADOW_VERTEX = "#version 120\nattribute vec3 p,t;uniform mat4 view,place;varying vec2 g;void main(){g=t.xy;gl_Position=view*place*vec4(p,1.);}"
+const _SHADOW_PIXEL = "#version 120\nuniform float painted;uniform sampler2D skin;varying vec2 g;void main(){if(painted>1.&&texture2D(skin,g).a<fract(painted))discard;}"
+
+# --- window ---
+fn _pixel_format() ptr
+  f = alloc(40)
+  f[0] = 40
+  f[2] = 1
+  f[4] = 0x25               # for a window, for OpenGL, two pictures in turn
+  f[9] = 32
+  f[23] = 24
+  ret f
+end
+
+# The number of a format with smooth edges. Asking for it needs a context, so a hidden window gets one first.
+fn _smooth_format(dc ptr) i32
+  f = _pixel_format()
+  w = _scratch(0, "STATIC", "", 0x80000000, 0, 0, 8, 8, null, 0, null, null)
+  hidden = _get_dc(w)
+  _set_format(hidden, _choose(hidden, f), f)
+  c = _context(hidden)
+  _current(hidden, c)
+  choose = _find_format("wglChoosePixelFormatARB")
+  let found i32[1]
+  let count i32[1]
+  if choose != null
+    # window, OpenGL, two pictures, full speed, colour and depth bits, 8 or 4 samples per point
+    let wish i32[] = [0x2001, 1, 0x2010, 1, 0x2011, 1, 0x2003, 0x2027, 0x2014, 24, 0x2022, 24, 0x2041, 1, 0x2042, 8, 0]
+    for samples in [8, 4]
+      wish[15] = samples
+      if count[0] == 0: choose(dc, wish, null, 1, found, count)
+    end
+  end
+  _current(null, null)
+  _drop(c)
+  _release_dc(w, hidden)
+  _destroy(w)
+  if count[0] > 0: ret found[0]
+  ret _choose(dc, f)
+end
+
+fn _part(kind, text str) i32
+  create = _find_i_i("glCreateShader")
+  source = _find_iipp("glShaderSource")
+  build = _find_i("glCompileShader")
+  s = create(kind)
+  let p ptr = text
+  source(s, 1, addr(p), null)
+  build(s)
+  ret s
+end
+
+fn _make_program(vertex str, pixel str) i32
+  create = _find__i("glCreateProgram")
+  attach = _find_ii("glAttachShader")
+  name = _find_iis("glBindAttribLocation")
+  link = _find_i("glLinkProgram")
+  state = _find_iip("glGetProgramiv")
+  p = create()
+  parts = [_part(0x8B31, vertex), _part(0x8B30, pixel)]
+  for part in parts: attach(p, part)
+  name(p, 0, "p")
+  name(p, 1, "n")
+  name(p, 2, "t")
+  link(p)
+  let ok i32[1]
+  state(p, 0x8B82, ok)
+  if ok[0] == 0
+    log = _find_iipp("glGetProgramInfoLog")
+    let text bytes[2000]
+    log(p, 2000, null, text)
+    print("The graphics card rejected a program:", text)
+    why = _find_iipp("glGetShaderInfoLog")
+    for part in parts
+      why(part, 2000, null, text)
+      print(text)
+    end
+    exit(1)
+  end
+  ret p
+end
+
+fn _where(program, name str) i32
+  find = _find_is_i("glGetUniformLocation")
+  ret find(program, name)
+end
+
+extern _clear_color "opengl32.dll" "glClearColor" (f32, f32, f32, f32)
+extern _color4 "opengl32.dll" "glColor4f" (f32, f32, f32, f32)
+extern _plain_box "opengl32.dll" "glRectf" (f32, f32, f32, f32)
+extern _window_look "user32.dll" "SetWindowLongW" (ptr, i32, i32) i32
+extern _whole_screen "user32.dll" "GetSystemMetrics" (i32) i32
+extern _name_window "user32.dll" "SetWindowTextW" (ptr, ptr) i32
+extern _window_place "user32.dll" "GetWindowRect" (ptr, ptr) i32
+extern _size_window "user32.dll" "SetWindowPos" (ptr, ptr, i32, i32, i32, i32, i32) i32
+global _hidden = false
+# For modules: the graphics card also without a window, to paint pictures that go into a file.
+fn hidden3d()
+  if _window != null: ret
+  _hidden = true
+  window3d("", 64, 64)
+end
+
+fn window3d(title str, width, height) ptr
+  if _hidden and _window != null               # it is there already, nobody has seen it
+    _hidden = false
+    _name_window(_window, wide(title))
+    _size_window(_window, null, 0, 0, width + 16, height + 39, 6)
+    _show_window(_window, 1)
+    ret _window
+  end
+  _window = window(title, width, height)
+  _dc = _get_dc(_window)
+  _set_format(_dc, _smooth_format(_dc), _pixel_format())
+  _current(_dc, _context(_dc))
+  if _find("glCreateShader") == null
+    message("3D needs a graphics driver with OpenGL 2.")
+    exit(1)
+  end
+  _use_program = _find_i("glUseProgram")
+  _uniform_f = _find_if("glUniform1f")
+  _uniform_3f = _find_ifff("glUniform3f")
+  _uniform_matrix = _find_iiip("glUniformMatrix4fv")
+  _bind_buffer = _find_ii("glBindBuffer")
+  _attribute = _find_iiiiil("glVertexAttribPointer")
+  _program = _make_program(_VERTEX, _PIXEL)
+  _sky_program = _make_program(_SKY_VERTEX, _SKY_PIXEL)
+  _place_at = _where(_program, "place")
+  _color_at = _where(_program, "color")
+  _shine_at = _where(_program, "shine")
+  _glow_at = _where(_program, "glow")
+  if _find("glGenFramebuffers") != null: _make_shadow_frame()
+  _painted_at = _where(_program, "painted")
+  _shadow_painted_at = _where(_shadow_program, "painted")
+  _uniform_i = _find_ii("glUniform1i")
+  _texture_unit = _find_i("glActiveTexture")
+  _use_program(_program)
+  _uniform_i(_where(_program, "skin"), 1)
+  _use_program(_shadow_program)
+  _uniform_i(_where(_shadow_program, "skin"), 1)
+  _use_attribute = _find_i("glEnableVertexAttribArray")
+  _no_attribute = _find_i("glDisableVertexAttribArray")
+  _use_attribute(0)
+  _use_attribute(1)
+  _enable(0x0B71)           # nearer things hide farther ones
+  _enable(0x0B44)           # skip surfaces seen from behind
+  _enable(0x809D)
+  if _find("wglSwapIntervalEXT") != null
+    interval = _find_i_i("wglSwapIntervalEXT")
+    interval(1)             # one picture per screen refresh
+  end
+  if _scene == null: _scene = _model(null, 0)
+  _full = _Mesh("", [-1, -1, 0, 0, 0, 0, 3, -1, 0, 0, 0, 0, -1, 3, 0, 0, 0, 0], 3, 0, null, null, null, null, 0, 0, 0)
+  _ticks(addr(_start))
+  on_event(_events)
+  if not _hidden: _show_window(_window, 1)
+  ret _window
+end
+
+# The picture fills the whole screen, or is in its window again.
+global _window_was i32[]
+fn full_screen(on bool)
+  if on == (_window_was != null): ret
+  if on
+    _window_was = new i32[4]
+    _window_place(_window, _window_was)
+    _window_look(_window, -16, 0x90000000)
+    _size_window(_window, null, 0, 0, _whole_screen(0), _whole_screen(1), 0x24)
+    ret
+  end
+  _window_look(_window, -16, 0x10CF0000)
+  _size_window(_window, null, _window_was[0], _window_was[1], _window_was[2] - _window_was[0], _window_was[3] - _window_was[1], 0x24)
+  _window_was = null
+end
+fn is_full_screen() bool = _window_was != null
+
+fn _make_shadow_frame()
+  generate = _find_ip("glGenFramebuffers")
+  _bind_frame = _find_ii("glBindFramebuffer")
+  attach = _find_iiiii("glFramebufferTexture2D")
+  check = _find_i_i("glCheckFramebufferStatus")
+  let id i32[1]
+  _gen_textures(1, id)
+  _shadow_picture = id[0]
+  _bind_texture(0x0DE1, _shadow_picture)
+  _tex_image(0x0DE1, 0, 0x81A6, _SHADOW, _SHADOW, 0, 0x1902, 0x1405, null)
+  _tex_set(0x0DE1, 0x2801, 0x2600)
+  _tex_set(0x0DE1, 0x2800, 0x2600)
+  _tex_set(0x0DE1, 0x2802, 0x812F)
+  _tex_set(0x0DE1, 0x2803, 0x812F)
+  generate(1, id)
+  _bind_frame(0x8D40, id[0])
+  attach(0x8D40, 0x8D00, 0x0DE1, _shadow_picture, 0)
+  _draw_buffer(0)
+  _read_buffer(0)
+  if check(0x8D40) == 0x8CD5 and _find("glCheckFramebufferStatus") != null
+    _shadow_frame = id[0]
+    _shadow_program = _make_program(_SHADOW_VERTEX, _SHADOW_PIXEL)
+    _shadow_place_at = _where(_shadow_program, "place")
+  end
+  _bind_frame(0x8D40, 0)
+end
+
+fn _events(w ptr, message, a i64, b i64) bool
+  if w != _window: ret false
+  x = int(b << 48 >> 48)
+  y = int(b << 32 >> 48)
+  if message == 15          # draw: the loop does it all the time
+    _validate(w, null)
+    ret true
+  elif message == 20: ret true
+  elif message == 0x201 or message == 0x204
+    _dragging = true
+    _drag_x = x
+    _drag_y = y
+    _capture(w)
+  elif message == 0x202 or message == 0x205
+    _dragging = false
+    _uncapture()
+  elif message == 0x200 and _dragging
+    _side -= (x - _drag_x) * 0.4
+    _up = max(-89.0, min(89.0, _up + (y - _drag_y) * 0.3))
+    _drag_x = x
+    _drag_y = y
+  elif message == 0x20A
+    turns = a << 32 >> 48
+    _far = max(0.2, _far * pow(0.9, float(turns) / 120))
+  end
+  ret false
+end
+
+# --- models ---
+fn _model(mesh _Mesh, color) Model
+  m = new Model
+  m.sx = 1
+  m.sy = 1
+  m.sz = 1
+  m.color = color
+  m.visible = true
+  m.shine = 0.12
+  m._mesh = mesh
+  m._place = new f32[16]
+  m.parts = new Model[0]
+  ret m
+end
+
+fn group() Model = _model(null, 0)
+
+fn add(to Model, part Model) Model
+  push(to.parts, part)
+  ret part
+end
+
+fn show(m Model) Model
+  if _scene == null: _scene = _model(null, 0)  # no window yet, or never: a program that only makes files
+  ret add(_scene if _place_no < 0 else _places3[_place_no], m)
+end
+
+# For modules: a place of its own. What is shown from now on belongs to it, and only one place is seen at a time;
+# what was shown before the first place is seen in all of them. -1 is no place.
+global _places3 Model[]
+global _place_no = -1
+global _first_land i32[]    # lands and flat grounds of each place
+global _first_ground i32[]
+fn new_place3d() i32
+  if _places3 == null
+    _places3 = new Model[0]
+    _first_land = new i32[0]
+    _first_ground = new i32[0]
+  end
+  push(_places3, add(_scene, group()))
+  push(_first_land, len(_lands) if _lands != null else 0)
+  push(_first_ground, len(_grounds) if _grounds != null else 0)
+  to_place3d(len(_places3) - 1)
+  ret _place_no
+end
+
+fn to_place3d(n)
+  _place_no = n
+  if _places3 == null: ret
+  for i in len(_places3): _places3[i].visible = i == n
+end
+
+fn place_no3d() i32 = _place_no
+
+# Is this the group that holds all of one place?
+fn is_place3d(m Model) bool
+  if _places3 != null
+    for p in _places3
+      if p == m: ret true
+    end
+  end
+  ret false
+end
+
+# For modules: a model that is not needed any more, with what the graphics card holds for it. Nothing else may use its shape.
+fn free_model3d(from Model, m Model)            # from: what it is a part of
+  rest = new Model[0]
+  for o in from.parts
+    if o != m: push(rest, o)
+  end
+  from.parts = rest
+  mesh = m._mesh
+  if mesh == null: ret
+  kept = new _Mesh[0]
+  for o in _meshes
+    if o != mesh: push(kept, o)
+  end
+  _meshes = kept
+  if mesh.buffer != 0
+    gone = _find_ip("glDeleteBuffers")
+    let id i32[3]
+    id[0] = mesh.buffer
+    id[1] = mesh.at_buffer
+    id[2] = mesh.order_buffer
+    gone(3, id)
+    mesh.buffer = 0
+  end
+  if m.paint != null and m.paint.color != null and m.paint.color.points == null and m.paint.color.id != 0 and not m.paint.both
+    let id i32[1]
+    id[0] = m.paint.color.id
+    _delete_pictures(1, id)
+    m.paint.color.id = 0
+  end
+  m._mesh = null
+end
+
+# Does number i of a list belong to the place that is seen?
+fn _in_place(i, first i32[]) bool
+  if first == null: ret true
+  if i < first[0]: ret true
+  if _place_no < 0: ret false
+  ret i >= first[_place_no] and (_place_no == len(first) - 1 or i < first[_place_no + 1])
+end
+
+fn shown_everywhere3d(m Model) bool             # for modules: made before the first place, seen in all of them
+  for other in _scene.parts
+    if other == m: ret true
+  end
+  ret false
+end
+fn show_everywhere3d(m Model): add(_scene, m)
+
+fn hide(m Model)
+  kept = new Model[0]
+  for other in _scene.parts
+    if other != m: push(kept, other)
+  end
+  _scene.parts = kept
+  if _places3 != null
+    for p in _places3
+      rest = new Model[0]
+      for other in p.parts
+        if other != m: push(rest, other)
+      end
+      p.parts = rest
+    end
+  end
+end
+
+fn put(m Model, x f64, y f64, z f64) Model
+  m.x = x
+  m.y = y
+  m.z = z
+  ret m
+end
+
+fn turn(m Model, rx f64, ry f64, rz f64) Model
+  m.rx = rx
+  m.ry = ry
+  m.rz = rz
+  ret m
+end
+
+fn scale(m Model, sx f64, sy f64, sz f64) Model
+  m.sx = sx
+  m.sy = sy
+  m.sz = sz
+  ret m
+end
+
+fn copy(m Model) Model
+  c = _model(m._mesh, m.color)
+  put(c, m.x, m.y, m.z)
+  turn(c, m.rx, m.ry, m.rz)
+  scale(c, m.sx, m.sy, m.sz)
+  c.visible = m.visible
+  c.shine = m.shine
+  c.glow = m.glow
+  c.metal = m.metal
+  c.clear = m.clear
+  c.pattern = m.pattern
+  c.paint = m.paint
+  for part in m.parts: push(c.parts, copy(part))
+  ret c
+end
+
+# --- shapes ---
+fn _corner(d f32[], x f64, y f64, z f64, nx f64, ny f64, nz f64)
+  push(d, x)
+  push(d, y)
+  push(d, z)
+  push(d, nx)
+  push(d, ny)
+  push(d, nz)
+end
+
+fn _finish(key str, d f32[]) _Mesh
+  m = _Mesh(key, d, len(d) / 6, 0, null, null, null, null, 0, 0, 0)
+  push(_meshes, m)
+  ret m
+end
+
+# Equal shapes share one mesh.
+fn _known(key str) _Mesh
+  for m in _meshes
+    if m.key == key: ret m
+  end
+  ret null
+end
+
+fn _flat(d f32[], p f64[])
+  for i in len(p) / 9
+    a = i * 9
+    ux = p[a + 3] - p[a]
+    uy = p[a + 4] - p[a + 1]
+    uz = p[a + 5] - p[a + 2]
+    vx = p[a + 6] - p[a]
+    vy = p[a + 7] - p[a + 1]
+    vz = p[a + 8] - p[a + 2]
+    nx = uy * vz - uz * vy
+    ny = uz * vx - ux * vz
+    nz = ux * vy - uy * vx
+    size = sqrt(nx * nx + ny * ny + nz * nz)
+    if size > 0.0
+      for k in 3: _corner(d, p[a + k * 3], p[a + k * 3 + 1], p[a + k * 3 + 2], nx / size, ny / size, nz / size)
+    end
+  end
+end
+
+# Joins the parts that look the same: a house of a hundred parts is drawn as fast as five. After it the parts cannot move alone.
+fn bake(m Model) Model
+  place = [m.x, m.y, m.z, m.rx, m.ry, m.rz]
+  put(turn(m, 0, 0, 0), 0, 0, 0)
+  _place_all(m, null)
+  kinds = new Model[0]
+  data = new f32[][0]
+  _gather(m, kinds, data)
+  to = group()
+  for i in len(kinds)
+    k = kinds[i]
+    let p Model = null
+    if k.paint != null
+      n = len(data[i]) / 9                     # six numbers of each corner, then its three on the picture
+      points = new f32[n * 6]
+      at = new f32[n * 3]
+      order = new i32[n]
+      for q in n
+        for c in 6: points[q * 6 + c] = data[i][q * 9 + c]
+        for c in 3: at[q * 3 + c] = data[i][q * 9 + 6 + c]
+        order[q] = q
+      end
+      p = add(to, painted3d(points, at, order, k.paint))
+    else: p = add(to, _model(_finish("", data[i]), k.color))
+    p.shine = k.shine
+    p.glow = k.glow
+    p.metal = k.metal
+    p.clear = k.clear
+    p.pattern = k.pattern
+  end
+  put(m, place[0], place[1], place[2])
+  turn(m, place[3], place[4], place[5])
+  put(to, place[0], place[1], place[2])
+  ret turn(to, place[3], place[4], place[5])
+end
+
+fn _gather(m Model, kinds Model[], data f32[][])
+  if not m.visible: ret
+  if m._mesh != null
+    at = -1
+    for i in len(kinds)
+      k = kinds[i]
+      if k.paint == m.paint and k.color == m.color and k.pattern == m.pattern and k.shine == m.shine and k.glow == m.glow and k.metal == m.metal and k.clear == m.clear: at = i
+    end
+    if at < 0
+      at = len(kinds)
+      push(kinds, m)
+      push(data, new f32[0])
+    end
+    d = data[at]
+    s = m._mesh.data
+    a = m._place
+    # directions turn with the cofactors: right also for models that are stretched
+    n0 = a[5] * a[10] - a[6] * a[9]
+    n1 = a[6] * a[8] - a[4] * a[10]
+    n2 = a[4] * a[9] - a[5] * a[8]
+    n3 = a[2] * a[9] - a[1] * a[10]
+    n4 = a[0] * a[10] - a[2] * a[8]
+    n5 = a[1] * a[8] - a[0] * a[9]
+    n6 = a[1] * a[6] - a[2] * a[5]
+    n7 = a[2] * a[4] - a[0] * a[6]
+    n8 = a[0] * a[5] - a[1] * a[4]
+    mirrored = a[0] * n0 + a[1] * n1 + a[2] * n2 < 0.0
+    sign = -1.0 if mirrored else 1.0
+    links = m._mesh.order
+    for i in m._mesh.count if links == null else len(links)
+      o = i * 6
+      if mirrored: o = (i / 3 * 3 + 2 - i % 3) * 6
+      if links != null: o = links[o / 6] * 6
+      x = s[o]
+      y = s[o + 1]
+      z = s[o + 2]
+      push(d, a[0] * x + a[4] * y + a[8] * z + a[12])
+      push(d, a[1] * x + a[5] * y + a[9] * z + a[13])
+      push(d, a[2] * x + a[6] * y + a[10] * z + a[14])
+      nx = s[o + 3]
+      ny = s[o + 4]
+      nz = s[o + 5]
+      vx = (n0 * nx + n3 * ny + n6 * nz) * sign
+      vy = (n1 * nx + n4 * ny + n7 * nz) * sign
+      vz = (n2 * nx + n5 * ny + n8 * nz) * sign
+      k = 1 / max(sqrt(vx * vx + vy * vy + vz * vz), 0.000000001)
+      push(d, vx * k)
+      push(d, vy * k)
+      push(d, vz * k)
+      if m.paint != null
+        for q in 3: push(d, m._mesh.at[o / 2 + q])
+      end
+    end
+  end
+  for part in m.parts: _gather(part, kinds, data)
+end
+
+fn triangles(points f64[], color) Model
+  d = new f32[0]
+  _flat(d, points)
+  ret _model(_finish("", d), color)
+end
+
+# --- .obj files ---
+fn _words(line str) str[]
+  all = new str[0]
+  start = 0
+  for i in len(line) + 1
+    if line[i] <= 32                   # line[len(line)] is 0
+      if i > start: push(all, substr(line, start, i - start))
+      start = i + 1
+    end
+  end
+  ret all
+end
+
+# "3/7/2" -> the number at place 0, 1 or 2, counted from 0. -1 if it is missing. Negative ones count from the end.
+fn _pick(word str, place, count) i32
+  parts = split(word, "/")
+  if place >= len(parts): ret -1
+  if parts[place] == "": ret -1
+  n = int(parts[place])
+  if n < 0: ret count + n
+  ret n - 1
+end
+
+fn _folder(path str) str
+  end_ = 0
+  for i in len(path)
+    if path[i] == '/' or path[i] == '\\': end_ = i + 1
+  end
+  ret substr(path, 0, end_)
+end
+
+fn load_model(path str, color) Model
+  text = read_file(path)
+  if text == null
+    print("cannot read the model", path)
+    exit(3)
+  end
+  points = new f64[0]
+  arrows = new f64[0]                  # directions of the surface
+  names = [""]                         # materials: their colors and corners
+  colors = [color]
+  let corners f32[][] = [new f32[0]]
+  now = 0
+  for line in split(text, "\n")
+    w = _words(line)
+    if len(w) < 2: continue
+    kind = w[0]
+    if kind == "v" and len(w) > 3
+      for k in 3: push(points, float(w[k + 1]))
+    elif kind == "vn" and len(w) > 3
+      for k in 3: push(arrows, float(w[k + 1]))
+    elif kind == "mtllib"
+      name = w[1]
+      for i in 2..len(w): name = name + " " + w[i]
+      _materials(_folder(path) + name, names, colors, corners)
+    elif kind == "usemtl"
+      now = 0
+      for i in len(names)
+        if names[i] == w[1]: now = i
+      end
+    elif kind == "f"
+      for i in 2..len(w) - 1
+        let flat = new f64[0]
+        smooth = true
+        for c in [1, i, i + 1]
+          p = _pick(w[c], 0, len(points) / 3)
+          if p < 0 or p * 3 + 2 >= len(points)
+            print("wrong corner in", path + ":", line)
+            exit(3)
+          end
+          a = _pick(w[c], 2, len(arrows) / 3)
+          if a < 0 or a * 3 + 2 >= len(arrows): smooth = false
+          for k in 3: push(flat, points[p * 3 + k])
+        end
+        if smooth
+          k = 0
+          for c in [1, i, i + 1]
+            a = _pick(w[c], 2, len(arrows) / 3) * 3
+            _corner(corners[now], flat[k], flat[k + 1], flat[k + 2], arrows[a], arrows[a + 1], arrows[a + 2])
+            k += 3
+          end
+        else: _flat(corners[now], flat)
+      end
+    end
+  end
+  m = group()
+  for i in len(names)
+    if len(corners[i]) > 0: add(m, _model(_finish("", corners[i]), colors[i]))
+  end
+  ret m
+end
+
+fn _materials(path str, names str[], colors i32[], corners f32[][])
+  text = read_file(path)
+  if text == null: ret
+  for line in split(text, "\n")
+    w = _words(line)
+    if len(w) > 1
+      if w[0] == "newmtl"
+        push(names, w[1])
+        push(colors, colors[0])
+        push(corners, new f32[0])
+      elif w[0] == "Kd" and len(w) > 3
+        c = 0
+        for k in 3: c = c << 8 | int(max(0.0, min(1.0, float(w[k + 1]))) * 255 + 0.5)
+        colors[len(colors) - 1] = c
+      end
+    end
+  end
+end
+
+# Two triangles from four corners, counterclockwise from outside.
+fn _quad(p f64[], c f64[], a, b, e, g)
+  for i in [a, b, e, a, e, g]
+    for k in 3: push(p, c[i * 3 + k])
+  end
+end
+
+fn _name(kind str, a f64, b f64, c f64) str = kind + str(a) + " " + str(b) + " " + str(c)
+
+fn box(width f64, height f64, depth f64, color) Model
+  key = _name("box", width, height, depth)
+  m = _known(key)
+  if m == null
+    x = width / 2
+    y = height / 2
+    z = depth / 2
+    let c f64[] = [-x, -y, z, x, -y, z, x, y, z, -x, y, z, -x, -y, -z, x, -y, -z, x, y, -z, -x, y, -z]
+    p = new f64[0]
+    _quad(p, c, 0, 1, 2, 3)
+    _quad(p, c, 5, 4, 7, 6)
+    _quad(p, c, 1, 5, 6, 2)
+    _quad(p, c, 4, 0, 3, 7)
+    _quad(p, c, 3, 2, 6, 7)
+    _quad(p, c, 4, 5, 1, 0)
+    d = new f32[0]
+    _flat(d, p)
+    m = _finish(key, d)
+  end
+  ret _model(m, color)
+end
+
+fn roof(width f64, height f64, depth f64, color) Model
+  key = _name("roof", width, height, depth)
+  m = _known(key)
+  if m == null
+    x = width / 2
+    y = height / 2
+    z = depth / 2
+    let c f64[] = [-x, -y, z, x, -y, z, 0, y, z, -x, -y, -z, x, -y, -z, 0, y, -z]
+    p = new f64[0]
+    _quad(p, c, 1, 4, 5, 2)
+    _quad(p, c, 3, 0, 2, 5)
+    _quad(p, c, 3, 4, 1, 0)
+    for i in [0, 1, 2, 4, 3, 5]
+      for k in 3: push(p, c[i * 3 + k])
+    end
+    d = new f32[0]
+    _flat(d, p)
+    m = _finish(key, d)
+  end
+  ret _model(m, color)
+end
+
+# Turn an outline of radius,y pairs around the y axis. `smooth` rounds its corners; otherwise each piece keeps a sharp edge.
+fn _lathe(outline f64[], sides, smooth bool) f32[]
+  d = new f32[0]
+  n = len(outline) / 2 - 1
+  xs = new f64[n]          # direction of the surface of each piece
+  ys = new f64[n]
+  for i in n
+    dr = outline[i * 2 + 2] - outline[i * 2]
+    dy = outline[i * 2 + 3] - outline[i * 2 + 1]
+    size = max(sqrt(dr * dr + dy * dy), 0.000001)
+    xs[i] = dy / size
+    ys[i] = -dr / size
+  end
+  for i in n
+    r1 = outline[i * 2]
+    y1 = outline[i * 2 + 1]
+    r2 = outline[i * 2 + 2]
+    y2 = outline[i * 2 + 3]
+    ax = xs[i]
+    ay = ys[i]
+    bx = ax
+    by = ay
+    if smooth
+      if i > 0
+        ax = (xs[i] + xs[i - 1]) / 2
+        ay = (ys[i] + ys[i - 1]) / 2
+      end
+      if i < n - 1
+        bx = (xs[i] + xs[i + 1]) / 2
+        by = (ys[i] + ys[i + 1]) / 2
+      end
+    end
+    for k in sides
+      a = k * 6.283185307179586 / sides
+      b = (k + 1) % sides * 6.283185307179586 / sides
+      ca = cos(a)
+      sa = sin(a)
+      cb = cos(b)
+      sb = sin(b)
+      if r1 > 0.0
+        _corner(d, r1 * ca, y1, -r1 * sa, ax * ca, ay, -ax * sa)
+        _corner(d, r1 * cb, y1, -r1 * sb, ax * cb, ay, -ax * sb)
+        _corner(d, r2 * cb, y2, -r2 * sb, bx * cb, by, -bx * sb)
+      end
+      if r2 > 0.0
+        _corner(d, r1 * ca, y1, -r1 * sa, ax * ca, ay, -ax * sa)
+        _corner(d, r2 * cb, y2, -r2 * sb, bx * cb, by, -bx * sb)
+        _corner(d, r2 * ca, y2, -r2 * sa, bx * ca, by, -bx * sa)
+      end
+    end
+  end
+  ret d
+end
+
+fn lathe(outline f64[], color) Model = _model(_finish("", _lathe(outline, 48, true)), color)
+
+fn tube(bottom f64, top f64, height f64, color) Model
+  key = _name("tube", bottom, top, height)
+  m = _known(key)
+  if m == null
+    y = height / 2
+    m = _finish(key, _lathe([0, -y, bottom, -y, top, y, 0, y], 40, false))
+  end
+  ret _model(m, color)
+end
+
+fn cylinder(radius f64, height f64, color) Model = tube(radius, radius, height, color)
+
+fn cone(radius f64, height f64, color) Model = tube(radius, 0, height, color)
+
+fn sphere(radius f64, color) Model
+  key = _name("sphere", radius, 0, 0)
+  m = _known(key)
+  if m == null
+    p = new f64[0]
+    for i in 25
+      a = (i - 12) * 3.141592653589793 / 24
+      r = radius * cos(a)
+      if i == 0 or i == 24: r = 0.0
+      push(p, r)
+      push(p, radius * sin(a))
+    end
+    m = _finish(key, _lathe(p, 40, true))
+  end
+  ret _model(m, color)
+end
+
+fn ring(radius f64, thickness f64, color) Model
+  key = _name("ring", radius, thickness, 0)
+  m = _known(key)
+  if m == null
+    p = new f64[0]
+    for i in 17
+      a = i * 6.283185307179586 / 16
+      push(p, radius + thickness / 2 * cos(a))
+      push(p, thickness / 2 * sin(a))
+    end
+    m = _finish(key, _lathe(p, 48, true))
+  end
+  ret _model(m, color)
+end
+
+# A ball of 8 rings with 16 corners each, its parts moved apart to the eight corners of the box.
+fn soft_box(width f64, height f64, depth f64, edge f64, top f64, color) Model
+  edge = min(edge, min(width, min(height, depth)) * 0.499)
+  key = _name("soft", width, height, depth) + _name(" ", edge, top, 0)
+  m = _known(key)
+  if m == null
+    d = new f32[0]
+    let size f64[] = [width / 2, height / 2, depth / 2, edge, top]
+    for ring_ in 7
+      for k in 16
+        for c in [0, 1, 3, 0, 3, 2]: _soft_corner(d, ring_ + c / 2, (k + c % 2) % 16, size)
+      end
+    end
+    for k in [0, 8, 4, 0, 12, 8]: _soft_corner(d, 0, k, size)
+    for k in [0, 4, 8, 0, 8, 12]: _soft_corner(d, 7, k, size)
+    m = _finish(key, d)
+  end
+  ret _model(m, color)
+end
+
+fn _soft_corner(d f32[], ring_, k, size f64[])
+  edge = size[3]
+  a = (ring_ * 30 - 90 if ring_ < 4 else (ring_ - 4) * 30) * 0.017453292519943295
+  quarter = k / 4
+  b = (quarter * 90 + k % 4 * 30) * 0.017453292519943295
+  nx = cos(a) * cos(b)
+  ny = sin(a)
+  nz = -cos(a) * sin(b)
+  y = ny * edge + (size[1] - edge if ring_ > 3 else edge - size[1])
+  x = nx * edge + (size[0] - edge if quarter % 3 == 0 else edge - size[0])
+  z = nz * edge + (size[2] - edge if quarter > 1 else edge - size[2])
+  narrow = 1 + (size[4] - 1) * (y + size[1]) / (2 * size[1])
+  up = ny + (1 - size[4]) * (abs(nx) * size[0] + abs(nz) * size[2]) / (2 * size[1])
+  long_ = sqrt(nx * nx + up * up + nz * nz)
+  _corner(d, x * narrow, y, z * narrow, nx / long_, up / long_, nz / long_)
+end
+
+global _grounds Model[]
+# All flat grounds, for modules.
+fn grounds3d() Model[]
+  all = new Model[0]
+  if _grounds != null
+    for i, g in _grounds
+      if _in_place(i, _first_ground): push(all, g)
+    end
+  end
+  ret all
+end
+
+fn ground(color) Model
+  m = put(box(2000, 1, 2000, color), 0, -0.5, 0)
+  m.shine = 0
+  if _grounds == null: _grounds = new Model[0]
+  push(_grounds, m)
+  ret m
+end
+
+# --- hilly ground ---
+global _lands _Land[]
+const _SQUARES = 96
+
+fn _hash(x, y, seed) f64
+  h = x * 374761393 + y * 668265263 + seed * 1274126177
+  h = (h ^ h >> 13 & 0x7FFFF) * 1274126177
+  ret float((h ^ h >> 16 & 0xFFFF) & 0xFFFF) / 65535
+end
+
+fn _noise(x f64, y f64, seed) f64
+  ix = int(floor(x))
+  iy = int(floor(y))
+  fx = x - ix
+  fy = y - iy
+  fx = fx * fx * (3 - 2 * fx)
+  fy = fy * fy * (3 - 2 * fy)
+  a = _hash(ix, iy, seed) * (1 - fx) + _hash(ix + 1, iy, seed) * fx
+  b = _hash(ix, iy + 1, seed) * (1 - fx) + _hash(ix + 1, iy + 1, seed) * fx
+  ret a * (1 - fy) + b * fy
+end
+
+# Hills around a flat middle, where the action is.
+fn _hill(x f64, z f64, size f64, height f64, seed) f64
+  k = 5 / size
+  h = _noise(x * k + 50, z * k + 50, seed) * 0.6 + _noise(x * k * 2.3 + 90, z * k * 2.3 + 90, seed + 1) * 0.28 + _noise(x * k * 6 + 200, z * k * 6 + 200, seed + 2) * 0.12
+  far = sqrt(x * x + z * z) / size * 2
+  flat = max(0.0, min(1.0, (far - 0.12) / 0.5))
+  ret h * h * 1.6 * height * flat * flat * (3 - 2 * flat)
+end
+
+fn land(size f64, height f64, seed, color) Model
+  n = _SQUARES
+  d = new f32[0]
+  step = size / n
+  w = n + 3
+  high = new f64[w * w]                        # one more around, for the directions at the edge
+  for i in w
+    for j in w: high[i * w + j] = _hill((i - 1) * step - size / 2, (j - 1) * step - size / 2, size, height, seed)
+  end
+  for i in n
+    for j in n
+      for c in [0, 1, 3, 0, 3, 2]              # corners of one square
+        a = i + 1 + c / 2
+        b = j + 1 + c % 2
+        nx = high[(a - 1) * w + b] - high[(a + 1) * w + b]
+        nz = high[a * w + b - 1] - high[a * w + b + 1]
+        long_ = sqrt(nx * nx + nz * nz + 4 * step * step)
+        _corner(d, (a - 1) * step - size / 2, high[a * w + b], (b - 1) * step - size / 2, nx / long_, 2 * step / long_, nz / long_)
+      end
+    end
+  end
+  m = _model(_finish("land", d), color)
+  if _lands == null: _lands = new _Land[0]
+  push(_lands, _Land(m, size, high, null))
+  ret m
+end
+
+# A model of your own that is hilly ground, f(x, z) high, for `size` metres around its middle: std/physics, people and bicycles stand on it.
+fn land_shape(m Model, size f64, f fn(f64, f64) f64) Model
+  m._mesh.key = "land"
+  if _lands == null: _lands = new _Land[0]
+  for l in _lands
+    if l.model == m                            # another height to stand on
+      l.size = size
+      l.high = null
+      l.shape = f
+      ret m
+    end
+  end
+  push(_lands, _Land(m, size, null, f))
+  ret m
+end
+
+# All hilly grounds, for modules.
+fn lands3d() Model[]
+  all = new Model[0]
+  if _lands != null
+    for i, l in _lands
+      if _in_place(i, _first_land): push(all, l.model)
+    end
+  end
+  ret all
+end
+
+# The height of the ground at x,z of the world; -1000000 beside it.
+fn land_height(m Model, x f64, z f64) f64
+  if _lands == null: ret m.y
+  for l in _lands
+    if l.model._mesh != m._mesh: continue
+    if l.shape != null
+      if abs(x - m.x) > l.size / 2 or abs(z - m.z) > l.size / 2: ret -1000000
+      f = l.shape
+      ret m.y + f(x - m.x, z - m.z)
+    end
+    step = l.size / _SQUARES
+    fx = (x - m.x + l.size / 2) / step
+    fz = (z - m.z + l.size / 2) / step
+    if fx < 0.0 or fz < 0.0 or fx >= _SQUARES or fz >= _SQUARES: ret -1000000
+    i = int(fx)
+    j = int(fz)
+    fx -= i
+    fz -= j
+    at = (i + 1) * (_SQUARES + 3) + j + 1
+    a = l.high[at]
+    b = l.high[at + 1]
+    c = l.high[at + _SQUARES + 3]
+    d = l.high[at + _SQUARES + 4]
+    ret m.y + (a + (b - a) * fz + (d - b) * fx if fz > fx else a + (c - a) * fx + (d - c) * fz)
+  end
+  ret m.y
+end
+
+# --- scene ---
+fn camera(x f64, y f64, z f64, look_x f64, look_y f64, look_z f64)
+  _look_x = look_x
+  _look_y = look_y
+  _look_z = look_z
+  dx = x - look_x
+  dy = y - look_y
+  dz = z - look_z
+  _far = max(sqrt(dx * dx + dy * dy + dz * dz), 0.001)
+  _side = atan2(dx, dz) * 57.29577951308232
+  _up = atan2(dy, sqrt(dx * dx + dz * dz)) * 57.29577951308232
+end
+
+fn sun(x f64, y f64, z f64)
+  size = max(sqrt(x * x + y * y + z * z), 0.000001)
+  _sun_x = x / size
+  _sun_y = y / size
+  _sun_z = z / size
+end
+
+fn sky(top_color, horizon_color)
+  _sky_top = top_color
+  _sky_low = horizon_color
+end
+
+fn fog(distance f64): _fog = distance
+
+fn on_frame(f fn(f64)): _step = f
+
+fn wind(x f64, z f64)
+  _wind_x = x
+  _wind_z = z
+end
+
+# Where the mouse is in the picture: x, y, 1 if its left button is held down, the width and the height of the picture.
+fn mouse3d() f64[]
+  let p i32[2]
+  let area i32[4]
+  _cursor(p)
+  _in_window(_window, p)
+  _size(_window, area)
+  ret [float(p[0]), float(p[1]), 1.0 if key_now3d(1) else 0.0, float(area[2]), float(area[3])]
+end
+
+fn key_down(key) bool = not _no_keys and key_now3d(key)
+fn key_now3d(key) bool = _front() == _window and _key_state(key) & 0x8000 != 0
+
+# --- drawing ---
+# m._place = above * (move, turn and scale of m)
+fn _place_all(m Model, above f32[])
+  if not m.visible: ret
+  a = m.rx * 0.017453292519943295
+  b = m.ry * 0.017453292519943295
+  c = m.rz * 0.017453292519943295
+  sa = sin(a)
+  ca = cos(a)
+  sb = sin(b)
+  cb = cos(b)
+  sc = sin(c)
+  cc = cos(c)
+  let l f64[16]             # turned by rz, then rx, then ry
+  l[0] = (cb * cc + sb * sa * sc) * m.sx
+  l[1] = ca * sc * m.sx
+  l[2] = (cb * sa * sc - sb * cc) * m.sx
+  l[4] = (sb * sa * cc - cb * sc) * m.sy
+  l[5] = ca * cc * m.sy
+  l[6] = (sb * sc + cb * sa * cc) * m.sy
+  l[8] = sb * ca * m.sz
+  l[9] = -sa * m.sz
+  l[10] = cb * ca * m.sz
+  l[12] = m.x
+  l[13] = m.y
+  l[14] = m.z
+  l[15] = 1
+  to = m._place
+  for column in 4
+    at = column * 4
+    for row in 4
+      if above == null: to[at + row] = l[at + row]
+      else: to[at + row] = above[row] * l[at] + above[row + 4] * l[at + 1] + above[row + 8] * l[at + 2] + above[row + 12] * l[at + 3]
+    end
+  end
+  for part in m.parts: _place_all(part, to)
+end
+
+fn _bind(mesh _Mesh)
+  if mesh.buffer == 0
+    generate = _find_ip("glGenBuffers")
+    fill = _find_ilpi("glBufferData")
+    let id i32[1]
+    generate(1, id)
+    mesh.buffer = id[0]
+    _bind_buffer(0x8892, mesh.buffer)
+    fill(0x8892, len(mesh.data) * 4, mesh.data, 0x88E4)
+    _measure(mesh)
+    mesh.data = null        # the graphics card has its own copy
+  end
+  _bind_buffer(0x8892, mesh.buffer)
+  _attribute(0, 3, 0x1406, 0, 24, 0)
+  _attribute(1, 3, 0x1406, 0, 24, 12)
+  if mesh.links == 0
+    if _at_used
+      _no_attribute(2)
+      plain = _find_ifff("glVertexAttrib3f")
+      plain(2, 0, 0, 0)
+    end
+    _at_used = false
+    ret
+  end
+  if mesh.at_buffer == 0
+    generate = _find_ip("glGenBuffers")
+    fill = _find_ilpi("glBufferData")
+    let ids i32[2]
+    generate(2, ids)
+    mesh.at_buffer = ids[0]
+    mesh.order_buffer = ids[1]
+    _bind_buffer(0x8892, mesh.at_buffer)
+    fill(0x8892, len(mesh.at) * 4, mesh.at, 0x88E4)
+    _bind_buffer(0x8893, mesh.order_buffer)
+    fill(0x8893, len(mesh.order) * 4, mesh.order, 0x88E4)
+    mesh.at = null
+    mesh.order = null
+  end
+  _bind_buffer(0x8893, mesh.order_buffer)
+  _bind_buffer(0x8892, mesh.at_buffer)
+  _attribute(2, 3, 0x1406, 0, 12, 0)
+  if not _at_used: _use_attribute(2)
+  _at_used = true
+end
+
+fn _measure(mesh _Mesh)
+  if mesh.size != null or mesh.data == null: ret
+  d = mesh.data
+  s = [d[0] + 0.0, d[1], d[2], d[0], d[1], d[2]]
+  for i in mesh.count
+    for k in 3
+      v = d[i * 6 + k]
+      if v < s[k]: s[k] = v
+      if v > s[3 + k]: s[3 + k] = v
+    end
+  end
+  mesh.size = s
+end
+
+fn _draw_all(m Model, shadow bool)
+  if not m.visible: ret
+  if m._mesh != null
+    if m.paint != null and m.paint.color.id == 0: _send_picture(m.paint.color)
+    _bind(m._mesh)
+    if shadow: _uniform_matrix(_shadow_place_at, 1, 0, m._place)
+    else
+      _uniform_matrix(_place_at, 1, 0, m._place)
+      _set_color(_color_at, m.color if m.paint == null else m.paint.tint)
+      _uniform_f(_shine_at, m.shine)
+      _uniform_f(_glow_at, m.glow)
+    end
+    if m.paint != null
+      _uniform_f(_shadow_painted_at if shadow else _painted_at, (3 if m.paint.hair else 1) + m.paint.cut)
+      use_picture3d(m.paint.color, 1)
+      if m.paint.both: _disable(0x0B44)
+    end
+    if m.pattern == 18 and not shadow: _uniform_f(_painted_at, 5)     # an eye
+    draw3d(m)
+    if m.pattern == 18 and not shadow: _uniform_f(_painted_at, 0)
+    if m.paint != null
+      _uniform_f(_shadow_painted_at if shadow else _painted_at, 0)
+      if m.paint.both: _enable(0x0B44)
+    end
+  end
+  for part in m.parts: _draw_all(part, shadow)
+end
+
+fn _set_color(at, c): _uniform_3f(at, (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+
+# A matrix from three rows: each is a direction, its scale and the point where it is 0.
+fn _rows(rows f64[], x f64, y f64, z f64) f32[]
+  m = new f32[16]
+  for r in 3
+    a = rows[r * 3]
+    b = rows[r * 3 + 1]
+    c = rows[r * 3 + 2]
+    m[r] = a
+    m[4 + r] = b
+    m[8 + r] = c
+    m[12 + r] = -(a * x + b * y + c * z)
+  end
+  m[15] = 1
+  ret m
+end
+
+fn _draw()
+  let area i32[4]
+  _size(_window, area)
+  width = area[2]
+  height = area[3]
+  if width == 0 or height == 0: ret
+  if _painter != null
+    _painter(width, height)
+    ret
+  end
+  _place_all(_scene, null)
+
+  # The camera: ahead, right and above are its directions.
+  side = _side * 0.017453292519943295
+  up = _up * 0.017453292519943295
+  fx = -sin(side) * cos(up)
+  fy = -sin(up)
+  fz = -cos(side) * cos(up)
+  eye_x = _look_x - fx * _far
+  eye_y = _look_y - fy * _far
+  eye_z = _look_z - fz * _far
+  rx = cos(side)
+  rz = -sin(side)
+  ux = -rz * fy
+  uy = rz * fx - rx * fz
+  uz = rx * fy
+  high = 0.41421356237309503     # half of the picture at distance 1: 45 degrees from bottom to top
+  wide_ = high * width / height
+
+  # The sun's own camera, which sees the part of the scene around the point we look at.
+  size = max(_far * 1.1, 4.0)
+  flat = sqrt(_sun_x * _sun_x + _sun_z * _sun_z)
+  ax = 1.0
+  az = 0.0
+  if flat > 0.0001
+    ax = _sun_z / flat
+    az = -_sun_x / flat
+  end
+  bx = _sun_y * az
+  by = _sun_z * ax - _sun_x * az
+  bz = -_sun_y * ax
+  deep = size * 4
+  shade = _rows([ax / size, 0, az / size, bx / size, by / size, bz / size, -_sun_x / deep, -_sun_y / deep, -_sun_z / deep],
+    _look_x, _look_y, _look_z)
+  if _shadow_frame != 0
+    _bind_frame(0x8D40, _shadow_frame)
+    _viewport(0, 0, _SHADOW, _SHADOW)
+    _clear(0x100)
+    _use_program(_shadow_program)
+    _uniform_matrix(_where(_shadow_program, "view"), 1, 0, shade)
+    _enable(0x8037)
+    _offset(1.5, 2)
+    _draw_all(_scene, true)
+    _disable(0x8037)
+    _bind_frame(0x8D40, 0)
+  end
+
+  _viewport(0, 0, width, height)
+  _clear(0x4100)
+  _use_program(_sky_program)
+  _uniform_3f(_where(_sky_program, "ahead"), fx, fy, fz)
+  _uniform_3f(_where(_sky_program, "right"), rx * wide_, 0, rz * wide_)
+  _uniform_3f(_where(_sky_program, "above"), ux * high, uy * high, uz * high)
+  _set_color(_where(_sky_program, "top"), _sky_top)
+  _set_color(_where(_sky_program, "low"), _sky_low)
+  _uniform_3f(_where(_sky_program, "sun"), _sun_x, _sun_y, _sun_z)
+  _disable(0x0B71)
+  _bind(_full)
+  _draw_arrays(4, 0, 3)
+  _enable(0x0B71)
+
+  # Things nearer than `near` or farther than `end_` are cut off.
+  near = _far * 0.02
+  end_ = _far * 40 + 1000
+  view = _rows([rx / wide_, 0, rz / wide_, ux / high, uy / high, uz / high, fx, fy, fz], eye_x, eye_y, eye_z)
+  k = (end_ + near) / (end_ - near)
+  for column in 4
+    ahead = view[column * 4 + 2]
+    view[column * 4 + 2] = ahead * k
+    view[column * 4 + 3] = ahead
+  end
+  view[14] = view[14] - 2 * end_ * near / (end_ - near)
+  _use_program(_program)
+  _uniform_matrix(_where(_program, "view"), 1, 0, view)
+  _uniform_matrix(_where(_program, "shade"), 1, 0, shade)
+  _uniform_3f(_where(_program, "eye"), eye_x, eye_y, eye_z)
+  _uniform_3f(_where(_program, "sun"), _sun_x, _sun_y, _sun_z)
+  _set_color(_where(_program, "top"), _sky_top)
+  _set_color(_where(_program, "low"), _sky_low)
+  _uniform_f(_where(_program, "fog"), _fog)
+  if _shadow_frame != 0
+    _uniform_f(_where(_program, "size"), _SHADOW)
+    _bind_texture(0x0DE1, _shadow_picture)      # painting a picture in between may have put another one there
+  end
+  _draw_all(_scene, false)
+  captions3d(width, height)
+end
+
+# --- letters in front of the scene ---
+fn screen_text(x, y, text str, size, color) Caption
+  c = Caption(x, y, text, size, color, true, null, 0, 0, null, 0, 0)
+  push(_captions, c)
+  ret c
+end
+
+# A picture in front of the scene, for maps and gauges: fill screen_points3d(c), blue green red and how solid for each point, from the lowest row up.
+fn screen_picture(x, y, width, height) Caption
+  c = Caption(x, y, null, -1, 0, true, null, 0, 0, new bytes[width * height * 4], width, height)
+  push(_captions, c)
+  ret c
+end
+
+fn screen_points3d(c Caption) ptr = c._points
+
+# For std/menu: only these are drawn instead of all others; null for the usual ones again.
+global _only Caption[]
+fn only_captions3d(list Caption[]): _only = list
+
+# A plain area of one color, solid 0 .. 1, in front of the scene: new_box3d() for only_captions3d().
+fn new_box3d(x, y, width, height, color, solid f64) Caption = Caption(x, y, null, -2, color, true, null, int(solid * 1000), 0, null, width, height)
+fn screen_box(x, y, width, height, color, solid f64) Caption
+  c = new_box3d(x, y, width, height, color, solid)
+  push(_captions, c)
+  ret c
+end
+
+fn box_size(c Caption, width, height)
+  c._width = width
+  c._height = height
+end
+
+# One picture with nothing but the captions of only_captions3d(), while a program is still getting ready.
+fn show_captions3d(color)
+  poll_window()
+  let area i32[4]
+  _size(_window, area)
+  _viewport(0, 0, area[2], area[3])
+  _clear_color(float(color >> 16 & 255) / 255, float(color >> 8 & 255) / 255, float(color & 255) / 255, 1)
+  _clear(0x4100)
+  captions3d(area[2], area[3])
+  _swap(_dc)
+end
+
+fn _draw_captions(list Caption[], height)
+  place = _find_ii("glWindowPos2i")
+  _use_program(0)
+  _disable(0x0B71)
+  _enable(0x0BE2)
+  _blend(0x302, 0x303)
+  for c in list
+    if c.visible and c.size == -2
+      let area i32[4]
+      _whole_number(0x0BA2, area)                       # how big the picture is
+      w = 2.0 / area[2]
+      h = 2.0 / area[3]
+      _color4(float(c.color >> 16 & 255) / 255, float(c.color >> 8 & 255) / 255, float(c.color & 255) / 255, c._drawn_size / 1000.0)
+      _plain_box(c.x * w - 1, 1 - (c.y + c._height) * h, (c.x + c._width) * w - 1, 1 - c.y * h)
+    elif c.visible and c.text == null and c.size == -1
+      place(c.x, height - c.y - c._height)
+      _draw_pixels(c._width, c._height, 0x80E1, 0x1401, c._points)
+    elif c.visible and c.text != null and len(c.text) > 0
+      if c._drawn == null or c._drawn != c.text or c._drawn_size != c.size or c._drawn_color != c.color: _write_caption(c)
+      place(c.x, height - c.y - c._height)
+      _draw_pixels(c._width, c._height, 0x80E1, 0x1401, c._points)
+    end
+  end
+  _disable(0x0BE2)
+  _enable(0x0B71)
+end
+
+global _letter_sizes i32[] = []
+global _letter_fonts ptr[] = []
+fn _write_caption(c Caption)
+  dc = _memory_dc(null)
+  let font ptr = null
+  for i, size_ in _letter_sizes
+    if size_ == c.size: font = _letter_fonts[i]
+  end
+  if font == null
+    font = _new_font(-c.size, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, wide("Segoe UI"))
+    push(_letter_sizes, c.size)
+    push(_letter_fonts, font)
+  end
+  _select(dc, font)
+  w = wide(c.text)
+  n = 0
+  while w[n * 2] != 0 or w[n * 2 + 1] != 0: n += 1
+  let size i32[2]
+  _extent(dc, w, n, size)
+  about = new bytes[40]
+  store(about, 40)
+  store(about + 4, size[0])
+  store(about + 8, size[1])
+  about[12] = 1
+  about[14] = 32
+  let bits ptr = null
+  picture = _bitmap(dc, about, 0, addr(bits), null, 0)
+  _select(dc, picture)
+  _letters(dc, 0xFFFFFF)
+  _back_mode(dc, 1)
+  _text_out(dc, 0, 0, w, n)
+  c._width = size[0]
+  c._height = size[1]
+  c._points = new bytes[size[0] * size[1] * 4 + 4]
+  for i in size[0] * size[1]: store(c._points + i * 4, bits[i * 4 + 1] << 24 | c.color & 0xFFFFFF)     # white letters: brightness is solidity
+  c._drawn = c.text
+  c._drawn_size = c.size
+  c._drawn_color = c.color
+  _delete_dc(dc)
+  _delete(picture)
+end
+
+# --- for std/film, which draws the same models in its own way ---
+fn stage3d() Stage3d
+  ret Stage3d(null if _hidden else _window, _dc, _scene, _look_x, _look_y, _look_z, _far, _side, _up, _sun_x, _sun_y, _sun_z, _sky_top, _sky_low, _fog)
+end
+
+# Where the camera is.
+fn eye3d() f64[]
+  a = _side * 0.017453292519943295
+  b = _up * 0.017453292519943295
+  ret [_look_x + _far * cos(b) * sin(a), _look_y + _far * sin(b), _look_z + _far * cos(b) * cos(a)]
+end
+
+fn paint3d(f fn(i32, i32)): _painter = f
+
+global _anew = true
+fn anew3d(): _anew = true       # for modules: another scene begins (a cut), who does something now is shown already doing it
+fn is_anew3d() bool = _anew     # true until time goes on
+global _frames3 = 0
+fn frame3d() i32 = _frames3   # how many steps there were
+
+fn step3d(dt f64)
+  _frames3 += 1
+  if not _still
+    if _step != null and not _no_keys: _step(dt)
+    if _workers != null
+      for work in _workers: work(dt)
+    end
+    if dt > 0.0: _anew = false
+  end
+  if _over != null: _over(dt)
+end
+
+# For std/menu: f(dt) is called before each picture, after all else.
+global _over fn(f64)
+global _still = false
+global _no_keys = false
+fn over3d(f fn(f64)): _over = f
+
+# still: the world stands still.  no_keys: it goes on, but key_down() says no and the step of on_frame() is not called.
+fn hold3d(still bool, no_keys bool)
+  _still = still
+  _no_keys = no_keys
+end
+fn held3d() bool = _still
+
+# For modules: call f(dt) before each picture, after the step of the program.
+fn each_frame3d(f fn(f64))
+  if _workers == null: _workers = new (fn(f64))[0]
+  push(_workers, f)
+end
+
+# Something splashed, broke or rubbed: many bits of a size (metres) with a speed. std/film draws them; without it nothing happens.
+#   kinds: "hit" "wheel" "splash" "smoke" "sparks"
+fn effect3d(kind str, x f64, y f64, z f64, vx f64, vy f64, vz f64, many f64, size f64)
+  if _effect != null: _effect(kind, [x, y, z, vx, vy, vz, many, size])
+end
+
+fn on_effect3d(f fn(str, f64[])): _effect = f
+
+global _effect fn(str, f64[])
+
+# --- what makes a noise. std/sound plays it; without it nothing happens ---
+global _noisy fn(str, f64[])
+global _hum fn(str, Model, f64, f64)
+global _recorder fn(i32) i32[]
+global _under fn(f64, f64) str
+global _sound_mode = 0      # 0 is heard, 1 goes into a video, 2 nobody listens
+
+# Something happened: "step_stone" "hit_metal" "splash" "car_door" ... `size` 1 is usual; bigger things sound deeper.
+fn noise3d(kind str, x f64, y f64, z f64, power f64, size f64)
+  if _noisy != null and _sound_mode < 2: _noisy(kind, [x, y, z, power, size])
+end
+
+# Something goes on: call it in every frame while it does. "engine": power is the gas 0 .. 1, speed its turns a minute; else speed is the pitch.
+fn hum3d(kind str, m Model, power f64, speed f64)
+  if _hum != null and _sound_mode < 2: _hum(kind, m, power, speed)
+end
+
+fn on_noise3d(f fn(str, f64[]), g fn(str, Model, f64, f64))
+  _noisy = f
+  _hum = g
+end
+
+fn on_record3d(f fn(i32) i32[]): _recorder = f
+
+# The next n moments (48000 a second) of all that sounds, left and right in one number; null without sound.
+fn record3d(n) i32[]
+  if _recorder == null: ret null
+  ret _recorder(n)
+end
+
+fn sound_mode3d(mode): _sound_mode = mode
+
+# A film is only looked through for mistakes: what takes long to make and nobody hears may be left out.
+global _quick = false
+fn quick3d(on bool): _quick = on
+
+fn is_quick3d() bool = _quick
+
+extern _new_file "kernel32.dll" "CreateFileW" (ptr, i32, i32, ptr, i32, i32, ptr) ptr
+extern _put_file "kernel32.dll" "WriteFile" (ptr, ptr, i32, ptr, ptr) i32
+extern _shut_file "kernel32.dll" "CloseHandle" (ptr) i32
+
+# Saves what sounds in the next n moments as a .wav; each(k) is called after every 2000 of them, or null.
+fn save_waves3d(path str, n, each fn(i32)) bool
+  all = new i32[n]
+  at = 0
+  while at < n
+    many = min(n - at, 2000)
+    part = record3d(many)
+    if part != null
+      for i in many: all[at + i] = part[i]
+    end
+    if each != null: each(at / 2000)
+    at += many
+  end
+  ret write_waves3d(path, all)
+end
+
+# Two numbers of 16 bits for each moment, left and right, 48000 moments a second.
+fn write_waves3d(path str, all i32[]) bool
+  n = len(all)
+  head = [0x46464952, n * 4 + 36, 0x45564157, 0x20746D66, 16, 0x20001, 48000, 192000, 0x100004, 0x61746164, n * 4]
+  f = _new_file(wide(path), 0x40000000, 0, null, 2, 128, null)
+  if address(f) == -1: ret false
+  done = 0
+  ok = _put_file(f, head, 44, addr(done), null) != 0 and _put_file(f, all, n * 4, addr(done), null) != 0
+  _shut_file(f)
+  ret ok
+end
+
+# While a film only passes, with no picture made of it, nobody sees the models: feathers and faces need not be drawn anew. For modules.
+global _watched = true
+fn watch3d(on bool): _watched = on
+
+fn watched3d() bool = _watched
+
+fn sounding3d() i32 = _sound_mode
+
+# What feet walk on at a place: stone wood grass sand snow wet.
+fn floor3d(f fn(f64, f64) str): _under = f
+
+global _cover = ""
+# How high the ground is where somebody walks: std/physics answers with its solid things.
+global _solid fn(f64, f64, f64) f64
+fn on_solid3d(f fn(f64, f64, f64) f64): _solid = f
+
+fn solid3d(x f64, y f64, z f64) f64 = y if _solid == null else _solid(x, y, z)
+
+fn cover3d(name str): _cover = name           # "wet" "snow" or "": what the weather puts on it
+
+fn under3d(x f64, z f64) str
+  name = "stone" if _under == null else _under(x, z)
+  if _cover == "snow" and name != "wood": ret "snow"
+  if _cover == "wet" and name == "stone": ret "wet"
+  ret name
+end
+
+fn program3d(vertex str, pixel str) i32 = _make_program(vertex, pixel)
+
+global _actors Actor3d[]
+fn actor3d(m Model, name str) Actor3d
+  if _actors == null: _actors = new Actor3d[0]
+  a = new Actor3d
+  a.model = m
+  a.name = name
+  a.number = len(_actors) + 1
+  m.who = a.number
+  push(_actors, a)
+  ret a
+end
+
+# How high above its place somebody has the head; for a car, a bicycle its middle.
+fn head_high3d(m Model) f64
+  for a in _actors
+    if a.model == m: ret a.head.y * m.sy if a.head != null and a.head.y > 0.05 else 0.9
+  end
+  ret 0.9
+end
+
+# Did the program itself move the model, b.model.x = 2 instead of b.x = 2? Then its module goes on from there.
+fn moved3d(a Actor3d) bool
+  m = a.model
+  p = a._put
+  ret p != null and (m.x != p[0] or m.y != p[1] or m.z != p[2] or m.ry != p[3])
+end
+
+fn was_placed3d(m Model)                         # somebody gave it a place
+  for a in actors3d()
+    if a.model == m: a.placed = true
+  end
+end
+fn placed3d(a Actor3d)
+  m = a.model
+  if a._put == null: a._put = new f64[4]
+  a._put[0] = m.x
+  a._put[1] = m.y
+  a._put[2] = m.z
+  a._put[3] = m.ry
+end
+
+fn actors3d() Actor3d[]
+  if _actors == null: _actors = new Actor3d[0]
+  ret _actors
+end
+
+fn place3d()
+  _place_all(_scene, null)
+end
+
+fn place_alone3d(m Model): _place_all(m, null)     # for modules: where its parts are, while it is in no scene
+
+# Make the corners of a model ready to draw and return how many there are.
+fn draw_some3d(m Model, first, many)         # after bind3d: only these places of its order
+  _draw_order(4, many, 0x1405, i64(first) * 4)
+end
+fn bind3d(m Model) i32
+  if m._mesh == null: ret 0
+  _pictures(m)
+  _bind(m._mesh)
+  ret m._mesh.links if m._mesh.links > 0 else m._mesh.count
+end
+
+fn _pictures(m Model)       # before its corners: making one may draw something else
+  if m.paint == null: ret
+  for p in [m.paint.color, m.paint.bumps, m.paint.rough, m.paint.shines]
+    if p != null and p.id == 0: _send_picture(p)
+  end
+end
+
+# Draws what bind3d made ready.
+fn draw3d(m Model)
+  mesh = m._mesh
+  if mesh.links > 0: _draw_order(4, mesh.links, 0x1405, 0)
+  else: _draw_arrays(4, 0, mesh.count)
+end
+
+# Puts a picture into place number `unit` for the graphics card. The first time it is unpacked and sent there.
+fn use_picture3d(p Picture3d, unit)
+  if p.id == 0: _send_picture(p)
+  _texture_unit(0x84C0 + unit)
+  _bind_texture(0x0DE1, p.id)
+  _texture_unit(0x84C0)
+end
+
+# It may be needed in the middle of drawing: the places 0 and 1 hold afterwards what they held before.
+fn _send_picture(p Picture3d)
+  let was i32[4]
+  held = [0, 0]
+  for i in 2
+    _texture_unit(0x84C1 - i)
+    _whole_number(0x8069, was)
+    held[1 - i] = was[0]
+  end
+  _unpack_picture(p)
+  for i in 2
+    _texture_unit(0x84C1 - i)
+    _bind_texture(0x0DE1, held[1 - i])
+  end
+end
+
+fn _unpack_picture(p Picture3d)
+  if p.make != null
+    p.make(p)
+    ret
+  end
+  let points ptr = null
+  if p.file != null
+    if _plus == null
+      ask = [1, 0, 0, 0, 0, 0]
+      _plus_start(addr(_plus), ask, null)
+    end
+    let raw ptr = p.file
+    let picture ptr = null
+    _plus_open(_stream(raw, len(p.file)), addr(picture))
+    if picture == null
+      print("a picture in a model cannot be read: it has to be .png or .jpg")
+      exit(3)
+    end
+    let n i32[1]
+    _plus_wide(picture, n)
+    p.width = n[0]
+    _plus_high(picture, n)
+    p.height = n[0]
+    let whole i32[] = [0, 0, p.width, p.height]
+    let lock i64[] = new i64[4]
+    _plus_lock(picture, whole, 1, 0x26200A, lock)
+    points = pointer(lock[2])
+    _make_picture(p, points)
+    _plus_free(picture, lock)
+    _plus_drop(picture)
+  else
+    points = p.points
+    _make_picture(p, points)
+    p.points = null
+  end
+end
+
+# A picture as the text of a .png or .jpg file, also when it is on the graphics card already.
+fn picture_file3d(p Picture3d) str
+  if p.file != null: ret p.file
+  if p.id == 0 and p.make != null: p.make(p)
+  if p.points != null: ret png3d(p.points, p.width, p.height, true, false)
+  points = pixels(p.width * p.height * 4)
+  _bind_texture(0x0DE1, p.id)
+  _tex_back(0x0DE1, 0, 0x80E1, 0x1401, points)
+  ret png3d(points, p.width, p.height, true, false)
+end
+
+fn _make_picture(p Picture3d, points ptr)
+  let id i32[1]
+  _gen_textures(1, id)
+  p.id = id[0]
+  _bind_texture(0x0DE1, p.id)
+  _tex_image(0x0DE1, 0, 0x8058, p.width, p.height, 0, 0x80E1, 0x1401, points)
+  smaller = _find_i("glGenerateMipmap")
+  if smaller != null: smaller(0x0DE1)
+  _tex_set(0x0DE1, 0x2801, 0x2703 if smaller != null else 0x2601)
+  _tex_set(0x0DE1, 0x2800, 0x2601)
+  _tex_float(0x0DE1, 0x84FE, 8)                # sharp also where it is seen from the side
+end
+
+# A model that has pictures on it. points: as for mesh3d, but each corner once; at: three numbers for each: where it lies on the picture, how much it is skin.
+global _plain Picture3d       # one white point, for paint without a picture
+fn painted3d(points f32[], at f32[], order i32[], paint Paint3d) Model
+  if paint.color == null
+    if _plain == null
+      _plain = new Picture3d
+      _plain.width = 1
+      _plain.height = 1
+      _plain.points = "\xFF\xFF\xFF\xFF"
+    end
+    paint.color = _plain
+  end
+  m = _model(_finish("", points), 0xFFFFFF)
+  m._mesh.at = at
+  m._mesh.order = order
+  m._mesh.links = len(order)
+  m.paint = paint
+  m.pattern = 26
+  m.shine = 0.3
+  ret m
+end
+
+# A picture on every side of a model and its parts, again and again every `width` metres: pictured(box(4, 3, 0.2, 0), "carpet.jpg", 2).
+# If carpet_n.jpg (bumps, as a normal map) and carpet_r.jpg (green rough, blue metal) lie beside it they are used too. A picture as wide as the side lies on it once.
+global _pictured_files = new str[0]
+global _pictured_paints = new Paint3d[0]
+fn pictured(m Model, path str, width f64) Model
+  let paint Paint3d = null
+  for i in len(_pictured_files)
+    if _pictured_files[i] == path: paint = _pictured_paints[i]
+  end
+  if paint == null
+    paint = new Paint3d
+    paint.color = _picture_file(path, true)
+    dot_ = len(path) - 1
+    while dot_ > 0 and path[dot_] != '.': dot_ -= 1
+    paint.bumps = _picture_file(path[:dot_] + "_n" + path[dot_:], false)
+    paint.rough = _picture_file(path[:dot_] + "_r" + path[dot_:], false)
+    paint.strong = 1
+    paint.tint = 0xFFFFFF
+    push(_pictured_files, path)
+    push(_pictured_paints, paint)
+  end
+  size = _picture_size(paint.color)
+  _picture_on(m, paint, width, width * size[1] / size[0])
+  ret m
+end
+
+extern _attributes_of "kernel32.dll" "GetFileAttributesW" (ptr) i32
+fn _picture_file(path str, needed bool) Picture3d
+  if _attributes_of(wide(path)) == -1
+    if not needed: ret null
+    print("no picture", path)
+    exit(3)
+  end
+  p = new Picture3d
+  p.file = read_file(path)
+  ret p
+end
+
+# Width and height without unpacking it.
+fn _picture_size(p Picture3d) f64[]
+  d = p.file
+  if d == null: ret [float(p.width), float(p.height)]
+  if len(d) > 24 and d[1] == 'P': ret [float(int(d[18]) << 8 | int(d[19])), float(int(d[22]) << 8 | int(d[23]))]
+  i = 2
+  while i + 9 < len(d)
+    k = int(d[i + 1])
+    if k >= 0xC0 and k <= 0xCF and k != 0xC4 and k != 0xC8 and k != 0xCC: ret [float(int(d[i + 7]) << 8 | int(d[i + 8])), float(int(d[i + 5]) << 8 | int(d[i + 6]))]
+    i += 2 + (int(d[i + 2]) << 8 | int(d[i + 3]))
+  end
+  ret [1.0, 1]
+end
+
+fn _picture_on(m Model, paint Paint3d, wide f64, high f64)
+  if m._mesh != null and m._mesh.data != null and m.paint == null
+    p = m._mesh.data
+    n = len(p) / 6
+    at = new f32[n * 3]
+    order = new i32[n]
+    for i in n
+      order[i] = i
+      a = i / 3 * 18                           # all corners of a triangle look from the same side
+      x = abs(p[a + 3] + p[a + 9] + p[a + 15])
+      y = abs(p[a + 4] + p[a + 10] + p[a + 16])
+      z = abs(p[a + 5] + p[a + 11] + p[a + 17])
+      o = i * 6
+      if y > x * 1.2 and y > z * 1.2
+        at[i * 3] = p[o] / wide + 0.5
+        at[i * 3 + 1] = p[o + 2] / high + 0.5
+      else
+        at[i * 3] = (p[o + 2] if x > z else p[o] + 0.0) / wide + 0.5
+        at[i * 3 + 1] = 0.5 - p[o + 1] / high
+      end
+    end
+    n_ = painted3d(p, at, order, paint)
+    m._mesh = n_._mesh
+    m.paint = paint
+    m.pattern = 26
+    m.shine = 0.3
+  end
+  for part in m.parts: _picture_on(part, paint, wide, high)
+end
+
+# Another one of the same with its own corners: what both have in common is there once.
+fn same_paint3d(m Model, points f32[]) Model
+  n = _model(_finish("", points), m.color)
+  bind3d(m)
+  n._mesh.links = m._mesh.links
+  n._mesh.at_buffer = m._mesh.at_buffer
+  n._mesh.order_buffer = m._mesh.order_buffer
+  n.paint = m.paint
+  n.pattern = m.pattern
+  n.shine = m.shine
+  n.metal = m.metal
+  n.glow = m.glow
+  n.clear = m.clear
+  ret n
+end
+
+# The same mesh once more: it takes no room of its own.
+fn same_mesh3d(m Model) Model
+  n = _model(m._mesh, m.color)
+  n.paint = m.paint
+  n.pattern = m.pattern
+  n.shine = m.shine
+  n.metal = m.metal
+  n.glow = m.glow
+  n.clear = m.clear
+  ret n
+end
+
+# The room a model needs that bends: lowest and highest x y z. Outside of it nothing is drawn.
+fn room3d(m Model, size f64[]): m._mesh.size = size
+
+# A model from raw numbers: x y z and the direction of the surface for each corner of each triangle.
+# For modules: a net of n lines with m points: corners with smooth directions. Outside is where the points run to the right and the lines go down.
+fn net3d(d f32[], g f64[], n, m, other_side bool)
+  normals = new f64[n * m * 3]
+  sign = -1.0 if other_side else 1.0
+  for i in n
+    for k in m
+      a = (max(i - 1, 0) * m + k) * 3
+      b = (min(i + 1, n - 1) * m + k) * 3
+      c = (i * m + max(k - 1, 0)) * 3
+      e = (i * m + min(k + 1, m - 1)) * 3
+      if abs(g[c] - g[e]) + abs(g[c + 1] - g[e + 1]) + abs(g[c + 2] - g[e + 2]) < 0.000001     # all points of this line are one
+        row = i + 1 if i == 0 else i - 1
+        c = (row * m + max(k - 1, 0)) * 3
+        e = (row * m + min(k + 1, m - 1)) * 3
+      end
+      direction3d(g, a, b, c, e, normals, (i * m + k) * 3, sign)
+    end
+  end
+  for i in n - 1
+    for k in m - 1
+      for q in 6
+        o = [0, 2, 3, 0, 3, 1][q] if not other_side else [0, 3, 2, 0, 1, 3][q]
+        v = ((i + o / 2) * m + k + o % 2) * 3
+        for w in 3: push(d, g[v + w])
+        for w in 3: push(d, normals[v + w])
+      end
+    end
+  end
+end
+
+# A smooth line through places with `size` numbers each, at any distance from each other: number c at the place `at` (1.5 is between the second and the third).
+fn way_point3d(w f64[], size, at f64, c) f64
+  n = len(w) / size
+  i = max(0, min(int(at), n - 2))
+  t = at - i
+  p1 = w[i * size + c]
+  p2 = w[i * size + size + c]
+  near = _way_part(w, size, i)
+  a = p2 - p1
+  b = a
+  if i > 0
+    p0 = w[i * size - size + c]
+    d = _way_part(w, size, i - 1)
+    a = near * ((p1 - p0) / d - (p2 - p0) / (d + near) + (p2 - p1) / near)
+  end
+  if i < n - 2
+    p3 = w[i * size + size * 2 + c]
+    d = _way_part(w, size, i + 1)
+    b = near * ((p2 - p1) / near - (p3 - p1) / (near + d) + (p3 - p2) / d)
+  end
+  ret p1 + t * (a + t * (3 * (p2 - p1) - 2 * a - b + t * (2 * (p1 - p2) + a + b)))
+end
+
+fn _way_part(w f64[], size, i) f64
+  s = 0.0
+  for c in size
+    d = w[i * size + size + c] - w[i * size + c]
+    s += d * d
+  end
+  ret max(sqrt(sqrt(s)), 0.001)                  # the root of the distance: no loops, and it hardly swings out
+end
+
+fn direction3d(g f64[], a, b, c, e, to f64[], at, sign f64)
+  vx = g[b] - g[a]
+  vy = g[b + 1] - g[a + 1]
+  vz = g[b + 2] - g[a + 2]
+  ux = g[e] - g[c]
+  uy = g[e + 1] - g[c + 1]
+  uz = g[e + 2] - g[c + 2]
+  x = vy * uz - vz * uy
+  y = vz * ux - vx * uz
+  z = vx * uy - vy * ux
+  s = sign / max(sqrt(x * x + y * y + z * z), 0.000000000001)
+  to[at] = x * s
+  to[at + 1] = y * s
+  to[at + 2] = z * s
+end
+
+# A lamp that belongs to a model, for modules: std/film gives its light. Places count from the holder; angle 0 shines everywhere.
+struct Lamp3d
+  holder Model
+  x f64
+  y f64
+  z f64
+  to_x f64
+  to_y f64
+  to_z f64
+  angle f64
+  color i32
+  power f64
+  no i32                    # the place it belongs to, -1 for all
+end
+
+global _lamps3 Lamp3d[]
+fn lamp3d(holder Model, x f64, y f64, z f64, to_x f64, to_y f64, to_z f64, angle f64, color, power f64) Lamp3d
+  if _lamps3 == null: _lamps3 = new Lamp3d[0]
+  l = Lamp3d(holder, x, y, z, to_x, to_y, to_z, angle, color, power, _place_no)
+  push(_lamps3, l)
+  ret l
+end
+
+fn lamps3d() Lamp3d[] = _lamps3
+
+fn mesh3d(data f32[], color) Model = _model(_finish("", data), color)
+
+# New corners for a model that bends: people, cloth. The same kind of numbers as for mesh3d.
+fn remesh3d(m Model, data f32[])
+  mesh = m._mesh
+  mesh.count = len(data) / 6
+  mesh.bent = data
+  if _window == null                           # nothing is drawn yet
+    if mesh.size == null: _measure(mesh)
+    mesh.data = data
+    ret
+  end
+  if mesh.buffer == 0: _bind(mesh)
+  _bind_buffer(0x8892, mesh.buffer)
+  fill = _find_ilpi("glBufferData")
+  fill(0x8892, len(data) * 4, data, 0x88E0)
+end
+
+# As bounds3d, but of a model that bends what it fills now, not the room it may need.
+fn filled3d(m Model) f64[]
+  if m._mesh == null: ret null
+  d = m._mesh.bent
+  if d == null or len(d) < 6: ret bounds3d(m)
+  s = [d[0] + 0.0, d[1], d[2], d[0], d[1], d[2]]
+  for i in len(d) / 6
+    for k in 3
+      v = d[i * 6 + k]
+      if v < s[k]: s[k] = v
+      if v > s[3 + k]: s[3 + k] = v
+    end
+  end
+  ret s
+end
+
+# The lowest x y z and the highest of a model without its parts, before it is moved, turned or scaled. null for a group.
+fn bounds3d(m Model) f64[]
+  if m._mesh == null: ret null
+  _measure(m._mesh)
+  ret m._mesh.size
+end
+
+# The corners of a model without its parts: six numbers for each, as for mesh3d. Also when only the graphics card still has them.
+fn corners3d(m Model) f32[]
+  mesh = m._mesh
+  if mesh == null: ret null
+  if mesh.bent != null: ret mesh.bent
+  if mesh.data != null: ret mesh.data
+  d = new f32[mesh.count * 6]
+  _read_back(0x8892, mesh.buffer, len(d), d)
+  ret d
+end
+
+# Of a model with pictures: three numbers for each corner, see painted3d; and which three corners make a triangle. null without.
+fn picture_places3d(m Model) f32[]
+  mesh = m._mesh
+  if mesh == null or mesh.links == 0: ret null
+  if mesh.at != null: ret mesh.at
+  d = new f32[mesh.count * 3]
+  _read_back(0x8892, mesh.at_buffer, len(d), d)
+  ret d
+end
+
+fn links3d(m Model) i32[]
+  mesh = m._mesh
+  if mesh == null or mesh.links == 0: ret null
+  if mesh.order != null: ret mesh.order
+  d = new i32[mesh.links]
+  _read_back(0x8893, mesh.order_buffer, len(d), d)
+  ret d
+end
+
+extern _find_illp "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i64, i64, ptr)
+fn _read_back(kind, buffer, n, to ptr)
+  _bind_buffer(kind, buffer)
+  get = _find_illp("glGetBufferSubData")
+  get(kind, 0, i64(n) * 4, to)
+end
+
+# The points of a picture, four bytes for each: blue green red and how solid; also of one that only the graphics card has. half: how often half as large.
+fn points_of3d(p Picture3d, half) ptr
+  hidden3d()
+  if p.id == 0 and p.make != null: p.make(p)
+  points = pixels((p.width >> half) * (p.height >> half) * 4)
+  _bind_texture(0x0DE1, p.id)
+  _tex_back(0x0DE1, half, 0x80E1, 0x1401, points)
+  ret points
+end
+
+# Models of the same mesh have the same number.
+fn mesh_no3d(m Model) i32
+  for i in len(_meshes)
+    if _meshes[i] == m._mesh: ret i
+  end
+  ret -1
+end
+
+# How a model was made: "box1 2 3", "sphere0.5 0 0", "tube1 1 2", "" for one of its own.
+fn kind3d(m Model) str = m._mesh.key
+
+fn wind3d() f64[] = [_wind_x, _wind_z]
+
+fn place_of3d(m Model) f32[] = m._place
+
+# Where it was in the picture before; null if it has not moved. keep_place3d() then remembers where it is.
+fn before3d(m Model) f32[]
+  a = m._was
+  b = m._place
+  if a == null
+    m._was = b[:]
+    ret null
+  end
+  for i in 16: if a[i] != b[i]: ret a
+  ret null
+end
+
+fn keep_place3d(m Model)
+  for i in 16: m._was[i] = m._place[i]
+end
+
+fn captions3d(width, height)
+  if _only != null
+    _draw_captions(_only, height)
+    ret
+  end
+  if len(_captions) > 0: _draw_captions(_captions, height)
+  if _spoken != "" and _spoken != null: _draw_spoken(width, height)
+end
+
+# What is being said, at the lower edge in the middle, in one or two lines; "" for nothing.
+global _spoken str
+global _spoken_lines Caption[]
+global _spoken_now str
+global _spoken_size = 0
+fn spoken3d(text str): _spoken = text
+
+fn _draw_spoken(width, height)
+  size = max(height / 22, 12)
+  if _spoken_now != _spoken or _spoken_size != size
+    _spoken_now = _spoken
+    _spoken_size = size
+    _spoken_lines = new Caption[0]
+    line = ""
+    for word in split(_spoken, " ")
+      if len(line) + len(word) > 86 and line != ""             # letters of two bytes: about 45 of them
+        push(_spoken_lines, new_caption3d(line, size, 0xF4F2EA))
+        line = ""
+      end
+      line = line + (" " if line != "" else "") + word
+    end
+    push(_spoken_lines, new_caption3d(line, size, 0xF4F2EA))
+  end
+  for i, c in _spoken_lines: caption3d(c, max((width - c._width) / 2, 0), height / 28 + (len(_spoken_lines) - 1 - i) * size * 5 / 4, 1)
+end
+
+# Draw one caption with its lower left corner at x,y counted from below, with some of its strength (0 .. 1).
+fn caption3d(c Caption, x, y, strength f64)
+  place = _find_ii("glWindowPos2i")
+  _use_program(0)
+  _disable(0x0B71)
+  _enable(0x0BE2)
+  _blend(0x302, 0x303)
+  _transfer(0x0D1C, strength)
+  place(x, y)
+  _draw_pixels(c._width, c._height, 0x80E1, 0x1401, c._points)
+  _transfer(0x0D1C, 1)
+  _disable(0x0BE2)
+  _enable(0x0B71)
+end
+
+fn new_caption3d(text str, size, color) Caption
+  c = Caption(0, 0, text, size, color, true, null, 0, 0, null, 0, 0)
+  _write_caption(c)
+  ret c
+end
+
+# to shows the letters of from, without drawing them again.
+fn same_letters3d(to Caption, from Caption)
+  to._drawn = from._drawn
+  to._drawn_size = from._drawn_size
+  to._drawn_color = from._drawn_color
+  to._points = from._points
+  to._width = from._width
+  to._height = from._height
+end
+
+fn caption_width3d(c Caption) i32 = c._width
+fn caption_height3d(c Caption) i32 = c._height
+fn caption_points3d(c Caption) ptr = c._points        # blue green red and how solid, from the lowest row up
+
+# Seconds since the window opened.
+fn seconds() f64
+  let now i64 = 0
+  let rate i64 = 0
+  _ticks(addr(now))
+  _tick_rate(addr(rate))
+  ret float(now - _start) / float(rate)
+end
+
+fn run3d()
+  last = seconds()
+  while poll_window()
+    now = seconds()
+    step3d(min(now - last, 0.1))
+    last = now
+    _draw()
+    _swap(_dc)
+    if seconds() - now < 0.002: sleep(5)      # hidden or without waiting for the screen: do not use the whole processor
+  end
+end
+
+global _settle = 1
+fn calm_draws3d(many): _settle = many            # for modules: so many pictures are drawn before one is saved
+
+fn save_picture(path str)
+  let size i32[2]
+  p = picture_points3d(size)
+  save_points3d(path, p, size[0], size[1])
+end
+
+# The picture as points, blue green red and one more byte each, from the lowest row up; size becomes its width and height.
+fn picture_points3d(size i32[]) ptr
+  poll_window()
+  let area i32[4]
+  _size(_window, area)
+  width = area[2] / 4 * 4
+  height = area[3]
+  for i in _settle: _draw()
+  p = pixels(width * height * 4)
+  _read_pixels(0, 0, width, height, 0x80E1, 0x1401, p)
+  _swap(_dc)
+  size[0] = width
+  size[1] = height
+  ret p
+end
+
+# A picture as the text of a .png file. Points: blue, green, red, how solid; the rows from below up, or from the top down.
+fn png3d(points ptr, width, height, down bool, solid bool) str = png(points, width, height, down, solid)
+
+# Points as blue, green, red and one more byte, from the bottom row up, into a .png or .bmp file.
+fn save_points3d(path str, points ptr, width, height)
+  if path[-4:] == ".bmp"
+    row = (width * 3 + 3) / 4 * 4
+    size = 54 + row * height
+    p = pixels(size)
+    p[0] = 'B'
+    p[1] = 'M'
+    store(p + 2, size)
+    store(p + 10, 54)
+    store(p + 14, 40)
+    store(p + 18, width)
+    store(p + 22, height)
+    p[26] = 1
+    p[28] = 24
+    for y in height
+      for x in width
+        o = 54 + y * row + x * 3
+        i = (y * width + x) * 4
+        p[o] = points[i]
+        p[o + 1] = points[i + 1]
+        p[o + 2] = points[i + 2]
+      end
+    end
+    write_file(path, str_from(p, size))
+    ret
+  end
+  write_file(path, png3d(points, width, height, false, true))
+end
+

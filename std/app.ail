@@ -1,0 +1,2935 @@
+# Programs for people: pages, fields, tables, charts. Everything finds its own place and size, looks new, and speaks Kazakh, Russian or English as your titles do.
+#   use "std/app"
+#   app("Shop")                               the first line
+#   page("Goods")                             a page; its name stands in the list at the left. What comes next is on it, from above
+#   heading("Today")   words("A line to read")
+#   f = field("Name", "")                     f.text is what stands in it; set it to change it
+#   n = number("Price", 0)                    n.number       d = day("From", "")   d.text is "2026-12-25" or ""      d = day("From", today())
+#   a = area("Note", "")   several lines      p = pick("Kind", ["Milk", "Bread"])     p.text, p.chosen (0 the first, -1 none)
+#   t = tick("Paid", false)                   t.on
+#   button("Add", on_add)                     calls  fn on_add();  a page has its first button in color.   b.off = true: cannot be pressed
+#   c = card("Sold today", "0")               a big number; c.text = money_text(x)     cards and buttons stand side by side by themselves
+#   t = table(["Name", "Price: money", "Count: number", "Day: day", "Paid: yes"], rows)     rows str[][];  t.rows = more
+#       kinds: text number money day yes time ("2026-12-25 14:05:00"), and price: money that is not added up.   a click on a head sorts;  t.chosen the chosen row or -1;  t.opened = f  for a double click;  t.totals = true  sums below   t.label = "Goods"  a name above it
+#   g = chart("bar", ["Jan", "Feb"], [10.0, 25])     bar line pie;  g.label = "Sales"  g.names = ...  g.values = ...  add_values(g, "2025", [...]) one more line
+#   image("logo.png", 120)                    its height
+#   row()  ...  end_row()                     what is between stands side by side;  p.wide = 2.0 twice as wide as the others there
+#   part("Paid").on   a part by the words on it: so a function needs no global variable for it
+#   any part:  p.hidden = true  p.off = true  p.tall = 200  p.error = "Too long"  p.tip = "help"  p.changed = f (after each change by the user)
+#   b.icon = 0xE710 a sign of the font Segoe MDL2 Assets: E710 plus E74D bin E70F pencil E749 printer E721 search E80F house E787 calendar E77B person
+#   E7BF cart E719 shop E9D2 chart E713 settings E715 letter E717 phone; also for a page:  page_icon(page("Goods"), 0xE719)
+#   on_show(f)                                fn f() each time this page is opened: calculate its numbers there
+#   f.secret = true                           a field for a password: dots instead of letters
+#   say("Saved")                              a short message that goes away by itself
+#   ask_first("Delete all?", f)               calls f after "yes"
+#   this_part()                               the part whose function runs now: one function for many buttons.   table_rows(t)  its rows as they are sorted
+#   search("Search", f)                       a field with a magnifying glass; f after each letter; its text is this_part().text
+#   w = panel("New order")  parts ...  end_panel()     a small page over the others:  open_panel(w)  close_panel()
+#   open_page("Goods")                        goes to another page.    focus_on(p)  the next letters go to this field
+#   run_app()                                 the last line
+#   canvas(180, f)                            a place for your own drawing:  fn f(x, y, w, h)  draws there with draw_rect, draw_text ... of std/window
+# The same program on phones and other computers, all of them with the same data, is one line:  share_app(8080)  - ail help share
+#   person()  who presses now: 0 at this computer, 1 2 3 ... the others.   only_here(page("Settings"))  a page that others do not see
+#   People with names, a PIN and what each of them may see and change:  ail help staff.   who()  is the name of the one who presses now
+#   What several people see must be calculated in the function of on_show: it runs again for everybody when somebody changed something
+# A page that keeps things in a database, with search, new, change, delete, Excel and PDF, is one line: ail help records
+# Looks, before run_app: dark_app()  app_color(0x12935F)  app_size(1100, 700)  app_language("ru") (kk ru en)  money_sign("$")
+# To see it without a window, instead of run_app:  try_click("Add")  try_type("Name", "Tea")  try_picture("a.png")   fields and buttons by their names
+#   try_key(13) Enter   try_mouse(400, 230) a click there   try_file("a.pdf") the answer to the next question for a file   try_scale(1.5) sharper pictures
+use "std/window"
+use "std/text"
+use "std/time"
+use "std/file"
+use "std/sort"
+
+struct Part
+  kind str
+  label str
+  text str
+  number f64
+  on bool
+  chosen i32
+  choices str[]
+  names str[]               # heads of a table, or what stands under a chart
+  rows str[][]
+  values f64[]
+  clicked fn()
+  opened fn()
+  changed fn()
+  wide f64
+  tall i32
+  hidden bool
+  off bool
+  error str
+  totals bool
+  main bool                 # the button in color
+  bad bool                  # a button that takes something away
+  icon i32
+  tip str                   # shown while the mouse is over it, or in an empty field
+  color i32                 # of the words of a card or a line, 0: as always
+  money bool                # the numbers of a chart are money
+  _row i32                  # parts of one row have the same number, 0: alone
+  _x i32
+  _y i32
+  _w i32
+  _h i32
+  _typed str                # what is seen in the field
+  _had str                  # text and number as this module left them: another value was set by the program
+  _had_number f64
+  _from i32                 # the marked place in it, in bytes; the cursor is at _to
+  _to i32
+  _shift i32                # how far its text is moved to the left, or a list up
+  _was str[]                # for Ctrl+Z
+  _kinds str[]
+  _order i32[]              # the rows as they are seen
+  _seen str[][]             # the rows it was made for, and how many they were
+  _many i32
+  _sort i32                 # column + 1, below 0 downwards
+  _widths i32[]
+  _more str[]               # names of further values of a chart
+  _sets f64[][]
+  _image ptr
+  _paint fn(i32, i32, i32, i32)
+  _out i32                  # how many rows of a table a browser has
+  secret bool               # dots instead of letters
+  looks bool                # a button that changes nothing: works also for those who may only look at the page
+end
+
+struct Page
+  name str
+  icon i32
+  parts Part[]
+  shown fn()
+  _over bool                # a panel
+  _shift i32
+  _high i32                 # of all that is on it
+  _x i32
+  _y i32
+  _w i32
+  _h i32
+  _wide i32
+  _alone bool               # only for this computer
+  _key i32                  # another one for each page and panel
+  _narrow bool              # a card in the middle
+end
+
+extern _key_state "user32.dll" "GetKeyState" (i32) i32
+extern _capture "user32.dll" "SetCapture" (ptr) ptr
+extern _release "user32.dll" "ReleaseCapture" () i32
+extern _load_cursor "user32.dll" "LoadCursorW" (ptr, i64) ptr
+extern _set_cursor "user32.dll" "SetCursor" (ptr) ptr
+extern _track "user32.dll" "TrackMouseEvent" (i64[]) i32
+extern _open_board "user32.dll" "OpenClipboard" (ptr) i32
+extern _close_board "user32.dll" "CloseClipboard" () i32
+extern _empty_board "user32.dll" "EmptyClipboard" () i32
+extern _board_data "user32.dll" "GetClipboardData" (i32) ptr
+extern _to_board "user32.dll" "SetClipboardData" (i32, ptr) ptr
+extern _global_alloc "kernel32.dll" "GlobalAlloc" (i32, i64) ptr
+extern _global_lock "kernel32.dll" "GlobalLock" (ptr) ptr
+extern _global_unlock "kernel32.dll" "GlobalUnlock" (ptr) i32
+extern _dark_title "dwmapi.dll" "DwmSetWindowAttribute" (ptr, i32, ptr, i32) i32
+
+global _title = ""
+global _k = 1.0             # how many points of the screen one point here is
+global _want_w = 1080
+global _want_h = 700
+global _win ptr
+global _pages Page[]
+global _now Page            # what new parts are put on
+global _open = 0
+global _panels Page[]       # those that are open, the last one in front
+global _row = 0
+global _rows_made = 0
+global _tongue = -1         # 0 Kazakh 1 Russian 2 English, -1: as the titles are
+global _sign str = null
+global _focus Part
+global _by_keys = false     # the focus came by Tab: show it on buttons too
+global _pressed Part
+global _drag = ""           # what the mouse moves: text, bar (of a table), page (its bar)
+global _grab = 0
+global _mx = -1
+global _my = -1
+global _hot Part
+global _hot_row = -1        # in a table or a chart
+global _hot_nav = -1
+global _pop Part            # whose list or calendar is open
+global _pop_list i32[]
+global _pop_hot = 0
+global _pop_from = 0
+global _pop_find = ""
+global _pop_x = 0
+global _pop_y = 0
+global _pop_w = 0
+global _pop_h = 0
+global _cal_year = 2026
+global _cal_month = 1
+global _note = ""
+global _note_until = 0
+global _asked fn()
+global _last_click = 0
+global _last_x = 0
+global _last_y = 0
+global _blink = 0
+global _half = 0            # the first half of a letter of two parts
+global _tries = false       # no window: try_... is used
+global _finding = ""        # a page or part looked for with try_
+
+# --- colors ---
+global _dark = false
+global _accent = 0x257DE0
+global _back = 0xF4F6F9
+global _face = 0xFFFFFF     # of cards, fields, tables
+global _ink = 0x19202B
+global _soft = 0x667083
+global _edge = 0xDDE2EA
+global _bad_ink = 0xC92A35
+
+fn dark_app()
+  _dark = true
+  _back = 0x14171C
+  _face = 0x1D2128
+  _ink = 0xE9ECF1
+  _soft = 0x9AA3B2
+  _edge = 0x323843
+  _bad_ink = 0xF0707A
+  if _accent == 0x257DE0: _accent = 0x338CED
+end
+
+fn app_color(color): _accent = color
+
+fn app_size(width, height)
+  _want_w = width
+  _want_h = height
+end
+
+fn app_language(name str): _tongue = 0 if name == "kk" else 1 if name == "ru" else 2
+
+fn money_sign(sign str): _sign = sign
+
+fn _series(i) i32 = [0x338CED, 0xE76624, 0x00A888, 0xD28E05, 0xE24D8B, 0x0AAC23, 0x9887EF, 0xEB6263][i % 8] if _dark else [0x257DE0, 0xF47230, 0x00B894, 0xF2A600, 0xEE7FAC, 0x008A17, 0x6A4CE2, 0xEC4647][i % 8]
+
+# `part` of a over b.
+fn _mix(a, b, part f64) i32
+  r = int((a >> 16 & 255) * part + (b >> 16 & 255) * (1 - part))
+  g = int((a >> 8 & 255) * part + (b >> 8 & 255) * (1 - part))
+  ret r << 16 | g << 8 | int((a & 255) * part + (b & 255) * (1 - part))
+end
+
+fn _u(n f64) i32 = int(n * _k + 0.5)
+
+# --- words in three languages ---
+fn _word(i) str
+  if _tongue < 0: _tongue = _language()
+  ret split(_WORDS[i], "|")[_tongue]
+end
+
+# "Иә|Да|Yes": the one in the language of the program.
+fn by_language(kk_ru_en str) str
+  if _tongue < 0: _tongue = _language()
+  s = split(kk_ru_en, "|")
+  ret s[min(_tongue, len(s) - 1)]
+end
+
+fn app_word(i) str = _word(i)
+fn month_name(i) str = split(by_language(join(_MONTHS, "|")), " ")[i - 1]
+fn week_day_name(day_ str) str = split(by_language(join(_WEEK, "|")), " ")[int((seconds_of(parse_time(day_)) / 86400 + 3) % 7)]      # Mo
+fn app_title() str = _title
+fn number_of(s str) f64 = _number_of(s)
+fn day_of(s str) str = _day_of(s)
+fn plain_number(x f64) str = _plain_number(x)
+fn shown_as(kind str, s str) str = _shown(kind, s)          # as a table shows it
+
+fn is_number(s str) bool
+  _number_of(s)
+  ret _is_number
+end
+
+# The name of a file, asked from the person; null: they changed their mind.   ask_file("Excel|*.xlsx")   ask_new_file("goods.xlsx", "Excel|*.xlsx")
+fn ask_file(kinds str) str
+  if _person == 0: ret _given if _tries else open_dialog(kinds)
+  path = _given                                  # a browser is asked, and then the button is pressed once more
+  _given = null
+  _wanted = kinds if path == null else ""
+  ret path
+end
+
+fn ask_new_file(name str, kinds str) str
+  if _person == 0: ret _given if _tries else save_dialog(name, kinds)
+  s = new_text()
+  for c in name: add_byte(s, '-' if int(c) < 32 or c in "\\/:*?\"<>|" else int(c))
+  _saved_as = text_str(s)
+  ret _saved_to + ends_of(_saved_as)
+end
+
+fn ends_of(name str) str              # ".pdf"
+  parts = split(name, ".")
+  ret "." + parts[len(parts) - 1] if len(parts) > 1 else ""
+end
+
+# What the next questions for a file are answered with, in a test without a window.
+fn try_file(path str): _given = path
+
+global _given str = null
+
+global _WORDS str[] = ["Іздеу|Поиск|Search", "Қосу|Добавить|Add", "Сақтау|Сохранить|Save", "Бас тарту|Отмена|Cancel", "Өшіру|Удалить|Delete",
+  "Иә|Да|Yes", "Жоқ|Нет|No", "Әзірге бос|Пока пусто|Nothing here yet", "Ештеңе табылмады|Ничего не найдено|Nothing found", "Толтыру керек|Нужно заполнить|Please fill this in",
+  "Сан жазыңыз|Введите число|Please write a number", "Күні дұрыс емес|Неверная дата|This is not a date", "Сақталды|Сохранено|Saved", "Өшірілді|Удалено|Deleted", "Өшіреміз бе?|Удалить?|Delete it?",
+  "Жаңа жазба|Новая запись|New", "Өзгерту|Изменить|Change", "Таңдаңыз|Выберите|Choose", "Бүгін|Сегодня|Today", "Басқа|Другое|Other", "Барлығы|Всего|Total",
+  "Excel-ге сақтау|Сохранить в Excel|Save to Excel", "Excel-ден алу|Загрузить из Excel|Read from Excel", "PDF-ке сақтау|Сохранить в PDF|Save as PDF", "Басып шығару|Печать|Print",
+  "Файл сақталмады. Ол ашық тұрған жоқ па?|Файл не сохранён. Не открыт ли он?|The file was not saved. Is it open somewhere?", "Файл оқылмады|Файл не прочитан|The file could not be read",
+  "қосылды|добавлено|added", "Жабу|Закрыть|Close"]
+
+global _MONTHS str[] = ["Қаңтар Ақпан Наурыз Сәуір Мамыр Маусым Шілде Тамыз Қыркүйек Қазан Қараша Желтоқсан",
+  "Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь", "January February March April May June July August September October November December"]
+
+global _WEEK str[] = ["Дс Сс Ср Бс Жм Сн Жс", "Пн Вт Ср Чт Пт Сб Вс", "Mo Tu We Th Fr Sa Su"]
+
+fn _language() i32
+  s = _title
+  for g in _pages
+    s += g.name
+    for p in g.parts
+      s += p.label + p.text + p.tip
+      if p.names != null: s += join(p.names, "")
+    end
+  end
+  s = lower(s)
+  for c in ["ә", "ғ", "қ", "ң", "ө", "ұ", "ү", "һ", "і"]: if find(s, c) >= 0: ret 0
+  for c in s: if int(c) == 0xD0 or int(c) == 0xD1: ret 1
+  ret 2
+end
+
+# --- numbers and days as people write them ---
+fn number_text(x f64) str = _digits(x, false)
+
+fn _digits(x f64, money bool) str      # money has both digits after the point or none
+  r = floor(abs(x) * 100 + 0.5) / 100
+  whole = floor(r)
+  part = int((r - whole) * 100 + 0.5)
+  s = fixed(whole, 0)
+  out = ""
+  while len(s) > 3
+    out = " " + substr(s, len(s) - 3, 3) + out
+    s = substr(s, 0, len(s) - 3)
+  end
+  out = s + out
+  if part > 0
+    if _tongue < 0: _tongue = _language()
+    out += "." if _tongue == 2 else ","
+    out += ("0" if part < 10 else "") + str(part)
+    if part % 10 == 0 and not money: out = substr(out, 0, len(out) - 1)
+  end
+  ret "-" + out if x < 0 and r > 0 else out
+end
+
+fn money_text(x f64) str
+  if _sign == null
+    if _tongue < 0: _tongue = _language()
+    _sign = "" if _tongue == 2 else "₸"
+  end
+  ret _digits(x, true) + (" " + _sign if _sign != "" else "")
+end
+
+fn today() str = date_text(now())
+
+# "2026-12-25" as it is written here: 25.12.2026
+fn day_text(day_ str) str
+  if _tongue < 0: _tongue = _language()
+  if _tongue == 2 or len(day_) != 10: ret day_
+  ret substr(day_, 8, 2) + "." + substr(day_, 5, 2) + "." + substr(day_, 0, 4)
+end
+
+# What somebody wrote as a day, or "".
+fn _day_of(s str) str
+  t = trim(s)
+  if t == "": ret ""
+  t = replace(replace(replace(t, "/", "."), "-", "."), " ", ".")
+  n = split(t, ".")
+  if len(n) != 3: ret ""
+  a = int(n[0])
+  c = int(n[2])
+  if len(n[0]) == 4
+    a = int(n[2])
+    c = int(n[0])
+  elif len(n[2]) <= 2: c += 2000
+  d = parse_time(f"{c}-{int(n[1])}-{a}")
+  ret "" if d == null else date_text(d)
+end
+
+global _is_number = false
+fn _number_of(s str) f64
+  t = new_text()
+  _is_number = len(trim(s)) > 0
+  points = 0
+  digits = 0
+  for i, c in s
+    if c >= '0' and c <= '9'
+      add_byte(t, int(c))
+      digits += 1
+    elif c == ',' or c == '.'
+      add_byte(t, '.')
+      points += 1
+    elif c == '-' and digits == 0 and points == 0: add_byte(t, '-')
+    elif c != ' ' and int(c) != 0xC2 and int(c) != 0xA0: _is_number = false
+    if i < 0: ret 0
+  end
+  if points > 1 or digits == 0: _is_number = false
+  ret float(text_str(t)) if _is_number else 0.0
+end
+
+# A value of a table as it is shown.
+fn _shown(kind str, s str) str
+  if s == null or s == "": ret ""
+  if kind == "day": ret day_text(s)
+  if kind == "time" and len(s) == 10: ret day_text(s)
+  if kind == "time" and len(s) >= 16: ret day_text(substr(s, 0, 10)) + " " + substr(s, 11, 5)
+  if _is_amount(kind)
+    x = _number_of(s)
+    if not _is_number: ret s
+    ret number_text(x) if kind == "number" else money_text(x)
+  end
+  ret s
+end
+
+# Small letters in the order of the alphabet: ә after а, қ after к ...
+fn _sorted_as(s str) str
+  t = lower(s)
+  many = false
+  for c in t: if int(c) >= 0xD0: many = true
+  if not many: ret t
+  for i, c in ["ә", "ғ", "қ", "ң", "ө", "ұ", "ү", "һ", "і", "ё"]
+    if find(t, c) >= 0: t = replace(t, c, ["а", "г", "к", "н", "о", "у", "у", "х", "ы", "е"][i] + (chr(0x7FE) if c != "ү" else chr(0x7FF)))
+  end
+  ret t
+end
+
+# --- what a program is made of ---
+fn app(title str)
+  _title = title
+  _now = null
+end
+
+fn page(name str) Page
+  _now = _new_page(name)
+  push(_pages, _now)
+  _row = 0
+  ret _now
+end
+
+fn _new_page(name str) Page
+  g = new Page
+  _keys += 1
+  g._key = _keys
+  g.name = name
+  g._wide = 460
+  ret g
+end
+
+fn on_show(f fn())
+  if _now == null: page(_title)
+  _now.shown = f
+end
+
+fn panel(name str) Page
+  _now = _new_page(name)
+  _now._over = true
+  if not _begun: push(_made, _now)
+  _row = 0
+  ret _now
+end
+
+fn end_panel()
+  _now = null
+  for g in _pages: if g != _nothing: _now = g
+  _row = 0
+end
+
+fn row()
+  if _now == null: page(_title)
+  _rows_made += 1
+  _row = _rows_made
+end
+
+fn end_row(): _row = 0
+
+fn new_part(kind str, label str) Part
+  if _now == null: page(_title)
+  p = new Part
+  p.kind = kind
+  p.label = label
+  p.text = ""
+  p.error = ""
+  p.tip = ""
+  p.wide = 1
+  p.chosen = -1
+  p._typed = ""
+  p._had = ""
+  p._row = _row
+  push(_now.parts, p)
+  ret p
+end
+
+fn heading(text_ str) Part = new_part("heading", text_)
+
+fn words(text_ str) Part
+  p = new_part("words", "")
+  p.text = text_
+  ret p
+end
+
+fn field(label_ str, text_ str) Part
+  p = new_part("field", label_)
+  p.text = text_
+  ret p
+end
+
+fn number(label_ str, value f64) Part
+  p = new_part("number", label_)
+  p.number = value
+  p._had_number = value
+  p.text = _plain_number(value)
+  p._had = p.text
+  p._typed = number_text(value)
+  ret p
+end
+
+fn _plain_number(x f64) str
+  s = fixed(x, 2)
+  while ends(s, "0"): s = substr(s, 0, len(s) - 1)
+  if ends(s, "."): s = substr(s, 0, len(s) - 1)
+  ret s
+end
+
+fn day(label_ str, text_ str) Part
+  p = new_part("day", label_)
+  p.text = text_
+  ret p
+end
+
+fn area(label_ str, text_ str) Part
+  p = new_part("area", label_)
+  p.text = text_
+  ret p
+end
+
+fn pick(label_ str, choices str[]) Part
+  p = new_part("pick", label_)
+  p.choices = choices
+  ret p
+end
+
+fn tick(label_ str, on_ bool) Part
+  p = new_part("tick", label_)
+  p.on = on_
+  ret p
+end
+
+fn button(label_ str, clicked fn()) Part
+  p = new_part("button", label_)
+  p.clicked = clicked
+  p.main = true
+  for q in _now.parts: if q.kind == "button" and q != p and q.main: p.main = false
+  ret p
+end
+
+fn card(label_ str, text_ str) Part
+  p = new_part("card", label_)
+  p.text = text_
+  ret p
+end
+
+# "Price: money" into its name and its kind.
+fn table(heads str[], rows str[][]) Part
+  p = new_part("table", "")
+  p.names = new str[0]
+  p._kinds = new str[0]
+  for h in heads
+    n = split(h, ":")
+    push(p.names, trim(n[0]))
+    push(p._kinds, trim(n[1]) if len(n) > 1 else "text")
+  end
+  p.rows = rows
+  p._widths = new i32[0]
+  ret p
+end
+
+fn chart(kind str, names str[], values f64[]) Part
+  if kind not in ["bar", "line", "pie"]: print(f"chart: there is no {kind}; there are: bar line pie")
+  p = new_part("chart", "")
+  p.text = kind
+  p.names = names
+  p.values = values
+  p._more = new str[0]
+  p._sets = new f64[][0]
+  ret p
+end
+
+# One more line, or bars beside the first: the first ones are called as the label of the chart says.
+fn add_values(g Part, name str, values f64[])
+  push(g._more, name)
+  push(g._sets, values)
+end
+
+fn image(path str, height) Part
+  p = new_part("image", path)
+  p.tall = height
+  p._image = load_image(path)
+  if p._image == null: print(f"image: {path} is not there or is no picture")
+  ret p
+end
+
+fn space() Part = new_part("space", "")
+
+# A place for your own drawing; f(x, y, w, h) is called whenever it is seen.
+fn canvas(height, f fn(i32, i32, i32, i32)) Part
+  p = new_part("canvas", "")
+  p.tall = height
+  p._paint = f
+  ret p
+end
+
+fn only_here(g Page) Page
+  g._alone = true
+  ret g
+end
+
+# A page with only a few things, as a card in the middle.
+fn narrow(g Page) Page
+  g._narrow = true
+  ret g
+end
+
+fn page_icon(g Page, code) Page
+  g.icon = code
+  ret g
+end
+
+fn say(text_ str)
+  _note = text_
+  _note_until = time_ms() + 2600
+  _again()
+end
+
+fn ask_first(question str, f fn())
+  _asked = f
+  before = _now
+  g = panel("")
+  g._wide = 380
+  words(question)
+  row()
+  space()
+  no = button(_word(6), close_panel)
+  no.main = false
+  yes = button(_word(5), _agree)
+  yes.looks = true
+  yes.main = true
+  yes.wide = 1
+  _now = before
+  _row = 0
+  open_panel(g)
+end
+
+# The part whose function is running now: one function can serve many buttons.
+fn this_part() Part = _this
+
+# A part by the words on it, on the page that is open or on any other.
+fn part(name str) Part
+  t = ""
+  p = _named_on(_active(), name)
+  if p != null: ret p
+  for g in _pages
+    p = _named_on(g, name)
+    if p != null: ret p
+    for q in g.parts: if q.label != "": t += "  " + q.label
+  end
+  print(f"part: there is no {name}; there are:{t}")
+  exit(3)
+  ret null
+end
+
+fn _named_on(g Page, name str) Part
+  for p in g.parts: if p.label == name or p.label == "" and p.tip == name and name != "": ret p
+  ret null
+end
+
+fn page_now() Page = _pages[_open]
+fn page_now_made() Page = _now             # the one that parts are put on now
+
+# fn f(g Page) is called whenever a page opens, before what on_show gave it.
+fn on_any_page(f fn(Page)): _any = f
+
+global _this Part
+global _any fn(Page)
+
+fn _call(p Part, f fn())
+  if f != null and (_counter == null or p != null and p.kind == "button"): _version += 1        # others may have to see it
+  before = _this
+  _this = p
+  if f != null: f()
+  _this = before
+end
+
+fn _show_page(g Page)
+  if _any != null: _any(g)
+  if g.shown != null: g.shown()
+end
+
+# The rows of a table in the order in which they are seen.
+fn table_rows(p Part) str[][]
+  _table_ready(p)
+  rows = new str[][0]
+  for i in p._order: push(rows, p.rows[i])
+  ret rows
+end
+
+fn search(tip str, changed fn()) Part
+  p = new_part("search", "")
+  p.tip = tip
+  p.changed = changed
+  ret p
+end
+
+fn _agree()
+  close_panel()
+  if _asked != null: _asked()
+end
+
+# The next letters go to this part.
+fn focus_on(p Part): _take(p)
+
+fn open_panel(g Page)
+  _leave()
+  g._shift = 0
+  push(_panels, g)
+  _show_page(g)
+  _focus = null
+  for p in g.parts
+    if _can_type(p) and not p.hidden and not p.off
+      _take(p)
+      break
+    end
+  end
+  _again()
+end
+
+fn close_panel()
+  if len(_panels) > 0: pop(_panels)
+  _pop = null
+  _focus = null
+  _pressed = null
+  _again()
+end
+
+fn open_page(name str)
+  for i, g in _pages: if g.name == name and app_right(g) > 0: _go(i)
+end
+
+fn _go(i)
+  _leave()
+  _open = i
+  _focus = null
+  _pop = null
+  _hot = null
+  _show_page(_pages[i])
+  _again()
+end
+
+fn _again()
+  if _person != 0: ret
+  _stale = true
+  if _win != null: redraw(_win)
+end
+
+global _stale = false        # it was changed, and not drawn yet: its parts have no places
+extern _draw_now "user32.dll" "UpdateWindow" (ptr) i32
+
+fn _active() Page = _panels[len(_panels) - 1] if len(_panels) > 0 else _pages[_open]
+
+fn _can_type(p Part) bool = p.kind in ["field", "number", "day", "area", "search"]
+
+# It cannot be pressed: switched off by the program, or a button for a person who may only look at this page.
+fn app_off(p Part) bool = p.off or p.kind == "button" and _rights != null and not p.looks and p.clicked != close_panel and app_right(_pages[_open]) == 1 and app_right(null) < 3
+
+fn _can_focus(p Part) bool = not p.hidden and not app_off(p) and (_can_type(p) or p.kind in ["pick", "tick", "button", "table"])
+
+# --- what stands in fields ---
+# The program may have changed p.text or p.number since the last time.
+fn _sync(p Part)
+  if p.kind == "number"
+    if p.number != p._had_number
+      p.text = _plain_number(p.number)
+      p._typed = number_text(p.number)
+    elif p.text != p._had
+      p.number = _number_of(p.text)
+      p._typed = number_text(p.number) if _is_number else p.text
+    else: ret
+    p._had_number = p.number
+  elif p.kind == "pick"
+    if p.text != p._had
+      p.chosen = -1
+      for i, c in p.choices: if c == p.text: p.chosen = i
+    elif p.chosen != int(p._had_number) and p.chosen < len(p.choices): p.text = p.choices[p.chosen] if p.chosen >= 0 else ""
+    p._had_number = p.chosen
+  else
+    if p.text == p._had: ret
+    p._typed = day_text(p.text) if p.kind == "day" else p.text
+  end
+  p._had = p.text
+  p._from = min(p._from, len(p._typed))
+  p._to = min(p._to, len(p._typed))
+end
+
+fn _changed(p Part)
+  p.error = ""
+  if p.kind == "number"
+    p.number = _number_of(p._typed)
+    p.text = _plain_number(p.number) if _is_number else ""
+    if not _is_number and trim(p._typed) != "": p.error = _word(10)
+    p._had_number = p.number
+  elif p.kind == "day": p.text = _day_of(p._typed)
+  elif p.kind != "pick" and p.kind != "tick": p.text = p._typed
+  p._had = p.text
+  _call(p, p.changed)
+  _again()
+end
+
+# The field is left: write its value properly.
+fn _leave()
+  p = _focus
+  if p == null or not _can_type(p): ret
+  if p.kind == "number" and p.text != "": p._typed = number_text(p.number)
+  if p.kind == "day"
+    if p.text != "": p._typed = day_text(p.text)
+    elif trim(p._typed) != "": p.error = _word(11)
+  end
+  p._from = 0
+  p._to = 0
+  p._shift = 0
+end
+
+fn _take(p Part)
+  if _focus != p: _leave()
+  _focus = p
+  _blink = time_ms()
+  if _can_type(p)
+    _sync(p)
+    p._from = 0
+    p._to = len(p._typed)
+    p._was = new str[0]
+  end
+  _again()
+end
+
+fn _write(p Part, s str)            # in the place of what is marked
+  a = min(p._from, p._to)
+  b = max(p._from, p._to)
+  push(p._was, p._typed)
+  if len(p._was) > 200: p._was = p._was[100:]
+  t = s
+  if p.kind != "area": t = replace(replace(t, "\r", ""), "\n", " ")
+  p._typed = substr(p._typed, 0, a) + t + substr(p._typed, b, len(p._typed) - b)
+  p._to = a + len(t)
+  p._from = p._to
+  _blink = time_ms()
+  _changed(p)
+end
+
+fn _next(s str, i) i32
+  k = i + 1
+  while k < len(s) and int(s[k]) & 0xC0 == 0x80: k += 1
+  ret min(k, len(s))
+end
+
+fn _before(s str, i) i32
+  k = i - 1
+  while k > 0 and int(s[k]) & 0xC0 == 0x80: k -= 1
+  ret max(k, 0)
+end
+
+fn _word_right(s str, i) i32
+  k = i
+  while k < len(s) and s[k] == ' ': k += 1
+  while k < len(s) and s[k] != ' ' and s[k] != '\n': k += 1
+  ret k
+end
+
+fn _word_left(s str, i) i32
+  k = i
+  while k > 0 and s[k - 1] == ' ': k -= 1
+  while k > 0 and s[k - 1] != ' ' and s[k - 1] != '\n': k -= 1
+  ret k
+end
+
+fn copy_text(s str)
+  if _open_board(_win) == 0: ret
+  _empty_board()
+  w = wide(s)
+  n = 0
+  while w[n * 2] != 0 or w[n * 2 + 1] != 0: n += 1
+  h = _global_alloc(2, n * 2 + 2)
+  p = _global_lock(h)
+  for i in n * 2 + 2: p[i] = w[i]
+  _global_unlock(h)
+  _to_board(13, h)
+  _close_board()
+end
+
+fn copied_text() str
+  if _open_board(_win) == 0: ret ""
+  h = _board_data(13)
+  s = ""
+  if h != null
+    s = from_wide(_global_lock(h))
+    _global_unlock(h)
+  end
+  _close_board()
+  ret s
+end
+
+# Where the lines of a text begin when it has so much room; the last one is where it ends.
+fn _wrap(s str, room) i32[]
+  lines = [0]
+  at = 0
+  while at <= len(s)
+    stop = find_from(s, "\n", at)
+    if stop < 0: stop = len(s)
+    far = text_places(substr(s, at, stop - at))
+    begin = 0
+    space_ = -1
+    for i in stop - at
+      if far[i + 1] - far[begin] > room and i > begin
+        cut = space_ + 1 if space_ >= begin else i
+        push(lines, at + cut)
+        begin = cut
+      end
+      if s[at + i] == ' ': space_ = i
+    end
+    if stop == len(s): break
+    at = stop + 1
+    push(lines, at)
+  end
+  push(lines, len(s))
+  ret lines
+end
+
+# As much of the text as there is room for.
+fn _fit(s str, room) str
+  if text_width(s) <= room: ret s
+  far = text_places(s)
+  dots = text_width("…")
+  n = len(s)
+  while n > 0 and (far[n] + dots > room or int(s[min(n, len(s) - 1)]) & 0xC0 == 0x80 and n < len(s)): n -= 1
+  ret substr(s, 0, n) + "…"
+end
+
+fn _middle(x, y, height, s str, color): draw_text(x, y + (height - text_height()) / 2, s, color)
+
+# --- where everything is ---
+fn _own_width(p Part) i32           # 0: it takes its share of the row
+  if p.hidden: ret 0
+  if p.kind == "button"
+    text_bold(_u(14))
+    n = _u(32) + text_width(p.label)
+    if p.icon != 0: n = _u(36) if p.label == "" else n + _u(24)
+    ret n
+  end
+  if p.kind == "tick"
+    text_size(_u(14))
+    ret _u(30) + text_width(p.label)
+  end
+  if p.kind == "image" and p._image != null: ret image_width(p._image) * _u(p.tall) / max(image_height(p._image), 1)
+  ret 0
+end
+
+fn _own_height(p Part, w) i32
+  more = _u(20) if p.label != "" and p.kind in ["field", "number", "day", "pick", "area"] else 0
+  if p.error != "": more += _u(20)
+  if p.kind == "heading": ret _u(30)
+  if p.kind == "words"
+    text_size(_u(14))
+    ret (len(_wrap(p.text, w)) - 1) * _u(21)
+  end
+  if p.kind == "area": ret more + _u(p.tall if p.tall > 0 else 96)
+  if p.kind == "card": ret _u(p.tall if p.tall > 0 else 92)
+  if p.kind == "table" or p.kind == "chart": ret _u(p.tall)
+  if p.kind == "image" or p.kind == "canvas": ret _u(p.tall)
+  if p.kind == "space": ret _u(p.tall)
+  ret more + _u(36)
+end
+
+fn _lay(g Page, x, y, w, h)
+  gap = _u(14)
+  n = len(g.parts)
+  from = new i32[0]                  # rows: their first part, the one after their last, their height, may they grow
+  to = new i32[0]
+  high = new i32[0]
+  grow = new i32[0]
+  i = 0
+  total = 0
+  while i < n
+    p = g.parts[i]
+    if p.hidden
+      i += 1
+      continue
+    end
+    j = i + 1
+    while j < n
+      q = g.parts[j]
+      if not q.hidden and not (p._row != 0 and q._row == p._row) and not (p._row == 0 and q._row == 0 and p.kind == q.kind and p.kind in ["button", "card"]): break
+      j += 1
+    end
+    # widths
+    fixed_ = 0
+    shares = 0.0
+    many = 0
+    for k in i..j
+      q = g.parts[k]
+      if q.hidden: continue
+      many += 1
+      q._w = _own_width(q)
+      if q._w == 0: shares += q.wide
+      fixed_ += q._w
+    end
+    room = max(w - fixed_ - gap * (many - 1), 0)
+    for k in i..j                      # fields do not become too long: what they leave goes to the others
+      q = g.parts[k]
+      if q.hidden or q._w != 0 or g._over and q.kind != "search": continue
+      most = _u(640) if q.kind == "area" else _u(380) if q.kind == "search" else _u(420) if q.kind in ["field", "number", "day", "pick"] else room
+      if room * q.wide / shares <= most: continue
+      q._w = most
+      room -= most
+      shares -= q.wide
+    end
+    at = x
+    tallest = 0
+    grows = 0
+    for k in i..j
+      q = g.parts[k]
+      if q.hidden: continue
+      if q._w == 0
+        q._w = int(room * q.wide / shares)
+      end
+      q._x = at
+      at += q._w + gap
+      q._h = _own_height(q, q._w)
+      tallest = max(tallest, q._h)
+      if q.kind in ["table", "chart"] and q.tall == 0: grows = 1
+    end
+    push(from, i)
+    push(to, j)
+    push(high, tallest)
+    push(grow, grows)
+    total += tallest + (gap if total > 0 else 0)
+    i = j
+  end
+  # tables and charts share the place that is left
+  many = 0
+  for v in grow: many += v
+  if many > 0
+    least = _u(260)
+    each = max((h - total) / many, least)
+    for r in len(grow)
+      if grow[r] == 0: continue
+      total += max(each - high[r], 0)
+      high[r] = max(high[r], each)
+    end
+  end
+  g._high = total
+  g._shift = max(min(g._shift, total - h), 0)
+  top = y - g._shift
+  for r in len(from)
+    for k in from[r]..to[r]
+      q = g.parts[k]
+      if q.hidden: continue
+      if q.kind in ["table", "chart", "card"] and q.tall == 0: q._h = high[r]
+      if q.kind == "table" and q.label != "": q._h -= _u(32)           # its name stands above it
+      q._y = top if q.kind in ["table", "chart", "card", "words", "heading"] else top + high[r] - q._h
+      if q.kind == "table" and q.label != "": q._y += _u(32)
+      if q.kind in ["button", "tick", "pick", "search"] and q.error == "" and _row_error(g, from[r], to[r]): q._y -= _u(20)
+    end
+    top += high[r] + gap
+  end
+end
+
+fn _row_error(g Page, from, to) bool
+  for k in from..to: if g.parts[k].error != "": ret true
+  ret false
+end
+
+# The place inside the frame of a field: x y width height.
+fn _box(p Part) i32[]
+  top = _u(20) if p.label != "" and p.kind != "search" else 0
+  low = _u(20) if p.error != "" else 0
+  ret [p._x, p._y + top, p._w, p._h - top - low]
+end
+
+const _NAV = 216
+
+# In a narrow window only the signs of the pages are seen.
+fn _nav_width() i32 = 0 if len(app_seen()) < 2 else _u(62) if draw_width() > 0 and draw_width() < _u(760) else _u(_NAV)
+
+# --- drawing ---
+fn _paint_app()
+  _stale = false
+  _fitting()
+  w = draw_width()
+  h = draw_height()
+  draw_rect(0, 0, w, h, _back)
+  for g in _pages: for p in g.parts: _sync(p)
+  for g in _panels: for p in g.parts: _sync(p)
+  nav = _nav_width()
+  g = _pages[_open]
+  side = _u(28)
+  head = _u(72)
+  g._x = nav
+  g._y = head
+  g._w = w - nav
+  g._h = h - head
+  _drawing = g
+  _lay(g, nav + side, head, w - nav - side * 2, h - head - side)
+  if g._narrow
+    room = min(w - nav - side * 2, _u(340))
+    _lay(g, nav + (w - nav - room) / 2, head, room, _u(10))
+    top = max((h - g._high) / 2 - _u(20), head)
+    _frame(nav + (w - nav - room) / 2 - _u(28), top - _u(24), room + _u(56), g._high + _u(48), _u(14), _edge, _face)
+    _lay(g, nav + (w - nav - room) / 2, top, room, max(g._high, h - top - side))
+  end
+  draw_inside(nav, head - _u(4), w - nav, h - head + _u(4))
+  for p in g.parts: if not p.hidden: _draw_part(p, _face)
+  if g._high > h - head - side: _draw_bar(w - _u(12), head, h - head - _u(8), g._shift, h - head - side, g._high)
+  draw_anywhere()
+  text_bold(_u(22))
+  if not g._narrow: _middle(nav + side, _u(16), _u(40), _fit(g.name, w - nav - side * 2), _ink)
+  if nav > 0: _draw_nav(nav, h)
+  _draw_corners(w, h, nav)
+  for i, q in _panels
+    draw_glass(0, 0, w, h, 1, 0x0A0E14, 0.45)
+    _draw_panel(q, w, h)
+  end
+  if _pop != null: _draw_pop(w, h)
+  _draw_tip(w, h)
+  if _note != "" and time_ms() < _note_until
+    text_size(_u(14))
+    n = text_width(_note) + _u(44)
+    x = nav + (w - nav - n) / 2                # at the top, where it covers nothing
+    draw_round(x, _u(14), n, _u(40), _u(20), 0x10151C if not _dark else 0xE9ECF1)
+    _middle(x + _u(22), _u(14), _u(40), _note, 0xFFFFFF if not _dark else 0x14171C)
+  end
+end
+
+# Signs that are on every page: at the bottom of the list of pages, or at the top right if there is only one page.
+struct _Corner
+  icon i32
+  name str
+  text fn() str             # its words may change; "" hides it
+  f fn()
+end
+global _corners _Corner[]
+global _hot_corner = -1
+
+# For those who may manage the program, at this computer.
+fn app_corner(icon, name str, f fn()): push(_corners, _Corner(icon, name, null, f))
+# For everybody, in browsers too.
+fn app_person_corner(icon, text_ fn() str, f fn()): push(_corners, _Corner(icon, "", text_, f))
+
+fn _corner_word(i) str
+  c = _corners[i]
+  if c.text != null: ret c.text()
+  ret c.name if _person == 0 and app_right(null) == 3 else ""
+end
+
+fn app_corners() i32 = len(_corners)
+fn app_corner_word(i) str = _corner_word(i)
+fn app_corner_icon(i) i32 = _corners[i].icon
+fn app_press_corner(i): if i >= 0 and i < len(_corners) and len(_panels) == 0 and _corner_word(i) != "": _call(null, _corners[i].f)
+
+fn _corner_place(k, w, h, nav) i32[] = [_u(12), h - _u(54) - k * _u(42), nav - _u(24), _u(38)] if nav > 0 else [w - _u(28 + 38) - k * _u(44), _u(17), _u(38), _u(38)]
+
+fn _draw_corners(w, h, nav)
+  small = nav < _u(_NAV)
+  k = 0
+  for i, c in _corners
+    name = _corner_word(i)
+    if name == "": continue
+    b = _corner_place(k, w, h, nav)
+    k += 1
+    if _hot_corner == i: draw_round(b[0], b[1], b[2], b[3], _u(8), _mix(_ink, _face if nav > 0 else _back, 0.06))
+    draw_icon(_u(24) if not small else b[0] + (b[2] - _u(18)) / 2, b[1] + _u(10), _u(18), c.icon, _soft)
+    if small: continue
+    text_size(_u(14))
+    _middle(_u(54), b[1], b[3], _fit(name, nav - _u(72)), _soft)
+  end
+end
+
+fn _draw_nav(nav, h)
+  draw_rect(0, 0, nav, h, _face)
+  draw_rect(nav - 1, 0, 1, h, _edge)
+  text_bold(_u(17))
+  small = nav < _u(_NAV)
+  if not small: _middle(_u(22), _u(16), _u(40), _fit(_title, nav - _u(40)), _ink)
+  for at, i in app_seen()
+    g = _pages[i]
+    y = _u(72) + at * _u(42)
+    if i == _open: draw_round(_u(12), y, nav - _u(24), _u(38), _u(8), _mix(_accent, _face, 0.13))
+    elif i == _hot_nav: draw_round(_u(12), y, nav - _u(24), _u(38), _u(8), _mix(_ink, _face, 0.05))
+    x = _u(24) if not small else (nav - _u(18)) / 2
+    if small and g.icon == 0                     # its first letter
+      text_bold(_u(15))
+      s = substr(g.name, 0, 1 if g.name == "" or int(g.name[0]) < 128 else 2)
+      _middle((nav - text_width(s)) / 2, y, _u(38), s, _accent if i == _open else _soft)
+    end
+    if g.icon != 0
+      draw_icon(x, y + _u(10), _u(18), g.icon, _accent if i == _open else _soft)
+      x += _u(30)
+    end
+    if small: continue
+    if i == _open: text_bold(_u(14))
+    else: text_size(_u(14))
+    _middle(x, y, _u(38), _fit(g.name, nav - x - _u(18)), _ink)
+  end
+end
+
+fn _draw_bar(x, y, h, at, seen, all)
+  size = max(h * seen / max(all, 1), _u(28))
+  draw_round(x, y + (h - size) * at / max(all - seen, 1), _u(6), size, _u(3), _mix(_ink, _back, 0.28))
+end
+
+fn _draw_panel(g Page, w, h)
+  g._w = min(_u(g._wide), w - _u(40))
+  head = _u(64) if g.name != "" else _u(24)
+  g._x = (w - g._w) / 2
+  _lay(g, g._x + _u(24), 0, g._w - _u(48), 10)
+  body = min(g._high, h - _u(40) - head - _u(24))
+  g._h = head + body + _u(24)
+  g._y = (h - g._h) / 2
+  _lay(g, g._x + _u(24), g._y + head, g._w - _u(48), body)
+  _drawing = g
+  for i in 8: draw_glass(g._x - i * 2, g._y - i + _u(4), g._w + i * 4, g._h + i * 3, _u(14) + i, 0, 0.02)
+  _frame(g._x, g._y, g._w, g._h, _u(14), _edge if _dark else _face, _face)
+  if g.name != ""
+    text_bold(_u(18))
+    _middle(g._x + _u(24), g._y + _u(14), _u(40), _fit(g.name, g._w - _u(90)), _ink)
+    draw_icon(g._x + g._w - _u(38), g._y + _u(26), _u(14), 0xE711, _ink if _over(g._x + g._w - _u(48), g._y + _u(16), _u(36), _u(36)) else _soft)
+  end
+  draw_inside(g._x + _u(20), g._y + head - _u(3), g._w - _u(40), body + _u(6))
+  for p in g.parts: if not p.hidden: _draw_part(p, _face)
+  if g._high > body: _draw_bar(g._x + g._w - _u(14), g._y + head, body, g._shift, body, g._high)
+  draw_anywhere()
+end
+
+fn _over(x, y, w, h) bool = _mx >= x and _mx < x + w and _my >= y and _my < y + h
+
+fn _frame(x, y, w, h, radius, edge, face)
+  draw_round(x, y, w, h, radius, edge)
+  draw_round(x + 1, y + 1, w - 2, h - 2, radius - 1, face)
+end
+
+fn _draw_part(p Part, under)
+  g = _active()
+  if p._w <= 0: ret
+  if p.kind == "heading"
+    text_bold(_u(17))
+    _middle(p._x, p._y, p._h, _fit(p.label, p._w), _ink)
+  elif p.kind == "words"
+    text_size(_u(14))
+    lines = _wrap(p.text, p._w)
+    for i in len(lines) - 1: draw_text(p._x, p._y + i * _u(21), trim(substr(p.text, lines[i], lines[i + 1] - lines[i])), p.color if p.color != 0 else _ink)
+  elif p.kind == "button": _draw_button(p)
+  elif p.kind == "tick"
+    y = p._y + (p._h - _u(20)) / 2
+    if p.on: draw_round(p._x, y, _u(20), _u(20), _u(5), _accent)
+    else: _frame(p._x, y, _u(20), _u(20), _u(5), _accent if p == _hot or p == _focus else _mix(_ink, _face, 0.35), _face)
+    if p.on: draw_curve([p._x + 5 * _k, y + 10 * _k, p._x + 8.6 * _k, y + 13.6 * _k, p._x + 15 * _k, y + 6.6 * _k], 2 * _k, 0xFFFFFF)
+    if p == _focus and _by_keys: _ring(p._x - _u(3), y - _u(3), _u(26), _u(26), _u(8))
+    text_size(_u(14))
+    _middle(p._x + _u(30), p._y, p._h, p.label, _soft if p.off else _ink)
+  elif p.kind == "card"
+    _frame(p._x, p._y, p._w, p._h, _u(12), _edge, _face)
+    text_size(_u(13))
+    draw_text(p._x + _u(18), p._y + _u(16), _fit(p.label, p._w - _u(36)), _soft)
+    size = 26
+    text_bold(_u(size))
+    while size > 15 and text_width(p.text) > p._w - _u(36)       # a long number becomes smaller, not cut
+      size -= 1
+      text_bold(_u(size))
+    end
+    _middle(p._x + _u(18), p._y + _u(36), _u(38), _fit(p.text, p._w - _u(36)), p.color if p.color != 0 else _ink)
+  elif p.kind == "table": _draw_table(p)
+  elif p.kind == "chart": _draw_chart(p)
+  elif p.kind == "image": draw_image(p._image, p._x, p._y, p._w, p._h)
+  elif p.kind == "canvas": p._paint(p._x, p._y, p._w, p._h)
+  elif p.kind != "space": _draw_field(p)
+end
+
+fn _ring(x, y, w, h, radius)
+  a = new f32[74]
+  for i in 37                                    # nine points for each corner, and the first one again
+    c = i % 36 / 9
+    turn = (i % 36 - c) * 3.14159265 / 16
+    a[i * 2] = (x + w - radius if c < 2 else x + radius) + sin(turn) * radius
+    a[i * 2 + 1] = (y + radius if c == 0 or c == 3 else y + h - radius) - cos(turn) * radius
+  end
+  draw_curve(a, 2 * _k, _accent)
+end
+
+fn _draw_button(p Part)
+  off = app_off(p)
+  lit = p == _hot and not off
+  face = _accent if p.main else _face
+  ink = 0xFFFFFF if p.main else _bad_ink if p.bad else _ink
+  if lit: face = _mix(0x000000 if p.main and not _dark else 0xFFFFFF, face, 0.12) if p.main else _mix(_ink, _face, 0.05)
+  if p == _pressed and lit: face = _mix(0, face, 0.12)
+  if off
+    face = _mix(_ink, _back, 0.08)
+    ink = _mix(_ink, _back, 0.4)
+  end
+  if p.main or off: draw_round(p._x, p._y, p._w, p._h, _u(8), face)
+  else: _frame(p._x, p._y, p._w, p._h, _u(8), _edge, face)
+  if p == _focus and _by_keys: _ring(p._x - _u(3), p._y - _u(3), p._w + _u(6), p._h + _u(6), _u(10))
+  x = p._x + _u(16)
+  if p.icon != 0
+    draw_icon(x if p.label != "" else p._x + (p._w - _u(16)) / 2, p._y + (p._h - _u(16)) / 2, _u(16), p.icon, ink)
+    x += _u(24)
+  end
+  text_bold(_u(14))
+  _middle(x, p._y, p._h, p.label, ink)
+end
+
+fn _draw_field(p Part)
+  b = _box(p)
+  if p.label != "" and p.kind != "search"
+    text_size(_u(13))
+    draw_text(p._x, p._y - _u(1), _fit(p.label, p._w), _soft)
+  end
+  here = p == _focus or p == _pop
+  edge = _bad_ink if p.error != "" else _accent if here else _mix(_ink, _face, 0.32) if p == _hot else _mix(_ink, _face, 0.2)
+  face = _mix(_ink, _back, 0.04) if p.off else _face
+  draw_round(b[0], b[1], b[2], b[3], _u(8), edge)
+  thick = _u(2) if here else 1
+  draw_round(b[0] + thick, b[1] + thick, b[2] - thick * 2, b[3] - thick * 2, _u(8) - thick, face)
+  if p.error != ""
+    text_size(_u(12))
+    draw_text(p._x, b[1] + b[3] + _u(3), _fit(p.error, p._w), _bad_ink)
+  end
+  text_size(_u(14))
+  if p.kind == "pick"
+    _middle(b[0] + _u(12), b[1], b[3], _fit(p.text if p.text != "" else _word(17), b[2] - _u(44)), _ink if p.text != "" and not p.off else _soft)
+    draw_icon(b[0] + b[2] - _u(26), b[1] + (b[3] - _u(12)) / 2, _u(12), 0xE70D, _soft)
+    ret
+  end
+  if p.kind == "area"
+    _draw_area(p, b)
+    ret
+  end
+  x = b[0] + _u(12)
+  room = b[2] - _u(24)
+  if p.kind == "search"
+    draw_icon(x, b[1] + (b[3] - _u(15)) / 2, _u(15), 0xE721, _soft)
+    text_size(_u(14))
+    x += _u(26)
+    room -= _u(26)
+  end
+  if p.kind == "day"
+    draw_icon(b[0] + b[2] - _u(30), b[1] + (b[3] - _u(17)) / 2, _u(17), 0xE787, _soft)
+    text_size(_u(14))
+    room -= _u(26)
+  end
+  if p._typed == "" and (p.kind == "search" or p.tip != ""): _middle(x, b[1], b[3], _fit(p.tip, room), _mix(_soft, _face, 0.75))
+  far = _places(p)
+  if p == _focus
+    p._shift = max(min(p._shift, far[p._to]), far[p._to] - room + 2)
+    p._shift = max(min(p._shift, far[len(p._typed)] - room + 2), 0)
+  end
+  _keep(x - 1, b[1], room + 2, b[3])
+  tall = text_height()
+  top = b[1] + (b[3] - tall) / 2
+  if p == _focus and p._from != p._to
+    left = far[min(p._from, p._to)]
+    draw_rect(x + left - p._shift, top, far[max(p._from, p._to)] - left, tall, _mix(_accent, _face, 0.3))
+  end
+  draw_text(x - p._shift, top, p._typed if not p.secret else _dots(p._typed), _soft if p.off else _ink)
+  if p == _focus and p._from == p._to and _blinks(): draw_rect(x + far[p._to] - p._shift, top, max(_u(1), 1), tall, _ink)
+  _keep_page()
+end
+
+fn _dots(s str) str
+  t = new_text()
+  for c in s: if int(c) & 0xC0 != 0x80: add(t, "•")
+  ret text_str(t)
+end
+
+# Where each byte of what is typed stands.
+fn _places(p Part) i32[]
+  if not p.secret: ret text_places(p._typed)
+  s = p._typed
+  one = text_width("•••••") / 5
+  far = new i32[len(s) + 1]
+  n = 0
+  for i, c in s
+    if int(c) & 0xC0 != 0x80: n += 1
+    far[i] = (n - 1) * one
+  end
+  far[len(s)] = n * one
+  ret far
+end
+
+fn _blinks() bool = _tries or (time_ms() - _blink) / 530 % 2 == 0
+
+# Draw only inside a part, and inside the page or panel it is on.
+fn _keep(x, y, w, h)
+  g = _drawn_on()
+  low = g._y + g._h
+  left = max(x, g._x)
+  top = max(y, g._y - _u(4))
+  draw_inside(left, top, min(x + w, g._x + g._w) - left, min(y + h, low) - top)
+end
+
+fn _keep_page()
+  g = _drawn_on()
+  if g._over: draw_inside(g._x + _u(20), g._y + (_u(61) if g.name != "" else _u(21)), g._w - _u(40), g._h - (_u(61) if g.name != "" else _u(21)) - _u(20))
+  else: draw_inside(g._x, g._y - _u(4), g._w, g._h + _u(4))
+end
+
+global _drawing Page
+fn _drawn_on() Page = _drawing if _drawing != null else _pages[_open]
+
+fn _draw_area(p Part, b i32[])
+  room = b[2] - _u(26)
+  lines = _wrap(p._typed, room)
+  tall = _u(20)
+  seen = b[3] - _u(16)
+  at = 0
+  for i in len(lines) - 1: if p._to >= lines[i]: at = i
+  if p == _focus and _drag != "text"
+    p._shift = min(p._shift, at * tall)
+    p._shift = max(p._shift, (at + 1) * tall - seen)
+  end
+  p._shift = max(min(p._shift, (len(lines) - 1) * tall - seen), 0)
+  x = b[0] + _u(12)
+  top = b[1] + _u(8) - p._shift
+  _keep(b[0] + _u(4), b[1] + _u(6), b[2] - _u(8), b[3] - _u(12))
+  a = min(p._from, p._to)
+  z = max(p._from, p._to)
+  for i in len(lines) - 1
+    y = top + i * tall
+    if y + tall < b[1] or y > b[1] + b[3]: continue
+    s = substr(p._typed, lines[i], lines[i + 1] - lines[i])
+    far = text_places(s)
+    if p == _focus and a < z and a < lines[i + 1] and z > lines[i]
+      l = far[max(a - lines[i], 0)]
+      r = far[min(z, lines[i + 1]) - lines[i]]
+      draw_rect(x + l, y, max(r - l, _u(4)), tall, _mix(_accent, _face, 0.3))
+    end
+    draw_text(x, y, replace(s, "\n", ""), _ink)
+    if p == _focus and i == at and a == z and _blinks(): draw_rect(x + far[min(p._to - lines[i], len(s))], y, max(_u(1), 1), tall, _ink)
+  end
+  if (len(lines) - 1) * tall > seen: _draw_bar(b[0] + b[2] - _u(11), b[1] + _u(6), b[3] - _u(12), p._shift, seen, (len(lines) - 1) * tall)
+  _keep_page()
+end
+
+# --- tables ---
+global _numbers f64[]
+global _texts str[]
+fn _less_number(a, b) bool = _numbers[a] < _numbers[b]
+fn _more_number(a, b) bool = _numbers[a] > _numbers[b]
+fn _less_text(a, b) bool = _texts[a] < _texts[b]
+fn _more_text(a, b) bool = _texts[a] > _texts[b]
+
+fn _is_amount(kind str) bool = kind in ["number", "money", "price"]
+
+fn _cell(r str[], i) str = r[i] if i < len(r) and r[i] != null else ""
+
+# The order of the rows and the width of the columns, when the rows are other ones than before.
+fn _table_ready(p Part)
+  if p.rows == null: p.rows = new str[][0]
+  if p._order != null and p._seen == p.rows and p._many == len(p.rows): ret
+  if p.chosen >= len(p.rows): p.chosen = -1
+  p._seen = p.rows
+  p._many = len(p.rows)
+  p._order = new i32[len(p.rows)]
+  for i in len(p._order): p._order[i] = i
+  c = abs(p._sort) - 1
+  if c >= 0
+    if _is_amount(p._kinds[c])
+      _numbers = new f64[len(p.rows)]
+      for i, r in p.rows: _numbers[i] = _number_of(_cell(r, c))
+      sort_by(p._order, _less_number if p._sort > 0 else _more_number)
+    else
+      _texts = new str[len(p.rows)]
+      for i, r in p.rows: _texts[i] = _sorted_as(_cell(r, c))
+      sort_by(p._order, _less_text if p._sort > 0 else _more_text)
+    end
+  end
+  p.values = new f64[len(p.names)]
+  for i, kind in p._kinds
+    if not _is_amount(kind): continue
+    sum = 0.0
+    for r in p.rows: sum += _number_of(_cell(r, i))
+    p.values[i] = sum
+  end
+  p._widths = new i32[0]
+end
+
+fn _table_widths(p Part)
+  room = p._w - 2
+  if len(p._widths) == len(p.names) + 1 and p._widths[len(p.names)] == room: ret
+  w = new i32[len(p.names) + 1]
+  w[len(p.names)] = room
+  total = 0
+  for i in len(p.names)
+    text_bold(_u(13))
+    w[i] = text_width(p.names[i]) + _u(18)
+    text_size(_u(14))
+    if p.totals and _is_amount(p._kinds[i]) and p._kinds[i] != "price"
+      text_bold(_u(14))
+      w[i] = max(w[i], text_width(_shown(p._kinds[i], _plain_number(p.values[i]))))
+      text_size(_u(14))
+    end
+    many = min(len(p.rows), 120)
+    for q in many: w[i] = max(w[i], text_width(_shown(p._kinds[i], _cell(p.rows[q * len(p.rows) / many], i))))
+    w[i] = min(w[i], _u(360)) + _u(30)
+    total += w[i]
+  end
+  # what is left over goes to the texts, or is taken from them
+  soft = 0
+  for i in len(p.names): if p._kinds[i] == "text": soft += w[i]
+  if soft == 0
+    for i in len(p.names): w[i] = w[i] * room / max(total, 1)
+  elif total < room or total - room < soft / 2
+    for i in len(p.names): if p._kinds[i] == "text": w[i] += int(i64(room - total) * w[i] / soft)
+  else: for i in len(p.names): w[i] = max(w[i] * room / total, _u(40))
+  p._widths = w
+end
+
+const _LINE = 38
+
+fn _table_body(p Part) i32 = p._h - _u(_LINE) - (_u(42) if p.totals else 0) - 2
+
+fn _draw_table(p Part)
+  if p.label != ""
+    text_bold(_u(15))
+    _middle(p._x, p._y - _u(32), _u(26), _fit(p.label, p._w), _ink)
+  end
+  _table_ready(p)
+  _table_widths(p)
+  line = _u(_LINE)
+  _frame(p._x, p._y, p._w, p._h, _u(12), _edge, _face)
+  body = _table_body(p)
+  all = len(p._order) * line
+  p._shift = max(min(p._shift, all - body), 0)
+  # heads
+  x = p._x + 1
+  text_bold(_u(13))
+  for i, name in p.names
+    lit = _hot == p and _my >= p._y and _my < p._y + line and _mx >= x and _mx < x + p._widths[i]
+    ink = _ink if lit or abs(p._sort) == i + 1 else _soft
+    text_bold(_u(13))
+    s = _fit(name, p._widths[i] - _u(24))
+    n = text_width(s)
+    left = x + p._widths[i] - _u(14) - n if _is_amount(p._kinds[i]) else x + _u(16)
+    if _is_amount(p._kinds[i]) and abs(p._sort) == i + 1: left -= _u(4)
+    _middle(left, p._y, line, s, ink)
+    if abs(p._sort) == i + 1: draw_icon(left + n + _u(4) if not _is_amount(p._kinds[i]) else left - _u(14), p._y + (line - _u(9)) / 2, _u(9), 0xE70E if p._sort > 0 else 0xE70D, ink)
+    x += p._widths[i]
+  end
+  draw_rect(p._x + 1, p._y + line - 1, p._w - 2, 1, _edge)
+  top = p._y + line
+  _keep(p._x + 1, top, p._w - 2, body)
+  if len(p._order) == 0
+    text_size(_u(14))
+    s = p.tip if p.tip != "" else _word(7)
+    _middle(p._x + (p._w - text_width(s)) / 2, top, min(body, _u(120)), s, _soft)
+  end
+  for k in p._shift / line..min((p._shift + body) / line + 1, len(p._order))
+    y = top + k * line - p._shift
+    r = p.rows[p._order[k]]
+    face = _face
+    if p._order[k] == p.chosen: face = _mix(_accent, _face, 0.14)
+    elif _hot == p and _hot_row == k: face = _mix(_ink, _face, 0.04)
+    if face != _face: draw_rect(p._x + 1, y, p._w - 2, line, face)
+    x = p._x + 1
+    text_size(_u(14))
+    for i, kind in p._kinds
+      s = _cell(r, i)
+      if kind == "yes"
+        if s != "" and s != "0"
+          top_ = y + (line - _u(14)) / 2
+          draw_curve([x + 17 * _k, top_ + 7 * _k, x + 21.5 * _k, top_ + 11.5 * _k, x + 30 * _k, top_ + 2.5 * _k], 2 * _k, _accent)
+        end
+      elif s != ""
+        s = _fit(_shown(kind, s), p._widths[i] - _u(26))
+        _middle(x + p._widths[i] - _u(14) - text_width(s) if _is_amount(kind) else x + _u(16), y, line, s, _ink)
+      end
+      x += p._widths[i]
+    end
+    draw_rect(p._x + 1, y + line - 1, p._w - 2, 1, _mix(_edge, _face, 0.6))
+    if p.opened != null and _hot == p and _hot_row == k
+      draw_rect(p._x + p._w - _u(46), y, _u(45), line - 1, face)
+      draw_icon(p._x + p._w - _u(34), y + (line - _u(15)) / 2, _u(15), 0xE70F, _accent if _mx > p._x + p._w - _u(46) else _soft)
+    end
+  end
+  _keep_page()
+  if all > body: _draw_bar(p._x + p._w - _u(9), top + _u(2), body - _u(4), p._shift, body, all)
+  if p.totals
+    y = p._y + p._h - _u(42) - 1
+    draw_rect(p._x + 1, y, p._w - 2, 1, _edge)
+    x = p._x + 1
+    text_size(_u(14))
+    _middle(x + _u(16), y, _u(42), f"{_word(20)}: {number_text(len(p.rows))}", _soft)
+    for i, kind in p._kinds
+      if _is_amount(kind) and kind != "price"
+        text_bold(_u(14))
+        s = _shown(kind, _plain_number(p.values[i]))
+        left = x + p._widths[i] - _u(14) - text_width(s)
+        if i > 0: _middle(left, y, _u(42), s, _ink)
+      end
+      x += p._widths[i]
+    end
+  end
+  if p == _focus and _by_keys: _ring(p._x, p._y, p._w, p._h, _u(12))
+end
+
+# --- charts ---
+global _tip_head = ""
+global _tip_values str[]
+global _tip_names str[]
+global _tip_colors i32[]
+
+fn _value_text(g Part, x f64) str = money_text(x) if g.money else number_text(x)
+
+# Short, for the numbers at the side: 12 000 is 12 мың.
+fn _short(x f64) str
+  if abs(x) >= 999999.5: ret number_text(x / 1000000) + [" млн", " млн", "M"][max(_tongue, 0)]
+  if abs(x) >= 9999.5: ret number_text(x / 1000) + [" мың", " тыс.", "K"][max(_tongue, 0)]
+  ret number_text(x)
+end
+
+fn _draw_chart(g Part)
+  _frame(g._x, g._y, g._w, g._h, _u(12), _edge, _face)
+  if _tongue < 0: _tongue = _language()
+  top = g._y + _u(16)
+  if g.label != "" and len(g._more) == 0 or g.text == "pie" and g.label != ""
+    text_bold(_u(14))
+    draw_text(g._x + _u(18), top, _fit(g.label, g._w - _u(36)), _ink)
+    top += _u(30)
+  elif len(g._more) > 0                       # which color is which
+    x = g._x + _u(18)
+    text_size(_u(13))
+    for i in len(g._more) + 1
+      s = g.label if i == 0 else g._more[i - 1]
+      draw_round(x, top + _u(4), _u(10), _u(10), _u(3), _series(i))
+      draw_text(x + _u(16), top, s, _soft)
+      x += _u(34) + text_width(s)
+    end
+    top += _u(28)
+  end
+  x = g._x + _u(18)
+  w = g._w - _u(36)
+  h = g._y + g._h - _u(16) - top
+  if len(g.values) == 0 or len(g.names) == 0
+    text_size(_u(14))
+    s = _word(7)
+    _middle(g._x + (g._w - text_width(s)) / 2, top, h, s, _soft)
+  elif g.text == "pie": _draw_pie(g, x, top, w, h)
+  else: _draw_axes(g, x, top, w, h)
+end
+
+fn _chart_value(g Part, line, i) f64
+  v = g.values if line == 0 else g._sets[line - 1]
+  ret v[i] if i < len(v) else 0.0
+end
+
+fn _draw_axes(g Part, x, y, w, h)
+  n = len(g.names)
+  lines = len(g._more) + 1
+  most = 0.0
+  least = 0.0
+  for l in lines: for i in n
+    most = max(most, _chart_value(g, l, i))
+    least = min(least, _chart_value(g, l, i))
+  end
+  if most == least: most = 1
+  # steps of 1, 2 or 5 times 10, 100 ...
+  rough = (most - least) / max(h / _u(52), 2)
+  size = pow(10, floor(log(rough) / log(10)))
+  step = size
+  for m in [2.0, 5, 10]: if step < rough: step = size * m
+  high = ceil(most / step - 0.0001) * step
+  low = floor(least / step + 0.0001) * step
+  text_size(_u(12))
+  side = 0
+  steps = int((high - low) / step + 0.5)
+  for i in steps + 1: side = max(side, text_width(_short(low + step * i)))
+  left = x + side + _u(10)
+  wide_ = w - side - _u(10)
+  tall = h - _u(24)
+  for i in steps + 1
+    at = y + tall - tall * i / steps
+    v = low + step * i
+    draw_rect(left, at, wide_, 1, _mix(_ink, _face, 0.28) if abs(v) < step / 1000 else _edge)
+    s = _short(v)
+    draw_text(left - _u(10) - text_width(s), at - text_height() / 2, s, _soft)
+  end
+  zero = y + int(tall * high / (high - low))
+  slot = wide_ / (n + 0.0)
+  # names below: as many as there is room for
+  widest = 0
+  for s in g.names: widest = max(widest, text_width(s))
+  each = 1
+  if n > 12 or widest > slot * 2.5: each = max(int(ceil((min(widest, _u(90)) + _u(8)) / slot)), 1)
+  if n <= 8: each = 1
+  for i, s in g.names
+    if i % each != 0: continue
+    t = _fit(s, int(slot * each) - _u(4))
+    draw_text(max(left + int(slot * (i + 0.5)) - text_width(t) / 2, left - _u(4)), y + tall + _u(7), t, _soft)
+  end
+  near = -1
+  if _hot == g and _mx >= left and _mx < left + wide_ and _my < y + tall + _u(20): near = min(int((_mx - left) / slot), n - 1)
+  if g.text == "bar"
+    thick = max(min(int(slot * 0.72 / lines) - _u(2), _u(28)), 2)
+    all = (thick + _u(2)) * lines - _u(2)
+    said = lines == 1 and n <= 12               # their numbers above them, if there is room for all
+    text_size(_u(12))
+    for i in n: if text_width(_short(_chart_value(g, 0, i))) > slot - 2: said = false
+    for i in n
+      for l in lines
+        v = _chart_value(g, l, i)
+        size_ = int(tall * abs(v) / (high - low))
+        if v != 0 and size_ < 2: size_ = 2
+        at = left + int(slot * (i + 0.5)) - all / 2 + l * (thick + _u(2))
+        color = _series(l)
+        if near == i: color = _mix(_ink, color, 0.16)
+        radius = min(min(_u(4), thick / 2), size_)
+        if size_ < 1: continue
+        from = zero - size_ if v > 0 else zero
+        draw_round(at, from, thick, size_, max(radius, 1), color)
+        if size_ > radius: draw_rect(at, from + radius if v > 0 else from, thick, size_ - radius, color)
+        if said and v > 0
+          s = _short(v)
+          draw_text(at + thick / 2 - text_width(s) / 2, from - text_height() - 1, s, _ink)
+        end
+      end
+    end
+  else
+    if near >= 0: draw_rect(left + int(slot * (near + 0.5)), y, 1, tall, _mix(_ink, _face, 0.35))
+    for l in lines
+      let points f32[] = new f32[0]
+      for i in n
+        push(points, left + slot * (i + 0.5))
+        push(points, zero - tall * _chart_value(g, l, i) / (high - low))
+      end
+      if lines == 1 and n > 1
+        let under f32[] = new f32[0]
+        push(under, points[0])
+        push(under, zero)
+        for v in points: push(under, v)
+        push(under, points[len(points) - 2])
+        push(under, zero)
+        draw_shape(under, _mix(_series(0), _face, 0.1))
+        draw_rect(left, zero, wide_, 1, _mix(_ink, _face, 0.28))
+      end
+      draw_curve(points, 2 * _k, _series(l))
+      for i in n
+        if n > 1 and i != near and i != n - 1: continue
+        px = int(points[i * 2])
+        py = int(points[i * 2 + 1])
+        draw_circle(px - _u(6), py - _u(6), _u(12), _face)
+        draw_circle(px - _u(4), py - _u(4), _u(8), _series(l))
+      end
+      if lines == 1 and near < 0                     # the last number
+        text_bold(_u(12))
+        s = _short(_chart_value(g, l, n - 1))
+        px = int(points[n * 2 - 2]) - text_width(s) / 2
+        falls = n > 1 and points[n * 2 - 1] > points[n * 2 - 3] and points[n * 2 - 1] < zero - _u(30)      # then the line itself is above
+        draw_text(min(px, left + wide_ - text_width(s)), int(points[n * 2 - 1]) + (_u(8) if falls else -_u(26)), s, _ink)
+      end
+    end
+  end
+  if near >= 0
+    _tip_head = g.names[near]
+    _tip_values = new str[0]
+    _tip_names = new str[0]
+    _tip_colors = new i32[0]
+    for l in lines
+      push(_tip_values, _value_text(g, _chart_value(g, l, near)))
+      push(_tip_names, "" if lines == 1 else g.label if l == 0 else g._more[l - 1])
+      push(_tip_colors, _series(l))
+    end
+  end
+end
+
+fn _draw_pie(g Part, x, y, w, h)
+  names = new str[0]
+  values = new f64[0]
+  sum = 0.0
+  for i, v in g.values
+    if v <= 0 or i >= len(g.names): continue
+    sum += v
+    if len(names) < 6 or len(g.values) <= 7
+      push(names, g.names[i])
+      push(values, v)
+    else                                       # the rest together
+      if len(names) == 6
+        push(names, _word(19))
+        push(values, 0)
+      end
+      values[6] = values[6] + v
+    end
+  end
+  if sum <= 0: ret
+  below = h > w * 85 / 100                     # in a high place the names stand under it
+  size = min(h, w * 45 / 100) if not below else min(w * 80 / 100, h - _u(26) * len(names) - _u(24))
+  top = y + (h - size) / 2
+  if below
+    x += (w - size) / 2
+    top = y + max((h - size - _u(26) * len(names) - _u(24)) / 2, 0)
+  end
+  turn = 0.0
+  near = -1
+  dx = _mx - x - size / 2.0
+  dy = _my - top - size / 2.0
+  if _hot == g and dx * dx + dy * dy < size * size / 4.0
+    angle = atan2(dx, -dy) * 57.29578
+    if angle < 0: angle += 360
+    from = 0.0
+    for i, v in values
+      if angle >= from and angle < from + v / sum * 360: near = i
+      from += v / sum * 360
+    end
+  end
+  row_ = min(_u(28), h / max(len(names), 1))
+  first = y + (h - row_ * len(names)) / 2
+  left = x + size + _u(24)
+  right = x + w
+  if below
+    first = top + size + _u(24)
+    row_ = _u(26)
+    x0 = g._x + _u(18)
+    left = x0
+    right = x0 + w
+  end
+  if _hot == g and _mx >= left and _my >= first and _my < first + row_ * len(names): near = (_my - first) / row_
+  for i, v in values
+    part = v / sum * 360
+    draw_slice(x, top, size, turn, part, _series(i) if near != i else _mix(_ink, _series(i), 0.16))
+    turn += part
+  end
+  if len(values) > 1
+    turn = 0
+    for v in values                            # a thin line of nothing between the pieces
+      a = turn / 57.29578
+      draw_curve([x + size / 2.0, top + size / 2.0, x + size / 2.0 + sin(a) * (size / 2.0 + 1), top + size / 2.0 - cos(a) * (size / 2.0 + 1)], 2 * _k, _face)
+      turn += v / sum * 360
+    end
+  end
+  hole = size * 58 / 100
+  draw_circle(x + (size - hole) / 2, top + (size - hole) / 2, hole, _face)
+  text_bold(_u(16))
+  s = _short(sum if near < 0 else values[near])
+  if text_width(s) < hole - _u(8): _middle(x + (size - text_width(s)) / 2, top, size, s, _ink)
+  for i, name in names
+    draw_round(left, first + i * row_ + (row_ - _u(10)) / 2, _u(10), _u(10), _u(3), _series(i))
+    text_bold(_u(13))
+    share = f"{int(values[i] / sum * 100 + 0.5)}%"
+    amount = _value_text(g, values[i])
+    text_size(_u(13))
+    room = right - left - _u(18)
+    both = text_width(amount) + _u(52) < room / 2 + _u(30)
+    _middle(right - text_width(share), first + i * row_, row_, share, _ink)
+    if both: _middle(right - _u(48) - text_width(amount), first + i * row_, row_, amount, _soft)
+    _middle(left + _u(18), first + i * row_, row_, _fit(name, room - _u(46) - (text_width(amount) + _u(14) if both else 0)), _ink)
+  end
+end
+
+fn _draw_tip(w, h)
+  s = _tip_head
+  if s == "" and (_hot_nav >= 0 or _hot_corner >= 0) and _nav_width() < _u(_NAV)
+    s = _corner_word(_hot_corner) if _hot_corner >= 0 else _pages[_hot_nav].name
+    _tip_values = new str[0]
+  end
+  if s == "" and _hot != null and _hot.kind == "button" and _hot.tip != "" and _pop == null
+    s = _hot.tip
+    _tip_values = new str[0]
+  end
+  if s == "": ret
+  _tip_head = ""
+  text_size(_u(13))
+  wide_ = text_width(s)
+  for i, v in _tip_values
+    text_bold(_u(13))
+    n = text_width(v)
+    text_size(_u(13))
+    wide_ = max(wide_, n + _u(16) + (text_width(_tip_names[i]) + _u(10) if _tip_names[i] != "" else 0))
+  end
+  tall = _u(28) + len(_tip_values) * _u(20)
+  wide_ += _u(24)
+  x = min(_mx + _u(14), w - wide_ - _u(8))
+  y = _my + _u(18)
+  if y + tall > h - _u(6): y = _my - tall - _u(8)
+  for i in 5: draw_glass(x - i, y - i + _u(2), wide_ + i * 2, tall + i * 2, _u(8) + i, 0, 0.03)
+  _frame(x, y, wide_, tall, _u(8), _edge, _face)
+  text_size(_u(13))
+  draw_text(x + _u(12), y + _u(5), s, _soft if len(_tip_values) > 0 else _ink)
+  for i, v in _tip_values
+    at = y + _u(24) + i * _u(20)
+    draw_round(x + _u(12), at + _u(8), _u(10), _u(3), 1, _tip_colors[i])
+    text_bold(_u(13))
+    draw_text(x + _u(28), at, v, _ink)
+    n = text_width(v)
+    text_size(_u(13))
+    if _tip_names[i] != "": draw_text(x + _u(38) + n, at, _tip_names[i], _soft)
+  end
+end
+
+# --- what opens under a field: a list or a calendar ---
+fn _open_pop(p Part)
+  _pop = p
+  _pop_find = ""
+  _pop_from = 0
+  if p.kind == "day"
+    t = parse_time(p.text)
+    if t == null: t = now()
+    _cal_year = t.year
+    _cal_month = t.month
+  else
+    _find_choices()
+    _pop_hot = max(p.chosen, 0)
+    _pop_from = max(_pop_hot - 4, 0)
+  end
+  _again()
+end
+
+fn _find_choices()
+  _pop_list = new i32[0]
+  s = lower(_pop_find)
+  for i, c in _pop.choices: if s == "" or find(lower(c), s) >= 0: push(_pop_list, i)
+  _pop_hot = 0
+  _pop_from = 0
+end
+
+const _MOST = 8
+
+fn _draw_pop(w, h)
+  p = _pop
+  b = _box(p)
+  line = _u(34)
+  _pop_x = b[0]
+  _pop_w = b[2]
+  if p.kind == "day"
+    _pop_w = _u(276)
+    _pop_h = _u(306)
+  else: _pop_h = max(min(len(_pop_list), _MOST), 1) * line + _u(12) + (_u(30) if _pop_find != "" else 0)
+  _pop_x = max(min(_pop_x, w - _pop_w - _u(8)), 0)
+  _pop_y = b[1] + b[3] + _u(4)
+  if _pop_y + _pop_h > h - _u(4) and b[1] - _pop_h - _u(4) > 0: _pop_y = b[1] - _pop_h - _u(4)
+  for i in 6: draw_glass(_pop_x - i, _pop_y - i + _u(3), _pop_w + i * 2, _pop_h + i * 2, _u(10) + i, 0, 0.03)
+  _frame(_pop_x, _pop_y, _pop_w, _pop_h, _u(10), _edge, _face)
+  if p.kind == "day"
+    _draw_days()
+    ret
+  end
+  top = _pop_y + _u(6)
+  text_size(_u(14))
+  if _pop_find != ""
+    draw_icon(_pop_x + _u(14), top + _u(8), _u(13), 0xE721, _soft)
+    text_size(_u(14))
+    _middle(_pop_x + _u(36), top, _u(30), _pop_find, _accent)
+    top += _u(30)
+  end
+  if len(_pop_list) == 0: _middle(_pop_x + _u(14), top, line, _word(8), _soft)
+  _pop_from = max(min(_pop_from, len(_pop_list) - _MOST), 0)
+  for k in min(len(_pop_list), _MOST)
+    i = k + _pop_from
+    y = top + k * line
+    if _over(_pop_x, y, _pop_w, line): _pop_hot = i
+    if i == _pop_hot: draw_round(_pop_x + _u(6), y, _pop_w - _u(12), line, _u(6), _mix(_ink, _face, 0.06))
+    _middle(_pop_x + _u(14), y, line, _fit(p.choices[_pop_list[i]], _pop_w - _u(50)), _ink)
+    if _pop_list[i] == p.chosen
+      draw_icon(_pop_x + _pop_w - _u(30), y + (line - _u(13)) / 2, _u(13), 0xE73E, _accent)
+      text_size(_u(14))
+    end
+  end
+  if len(_pop_list) > _MOST: _draw_bar(_pop_x + _pop_w - _u(9), top, _MOST * line, _pop_from, _MOST, len(_pop_list))
+end
+
+fn _first_of_month() Time = parse_time(f"{_cal_year}-{_cal_month}-1")
+
+fn _draw_days()
+  p = _pop
+  if _tongue < 0: _tongue = _language()
+  x = _pop_x + _u(12)
+  cell = (_pop_w - _u(24)) / 7
+  text_bold(_u(14))
+  _middle(x + _u(8), _pop_y + _u(10), _u(32), split(_MONTHS[_tongue], " ")[_cal_month - 1] + " " + str(_cal_year), _ink)
+  for i in 2
+    at = _pop_x + _pop_w - _u(76) + i * _u(34)
+    if _over(at, _pop_y + _u(10), _u(32), _u(32)): draw_round(at, _pop_y + _u(10), _u(32), _u(32), _u(6), _mix(_ink, _face, 0.06))
+    draw_icon(at + _u(10), _pop_y + _u(20), _u(12), 0xE76B + i, _ink)
+  end
+  text_size(_u(12))
+  for i, s in split(_WEEK[_tongue], " "): _middle(x + i * cell + (cell - text_width(s)) / 2, _pop_y + _u(46), _u(24), s, _soft)
+  first = _first_of_month()
+  day_ = add_days(first, 1 - first.weekday)
+  text_size(_u(14))
+  now_ = today()
+  for i in 42
+    d = add_days(day_, i)
+    cx = x + i % 7 * cell
+    cy = _pop_y + _u(72) + i / 7 * _u(32)
+    s = str(d.day)
+    here = date_text(d) == p.text
+    if here: draw_round(cx + 1, cy, cell - 2, _u(30), _u(6), _accent)
+    elif _over(cx, cy, cell, _u(32)): draw_round(cx + 1, cy, cell - 2, _u(30), _u(6), _mix(_ink, _face, 0.07))
+    elif date_text(d) == now_: draw_round(cx + 1, cy, cell - 2, _u(30), _u(6), _mix(_accent, _face, 0.15))
+    _middle(cx + (cell - text_width(s)) / 2, cy, _u(30), s, 0xFFFFFF if here else _ink if d.month == _cal_month else _mix(_soft, _face, 0.6))
+  end
+  _middle(x + _u(8), _pop_y + _u(268), _u(30), _word(18), _accent)
+end
+
+fn _choose(i)
+  p = _pop
+  _pop = null
+  if i < 0 or i >= len(_pop_list): ret
+  p.chosen = _pop_list[i]
+  p.text = p.choices[p.chosen]
+  p._had_number = p.chosen
+  _changed(p)
+end
+
+fn _press_pop()
+  if not _over(_pop_x, _pop_y, _pop_w, _pop_h)
+    _pop = null
+    _again()
+    ret
+  end
+  p = _pop
+  if p.kind != "day"
+    top = _pop_y + _u(6) + (_u(30) if _pop_find != "" else 0)
+    k = (_my - top) / _u(34)
+    if _my >= top and k < _MOST: _choose(_pop_from + k)
+    ret
+  end
+  if _my < _pop_y + _u(46)
+    for i in 2
+      if not _over(_pop_x + _pop_w - _u(76) + i * _u(34), _pop_y + _u(10), _u(32), _u(32)): continue
+      _cal_month += i * 2 - 1
+      if _cal_month < 1 or _cal_month > 12
+        _cal_year += i * 2 - 1
+        _cal_month = 12 if _cal_month < 1 else 1
+      end
+    end
+  elif _my >= _pop_y + _u(268): _set_day(today())
+  elif _my >= _pop_y + _u(72)
+    cell = (_pop_w - _u(24)) / 7
+    i = (_my - _pop_y - _u(72)) / _u(32) * 7 + min(max((_mx - _pop_x - _u(12)) / cell, 0), 6)
+    first = _first_of_month()
+    _set_day(date_text(add_days(first, 1 - first.weekday + i)))
+  end
+  _again()
+end
+
+fn _set_day(s str)
+  p = _pop
+  _pop = null
+  p._typed = day_text(s)
+  _changed(p)
+end
+
+# --- mouse and keys ---
+fn _part_here() Part
+  g = _active()
+  for p in g.parts
+    if p.hidden or p.kind == "space": continue
+    if _over(p._x, p._y, p._w, p._h) and _my >= g._y - _u(4) and _my < g._y + g._h: ret p
+  end
+  ret null
+end
+
+# Which row of a table the mouse is on, in the order they are seen; -1 on its head, -2 elsewhere.
+fn _row_here(p Part) i32
+  if _my < p._y + _u(_LINE): ret -1
+  if _my >= p._y + _u(_LINE) + _table_body(p): ret -2
+  k = (_my - p._y - _u(_LINE) + p._shift) / _u(_LINE)
+  ret k if p._order != null and k < len(p._order) else -2
+end
+
+fn _look()                         # what is under the mouse now
+  was = _hot
+  row_ = _hot_row
+  nav = _hot_nav
+  _hot = _part_here() if _pop == null else null
+  _hot_row = _row_here(_hot) if _hot != null and _hot.kind == "table" else -1
+  _hot_nav = -1
+  seen = app_seen()
+  if len(_panels) == 0 and _pop == null and _mx < _nav_width() and _my >= _u(72) and (_my - _u(72)) / _u(42) < len(seen): _hot_nav = seen[(_my - _u(72)) / _u(42)]
+  lit = _hot_corner
+  _hot_corner = -1
+  if len(_panels) == 0 and _pop == null
+    k = 0
+    for i in len(_corners)
+      if _corner_word(i) == "": continue
+      b = _corner_place(k, draw_width(), draw_height(), _nav_width())
+      if _over(b[0], b[1], b[2], b[3]): _hot_corner = i
+      k += 1
+    end
+    if _hot_corner >= 0: _hot_nav = -1
+  end
+  if lit != _hot_corner or was != _hot or row_ != _hot_row or nav != _hot_nav or _pop != null or _hot != null and _hot.kind in ["chart", "table"]: _again()
+  if len(_panels) > 0: _again()
+end
+
+# The place in the text nearest to the mouse.
+fn _text_here(p Part) i32
+  b = _box(p)
+  text_size(_u(14))
+  from = 0
+  s = p._typed
+  x = _mx - b[0] - _u(12)
+  if p.kind == "area"
+    lines = _wrap(s, b[2] - _u(26))
+    i = max(min((_my - b[1] - _u(8) + p._shift) / _u(20), len(lines) - 2), 0)
+    from = lines[i]
+    to = lines[i + 1]
+    if to > from and s[to - 1] == '\n': to -= 1
+    s = substr(s, from, to - from)
+  else: x += p._shift - (_u(26) if p.kind == "search" else 0)
+  far = text_places(s) if not p.secret else _places(p)
+  best = 0
+  i = 0
+  while i < len(s)
+    n = _next(s, i)
+    if abs(far[n] - x) < abs(far[best] - x): best = n
+    i = n
+  end
+  ret from + best
+end
+
+fn _mouse_down()
+  double = time_ms() - _last_click < 420 and abs(_mx - _last_x) < 5 and abs(_my - _last_y) < 5
+  _last_click = 0 if double else time_ms()
+  _last_x = _mx
+  _last_y = _my
+  _by_keys = false
+  if _pop != null
+    _press_pop()
+    ret
+  end
+  _look()
+  if _hot_corner >= 0
+    app_press_corner(_hot_corner)
+    _hot_corner = -1
+    _again()
+    ret
+  end
+  if _hot_nav >= 0
+    _go(_hot_nav)
+    ret
+  end
+  g = _active()
+  if g._over and g.name != "" and _over(g._x + g._w - _u(48), g._y + _u(16), _u(36), _u(36))
+    close_panel()
+    ret
+  end
+  p = _hot
+  if p == null or app_off(p)
+    _leave()
+    _focus = null
+    if not g._over and g._high > g._h - _u(28) and _mx > g._x + g._w - _u(18): _drag = "page"
+    _again()
+    ret
+  end
+  if p.kind == "button"
+    _leave()
+    _focus = p
+    _pressed = p
+  elif p.kind == "tick"
+    _take(p)
+    p.on = not p.on
+    _changed(p)
+  elif p.kind == "pick"
+    _take(p)
+    _open_pop(p)
+  elif _can_type(p)
+    b = _box(p)
+    fresh = _focus != p
+    if p.kind == "day" and _mx > b[0] + b[2] - _u(36)
+      _take(p)
+      _open_pop(p)
+      ret
+    end
+    _take(p)
+    p._to = _text_here(p)
+    if _key_state(16) >= 0 or fresh: p._from = p._to
+    if double
+      p._from = _word_left(p._typed, p._to)
+      p._to = _word_right(p._typed, p._from)
+    else: _drag = "text"
+  elif p.kind == "table"
+    _take(p)
+    body = _table_body(p)
+    if _mx > p._x + p._w - _u(14) and _my > p._y + _u(_LINE) and len(p._order) * _u(_LINE) > body
+      _drag = "bar"
+      _move_bar()
+      ret
+    end
+    k = _row_here(p)
+    if k == -1
+      x = p._x + 1
+      for i in len(p.names)
+        if _mx >= x and _mx < x + p._widths[i] and _my < p._y + _u(_LINE)
+          p._sort = -(i + 1) if p._sort == i + 1 else i + 1
+          p._order = null
+        end
+        x += p._widths[i]
+      end
+    elif k >= 0
+      p.chosen = p._order[k]
+      _call(p, p.changed)
+      if p.opened != null and (double or _mx > p._x + p._w - _u(46)): _call(p, p.opened)
+    end
+  else
+    _leave()
+    _focus = null
+  end
+  _again()
+end
+
+fn _move_bar()
+  p = _focus
+  body = _table_body(p)
+  all = len(p._order) * _u(_LINE)
+  size = max(body * body / max(all, 1), _u(28))
+  p._shift = int(i64(_my - p._y - _u(_LINE) - size / 2) * (all - body) / max(body - size, 1))
+  _again()
+end
+
+fn _mouse_move()
+  if _drag == "text" and _focus != null
+    _focus._to = _text_here(_focus)
+    _again()
+  elif _drag == "bar" and _focus != null: _move_bar()
+  elif _drag == "page"
+    g = _active()
+    g._shift = int(i64(_my - g._y) * (g._high - g._h) / max(g._h, 1))
+    _again()
+  else: _look()
+end
+
+fn _mouse_up()
+  p = _pressed
+  _pressed = null
+  _drag = ""
+  _look()
+  if p != null and p == _hot: _call(p, p.clicked)
+  _again()
+end
+
+fn _wheel(turn)
+  if _pop != null
+    _pop_from = max(_pop_from - turn * 3, 0)
+    _again()
+    ret
+  end
+  _look()
+  p = _hot
+  if p != null and p.kind == "table" and p._order != null and len(p._order) * _u(_LINE) > _table_body(p): p._shift = max(p._shift - turn * _u(_LINE) * 3, 0)
+  elif p != null and p.kind == "area" and p == _focus: p._shift = max(p._shift - turn * _u(40), 0)
+  else
+    g = _active()
+    g._shift = max(g._shift - turn * _u(80), 0)
+  end
+  _again()
+end
+
+fn _step_focus(back bool)
+  g = _active()
+  n = len(g.parts)
+  at = -1
+  for i, p in g.parts: if p == _focus: at = i
+  for _ in n
+    at = (at + (n - 1 if back else 1)) % n if at >= 0 else n - 1 if back else 0
+    if _can_focus(g.parts[at])
+      _by_keys = true
+      _take(g.parts[at])
+      _show_part(g, g.parts[at])
+      ret
+    end
+  end
+end
+
+fn _show_part(g Page, p Part)
+  if p._y < g._y: g._shift = max(g._shift - (g._y - p._y) - _u(10), 0)
+  elif p._y + p._h > g._y + g._h - _u(24): g._shift += p._y + p._h - g._y - g._h + _u(34)
+end
+
+fn _press_main()
+  for p in _active().parts
+    if p.kind == "button" and p.main and not p.hidden and not app_off(p) and p.clicked != null
+      _leave()
+      _call(p, p.clicked)
+      _again()
+      ret
+    end
+  end
+end
+
+fn _key_down(key) bool
+  ctrl = _key_state(17) < 0 and not _tries
+  shift = _key_state(16) < 0 and not _tries
+  p = _focus
+  if _pop != null
+    if key == 27: _pop = null
+    elif _pop.kind != "day"
+      if key == 40: _pop_hot = min(_pop_hot + 1, len(_pop_list) - 1)
+      elif key == 38: _pop_hot = max(_pop_hot - 1, 0)
+      elif key == 13: _choose(_pop_hot)
+      elif key == 8 and _pop_find != ""
+        _pop_find = substr(_pop_find, 0, _before(_pop_find, len(_pop_find)))
+        _find_choices()
+      end
+      _pop_from = max(min(_pop_from, _pop_hot), _pop_hot - _MOST + 1)
+    end
+    _again()
+    ret true
+  end
+  if key == 27
+    if len(_panels) > 0: close_panel()
+    elif p != null and p.kind == "search" and p._typed != ""
+      p._from = 0
+      p._to = len(p._typed)
+      _write(p, "")
+    end
+    ret true
+  end
+  if key == 9
+    _step_focus(shift)
+    ret true
+  end
+  if ctrl and key == 'F'
+    for q in _active().parts: if q.kind == "search": _take(q)
+    ret true
+  end
+  if p == null
+    if key == 13 and len(_panels) > 0: _press_main()
+    ret false
+  end
+  if p.kind == "button" or p.kind == "tick"
+    if key == 32 or key == 13 and p.kind == "button"
+      if p.kind == "tick"
+        p.on = not p.on
+        _changed(p)
+      else: _call(p, p.clicked)
+      _again()
+      ret true
+    end
+    if key == 13: _press_main()
+    ret true
+  end
+  if p.kind == "pick"
+    if (key == 8 or key == 46) and p.text != ""                  # none of them
+      p.text = ""
+      _sync(p)
+      _changed(p)
+    end
+    if key in [32, 13, 40, 38]: _open_pop(p)
+    ret true
+  end
+  if p.kind == "table"
+    if p._order == null or len(p._order) == 0: ret true
+    at = -1
+    for i, r in p._order: if r == p.chosen: at = i
+    n = len(p._order)
+    page_ = max(_table_body(p) / _u(_LINE) - 1, 1)
+    if key == 13
+      if p.chosen >= 0: _call(p, p.opened)
+      ret true
+    end
+    if key == 40: at = min(at + 1, n - 1)
+    elif key == 38: at = max(at - 1, 0)
+    elif key == 34: at = min(at + page_, n - 1)
+    elif key == 33: at = max(at - page_, 0)
+    elif key == 36: at = 0
+    elif key == 35: at = n - 1
+    else: ret true
+    p.chosen = p._order[at]
+    p._shift = max(min(p._shift, at * _u(_LINE)), (at + 1) * _u(_LINE) - _table_body(p))
+    _call(p, p.changed)
+    _again()
+    ret true
+  end
+  # a field
+  s = p._typed
+  _blink = time_ms()
+  if ctrl and key in ['A', 'C', 'X', 'V', 'Z']
+    a = min(p._from, p._to)
+    b = max(p._from, p._to)
+    if key == 'A'
+      p._from = 0
+      p._to = len(s)
+    elif key == 'V': _write(p, copied_text())
+    elif key == 'Z'
+      if len(p._was) > 0
+        p._typed = pop(p._was)
+        p._to = len(p._typed)
+        p._from = p._to
+        _changed(p)
+      end
+    elif a != b and not p.secret
+      copy_text(substr(s, a, b - a))
+      if key == 'X': _write(p, "")
+    end
+    _again()
+    ret true
+  end
+  to = p._to
+  if key == 13
+    if p.kind == "area": _write(p, "\n")
+    elif p.kind != "search": _press_main()
+    ret true
+  elif key == 8 or key == 46
+    if p._from == p._to
+      if key == 8: p._from = _word_left(s, to) if ctrl else _before(s, to)
+      else: p._from = _word_right(s, to) if ctrl else _next(s, to)
+    end
+    if p._from != p._to: _write(p, "")
+    ret true
+  elif key == 37: to = _word_left(s, to) if ctrl else _before(s, to) if shift or p._from == p._to else min(p._from, p._to)
+  elif key == 39: to = _word_right(s, to) if ctrl else _next(s, to) if shift or p._from == p._to else max(p._from, p._to)
+  elif key == 36: to = 0
+  elif key == 35: to = len(s)
+  elif key == 38 or key == 40
+    if p.kind == "day" and key == 40
+      _open_pop(p)
+      ret true
+    end
+    if p.kind != "area": ret true
+    b = _box(p)
+    text_size(_u(14))
+    lines = _wrap(s, b[2] - _u(26))
+    at = 0
+    for i in len(lines) - 1: if to >= lines[i]: at = i
+    far = text_places(substr(s, lines[at], to - lines[at]))
+    x = far[to - lines[at]]
+    at = max(min(at + (1 if key == 40 else -1), len(lines) - 2), 0)
+    far = text_places(substr(s, lines[at], lines[at + 1] - lines[at]))
+    best = 0
+    for i in len(far) - (1 if at < len(lines) - 2 else 0): if abs(far[i] - x) < abs(far[best] - x): best = i
+    to = lines[at] + best
+  else: ret false
+  p._to = to
+  if not shift: p._from = to
+  _again()
+  ret true
+end
+
+fn _letter(c)                      # one unit of Windows text
+  if c < 32 or c == 127: ret
+  if c >= 0xD800 and c < 0xDC00
+    _half = c
+    ret
+  end
+  code = c
+  if c >= 0xDC00 and c < 0xE000: code = 0x10000 + (_half - 0xD800 << 10) + c - 0xDC00
+  t = new_text()
+  add_char(t, code)
+  if _pop != null
+    if _pop.kind != "day" and len(_pop.choices) > 5
+      _pop_find += text_str(t)
+      _find_choices()
+      _again()
+    end
+    ret
+  end
+  if _focus != null and _can_type(_focus): _write(_focus, text_str(t))
+end
+
+global _hear fn(i32, i64, i64) bool
+
+# f(message, a, b) sees what Windows tells the window first; true: it was dealt with.
+fn on_message(f fn(i32, i64, i64) bool): _hear = f
+fn app_window() ptr = _win
+
+fn _event(w ptr, message, a i64, b i64) bool
+  if _hear != null and message >= 0x8000: ret _hear(message, a, b)
+  if message == 0x200
+    _mx = int(b << 48 >> 48)
+    _my = int(b << 32 >> 48)
+    let leave i64[3]
+    leave[0] = 24 | i64(2) << 32
+    leave[1] = address(w)
+    _track(leave)
+    _mouse_move()
+    ret true
+  elif message == 0x2A3                        # it left the window
+    _mx = -1
+    _my = -1
+    _look()
+    _again()
+    ret true
+  elif message == 0x201
+    _mx = int(b << 48 >> 48)
+    _my = int(b << 32 >> 48)
+    _capture(w)
+    if _stale: _draw_now(w)
+    _mouse_down()
+    ret true
+  elif message == 0x202
+    _release()
+    _mouse_up()
+    ret true
+  elif message == 0x20A
+    _wheel(int(a << 32 >> 48) / 120)
+    ret true
+  elif message == 0x100: ret _key_down(int(a))
+  elif message == 0x102
+    if _key_state(17) >= 0 or _key_state(18) < 0: _letter(int(a))
+    ret true
+  elif message == 0x20 and b & 0xFFFF == 1
+    here = _part_here() if _pop == null else null
+    kind = 32512
+    if here != null and not here.off and _can_type(here) and not (here.kind == "day" and _mx > here._x + here._w - _u(36)): kind = 32513
+    elif here != null and not app_off(here) and here.kind in ["button", "pick", "tick"] or _hot_nav >= 0 or _hot_corner >= 0: kind = 32649
+    _set_cursor(_load_cursor(null, kind))
+    ret true
+  elif message == 0x24                         # how small the window may become
+    store(pointer(b + 24), _u(620))
+    store(pointer(b + 28), _u(420))
+    ret true
+  elif message == 5: _again()
+  elif message == 6 and a & 0xFFFF == 0: _pop = null
+  ret false
+end
+
+fn _no_key(key)
+  if key < 0: _half = 0
+end
+
+global _blinked = 0
+fn _tick()
+  if app_right(_pages[_open]) == 0: _fitting()                    # this page was taken from them
+  if app_version() != _seen_version and len(_panels) == 0 and _pop == null and _drag == "" and _pressed == null      # somebody else changed something
+    _seen_version = app_version()
+    _show_page(_pages[_open])
+    _again()
+  end
+  if _note != "" and time_ms() > _note_until
+    _note = ""
+    _again()
+  end
+  phase = (time_ms() - _blink) / 530
+  if _focus != null and _can_type(_focus) and phase != _blinked: _again()
+  _blinked = phase
+end
+
+extern _screen_size "user32.dll" "GetSystemMetrics" (i32) i32
+
+fn _begin_app()
+  if len(_pages) == 0: page(_title)
+  if _tongue < 0: _tongue = _language()
+  _nothing = page("")
+  words(by_language("Сізге ашық бет әзірге жоқ|Для вас пока нет открытых страниц|There is no page for you yet"))
+  end_panel()
+  _begun = true
+  _fresh = _kept()
+  for s in _starts: s.f()
+  _open = _first_page()
+  _show_page(_pages[_open])
+end
+
+# --- who may see what (std/staff) ---
+global _nothing Page                # stands there for those who may not see any page
+global _rights fn(Page) i32
+global _namer fn() str
+struct _Start
+  f fn()
+end
+global _starts _Start[]
+
+# f(g): 0 this person does not see the page, 1 may look, 2 may also add new things, 3 everything; g is null: may they manage the program itself.
+fn on_rights(f fn(Page) i32): _rights = f
+
+fn app_right(g Page) i32
+  if g != null and (g == _nothing or g._alone and _person != 0): ret 0
+  ret _rights(g) if _rights != null else 3
+end
+
+fn app_seen() i32[]                 # the pages this person may open
+  out = new i32[0]
+  for i, g in _pages: if app_right(g) > 0: push(out, i)
+  ret out
+end
+
+fn _first_page() i32
+  seen = app_seen()
+  ret seen[0] if len(seen) > 0 else len(_pages) - 1
+end
+
+fn app_home()                       # to the first page they may open
+  _panels = new Page[0]
+  _go(_first_page())
+end
+
+fn _fitting()                       # is the page that is open still theirs
+  if app_right(_pages[_open]) == 0 and _open != _first_page(): app_home()
+end
+
+# As if this person had just come: nothing stays of what was typed, chosen and open.
+fn app_start_again()
+  _put(_fresh)
+  app_home()
+end
+
+# The name of the one who presses now.
+fn who() str
+  if _namer != null: ret _namer()
+  ret by_language("Негізгі компьютер|Главный компьютер|Main computer") if _person == 0 else by_language("Телефон |Телефон |Phone ") + str(_person)
+end
+fn on_who(f fn() str): _namer = f
+
+fn run_app()
+  _k = sharp_windows()
+  _win = window(_title, min(_u(_want_w), _screen_size(0) - _u(20)), min(_u(_want_h), _screen_size(1) - _u(90)))
+  if _dark
+    yes = 1
+    _dark_title(_win, 20, addr(yes), 4)
+  end
+  on_draw(_paint_app)
+  on_event(_event)
+  on_key(_no_key)
+  _begin_app()
+  _seen_version = app_version()
+  every(100, _tick)
+  run_window(_win)
+end
+
+# --- several people with the same pages (std/share) ---
+# There is one set of pages. What each person sees and has typed is put into it when their turn comes, and taken out after it.
+struct View
+  open i32
+  panels Page[]
+  parts Part[]
+  copies Part[]
+  focus Part
+  hot Part
+  pressed Part
+  pop Part
+  this Part
+  note str
+  note_until i32
+  asked fn()
+end
+
+global _person = 0
+global _views View[]
+global _fresh View                  # as the program made it
+global _made Page[]                 # panels that stand from the beginning; the others belong to who opened them
+global _begun = false
+global _keys = 0
+global _devices str[]               # what tells the browser of each person from others
+global _turned fn(i32, i32)
+global _version i64 = 0
+global _seen_version i64 = 0
+global _counter fn() i64
+global _wanted = ""
+global _saved_as = ""
+global _saved_to = ""
+
+fn person() i32 = _person
+
+# f() is called once everything is there, before the first page is seen.
+fn on_start(f fn()): push(_starts, _Start(f))
+
+# What others see is no longer right: call it after changing data in your own way. records(...) and buttons do so by themselves.
+fn app_changed(): _version += 1
+fn app_version() i64 = _version + (_counter() if _counter != null else 0)
+
+# f() is a number that is another one after each change of the data.
+fn on_changes(f fn() i64): _counter = f
+
+# f(from, to) when it becomes the turn of another person, to keep what is theirs; to is -1 when `from` has left.
+fn on_turn(f fn(i32, i32)): _turned = f
+
+fn _same(a Part, b Part)            # all of a Part but its place
+  b.label = a.label
+  b.text = a.text
+  b.number = a.number
+  b.on = a.on
+  b.chosen = a.chosen
+  b.choices = a.choices
+  b.names = a.names
+  b.rows = a.rows
+  b.values = a.values
+  b.clicked = a.clicked
+  b.opened = a.opened
+  b.changed = a.changed
+  b.wide = a.wide
+  b.tall = a.tall
+  b.hidden = a.hidden
+  b.off = a.off
+  b.looks = a.looks
+  b.error = a.error
+  b.totals = a.totals
+  b.main = a.main
+  b.bad = a.bad
+  b.icon = a.icon
+  b.tip = a.tip
+  b.color = a.color
+  b.money = a.money
+  b._row = a._row
+  b._typed = a._typed
+  b._had = a._had
+  b._had_number = a._had_number
+  b._from = a._from
+  b._to = a._to
+  b._shift = a._shift
+  b._kinds = a._kinds
+  b._order = a._order
+  b._seen = a._seen
+  b._many = a._many
+  b._sort = a._sort
+  b._more = a._more
+  b._sets = a._sets
+  b._image = a._image
+  b._paint = a._paint
+  b._out = a._out
+  b.secret = a.secret
+end
+
+fn _kept() View
+  v = new View
+  v.open = _open
+  v.panels = _panels
+  v.focus = _focus
+  v.hot = _hot
+  v.pressed = _pressed
+  v.pop = _pop
+  v.this = _this
+  v.note = _note
+  v.note_until = _note_until
+  v.asked = _asked
+  for list in [_pages, _made]: for g in list: for p in g.parts
+    c = new Part
+    _same(p, c)
+    push(v.parts, p)
+    push(v.copies, c)
+  end
+  ret v
+end
+
+fn _put(v View)
+  _open = v.open
+  _panels = v.panels
+  _focus = v.focus
+  _hot = v.hot
+  _pressed = v.pressed
+  _pop = v.pop
+  _this = v.this
+  _note = v.note
+  _note_until = v.note_until
+  _asked = v.asked
+  for i, p in v.parts: _same(v.copies[i], p)
+end
+
+# A new person; app_turn(n) lets them act and see. Their number is never given to another one.
+fn app_person(device_ str) i32
+  if len(_views) == 0
+    push(_views, null)
+    push(_devices, "")
+  end
+  push(_views, null)
+  push(_devices, device_)
+  ret len(_views) - 1
+end
+fn device() str = _devices[_person] if _person > 0 else ""
+
+fn app_turn(n)
+  if n == _person: ret
+  _views[_person] = _kept()
+  if _turned != null: _turned(_person, n)
+  _person = n
+  if _views[n] != null
+    _put(_views[n])
+    _fitting()
+    ret
+  end
+  _put(_fresh)
+  _panels = new Page[0]
+  _open = _first_page()
+  _show_page(_pages[_open])
+end
+
+fn app_leaves(n)
+  _views[n] = null
+  if _turned != null: _turned(n, -1)
+end
+
+fn app_pages() Page[] = _pages
+fn app_panels() Page[] = _panels
+fn app_active() Page = _active()
+fn app_open() i32 = _open
+fn app_focus() Part = _focus
+fn app_colors() i32[] = [_accent, _back, _face, _ink, _soft, _edge, _bad_ink, _series(0), _series(1), _series(2), _series(3), _series(4), _series(5), _series(6), _series(7)]
+fn app_is_dark() bool = _dark
+fn app_language_now() str = ["kk", "ru", "en"][max(_tongue, 0)]
+fn app_table(p Part): _table_ready(p)
+fn app_ready(g Page): for p in g.parts: _sync(p)
+fn app_big_units() str = ["мың|млн", "тыс.|млн", "K|M"][max(_tongue, 0)]
+
+fn app_note() str                   # what say() said, once
+  s = _note
+  _note = ""
+  ret s
+end
+
+fn app_refresh(): _show_page(_pages[_open])
+
+# The file that ask_file waits for, or "";  app_give(path) before the same button is pressed again.
+fn app_wanted() str
+  s = _wanted
+  _wanted = ""
+  ret s
+end
+fn app_give(path str): _given = path
+fn app_save_to(path str)            # where the next file for this person goes; its name is app_saved()
+  _saved_to = path
+  _saved_as = ""
+end
+fn app_saved() str = _saved_as
+
+# What somebody does with a part of the page or panel that is in front. False: that cannot be done now.
+fn app_act(p Part, what str, value str) bool
+  if p.hidden or app_off(p): ret false
+  _sync(p)
+  if what == "type" or what == "left"
+    if not _can_type(p): ret false
+    _focus = p
+    if value != p._typed and not (p.kind == "day" and value == p.text)
+      p._typed = value if p.kind == "area" else replace(replace(value, "\r", ""), "\n", " ")
+      _changed(p)
+    end
+    if what == "left": _leave()
+  elif what == "pick" and p.kind == "pick"
+    if value != "" and value not in p.choices: ret false        # "": none of them
+    p.text = value
+    _sync(p)
+    _changed(p)
+  elif what == "tick" and p.kind == "tick"
+    p.on = value == "1"
+    _changed(p)
+  elif what == "click" and p.kind == "button"
+    _call(p, p.clicked)
+  elif what == "sort" and p.kind == "table"
+    i = int(value)
+    if i < 0 or i >= len(p.names): ret false
+    p._sort = -(i + 1) if p._sort == i + 1 else i + 1
+    p._order = null
+  elif what == "row" and p.kind == "table"
+    _table_ready(p)
+    i = int(value)
+    if i < 0 or i >= len(p._order): ret false
+    p.chosen = p._order[i]
+    _call(p, p.changed)
+    if p.opened != null: _call(p, p.opened)
+  elif what == "enter": _press_main()
+  else: ret false
+  ret true
+end
+
+fn app_go(i) bool
+  if i < 0 or i >= len(_pages) or len(_panels) > 0: ret false
+  if app_right(_pages[i]) == 0: ret false
+  _go(i)
+  ret true
+end
+
+# --- the same without a window: to see it and to test it ---
+fn _try()
+  if not _tries
+    _tries = true
+    _begin_app()
+  end
+  picture(_u(_want_w), _u(_want_h), _paint_app)
+end
+
+fn _part_named(name str) Part
+  g = _active()
+  for p in g.parts: if not p.hidden and (p.label == name or p.label == "" and p.tip == name): ret p
+  ret null
+end
+
+fn try_click(name str)
+  _try()
+  p = _part_named(name)
+  if p == null
+    if len(_panels) == 0
+      for i in len(_corners)
+        if _corner_word(i) == name and name != ""
+          app_press_corner(i)
+          _try()
+          ret
+        end
+      end
+      for i, g in _pages
+        if g.name == name and app_right(g) > 0
+          _go(i)
+          _try()
+          ret
+        end
+      end
+    end
+    s = ""
+    for q in _active().parts: if q.label != "" or q.tip != "": s += "  " + (q.label if q.label != "" else q.tip)
+    print(f"try_click: there is no {name} now; there are:{s}")
+    ret
+  end
+  _show_part(_active(), p)
+  _try()
+  try_mouse(p._x + p._w / 2 if p.kind != "tick" else p._x + _u(8), p._y + p._h - _u(16))
+end
+
+# A click at a point of the picture; of a row in a table, for example.
+fn try_mouse(x, y)
+  _try()
+  _mx = x
+  _my = y
+  _look()
+  _mouse_down()
+  _mouse_up()
+  _try()
+end
+
+fn try_type(name str, text_ str)
+  _try()
+  p = _part_named(name)
+  if p == null
+    print(f"try_type: there is no {name} now")
+    ret
+  end
+  if p.kind == "pick"
+    p.text = text_
+    _sync(p)
+    if p.chosen < 0: print("try_type:", name, "has no choice", text_ + "; it has:", join(p.choices, ", "))
+    _changed(p)
+  else
+    _take(p)
+    _write(p, text_)
+  end
+  _try()
+end
+
+fn try_key(key)
+  _try()
+  _key_down(key)
+  _try()
+end
+
+# The next pictures are as on a screen where Windows shows everything larger: 1.25, 1.5, 2.
+fn try_scale(k f64): _k = k
+
+fn try_picture(path str)
+  _mx = -1
+  _my = -1
+  _hot = null
+  _try()
+  if not write_file(path, as_png()): print(f"try_picture: {path} was not written")
+end

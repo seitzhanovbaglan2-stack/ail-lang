@@ -1,0 +1,472 @@
+# People who work with a program of std/app: each has a name, a PIN, and sees and changes only what their role allows.
+#   use "std/staff"
+#   role("Seller", "Sales: add, Customers, Goods: see")      the pages of this role by their names; one that is not named is not seen
+#       Customers        everything: add, change, delete
+#       Sales: add       may add new ones, and correct what they added themselves today
+#       Goods: see       may only look
+#       role("Accountant", "*: see")      * is every page
+#   staff()              after the last page, before share_app and run_app
+# At the first start the program asks for the name and PIN of the chief, who sees everything. Then everybody signs in with a name and a PIN, at this
+# computer and on phones (a phone is asked again after 12 hours). The chief gets three more pages by themselves: Staff (add people, roles, new PINs),
+# History (who added, changed, deleted what, and a button that takes it back) and Copies (the database of each of the last 14 days).
+#   who()                the name of the one who presses now     role_now()  their role     is_chief()
+#   A column with the kind who in records(...) keeps who added the record:  records("sales", "Day: day, Sum: money, Seller: who")
+#   Buttons of your own on a page somebody may only see are switched off for them; one that changes nothing (show a report) stays with  b.looks = true
+#   if is_chief(): ...   something of your own that only the chief may do;  may("Goods", "see")  "add" "all": has this person the right for that page
+# A chief who forgot the PIN: start the program once as  shop.exe new-chief  at the main computer; it asks for a new chief, and the history tells of it.
+# Going back to an old copy does not bring back old workers or PINs. To another computer the program moves with its database file.
+# PINs are kept as hashes. The database itself is an ordinary file: who can copy files at the main computer can read it.
+use "std/app"
+use "std/records"
+use "std/sql"
+use "std/crypto"
+use "std/text"
+use "std/time"
+
+struct Worker
+  id str
+  name str
+  role str
+  pin str
+  on bool
+  last str
+end
+
+struct _Role
+  name str
+  pages str[]
+  rights i32[]
+end
+
+struct _Wrong
+  at i64
+  person i32
+  name str
+end
+
+global _roles _Role[]
+global _workers Worker[]
+global _in Worker[]                 # who has signed in, for each person of std/app
+global _looked bool[]               # was their browser looked up
+global _till i64[]                  # on a phone: until when the PIN is not asked again
+global _last str[]                  # who was there before
+global _wrong _Wrong[]
+global _door Page
+global _list Page
+global _history Page
+global _copies Page
+global _new_chief = false
+const _HOURS = 12
+
+global _WORDS str[] = ["Кім кіреді|Кто входит|Who comes in", "PIN|PIN|PIN", "PIN тағы бір рет|PIN ещё раз|PIN once more", "Кіру|Войти|Sign in", "Аты-жөніңіз|Ваше имя|Your name",
+  "Бастау|Начать|Begin", "Аты-жөні|Имя|Name", "Рөлі|Роль|Role", "Жұмыс істейді|Работает|Works here", "Соңғы кіруі|Последний вход|Last seen", "Қызметкер қосу|Добавить сотрудника|Add a person",
+  "Басшы|Руководитель|Chief", "Қызметкерлер|Сотрудники|Staff", "Жаңа PIN|Новый PIN|New PIN", "Қазіргі PIN|Нынешний PIN|PIN of now", "PIN ауыстыру|Сменить PIN|Change the PIN", "Шығу|Выйти|Sign out"]
+fn _t(i) str = by_language(_WORDS[i])
+
+fn role(name str, pages str)
+  r = _Role(name, new str[0], new i32[0])
+  for part_ in split(pages, ",")
+    s = trim(part_)
+    if s == "": continue
+    at = -1
+    for i, c in s: if c == ':': at = i
+    kind = trim(substr(s, at + 1, len(s))) if at >= 0 else "all"
+    if kind not in ["see", "add", "all"]
+      print(f"role {name}: \"{s}\": after the colon stands see, add or all")
+      exit(3)
+    end
+    push(r.pages, trim(substr(s, 0, at)) if at >= 0 else s)
+    push(r.rights, 1 if kind == "see" else 2 if kind == "add" else 3)
+  end
+  push(_roles, r)
+end
+
+fn staff()
+  _door = narrow(page(by_language("Кіру беті|Страница входа|Sign in here")))
+  heading(app_title())
+  words("")
+  pick(_t(0), new str[0]).changed = _named
+  field(_t(4), "")
+  field(_t(1), "").secret = true
+  field(_t(2), "").secret = true
+  button(_t(3), _enter)
+  on_show(_door_shown)
+  _list = page_icon(page(_t(12)), 0xE716)
+  row()
+  button(_t(10), _add_worker).icon = 0xE710
+  end_row()
+  t = table([_t(6), _t(7), _t(8) + ": yes", _t(9) + ": time"], new str[][0])
+  t.opened = _open_worker
+  on_show(_show_list)
+  _history = history_page()
+  _copies = copies_page()
+  on_rights(_right)
+  on_who(_who)
+  on_start(_begin)
+  on_copy_back(_read)
+  app_person_corner(0xE77B, _who, _show_me)
+end
+
+fn _begin()
+  for r in _roles: for n in r.pages
+    there = n == "*"
+    t = ""
+    for g in app_pages()
+      if g.name == n: there = true
+      if g != _door and g != _list and g != _history and g != _copies and g.name != "": t += "  " + g.name
+    end
+    if there: continue
+    print(f"role {r.name}: there is no page {n}; there are:{t}")
+    exit(3)
+  end
+  _new_chief = len(args()) > 1 and args()[1] == "new-chief"
+  _read()
+end
+
+fn _read()
+  db = app_db()
+  db_run(db, "create table if not exists ail_staff(id integer primary key, name text, role text, pin text, works integer, last text)", [])
+  db_run(db, "create table if not exists ail_devices(device text primary key, worker text, name text, until text)", [])
+  old = _in
+  _workers = new Worker[0]
+  for r in db_rows(db, "select id, name, role, pin, works, last from ail_staff order by name", []): push(_workers, Worker(r[0], r[1], r[2], r[3], r[4] == "1", r[5] if r[5] != null else ""))
+  for i, w in old                               # the same people, as they are written now
+    if w == null: continue
+    _in[i] = null
+    for q in _workers: if q.id == w.id and q.name == w.name: _in[i] = q
+  end
+end
+
+# --- who is it, and what may they do ---
+fn _chief() str = _t(11)
+
+fn _has_chief() bool
+  if _new_chief: ret false
+  for w in _workers: if w.on and w.role == _chief(): ret true
+  ret false
+end
+
+# A browser is known by its cookie; only a hash of it is written down.
+fn _sign_of(s str) str = sha256("staff " + s)
+
+fn _now_in() Worker
+  n = person()
+  while len(_in) <= n
+    push(_in, null)
+    push(_looked, false)
+    push(_till, 0)
+    push(_last, "")
+  end
+  if _in[n] != null and (not _in[n].on or n > 0 and seconds_of(now()) > _till[n]): _in[n] = null
+  if _in[n] == null and not _looked[n]
+    _looked[n] = true
+    if device() != ""
+      for r in db_rows(app_db(), "select worker, name, until from ail_devices where device = ?", [_sign_of(device())])
+        _last[n] = r[1]
+        if r[2] <= time_text(now()): continue
+        _till[n] = seconds_of(parse_time(r[2]))
+        for w in _workers: if w.id == r[0] and w.on: _in[n] = w
+      end
+    end
+  end
+  ret _in[n]
+end
+
+fn _right(g Page) i32
+  w = _now_in()
+  if g == _door and g != null: ret 0 if w != null else 3
+  if w == null: ret 0
+  if w.role == _chief(): ret 3
+  if g == null or g == _list or g == _history or g == _copies: ret 0
+  for r in _roles
+    if r.name != w.role: continue
+    for i, n in r.pages: if n == g.name: ret r.rights[i]
+    for i, n in r.pages: if n == "*": ret r.rights[i]
+  end
+  ret 0
+end
+
+fn _who() str
+  w = _now_in()
+  ret w.name if w != null else ""
+end
+
+fn role_now() str
+  w = _now_in()
+  ret w.role if w != null else ""
+end
+
+fn is_chief() bool = role_now() == _chief()
+
+fn may(page_ str, what str) bool
+  for g in app_pages(): if g.name == page_: ret app_right(g) >= (1 if what == "see" else 2 if what == "add" else 3)
+  ret false
+end
+
+# --- the door ---
+fn _of(g Page, label str) Part
+  for p in g.parts: if p.label == label: ret p
+  ret null
+end
+
+fn _door_part(i) Part = _of(_door, _t(i))
+
+fn _door_shown()
+  first = not _has_chief()
+  _now_in()
+  told = _door.parts[1]
+  told.hidden = not first
+  told.text = by_language("Бұл – бағдарлама иесінің, яғни басшының аты мен PIN-і. PIN-ді ұмытпаңыз: басқаларды сіз қосасыз.|Имя и PIN руководителя, владельца программы. Не забудьте PIN: остальных добавляете вы.|The name and PIN of the chief who owns this program. Do not forget the PIN: you will add the others.")
+  if first and person() > 0: told.text = by_language("Алдымен негізгі компьютерде басшы тіркелуі керек.|Сначала на главном компьютере должен зарегистрироваться руководитель.|First the chief has to sign up at the main computer.")
+  may_begin = not first or person() == 0
+  p = _door_part(0)
+  p.hidden = first
+  p.choices = new str[0]
+  for w in _workers: if w.on: push(p.choices, w.name)
+  if p.text not in p.choices: p.text = ""
+  if p.text == "" and _last[person()] in p.choices: p.text = _last[person()]
+  if len(p.choices) == 1: p.text = p.choices[0]
+  _door_part(4).hidden = not first or not may_begin
+  _door_part(1).hidden = not may_begin
+  _door_part(2).hidden = not first or not may_begin
+  b = _door.parts[len(_door.parts) - 1]
+  b.hidden = not may_begin
+  b.label = _t(5 if first else 3)
+  if may_begin and app_focus() == null: focus_on(_door_part(4) if first else _door_part(1))
+end
+
+fn _named(): focus_on(_door_part(1))
+
+fn _enter()
+  if not _has_chief()
+    if person() == 0: _first_chief()
+    ret
+  end
+  p = _door_part(1)
+  let w Worker = null
+  for q in _workers: if q.on and q.name == _door_part(0).text: w = q
+  if w == null
+    _door_part(0).error = app_word(9)
+    ret
+  end
+  why = _check(w, p.text)
+  p.text = ""
+  if why != ""
+    p.error = why
+    focus_on(p)
+    ret
+  end
+  _come_in(w)
+end
+
+# "" if this is the PIN of w, else what to tell. Nobody can try many: 5 a minute, and from phones 30 a day for one name.
+fn _check(w Worker, pin str) str
+  mine = 0
+  theirs = 0
+  rest = new _Wrong[0]
+  for q in _wrong
+    if seconds_now() - q.at > 86400: continue
+    push(rest, q)
+    if q.person == person() and seconds_now() - q.at < 60: mine += 1
+    if q.person > 0 and q.name == w.name: theirs += 1
+  end
+  _wrong = rest
+  if mine >= 5 or person() > 0 and theirs >= 30: ret by_language("Қате PIN тым көп жазылды. Кейінірек қайталаңыз.|Слишком много неверных PIN. Попробуйте позже.|Too many wrong PINs. Try again later.")
+  if password_ok(pin, w.pin): ret ""
+  push(_wrong, _Wrong(seconds_now(), person(), w.name))
+  if mine == 4: keep_note(by_language("PIN 5 рет қате жазылды: |5 раз введён неверный PIN: |A wrong PIN, 5 times: ") + w.name)
+  ret by_language("PIN дұрыс емес|Неверный PIN|This is not the PIN")
+end
+
+fn _come_in(w Worker)
+  n = person()
+  _now_in()
+  w.last = time_text(now())
+  _till[n] = seconds_of(now()) + _HOURS * 3600
+  db_run(app_db(), "update ail_staff set last = ? where id = ?", [w.last, w.id])
+  if device() != "": db_run(app_db(), "insert or replace into ail_devices(device, worker, name, until) values(?, ?, ?, ?)", [_sign_of(device()), w.id, w.name, time_text(time_of(_till[n]))])
+  _in[n] = w
+  _last[n] = w.name
+  _tell("in", w)
+  app_start_again()
+end
+
+fn _tell(what str, w Worker): db_run(app_db(), "insert into ail_history(at, who, what, place, row, name, was, became) values(?, ?, ?, '', '', ?, '', '')", [time_text(now()), w.name, what, w.role])
+
+fn _go_out()
+  n = person()
+  if device() != "": db_run(app_db(), "update ail_devices set until = '' where device = ?", [_sign_of(device())])
+  _in[n] = null
+  app_start_again()
+end
+
+# --- PINs ---
+fn _bad_pin(a Part, b Part) bool
+  a.error = ""
+  b.error = ""
+  if len(a.text) < 4: a.error = by_language("Кемінде 4 таңба|Не меньше 4 знаков|At least 4 signs")
+  elif a.text in ["0000", "1111", "1234", "4321", "12345", "123456"]: a.error = by_language("Бұл PIN тым оңай|Этот PIN слишком простой|This PIN is too easy")
+  elif a.text != b.text: b.error = by_language("Екеуі бірдей емес|Они не совпадают|They are not the same")
+  ret a.error != "" or b.error != ""
+end
+
+fn _hash(pin str) str = password_hash_in(pin, 100000)
+
+fn _first_chief()
+  name = _door_part(4)
+  name.error = app_word(9) if trim(name.text) == "" else ""
+  if _bad_pin(_door_part(1), _door_part(2)) or name.error != "": ret
+  let w Worker = null
+  for q in _workers: if q.name == trim(name.text): w = q
+  id = w.id if w != null else null
+  db_run(app_db(), "insert or replace into ail_staff(id, name, role, pin, works, last) values(?, ?, ?, ?, 1, '')", [id, trim(name.text), _chief(), _hash(_door_part(1).text)])
+  if _new_chief: keep_note(by_language("Негізгі компьютерде жаңа басшы тіркелді: |На главном компьютере зарегистрирован новый руководитель: |A new chief signed up at the main computer: ") + trim(name.text))
+  _new_chief = false
+  _read()
+  for q in _workers: if q.name == trim(name.text): _come_in(q)
+end
+
+# --- the one who is here ---
+fn _show_me()
+  w = _now_in()
+  if w == null: ret
+  g = panel(w.name)
+  g._wide = 380
+  words(w.role)
+  row()
+  b = button(_t(15), _ask_pin)
+  b.main = false
+  b.looks = true
+  space()
+  button(_t(16), _go_out).looks = true
+  end_panel()
+  open_panel(g)
+end
+
+fn _ask_pin()
+  close_panel()
+  g = panel(_t(15))
+  g._wide = 380
+  field(_t(14), "").secret = true
+  field(_t(13), "").secret = true
+  field(_t(2), "").secret = true
+  row()
+  space()
+  button(app_word(3), close_panel).main = false
+  b = button(app_word(2), _change_pin)
+  b.main = true
+  b.looks = true
+  end_panel()
+  open_panel(g)
+end
+
+fn _change_pin()
+  w = _now_in()
+  g = app_active()
+  if w == null: ret
+  why = _check(w, _of(g, _t(14)).text)
+  _of(g, _t(14)).error = why
+  if why != "" or _bad_pin(_of(g, _t(13)), _of(g, _t(2))): ret
+  _save(w, w.name, w.role, _hash(_of(g, _t(13)).text), true)
+  close_panel()
+  say(app_word(12))
+end
+
+# --- the list of people ---
+fn _show_list()
+  for t in _list.parts
+    if t.kind != "table": continue
+    t.rows = new str[][0]
+    for w in _workers: push(t.rows, [w.name, w.role, "1" if w.on else "0", w.last, w.id])
+    t.chosen = -1
+  end
+end
+
+fn _add_worker(): _worker_form(null)
+
+fn _open_worker()
+  t = this_part()
+  if t.chosen < 0: ret
+  for w in _workers: if w.id == t.rows[t.chosen][4]: _worker_form(w)
+end
+
+fn _worker_form(w Worker)
+  g = panel(_t(10) if w == null else w.name)
+  field(_t(6), w.name if w != null else "")
+  names = [_chief()]
+  for r in _roles: push(names, r.name)
+  if w != null and w.role not in names: push(names, w.role)
+  p = pick(_t(7), names)
+  p.text = w.role if w != null else names[1] if len(names) > 1 else names[0]
+  row()
+  a = field(_t(1) if w == null else _t(13), "")
+  a.secret = true
+  field(_t(2), "").secret = true
+  end_row()
+  if w != null
+    a.tip = by_language("бұрынғысы қалады|останется прежний|stays as it was")
+    tick(_t(8), w.on)
+  end
+  row()
+  space()
+  button(app_word(3), close_panel).main = false
+  b = button(app_word(2), _save_worker)
+  b.main = true
+  b.text = w.id if w != null else ""
+  end_panel()
+  open_panel(g)
+end
+
+fn _save_worker()
+  if app_right(_list) < 3
+    close_panel()
+    ret
+  end
+  g = app_active()
+  id = this_part().text
+  let w Worker = null
+  for q in _workers: if q.id == id: w = q
+  name = _of(g, _t(6))
+  role_ = _of(g, _t(7))
+  pin = _of(g, _t(1) if w == null else _t(13))
+  again = _of(g, _t(2))
+  on = w == null or _of(g, _t(8)).on
+  bad = false
+  name.error = ""
+  role_.error = ""
+  if trim(name.text) == "": name.error = app_word(9)
+  for q in _workers: if q != w and lower(q.name) == lower(trim(name.text)): name.error = by_language("Мұндай адам бар|Такой человек уже есть|There is already one like this")
+  if role_.text == "": role_.error = app_word(9)
+  if (w == null or pin.text != "" or again.text != "") and _bad_pin(pin, again): bad = true
+  chiefs = 0
+  for q in _workers: if q != w and q.on and q.role == _chief(): chiefs += 1
+  if w != null and chiefs == 0 and (role_.text != _chief() or not on): role_.error = by_language("Кемінде бір басшы қалуы керек|Должен остаться хотя бы один руководитель|At least one chief has to stay")
+  if bad or name.error != "" or role_.error != "": ret
+  if w == null
+    db_run(app_db(), "insert into ail_staff(name, role, pin, works, last) values(?, ?, ?, 1, '')", [trim(name.text), role_.text, _hash(pin.text)])
+    keep_note(_t(10) + ": " + trim(name.text) + ", " + role_.text)
+    _read()
+  else: _save(w, trim(name.text), role_.text, _hash(pin.text) if pin.text != "" else w.pin, on)
+  close_panel()
+  _show_list()
+  say(app_word(12))
+end
+
+# Whoever got another PIN or does not work here any more is out on all phones at once.
+fn _save(w Worker, name str, role_ str, pin str, on bool)
+  told = ""
+  if name != w.name: told += ", " + name
+  if role_ != w.role: told += ", " + role_
+  if pin != w.pin: told += ", " + _t(13)
+  if on != w.on: told += ", " + _t(8) + ": " + app_word(5 if on else 6)
+  if told != "": keep_note(_t(12) + ": " + w.name + told)
+  if pin != w.pin or not on
+    for i, q in _in: if q == w and i != person(): _in[i] = null
+    db_run(app_db(), "update ail_devices set until = '' where worker = ? and device <> ?", [w.id, _sign_of(device())])
+  end
+  w.name = name
+  w.role = role_
+  w.pin = pin
+  w.on = on
+  db_run(app_db(), "update ail_staff set name = ?, role = ?, pin = ?, works = ? where id = ?", [name, role_, pin, "1" if on else "0", w.id])
+end

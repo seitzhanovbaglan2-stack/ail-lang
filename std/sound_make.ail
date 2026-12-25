@@ -1,0 +1,2169 @@
+# The waves of std/sound, 48000 numbers a second. Nothing is recorded: things ring as their material does, rain is thousands of drops,
+# a motor is its cylinders firing one after another. wave_of("rain") makes one; the list of names is in std/sound.
+
+struct Wave
+  name str
+  left f32[]
+  right f32[]               # null: the same as left
+  again bool                # its end fits its beginning
+end
+
+const _TURN = 6.283185307179586
+global _seed = 1
+global _round = false       # what runs over the end goes on at the beginning
+
+# --- small parts ---
+fn _n() f64                 # -1 .. 1
+  _seed = _seed * 1664525 + 1013904223
+  ret _seed / 2147483648.0
+end
+
+fn _of(a f64, b f64) f64 = a + (b - a) * (_n() * 0.5 + 0.5)
+
+fn _empty(s f64) f32[] = new f32[int(s * 48000)]
+
+# Something rings: a wave of a pitch that dies away; `life` is the time until it is a thousandth.
+fn _ring(out f32[], at f64, hz f64, life f64, loud f64)
+  n = len(out)
+  i = int(at * 48000)
+  w = hz * _TURN / 48000
+  if w > 2.8 or i < 0: ret
+  if i >= n
+    if not _round: ret
+    i = i % n
+  end
+  r = exp(-6.9078 / (life * 48000))
+  a = 2 * r * cos(w)
+  b = r * r
+  u = 0.0
+  v = sin(w) * loud
+  for k in int(life * 48000)
+    out[i] += v
+    t = a * v - b * u
+    u = v
+    v = t
+    i += 1
+    if i == n
+      if not _round: ret
+      i = 0
+    end
+  end
+end
+
+# The same, but its pitch goes from one to another: bubbles, drops, whistles.
+fn _glide(out f32[], at f64, from f64, to f64, rise f64, life f64, loud f64)
+  n = len(out)
+  i = int(at * 48000)
+  if i < 0: ret
+  if i >= n
+    if not _round: ret
+    i = i % n
+  end
+  r = exp(-6.9078 / (life * 48000))
+  many = int((rise + life) * 48000)
+  up = max(rise * 48000, 1.0)
+  phase = 0.0
+  e = loud
+  for k in many
+    phase += (from + (to - from) * k / many) * _TURN / 48000
+    g = e
+    if k < up: g = e * k / up
+    else: e = e * r
+    out[i] += sin(phase) * g
+    i += 1
+    if i == n
+      if not _round: ret
+      i = 0
+    end
+  end
+end
+
+# A puff of noise between two pitches: it rises, then dies away.
+fn _puff(out f32[], at f64, rise f64, life f64, low f64, high f64, loud f64)
+  n = len(out)
+  i = int(at * 48000)
+  if i < 0: ret
+  if i >= n
+    if not _round: ret
+    i = i % n
+  end
+  a = 1 - exp(-high * _TURN / 48000)
+  c = 1 - exp(-low * _TURN / 48000)
+  r = exp(-6.9078 / (life * 48000))
+  e = loud * 1.9 / sqrt(min(max(high - low * 0.7, 200.0) / 22000, 1.0))
+  up = max(rise * 48000, 1.0)
+  p = 0.0
+  p2 = 0.0
+  q = 0.0
+  q2 = 0.0
+  for k in int((rise + life) * 48000)
+    p += (_n() - p) * a
+    p2 += (p - p2) * a
+    q += (p2 - q) * c
+    h = p2 - q
+    q2 += (h - q2) * c
+    g = e
+    if k < up: g = e * k / up
+    else: e = e * r
+    out[i] += (h - q2) * g
+    i += 1
+    if i == n
+      if not _round: ret
+      i = 0
+    end
+  end
+end
+
+fn _noise(n) f32[]
+  x = new f32[n]
+  for i in n: x[i] = _n()
+  ret x
+end
+
+# Noise whose deep parts are as strong as its high ones for the ear.
+fn _pink(n) f32[]
+  x = new f32[n]
+  a = 0.0
+  b = 0.0
+  c = 0.0
+  for k in (n + 24000 if _round else n)
+    i = k - 24000 if _round else k
+    v = _n()
+    a = 0.99765 * a + v * 0.0990460
+    b = 0.96300 * b + v * 0.2965164
+    c = 0.57000 * c + v * 1.0526913
+    if i >= 0: x[i] = (a + b + c + v * 0.1848) * 0.25
+  end
+  if _round: _seam(x, 2400)
+  ret x
+end
+
+# Noise that goes from one end to the other without a jump: its last part fades over into what came before the first.
+fn _seam(x f32[], n)
+  last = len(x) - n
+  for i in n
+    k = i / float(n)
+    x[last + i] = x[last + i] * cos(k * _TURN / 4) + x[n - 1 - i] * sin(k * _TURN / 4)
+  end
+end
+
+# A filter over the whole wave: low high band bell treble.
+fn _shape(x f32[], kind str, hz f64, q f64, db f64)
+  w = min(hz, 23000.0) * _TURN / 48000
+  cs = cos(w)
+  al = sin(w) / (2 * q)
+  g = pow(10, db / 40)
+  b0 = 1.0
+  b1 = 0.0
+  b2 = 0.0
+  a0 = 1 + al
+  a1 = -2 * cs
+  a2 = 1 - al
+  if kind == "low"
+    b1 = 1 - cs
+    b0 = b1 / 2
+    b2 = b0
+  elif kind == "high"
+    b1 = -1 - cs
+    b0 = -b1 / 2
+    b2 = b0
+  elif kind == "band"
+    b0 = al
+    b2 = -al
+  elif kind == "bell"
+    b0 = 1 + al * g
+    b1 = a1
+    b2 = 1 - al * g
+    a0 = 1 + al / g
+    a2 = 1 - al / g
+  else
+    k = 2 * sqrt(g) * al
+    b0 = g * (g + 1 + (g - 1) * cs + k)
+    b1 = -2 * g * (g - 1 + (g + 1) * cs)
+    b2 = g * (g + 1 + (g - 1) * cs - k)
+    a0 = g + 1 - (g - 1) * cs + k
+    a1 = 2 * (g - 1 - (g + 1) * cs)
+    a2 = g + 1 - (g - 1) * cs - k
+  end
+  b0 = b0 / a0
+  b1 = b1 / a0
+  b2 = b2 / a0
+  a1 = a1 / a0
+  a2 = a2 / a0
+  z1 = 0.0
+  z2 = 0.0
+  n = len(x)
+  if _round                                      # as if it had always gone on
+    for i in max(n - 24000, 0)..n
+      v = x[i]
+      y = b0 * v + z1
+      z1 = b1 * v - a1 * y + z2
+      z2 = b2 * v - a2 * y
+    end
+  end
+  for i in n
+    v = x[i]
+    y = b0 * v + z1
+    z1 = b1 * v - a1 * y + z2
+    z2 = b2 * v - a2 * y
+    x[i] = y
+  end
+end
+
+fn _band(n, low f64, high f64) f32[]
+  x = _noise(n)
+  _shape(x, "high", low, 0.7, 0)
+  _shape(x, "low", high, 0.7, 0)
+  k = 1.9 / sqrt(min((high - low * 0.7) / 22000, 1.0))
+  for i in n: x[i] = x[i] * k
+  ret x
+end
+
+# Slow changes between 0 and 1 that also fit at the end: a value for every 64 numbers of a wave. So many ups and downs in the whole wave.
+fn _slow(n, least, most) f32[]
+  m = n / 64
+  x = new f32[m + 2]
+  for k in least..most + 1
+    a = _of(0, _TURN)
+    g = _of(0.4, 1) / sqrt(float(k))
+    for i in m: x[i] += sin(a + i * _TURN * k / m) * g
+  end
+  lo = 1e9
+  hi = -1e9
+  for i in m
+    lo = min(lo, x[i])
+    hi = max(hi, x[i])
+  end
+  for i in m: x[i] = (x[i] - lo) / (hi - lo)
+  x[m] = x[0]
+  x[m + 1] = x[1]
+  ret x
+end
+
+fn _by(s f32[], i) f64
+  j = i >> 6
+  ret s[j] + (s[j + 1] - s[j]) * (i & 63) / 64.0
+end
+
+fn _add(to f32[], x f32[], k f64)
+  for i in min(len(to), len(x)): to[i] += x[i] * k
+end
+
+fn _times(x f32[], s f32[], least f64)           # least .. 1
+  for i in len(x): x[i] = x[i] * (least + (1 - least) * _by(s, i))
+end
+
+fn _warm(x f32[], k f64)                         # driven too hard, as a loudspeaker or a pipe
+  for i in len(x)
+    v = x[i] * k
+    x[i] = v / (1 + abs(v))
+  end
+end
+
+# The highest point becomes `top`.
+fn _peak(w Wave, top f64) Wave
+  m = 0.000001
+  for v in w.left: m = max(m, abs(v))
+  if w.right != null
+    for v in w.right: m = max(m, abs(v))
+  end
+  _scale(w, top / m)
+  ret w
+end
+
+fn _scale(w Wave, k f64)
+  for i in len(w.left): w.left[i] = w.left[i] * k
+  if w.right != null
+    for i in len(w.right): w.right[i] = w.right[i] * k
+  end
+end
+
+# How loud it is for the ear, as films measure it (LUFS), and set to `want`; what then stands out too far is bent in.
+fn loudness_of(w Wave) f64
+  sum = _heard(w.left)
+  if w.right != null: sum += _heard(w.right)
+  else: sum = sum * 2
+  ret log(max(sum, 1e-12)) / 2.302585092994046 * 10 - 0.691
+end
+
+fn _heard(x f32[]) f64
+  a1 = 0.0
+  a2 = 0.0
+  c1 = 0.0
+  c2 = 0.0
+  part = 0.0
+  best = 0.0
+  all = 0.0
+  for i in len(x)
+    v = x[i]
+    y = 1.53512485958697 * v + a1
+    a1 = -2.69169618940638 * v + 1.69065929318241 * y + a2
+    a2 = 1.19839281085285 * v - 0.73248077421585 * y
+    z = y + c1
+    c1 = -2 * y + 1.99004745483398 * z + c2
+    c2 = y - 0.99007225036621 * z
+    part += z * z
+    if i % 19200 == 19199
+      best = max(best, part / 19200)
+      all += part
+      part = 0
+    end
+  end
+  whole = (all + part) / max(len(x), 1)
+  ret max(best * 0.25, whole)
+end
+
+fn _loud(w Wave, want f64) Wave
+  _scale(w, pow(10, (want - loudness_of(w)) / 20))
+  _bend(w.left)
+  if w.right != null: _bend(w.right)
+  ret w
+end
+
+fn _bend(x f32[])
+  for i in len(x)
+    v = x[i]
+    a = abs(v)
+    if a > 0.7
+      a = 0.7 + 0.28 * (1 - exp(-(a - 0.7) / 0.28))
+      x[i] = a if v > 0.0 else -a
+    end
+  end
+end
+
+fn _ends(x f32[], s f64)                         # the last part dies away
+  n = min(int(s * 48000), len(x))
+  for i in n: x[len(x) - 1 - i] = x[len(x) - 1 - i] * i / n
+end
+
+fn _one(x f32[], top f64) Wave
+  _ends(x, 0.02)
+  ret _peak(Wave("", x, null, false), top)
+end
+
+fn _two(l f32[], r f32[], want f64) Wave = _loud(Wave("", l, r, _round), want)
+
+# A drop somewhere between left and right: the farther ear hears it later and weaker.
+fn _place(l f32[], r f32[], at f64, side f64, hz f64, life f64, loud f64)
+  _ring(l, at + max(side, 0.0) * 0.0006, hz, life, loud * sqrt(0.5 - side * 0.42))
+  _ring(r, at + max(-side, 0.0) * 0.0006, hz, life, loud * sqrt(0.5 + side * 0.42))
+end
+
+# --- weather and places: they go on and on ---
+fn _rain(heavy f64) Wave
+  s = 9.0
+  n = int(s * 48000)
+  l = _pink(n)
+  r = _pink(n)
+  for x in [l, r]
+    _shape(x, "high", 700, 0.6, 0)
+    _shape(x, "bell", 5200, 0.6, 5)
+    _shape(x, "low", 12500, 0.6, 0)
+    for i in n: x[i] = x[i] * 0.55
+  end
+  _times(l, _slow(n, 1, 14), 0.75)
+  _times(r, _slow(n, 1, 14), 0.75)
+  for k in int(s * 750 * heavy)                  # drops on stone, most of them far away
+    a = _of(0.02, 1)
+    _place(l, r, _of(0, s), _n(), _of(1700, 9000), _of(0.003, 0.012), 0.045 / a)
+  end
+  for k in int(s * 90 * heavy)                   # big ones on leaves and roofs
+    a = _of(0.12, 1)
+    _place(l, r, _of(0, s), _n(), _of(260, 1100), _of(0.012, 0.035), 0.03 / a)
+  end
+  for k in int(s * 16 * heavy)                   # and into puddles: a small bubble sings
+    t = _of(0, s)
+    f = _of(900, 3600)
+    side = _n()
+    g = 0.05 / _of(0.2, 1)
+    long_ = _of(0.02, 0.06)
+    _glide(l, t, f, f * 1.12, 0.001, long_, g * sqrt(0.5 - side * 0.42))
+    _glide(r, t, f, f * 1.12, 0.001, long_, g * sqrt(0.5 + side * 0.42))
+  end
+  ret _two(l, r, -27.0)
+end
+
+# Noise that a changing wind makes in branches and corners: a moving band.
+fn _howl(out f32[], base f64, wide_ f64, q f64, gust f32[], turn_ f32[], loud f64)
+  lo = 0.0
+  ba = 0.0
+  f = 0.1
+  g = 0.0
+  n = len(out)
+  for k in n + 9600
+    i = (k + n - 9600) % n
+    if k & 31 == 0
+      w = 0.14 + 0.86 * _by(gust, i)
+      f = 2 * sin(base * (1 + wide_ * (0.6 * w + 0.4 * _by(turn_, i))) * 3.14159265 / 48000)
+      g = w * w * loud
+    end
+    lo += f * ba
+    hi = _n() - lo - q * ba
+    ba += f * hi
+    if k >= 9600: out[i] += ba * g
+  end
+end
+
+fn _wind() Wave
+  n = 14 * 48000
+  gust = _slow(n, 1, 7)
+  sides = [_empty(14), _empty(14)]
+  for x in sides
+    own = _slow(n, 1, 9)
+    for i in len(own): own[i] = own[i] * 0.35 + gust[i] * 0.65
+    _howl(x, 170, 0.9, 0.35, own, _slow(n, 3, 20), 1.0)
+    _howl(x, 390, 1.1, 0.16, own, _slow(n, 3, 24), 0.32)
+    _howl(x, 820, 0.8, 0.12, own, _slow(n, 4, 30), 0.10)
+    leaves = _band(n, 2200, 7500)
+    for i in n
+      w = _by(own, i)
+      x[i] += leaves[i] * w * w * w * 0.035
+    end
+  end
+  ret _two(sides[0], sides[1], -28.0)
+end
+
+fn _fire() Wave
+  s = 8.0
+  n = int(s * 48000)
+  l = _band(n, 30, 170)
+  r = _band(n, 30, 170)
+  _times(l, _slow(n, 6, 60), 0.35)
+  _times(r, _slow(n, 6, 60), 0.35)
+  air = _band(n, 900, 6000)
+  _times(air, _slow(n, 8, 70), 0.3)
+  for i in n
+    l[i] = l[i] * 0.11 + air[i] * 0.05
+    r[i] = r[i] * 0.11 + air[(i + 700) % n] * 0.05
+  end
+  for k in int(s * 30)
+    a = 0.075 / _of(0.06, 1)
+    t = _of(0, s)
+    side = _n() * 0.6
+    low = _of(700, 3000)
+    long_ = _of(0.003, 0.018)
+    _puff(l, t, 0.0003, long_, low, low * 3, a * sqrt(0.5 - side * 0.42))
+    _puff(r, t + side * 0.0004, 0.0003, long_, low, low * 3, a * sqrt(0.5 + side * 0.42))
+  end
+  for k in int(s * 1.6)                          # a log bursts
+    t = _of(0, s)
+    f = _of(260, 800)
+    _place(l, r, t, _n() * 0.4, f, 0.05, 0.7)
+    _place(l, r, t, _n() * 0.4, f * 2.7, 0.03, 0.5)
+    _puff(l, t, 0.0003, 0.03, 800, 6000, 0.35)
+    _puff(r, t, 0.0003, 0.03, 800, 6000, 0.35)
+  end
+  ret _two(l, r, -27.0)
+end
+
+fn _sea() Wave
+  s = 19.0
+  n = int(s * 48000)
+  l = _empty(s)
+  r = _empty(s)
+  for side in 2
+    x = l if side == 0 else r
+    deep = _band(n, 40, 420)
+    mid = _band(n, 350, 2600)
+    foam = _band(n, 2200, 11000)
+    grain = _slow(n, 200, 260)
+    m = n / 64
+    a = new f32[m + 2]
+    b = new f32[m + 2]
+    c = new f32[m + 2]
+    for i in m + 2
+      a[i] = 0.07
+      b[i] = 0.03
+      c[i] = 0.05
+      for k in 3                                 # three waves break, each a little different
+        t = i % m * 64 / 48000.0 - [2.4, 8.6, 15.2][k] - side * 0.22 * (k - 1)
+        t -= floor((t + 3) / s) * s
+        big = [1.0, 0.7, 0.85][k]
+        a[i] += exp(-(t + 0.3) * (t + 0.3) * 0.7) * 0.48 * big
+        if t > 0.0
+          b[i] += min(t * 5, 1.0) * exp(-t / 1.1) * 0.55 * big
+          c[i] += min(t * 2.5, 1.0) * exp(-t / 2.3) * 0.42 * big
+        end
+      end
+    end
+    for i in n: x[i] = deep[i] * _by(a, i) + mid[i] * _by(b, i) + foam[i] * _by(c, i) * (0.55 + 0.45 * _by(grain, i))
+  end
+  ret _two(l, r, -26.0)
+end
+
+fn _stream() Wave
+  s = 7.0
+  n = int(s * 48000)
+  l = _band(n, 500, 5000)
+  r = _band(n, 500, 5000)
+  for i in n
+    l[i] = l[i] * 0.05
+    r[i] = r[i] * 0.05
+  end
+  for k in int(s * 230)
+    t = _of(0, s)
+    u = _of(0, 1)
+    f = 330 + 2600 * u * u
+    side = _n() * 0.8
+    g = 0.045 / _of(0.15, 1)
+    long_ = _of(14, 30) / f + 0.008
+    _glide(l, t, f, f * _of(1.05, 1.4), 0.002, long_, g * sqrt(0.5 - side * 0.42))
+    _glide(r, t, f, f * _of(1.05, 1.4), 0.002, long_, g * sqrt(0.5 + side * 0.42))
+  end
+  ret _two(l, r, -28.0)
+end
+
+fn _bird(l f32[], r f32[], at f64, kind, side f64, loud f64)
+  a = loud * sqrt(0.5 - side * 0.42)
+  b = loud * sqrt(0.5 + side * 0.42)
+  t = at
+  if kind == 0                                   # quick falling whistles
+    top = _of(3900, 4700)
+    for i in 3 + int(_of(0, 4))
+      _glide(l, t, top, top * 0.72, 0.012, 0.09, a)
+      _glide(r, t, top, top * 0.72, 0.012, 0.09, b)
+      t += _of(0.11, 0.15)
+    end
+  elif kind == 1                                 # a trill
+    f = _of(4800, 5900)
+    for i in 12
+      up = 1 + 0.12 * (i % 2)
+      _glide(l, t, f * up, f * up * 1.06, 0.006, 0.045, a * (0.4 + i * 0.05))
+      _glide(r, t, f * up, f * up * 1.06, 0.006, 0.045, b * (0.4 + i * 0.05))
+      t += 0.052
+    end
+  elif kind == 2                                 # slow and round, like a blackbird
+    for i in 4 + int(_of(0, 3))
+      f = _of(1700, 2900)
+      to = f * _of(0.75, 1.3)
+      long_ = _of(0.10, 0.28)
+      _glide(l, t, f, to, 0.03, long_, a * 0.8)
+      _glide(r, t, f, to, 0.03, long_, b * 0.8)
+      _glide(l, t, f * 2, to * 2, 0.03, long_, a * 0.10)
+      _glide(r, t, f * 2, to * 2, 0.03, long_, b * 0.10)
+      t += long_ * 0.6 + _of(0.03, 0.12)
+    end
+  else                                           # a cuckoo, far off
+    for i in 3
+      _glide(l, t, 668, 660, 0.03, 0.28, a * 0.7)
+      _glide(r, t, 668, 660, 0.03, 0.28, b * 0.7)
+      _glide(l, t + 0.36, 536, 526, 0.03, 0.42, a * 0.7)
+      _glide(r, t + 0.36, 536, 526, 0.03, 0.42, b * 0.7)
+      t += 1.25
+    end
+  end
+end
+
+fn _birds() Wave
+  s = 24.0
+  n = int(s * 48000)
+  l = _band(n, 200, 3000)
+  r = _band(n, 200, 3000)
+  for i in n
+    l[i] = l[i] * 0.004
+    r[i] = r[i] * 0.004
+  end
+  for k in 17
+    kind = [0, 1, 2, 0, 2, 1, 0][k % 7]
+    _bird(l, r, k * s / 17 + _of(0, 1), kind, _n(), 0.05 / _of(0.25, 1))
+  end
+  _bird(l, r, 13, 3, -0.6, 0.07)
+  ret _two(l, r, -33.0)
+end
+
+fn _crickets() Wave
+  s = 8.0
+  n = int(s * 48000)
+  l = _empty(s)
+  r = _empty(s)
+  for c in 5
+    f = [4350.0, 4720, 5080, 4540, 3980][c]
+    side = [-0.7, 0.5, 0.1, 0.9, -0.3][c]
+    far = [1.0, 0.7, 0.45, 0.35, 0.3][c]
+    many = [17, 19, 15, 21, 18][c]
+    for i in many
+      t = (i + 0.13 * c) * s / many + _of(0, 0.02)
+      for p in 3 + c % 2
+        _glide(l, t + p * 0.027, f, f * 0.985, 0.006, 0.022, far * 0.3 * sqrt(0.5 - side * 0.42))
+        _glide(r, t + p * 0.027, f, f * 0.985, 0.006, 0.022, far * 0.3 * sqrt(0.5 + side * 0.42))
+      end
+    end
+  end
+  bed = _band(n, 3600, 5200)                     # hundreds more, far away
+  for i in n
+    g = 0.012 * (1 + 0.5 * sin(i * _TURN * 344 / n))
+    l[i] += bed[i] * g
+    r[i] += bed[(i + 9000) % n] * g
+  end
+  ret _two(l, r, -35.0)
+end
+
+fn _city() Wave
+  s = 22.0
+  n = int(s * 48000)
+  l = _band(n, 28, 230)
+  r = _band(n, 28, 230)
+  a = _band(n, 250, 1500)
+  _times(l, _slow(n, 2, 12), 0.5)
+  _times(r, _slow(n, 2, 12), 0.5)
+  _times(a, _slow(n, 3, 16), 0.4)
+  for i in n
+    l[i] = l[i] * 0.5 + a[i] * 0.05
+    r[i] = r[i] * 0.5 + a[(i + 5000) % n] * 0.05
+  end
+  for k in 5                                     # cars in other streets
+    car = _band(n, 180, 1100)
+    mid = _of(0, s)
+    way = 1.0 if k % 2 == 0 else -1.0
+    for i in n
+      t = i / 48000.0 - mid
+      t -= floor(t / s + 0.5) * s
+      if abs(t) < 6.0
+        g = exp(-t * t * 0.28) * 0.12
+        side = t * way * 0.25
+        side = max(-0.95, min(0.95, side))
+        l[i] += car[i] * g * (0.5 - side * 0.45)
+        r[i] += car[i] * g * (0.5 + side * 0.45)
+      end
+    end
+  end
+  ret _two(l, r, -34.0)
+end
+
+# Many people talk at once, so that no word can be understood: throats, mouths that open and close, breaths.
+fn _voices(many, s f64, low f64) Wave
+  n = int(s * 48000)
+  l = _empty(s)
+  r = _empty(s)
+  vowels = [730.0, 1090, 2440, 530, 1840, 2480, 390, 1990, 2550, 570, 840, 2410, 440, 1020, 2240, 660, 1720, 2410]
+  for p in many
+    base = low * _of(0.85, 1.25) * (1.75 if p % 2 == 0 else 1.0)
+    size = 1.13 if p % 2 == 0 else 1.0
+    side = _n()
+    far = _of(0.45, 1)
+    t = _of(0, 0.4)
+    while t < s - 0.3
+      if _n() > 0.72: t += _of(0.4, 1.1)         # it listens
+      long_ = _of(0.10, 0.24)
+      v = int(_of(0, 5.99)) * 3
+      pitch = base * _of(0.9, 1.2)
+      at = int(t * 48000)
+      count = int(long_ * 48000)
+      phase = 0.0
+      low1 = 0.0
+      ba1 = 0.0
+      low2 = 0.0
+      ba2 = 0.0
+      low3 = 0.0
+      ba3 = 0.0
+      f1 = 2 * sin(vowels[v] * size * 3.14159265 / 48000)
+      f2 = 2 * sin(vowels[v + 1] * size * 3.14159265 / 48000)
+      f3 = 2 * sin(vowels[v + 2] * size * 3.14159265 / 48000)
+      gl = far * sqrt(0.5 - side * 0.42)
+      gr = far * sqrt(0.5 + side * 0.42)
+      for i in count
+        k = i / float(count)
+        phase += pitch * (1.06 - 0.12 * k) / 48000
+        phase -= floor(phase)
+        x = (phase / 0.6 * phase / 0.6 * (3 - 2 * phase / 0.6) if phase < 0.6 else max(0.0, 1 - (phase - 0.6) * 7)) - 0.4 + _n() * 0.03
+        low1 += f1 * ba1
+        ba1 += f1 * (x - low1 - 0.12 * ba1)
+        low2 += f2 * ba2
+        ba2 += f2 * (x - low2 - 0.08 * ba2)
+        low3 += f3 * ba3
+        ba3 += f3 * (x - low3 - 0.07 * ba3)
+        e = min(k * 7, 1.0) * min((1 - k) * 4, 1.0)
+        y = (ba1 + ba2 * 0.5 + ba3 * 0.25) * e
+        j = (at + i) % n
+        l[j] += y * gl
+        r[j] += y * gr
+      end
+      if _n() > 0.3: _puff(l, t - 0.03 if t > 0.03 else t, 0.01, 0.05, 2500, 7500, 0.05 * far)
+      t += long_ + _of(0.01, 0.08)
+    end
+  end
+  _shape(l, "low", 3800, 0.6, 0)
+  _shape(r, "low", 3800, 0.6, 0)
+  ret _two(l, r, -31.0)
+end
+
+fn _applause(many, s f64) Wave
+  l = _empty(s)
+  r = _empty(s)
+  for p in many
+    side = _n()
+    g = 0.05 / _of(0.2, 1)
+    f = _of(700, 1500)
+    gap = _of(0.19, 0.29) if many > 1 else 9.0          # one pair of hands claps once
+    t = _of(0, gap) if many > 1 else 0.002
+    while t < s
+      _puff(l, t, 0.0006, _of(0.03, 0.06), f, f * 3, g * sqrt(0.5 - side * 0.42))
+      _puff(r, t, 0.0006, _of(0.03, 0.06), f, f * 3, g * sqrt(0.5 + side * 0.42))
+      t += gap * _of(0.9, 1.1)
+    end
+  end
+  ret _two(l, r, -24.0)
+end
+
+# --- cars ---
+# The motor at one speed: every cylinder fires in its turn, a little stronger or weaker, into a pipe that rings.
+fn _engine(rpm f64) Wave
+  many = int(2.4 * rpm / 120 + 0.5)              # so many whole rounds of the four cylinders
+  s = many * 120 / rpm
+  x = _empty(s)
+  n = len(x)
+  fast = rpm / 6000
+  for c in many
+    for j in 4
+      t = (c + (j + _n() * 0.012) / 4.0) * 120 / rpm
+      if t < 0.0: t += s
+      g = [1.0, 0.86, 1.06, 0.92][j] * _of(0.92, 1.08)
+      _ring(x, t, 74 + 26 * fast, 0.11 - 0.04 * fast, g)
+      _ring(x, t, 148 + 20 * fast, 0.09 - 0.03 * fast, g * 0.75)
+      _ring(x, t + 0.0007, 287, 0.05, g * (0.6 + 0.4 * fast))
+      _ring(x, t + 0.0011, 545, 0.03, g * (0.38 + 0.45 * fast))
+      _ring(x, t + 0.0014, 1130, 0.016, g * (0.17 + 0.35 * fast))
+      _puff(x, t, 0.0012, 0.018, 300, 2600, g * (0.05 + 0.07 * fast))
+    end
+    for j in 8: _puff(x, (c + (j + 0.3) / 8.0) * 120 / rpm, 0.0002, 0.004, 3000, 8000, 0.02 + 0.02 * fast)      # valves
+  end
+  _warm(x, 1.1 + fast * 0.9)
+  air = _band(n, 220, 1700)
+  _times(air, _slow(n, 3, 20), 0.7)
+  _add(x, air, 0.012 + 0.03 * fast)
+  _shape(x, "bell", 520, 0.7, 6)
+  _shape(x, "low", 3000 + rpm * 0.9, 0.7, 0)
+  _shape(x, "high", 38, 0.7, 0)
+  ret _loud(Wave("", x, null, true), -24.0)
+end
+
+fn _road(wet bool) Wave
+  s = 5.0
+  n = int(s * 48000)
+  x = _band(n, 1700, 10000) if wet else _band(n, 260, 1500)
+  _shape(x, "bell", 3800 if wet else 780, 0.8, 5)
+  _times(x, _slow(n, 40, 180), 0.72)
+  _add(x, _band(n, 45, 160), 0.15 if wet else 0.5)
+  ret _loud(Wave("", x, null, true), -26.0)
+end
+
+fn _skid() Wave
+  s = 3.0
+  n = int(s * 48000)
+  x = _empty(s)
+  for k in 5
+    y = _noise(n)
+    f = [830.0, 1245, 1660, 2510, 3320][k]
+    _shape(y, "band", f, 26, 0)
+    _shape(y, "band", f * 1.006, 14, 0)
+    _add(x, y, [5.0, 3.2, 3.6, 1.8, 1.0][k] * 2)
+  end
+  _add(x, _band(n, 1200, 6000), 0.03)
+  _times(x, _slow(n, 10, 50), 0.6)
+  ret _loud(Wave("", x, null, true), -25.0)
+end
+
+fn _horn() Wave
+  s = 1.0
+  x = _empty(s)
+  for i in len(x)
+    t = i / 48000.0
+    a = 0.0
+    for k in 1..13                               # two notes at once; whole waves fit into the second
+      g = 1 / pow(float(k), 0.55) * (1.9 if k > 3 and k < 8 else 1.0)
+      a += (sin(t * _TURN * 415 * k) + sin(t * _TURN * 523 * k + k)) * g
+    end
+    x[i] = a
+  end
+  _warm(x, 0.35)
+  _shape(x, "bell", 2300, 0.9, 6)
+  _shape(x, "low", 6500, 0.7, 0)
+  _shape(x, "high", 300, 0.7, 0)
+  ret _loud(Wave("", x, null, true), -20.0)
+end
+
+fn _siren() Wave
+  s = 4.2
+  x = _empty(s)
+  n = len(x)
+  all = 0.0
+  for pass in 2
+    phase = 0.0
+    fit = 1.0 if pass == 0 else floor(all + 0.5) / all
+    for i in n
+      k = i / float(n)
+      up = k / 0.38 if k < 0.38 else 1 - (k - 0.38) / 0.62
+      phase += (610 + 830 * up * up * (3 - 2 * up)) * fit / 48000
+      if pass == 1
+        a = phase * _TURN
+        x[i] = sin(a) + 0.42 * sin(a * 2) + 0.5 * sin(a * 3) + 0.16 * sin(a * 4) + 0.2 * sin(a * 5)
+      end
+    end
+    all = phase
+  end
+  _warm(x, 1.1)
+  _shape(x, "bell", 1700, 0.8, 5)
+  _shape(x, "low", 5200, 0.7, 0)
+  ret _loud(Wave("", x, null, true), -21.0)
+end
+
+fn _wipers() Wave
+  x = _empty(1.4)
+  for k in 2
+    t = 0.05 + k * 0.7
+    _puff(x, t, 0.12, 0.45, 500, 2600, 0.25)
+    _puff(x, t + 0.45, 0.01, 0.06, 200, 1200, 0.4)
+    _ring(x, t + 0.45, 95, 0.09, 0.8)
+  end
+  ret _loud(Wave("", x, null, true), -34.0)
+end
+
+fn _shut(house bool) Wave
+  x = _empty(0.7)
+  if house
+    _ring(x, 0.012, 92, 0.22, 1)
+    _ring(x, 0.012, 171, 0.14, 0.7)
+    _ring(x, 0.013, 318, 0.08, 0.5)
+    _ring(x, 0.013, 540, 0.05, 0.3)
+    _puff(x, 0.01, 0.001, 0.09, 150, 2200, 0.35)
+    _ring(x, 0.001, 2100, 0.03, 0.25)            # the lock
+    _ring(x, 0.034, 1730, 0.035, 0.35)
+    _puff(x, 0.034, 0.0004, 0.02, 1500, 6000, 0.2)
+  else
+    _ring(x, 0.006, 58, 0.24, 1)
+    _ring(x, 0.006, 117, 0.16, 0.9)
+    _ring(x, 0.007, 214, 0.09, 0.45)
+    _ring(x, 0.007, 402, 0.05, 0.22)
+    _puff(x, 0.005, 0.0015, 0.075, 90, 1300, 0.5)
+    _ring(x, 0.0, 2480, 0.022, 0.16)
+    _ring(x, 0.021, 1890, 0.03, 0.2)
+    _puff(x, 0.021, 0.0004, 0.022, 1500, 7000, 0.14)
+    _puff(x, 0.06, 0.004, 0.12, 700, 3500, 0.03)
+  end
+  ret _one(x, 0.85)
+end
+
+fn _opened() Wave
+  x = _empty(0.5)
+  for t in [0.0, 0.032, 0.071]
+    _ring(x, t, _of(1500, 2600), 0.03, 0.3)
+    _ring(x, t, _of(620, 900), 0.03, 0.4)
+    _puff(x, t, 0.0004, 0.016, 1200, 7000, 0.35)
+  end
+  _ring(x, 0.034, 128, 0.09, 0.6)
+  _puff(x, 0.08, 0.05, 0.25, 300, 1500, 0.05)
+  ret _one(x, 0.5)
+end
+
+# --- steps and blows ---
+fn _step(on str) Wave
+  x = _empty(0.42)
+  toe = _of(0.075, 0.105)
+  f = _of(0.92, 1.1)
+  if on == "grass"
+    for k in 9: _puff(x, _of(0, 0.13), 0.004, _of(0.02, 0.07), _of(900, 2600), _of(4500, 9000), _of(0.1, 0.35))
+    _ring(x, 0.004, 82 * f, 0.08, 0.5)
+    ret _one(x, 0.42)
+  elif on == "snow"
+    for k in 46: _puff(x, _of(0, 0.17), 0.0008, _of(0.006, 0.02), _of(500, 1500), _of(2200, 5200), _of(0.1, 0.5))
+    _ring(x, 0.004, 74 * f, 0.09, 0.8)
+    ret _one(x, 0.5)
+  elif on == "sand"
+    _puff(x, 0, 0.02, 0.11, 500, 3800, 0.5)
+    _puff(x, toe, 0.02, 0.12, 700, 4500, 0.35)
+    ret _one(x, 0.36)
+  elif on == "wood"
+    _ring(x, 0.002, 104 * f, 0.16, 1)
+    _ring(x, 0.002, 187 * f, 0.12, 0.7)
+    _ring(x, 0.002, 331 * f, 0.07, 0.45)
+    _ring(x, 0.002, 560 * f, 0.05, 0.3)
+    _puff(x, 0.001, 0.0006, 0.02, 600, 3500, 0.4)
+    _ring(x, toe, 142 * f, 0.10, 0.45)
+    _ring(x, toe, 407 * f, 0.05, 0.2)
+    _puff(x, toe, 0.002, 0.04, 500, 3000, 0.16)
+    ret _one(x, 0.6)
+  end
+  _ring(x, 0.001, 118 * f, 0.07, 0.9)            # stone: the heel, then the sole
+  _ring(x, 0.001, 262 * f, 0.035, 0.45)
+  _ring(x, 0.001, 1480 * f, 0.012, 0.35)
+  _ring(x, 0.001, 2630 * f, 0.009, 0.3)
+  _puff(x, 0.0005, 0.0004, 0.022, 900, 5200, 0.6)
+  _puff(x, toe, 0.003, 0.05, 500, 3600, 0.22)
+  _puff(x, toe + 0.02, 0.02, 0.08, 1800, 7500, 0.06)
+  if on == "wet"
+    _puff(x, 0.003, 0.006, 0.12, 1100, 8500, 0.42)
+    for k in 7
+      g = _of(600, 2300)
+      _glide(x, _of(0.01, 0.14), g, g * 1.25, 0.002, _of(0.015, 0.04), _of(0.05, 0.22))
+    end
+  end
+  ret _one(x, 0.55)
+end
+
+fn _hoof(on str) Wave
+  x = _empty(0.5)
+  f = _of(0.9, 1.12)
+  hard = on not in ["grass", "snow", "sand"]
+  _glide(x, 0, 150 * f, 62 * f, 0.001, 0.09, 1.1)
+  _ring(x, 0.002, 71 * f, 0.13, 0.8)
+  if hard
+    for k in 2                                   # the edge of the hoof, then all of it
+      t = k * _of(0.022, 0.034)
+      _ring(x, t, 780 * f, 0.030, 0.55)
+      _ring(x, t, 1240 * f, 0.022, 0.42)
+      _ring(x, t, 2350 * f, 0.012, 0.25)
+      _puff(x, t, 0.0003, 0.012, 900, 7000, 0.45)
+    end
+  else
+    _puff(x, 0, 0.002, 0.06, 90, 900, 0.9)
+    _puff(x, 0.01, 0.006, 0.10, 700, 4600, 0.30)
+    for k in 5: _puff(x, _of(0.02, 0.2), 0.001, _of(0.01, 0.03), 900, 6000, _of(0.03, 0.12))       # bits of earth fall down
+  end
+  ret _one(x, 0.62)
+end
+
+fn _rumble() Wave                                # the earth moves, on and on
+  s = 9.0
+  l = _band(int(s * 48000), 17, 85)
+  r = _band(int(s * 48000), 19, 90)
+  for x in [l, r]
+    _times(x, _slow(len(x), 14, 40), 0.35)
+    _add(x, _band(len(x), 120, 420), 0.10)
+    _warm(x, 1.8)
+  end
+  for i in 60: _place(l, r, _of(0, s - 0.5), _of(-1, 1), _of(90, 420), _of(0.05, 0.2), _of(0.05, 0.3))
+  ret _two(l, r, -21.0)
+end
+
+fn _cave() Wave                                  # the air of a great cave: a deep breath, far drops
+  s = 12.0
+  l = _band(int(s * 48000), 60, 260)
+  r = _band(int(s * 48000), 60, 260)
+  for x in [l, r]: _times(x, _slow(len(x), 3, 8), 0.4)
+  for i in 9
+    at = _of(0, s - 1)
+    f = _of(900, 2100)
+    side = _of(-0.9, 0.9)
+    for k in 5
+      _place(l, r, at + k * 0.21, side * (1 - k * 0.35), f, 0.05, 0.34 * pow(0.5, float(k)))
+      _place(l, r, at + k * 0.21 + 0.012, side * (1 - k * 0.35), f * 1.4, 0.03, 0.2 * pow(0.5, float(k)))
+    end
+  end
+  ret _two(l, r, -34.0)
+end
+
+fn _crack() Wave                                 # stone breaks open
+  l = _empty(3.4)
+  r = _empty(3.4)
+  for i in 26
+    at = pow(_of(0, 1), 1.7) * 2.3
+    k = _of(0.2, 1) * (1.4 if i < 4 else 0.8)
+    for x in [l, r]
+      _puff(x, at, 0.0003, _of(0.01, 0.07), 250, 7500, k * _of(0.6, 1.0))
+      _ring(x, at, _of(52, 130), 0.16, k * 0.8)
+    end
+  end
+  for x in [l, r]
+    _puff(x, 0.05, 0.1, 2.2, 40, 420, 1.0)
+    _glide(x, 0.02, 80, 28, 0.01, 1.4, 1.2)
+    _warm(x, 1.3)
+    _ends(x, 0.8)
+  end
+  ret _peak(Wave("", l, r, false), 0.92)
+end
+
+# A bird calls: folds that swing at a pitch which rises and falls, not quite evenly, then the hollow of throat and beak.
+fn _cry(x f32[], at f64, long_ f64, from f64, top f64, to f64, rough f64, loud f64)
+  n = int(long_ * 48000)
+  i = int(at * 48000)
+  phase = 0.0
+  shake = 0.0
+  for k in n
+    t = k / float(n)
+    hz = from + (top - from) * min(t * 4, 1.0) if t < 0.25 else top + (to - top) * (t - 0.25) / 0.75
+    shake += (_n() - shake) * 0.004
+    hz = hz * (1 + rough * (0.05 * sin(k * 0.0037 * (1 + shake)) + shake * 0.9))
+    phase += hz / 48000
+    if phase >= 1.0: phase -= 1
+    g = min(t * 14, 1.0) * pow(1 - t, 0.6) * (1 - 0.5 * rough * (0.5 + 0.5 * sin(k * 0.0035)))
+    v = exp(-phase * 7) - 0.143 + _n() * 0.05 * (0.3 + rough)
+    if i + k < len(x): x[i + k] = x[i + k] + v * g * loud
+  end
+end
+
+# Throats of dog, wolf, sheep, camel: folds that beat, then the hollow of the mouth. way: seconds, hertz, loudness one after the other; rough 0 .. 1; quiver: how much, how often
+fn _throat(x f32[], way f64[], rough f64, quiver f64, often f64, dark f64)
+  phase = 0.0
+  shake = 0.0
+  slow = 0.0
+  low = 0.0
+  end_ = way[len(way) - 3]
+  i = 0
+  for k in min(int(end_ * 48000), len(x))
+    t = k / 48000.0
+    while i + 6 < len(way) and way[i + 3] <= t: i += 3
+    e = max(0.0, min(1.0, (t - way[i]) / (way[i + 3] - way[i])))
+    e = e * e * (3 - 2 * e)
+    shake += (_n() - shake) * 0.003
+    slow += (_n() - slow) * 0.0004
+    q = sin(t * often * 6.283185307179586)
+    hz = (way[i + 1] + (way[i + 4] - way[i + 1]) * e) * (1 + shake * rough * 1.6 + slow * 0.9 + q * quiver * 0.10)
+    g = (way[i + 2] + (way[i + 5] - way[i + 2]) * e) * (1 - quiver * (0.5 + 0.5 * q))
+    phase += hz / 48000
+    if phase >= 1.0: phase -= 1
+    v = exp(-phase * 7) - 0.143
+    v = v * (1 - dark) + sin(phase * 6.283185307179586) * 0.42 * dark + _n() * (0.03 + 0.20 * rough) * (0.4 + exp(-phase * 5))
+    low += (v - low) * 0.42
+    x[k] = x[k] + low * g
+  end
+end
+
+fn _beast_call(kind str) Wave
+  if kind == "howl"
+    x = _empty(4.6)
+    _throat(x, [0.0, 210, 0, 0.35, 300, 0.7, 0.9, 455, 1, 1.5, 470, 1, 2.6, 452, 0.95, 3.4, 415, 0.75, 4.1, 330, 0.35, 4.5, 290, 0], 0.05, 0.05, 5.2, 0.72)
+    _shape(x, "bell", 620, 1.4, 9)
+    _shape(x, "bell", 1250, 2, 5)
+    ret _one(x, 0.42)
+  elif kind == "bark"
+    x = _empty(0.42)
+    _throat(x, [0.0, 170, 0, 0.018, 260, 1, 0.07, 385, 1, 0.13, 270, 0.55, 0.24, 150, 0.10, 0.36, 120, 0], 0.75, 0.0, 1, 0.1)
+    _shape(x, "bell", 640, 1.6, 13)
+    _shape(x, "bell", 1350, 2, 10)
+    _shape(x, "bell", 190, 1.2, 6)
+    ret _one(x, 0.60)
+  elif kind == "bleat"
+    x = _empty(1.3)
+    _throat(x, [0.0, 290, 0, 0.05, 345, 0.8, 0.25, 372, 1, 0.8, 350, 0.9, 1.05, 318, 0.5, 1.2, 290, 0], 0.28, 0.62, 8.6, 0.0)
+    _shape(x, "bell", 820, 2.2, 12)
+    _shape(x, "bell", 1750, 2.4, 12)
+    _shape(x, "bell", 2900, 2.5, 8)
+    ret _one(x, 0.42)
+  end
+  x = _empty(2.6)                                # a camel: deep, rolling
+  _throat(x, [0.0, 88, 0, 0.3, 112, 0.8, 0.8, 148, 1, 1.4, 138, 0.9, 2.0, 105, 0.7, 2.5, 82, 0], 0.55, 0.42, 15.5, 0.0)
+  _shape(x, "bell", 430, 1.7, 13)
+  _shape(x, "bell", 980, 2, 11)
+  _shape(x, "bell", 2300, 2, 5)
+  ret _one(x, 0.50)
+end
+
+fn _bird_call(kind str) Wave
+  if kind == "goose"
+    x = _empty(1.1)
+    _cry(x, 0, 0.26, 300, 455, 390, 0.35, 1)
+    _cry(x, 0.40, 0.34, 330, 520, 400, 0.35, 0.9)
+    _shape(x, "bell", 1050, 1.6, 13)
+    _shape(x, "bell", 2300, 2, 9)
+    ret _one(x, 0.5)
+  elif kind == "swan"
+    x = _empty(1.2)
+    _cry(x, 0, 0.55, 380, 560, 500, 0.12, 1)
+    _shape(x, "bell", 900, 1.4, 10)
+    ret _one(x, 0.4)
+  elif kind == "gull"
+    x = _empty(2.6)
+    t = 0.0
+    for i in 6
+      l = 0.42 - i * 0.035
+      _cry(x, t, l, 850, 1500 - i * 40, 950, 0.10, 1 - i * 0.09)
+      t += l * 0.92
+    end
+    _shape(x, "bell", 2700, 1.6, 9)
+    ret _one(x, 0.35)
+  elif kind == "duck"
+    x = _empty(1.2)
+    for i in 4: _cry(x, i * 0.24, 0.17, 230, 265 - i * 8, 190, 0.5, 1 - i * 0.17)
+    _shape(x, "bell", 1400, 2.2, 15)
+    _shape(x, "bell", 2900, 2, 8)
+    ret _one(x, 0.42)
+  end
+  x = _empty(1.5)                                # a pelican: deep and hoarse
+  _cry(x, 0, 0.85, 118, 176, 108, 1, 1)
+  _cry(x, 0.02, 0.80, 236, 350, 215, 0.8, 0.4)
+  _shape(x, "bell", 520, 1.3, 9)
+  _shape(x, "bell", 1250, 1.6, 7)
+  ret _one(x, 0.5)
+end
+
+fn _flutter(many, gap f64) Wave
+  x = _empty(many * gap + 0.25)
+  for i in many
+    _puff(x, i * gap, 0.03, 0.09, 260, 2600, _of(0.6, 1))
+    _puff(x, i * gap + 0.02, 0.012, 0.05, 1500, 7000, _of(0.12, 0.3))
+  end
+  ret _one(x, 0.35)
+end
+
+fn _bicycle() Wave
+  x = _empty(1.5)
+  for i in 26: _ring(x, i * 1.5 / 26 + _of(0, 0.004), _of(3300, 3900), 0.010, _of(0.05, 0.10))       # the free wheel
+  for i in 60: _puff(x, _of(0, 1.5), 0.0006, 0.007, 1800, 8000, _of(0.02, 0.10))                      # the chain
+  soft = _band(len(x), 120, 900)
+  for i in len(x): x[i] = x[i] + soft[i] * 0.05
+  ret _one(x, 0.30)
+end
+
+fn _bike_bell() Wave
+  x = _empty(2.4)
+  for b in 2
+    for i in 11
+      t = b * 0.46 + i * 0.030
+      k = (0.4 + 0.6 * sin((i + 0.5) / 11 * 3.14159)) * 0.3
+      _ring(x, t, 2310, 0.9, k)
+      _ring(x, t, 2334, 1.0, k * 0.8)
+      _ring(x, t, 4890, 0.5, k * 0.5)
+      _ring(x, t, 7630, 0.22, k * 0.3)
+      _puff(x, t, 0.0003, 0.004, 2500, 11000, k * 0.5)
+    end
+  end
+  ret _peak(_one(x, 0.4), 0.28)
+end
+
+# A thing of a material is struck; big things sound deeper and longer.
+fn _blow(what str, size f64) Wave
+  long_ = 1.0
+  tones = [1.0, 2.76, 5.4, 8.9]
+  hz = 210.0
+  life = 0.09
+  hard_ = 0.4
+  low = 200.0
+  high = 3500.0
+  if what == "metal"
+    tones = [1.0, 1.593, 2.136, 2.653, 2.917, 3.598, 4.06, 5.13, 6.2, 7.9]
+    hz = 330
+    life = 0.75
+    hard_ = 0.3
+    low = 800
+    high = 8000
+    long_ = 1.6
+  elif what == "glass"
+    tones = [1.0, 2.32, 4.25, 6.63, 9.38]
+    hz = 1650
+    life = 0.42
+    hard_ = 0.25
+    low = 2500
+    high = 12000
+  elif what == "wood"
+    tones = [1.0, 1.93, 2.57, 4.1, 5.8]
+    hz = 235
+    life = 0.11
+    hard_ = 0.35
+  elif what == "stone"
+    tones = [1.0, 1.7, 2.9, 4.3, 6.9]
+    hz = 480
+    life = 0.05
+    hard_ = 0.9
+    low = 500
+    high = 6000
+  elif what == "plastic"
+    tones = [1.0, 1.86, 2.83, 4.2]
+    hz = 410
+    life = 0.065
+    hard_ = 0.35
+    low = 500
+    high = 4500
+  elif what == "rubber"
+    tones = [1.0, 1.52, 2.4]
+    hz = 155
+    life = 0.16
+    hard_ = 0.12
+    high = 1500
+  elif what == "soft"
+    tones = [1.0, 1.6]
+    hz = 78
+    life = 0.09
+    hard_ = 0.8
+    low = 60
+    high = 900
+  end
+  k = 1 / pow(size, 0.6)
+  x = _empty(long_)
+  for i in len(tones)
+    _ring(x, 0.001, hz * tones[i] * k * _of(0.97, 1.03), life / (0.6 + 0.4 * tones[i]) / k, _of(0.6, 1) / (1 + i * 0.45))
+  end
+  _puff(x, 0, 0.0004, 0.02 / k, low, high, hard_)
+  _ring(x, 0.001, 68 * k, 0.09, 0.5 if what != "glass" else 0.0)
+  ret _one(x, 0.8)
+end
+
+fn _shatter() Wave
+  l = _empty(1.9)
+  r = _empty(1.9)
+  for x in [l, r]
+    _puff(x, 0, 0.0004, 0.09, 1800, 14000, 0.6)
+    _ring(x, 0, 190, 0.06, 0.5)
+  end
+  for k in 150
+    t = 0.004 + _of(0, 1) * _of(0, 1) * 1.25
+    f = _of(1900, 11500)
+    _place(l, r, t, _n() * 0.7, f, _of(0.03, 0.22), 0.13 * exp(-t * 1.8) * _of(0.3, 1.6))
+  end
+  _ends(l, 0.2)
+  _ends(r, 0.2)
+  ret _peak(Wave("", l, r, false), 0.8)
+end
+
+fn _crash() Wave
+  l = _empty(2.6)
+  r = _empty(2.6)
+  for x in [l, r]
+    _ring(x, 0, 47, 0.35, 1.2)
+    _ring(x, 0.002, 88, 0.25, 0.9)
+    _puff(x, 0, 0.001, 0.16, 90, 1900, 0.8)
+    for k in 30: _puff(x, _of(0, 0.95) * _of(0, 1), 0.001, _of(0.01, 0.09), _of(250, 1300), _of(2000, 6500), _of(0.08, 0.42))       # metal folds
+  end
+  for k in 46
+    f = 170 * pow(28, _of(0, 1))
+    t = _of(0, 0.30) * _of(0, 1)
+    _place(l, r, t, _n() * 0.5, f, _of(0.08, 0.6), _of(0.05, 0.3) / (1 + f / 2500))
+  end
+  for k in 70                                    # glass and small parts fall
+    t = 0.05 + _of(0, 1) * _of(0, 1) * 1.7
+    _place(l, r, t, _n(), _of(2200, 9500), _of(0.02, 0.12), 0.07 * exp(-t * 1.2))
+  end
+  _warm(l, 1.3)
+  _warm(r, 1.3)
+  _ends(l, 0.4)
+  _ends(r, 0.4)
+  ret _peak(Wave("", l, r, false), 0.92)
+end
+
+fn _splash(big bool) Wave
+  x = _empty(1.3 if big else 0.5)
+  if big
+    _puff(x, 0, 0.004, 0.10, 120, 1300, 0.9)
+    _puff(x, 0.02, 0.05, 0.55, 700, 9500, 0.42)
+    _puff(x, 0.18, 0.1, 0.6, 1500, 9000, 0.12)
+    _ring(x, 0.002, 86, 0.14, 0.7)
+  else
+    _puff(x, 0, 0.002, 0.12, 700, 8000, 0.4)
+  end
+  for k in (60 if big else 10)
+    f = _of(320, 2600)
+    t = _of(0, 0.75 if big else 0.2) * _of(0.2, 1)
+    _glide(x, t, f, f * _of(1.1, 1.7), 0.002, _of(0.02, 0.09), _of(0.03, 0.26))
+  end
+  ret _one(x, 0.8 if big else 0.4)
+end
+
+# --- heaven and war ---
+fn _boom(s f64, crack f64, from f64, to f64, fall f64, deep f64) Wave
+  l = _empty(s)
+  r = _empty(s)
+  for x in [l, r]
+    lo = 0.0
+    ba = 0.0
+    e = 1.0
+    down = exp(-6.9078 / (s * 48000))
+    f = 0.0
+    bumps = _slow(len(x), int(s * 2), int(s * 9))
+    for i in len(x)                              # noise whose bright part goes first
+      if i & 31 == 0: f = 2 * sin(min((to + (from - to) * exp(-i / 48000.0 / fall)), 7800.0) * 3.14159265 / 48000)
+      lo += f * ba
+      ba += f * (_n() - lo - 1.1 * ba)
+      e = e * down
+      x[i] = lo * e * (0.35 + 0.65 * _by(bumps, i) if i > 9000 else 1.0) / sqrt(0.02 + f)
+    end
+    if deep > 0.0: _glide(x, 0, 95, 27, 0.003, s * 0.5, deep)
+    if crack > 0.0
+      _puff(x, 0, 0.0002, 0.05, 700, 14000, crack)
+      for k in 5: _puff(x, _of(0.01, 0.35), 0.0006, _of(0.03, 0.14), 900, 9000, crack * _of(0.15, 0.55))
+    end
+    _warm(x, 1.4)
+    _ends(x, s * 0.3)
+  end
+  ret _peak(Wave("", l, r, false), 0.95)
+end
+
+fn _thunder() Wave                               # the sound of a long lightning comes from near and far parts of it, one after another
+  s = 9.0
+  n = int(s * 48000)
+  sides = [_band(n, 24, 210), _band(n, 24, 210)]
+  rolls = [0.0, 0.22, 0.6, 1.0, 1.5, 2.2, 3.1, 4.0, 5.2]
+  power = new f64[0]
+  for t in rolls: push(power, _of(0.35, 1) * exp(-t * 0.38))
+  for side, x in sides
+    upper = _band(n, 180, 1500)
+    m = n / 64
+    e = new f32[m + 2]
+    f = new f32[m + 2]
+    for i in m + 2
+      for k in len(rolls)
+        t = i * 64 / 48000.0 - rolls[k] - side * 0.03 * (k % 3 - 1)
+        if t > 0.0
+          e[i] += power[k] * min(t * 14, 1.0) * exp(-t * 1.25)
+          f[i] += power[k] * min(t * 30, 1.0) * exp(-t * (4.5 + k)) / (1 + k * 0.8)
+        end
+      end
+    end
+    for i in n: x[i] = x[i] * _by(e, i) + upper[i] * _by(f, i) * 0.5
+    for k in 7: _puff(x, _of(0, 0.4), 0.002, _of(0.05, 0.2), 500, 5000, _of(0.05, 0.3))
+    _warm(x, 1.2)
+    _ends(x, 3)
+  end
+  ret _peak(Wave("", sides[0], sides[1], false), 0.9)
+end
+
+# --- small sounds for games ---
+fn _notes(hz f64[], gap f64, life f64, bright f64) Wave
+  x = _empty(gap * len(hz) + life)
+  for i in len(hz)
+    t = i * gap
+    _ring(x, t, hz[i], life, 1)
+    _ring(x, t, hz[i] * 2.0, life * 0.6, bright * 0.5)
+    _ring(x, t, hz[i] * 3.01, life * 0.4, bright * 0.3)
+    _ring(x, t, hz[i] * 5.4, life * 0.15, bright * 0.2)
+  end
+  ret _one(x, 0.5)
+end
+
+# --- by name ---
+fn wave_of(name str, which) Wave
+  _seed = hash(name) + which * 7919
+  _round = name in ["rain", "drizzle", "wind", "fire", "sea", "stream", "fountain", "birds", "crickets", "city", "crowd", "engine1", "engine2", "engine3", "engine4", "road", "wet_road", "skid", "horn", "siren", "wipers", "bicycle", "rumble", "cave"]
+  w = _make(name)
+  if w != null
+    w.name = name
+    w.again = _round
+  end
+  _round = false
+  ret w
+end
+
+fn _make(name str) Wave
+  if name == "rain": ret _rain(1)
+  elif name == "drizzle": ret _rain(0.3)
+  elif name == "wind": ret _wind()
+  elif name == "fire": ret _fire()
+  elif name == "sea": ret _sea()
+  elif name == "stream" or name == "fountain": ret _stream()
+  elif name == "birds": ret _birds()
+  elif name == "crickets": ret _crickets()
+  elif name == "city": ret _city()
+  elif name == "crowd": ret _voices(8, 9, 118)
+  elif name == "applause": ret _applause(38, 4.5)
+  elif name == "engine1": ret _engine(850)
+  elif name == "engine2": ret _engine(1800)
+  elif name == "engine3": ret _engine(3300)
+  elif name == "engine4": ret _engine(5400)
+  elif name == "road": ret _road(false)
+  elif name == "wet_road": ret _road(true)
+  elif name == "skid": ret _skid()
+  elif name == "horn": ret _horn()
+  elif name == "siren": ret _siren()
+  elif name == "wipers": ret _wipers()
+  elif name == "bicycle": ret _bicycle()
+  elif name == "bike_bell": ret _bike_bell()
+  elif name[:5] == "call_": ret _bird_call(name[5:])
+  elif name in ["bark", "howl", "bleat", "camel"]: ret _beast_call(name)
+  elif name == "feathers": ret _flutter(7, 0.075)
+  elif name == "wing": ret _flutter(1, 0.1)
+  elif name == "door": ret _shut(true)
+  elif name == "car_door": ret _shut(false)
+  elif name == "latch": ret _opened()
+  elif name[:5] == "step_": ret _step(name[5:])
+  elif name[:5] == "hoof_": ret _hoof(name[5:])
+  elif name == "rumble": ret _rumble()
+  elif name == "cave": ret _cave()
+  elif name == "crack": ret _crack()
+  elif name == "hiss"                            # a snake
+    x = _empty(1.5)
+    _puff(x, 0.0, 0.22, 1.1, 3800, 10500, 0.8)
+    _puff(x, 0.35, 0.12, 0.8, 5200, 14000, 0.6)
+    ret _one(x, 0.32)
+  elif name == "magic"                           # gold dust: many small bells that rise
+    l = _empty(3)
+    r = _empty(3)
+    for i in 34: _shimmer(l, r, i * 0.045 + _of(0, 0.03), [74.0, 76, 78, 81, 83][i % 5] + i / 5 * 3.0, 0.16 - i * 0.002)
+    _ends(l, 0.5)
+    _ends(r, 0.5)
+    ret _peak(Wave("", l, r, false), 0.34)
+  elif name == "creak"                           # a heavy gate on its hinges
+    x = _empty(3.2)
+    at = 0.0
+    while at < 2.7
+      f = 105 + 70 * sin(at * 2.1) + 30 * sin(at * 7)
+      _ring(x, at, f * 3.1, 0.05, 0.5)
+      _ring(x, at, f * 5.3, 0.03, 0.3)
+      _ring(x, at, 86, 0.05, 0.5)
+      _puff(x, at, 0.0005, 0.02, 500, 3500, 0.22)
+      at += 1 / f * _of(0.94, 1.06) * 2.4
+    end
+    _ring(x, 2.72, 58, 0.45, 1.6)
+    _puff(x, 2.72, 0.002, 0.12, 90, 900, 1.2)
+    ret _one(x, 0.55)
+  elif name == "gulp"                            # one big swallow
+    x = _empty(0.5)
+    _glide(x, 0, 230, 95, 0.02, 0.13, 1)
+    _glide(x, 0.13, 120, 310, 0.01, 0.10, 0.7)
+    _puff(x, 0.02, 0.02, 0.12, 300, 1800, 0.3)
+    ret _one(x, 0.55)
+  elif name == "slurp"                           # water is drawn in
+    x = _empty(1.8)
+    for k in 60
+      g = _of(260, 1300)
+      _glide(x, _of(0, 1.5), g, g * _of(1.2, 1.7), 0.003, _of(0.02, 0.06), _of(0.1, 0.5))
+    end
+    _puff(x, 0, 0.3, 1.3, 400, 3600, 0.35)
+    ret _one(x, 0.42)
+  elif name == "sneeze"
+    x = _empty(1.3)
+    _puff(x, 0.0, 0.30, 0.10, 900, 5200, 0.25)
+    _puff(x, 0.55, 0.004, 0.32, 500, 7000, 1.2)
+    _glide(x, 0.55, 260, 110, 0.004, 0.16, 0.6)
+    ret _one(x, 0.6)
+  elif name[:4] == "hit_": ret _blow(name[4:], 1)
+  elif name[:4] == "big_": ret _blow(name[4:], 3)
+  elif name == "shatter": ret _shatter()
+  elif name == "crash": ret _crash()
+  elif name == "splash": ret _splash(true)
+  elif name == "drip": ret _splash(false)
+  elif name == "explosion": ret _boom(4.5, 0.7, 5200, 70, 0.32, 0.9)
+  elif name == "thunder": ret _thunder()
+  elif name == "shot": ret _boom(1.1, 1.2, 7000, 160, 0.05, 0.6)
+  elif name == "clap": ret _applause(1, 0.17)
+  elif name == "coin": ret _notes([987.77, 1318.51], 0.075, 0.55, 0.7)
+  elif name == "win": ret _peak(_notes([523.25, 659.25, 783.99, 1046.5], 0.11, 0.9, 0.5), 0.25)
+  elif name == "lose": ret _peak(_notes([392.0, 349.23, 311.13, 261.63], 0.17, 0.9, 0.3), 0.25)
+  elif name == "bell": ret _peak(_notes([880.0], 0.1, 2.6, 1), 0.25)
+  elif name == "beep": ret _notes([1000.0], 0.05, 0.18, 0.1)
+  elif name == "click"
+    x = _empty(0.06)
+    _ring(x, 0, 1900, 0.012, 1)
+    _puff(x, 0, 0.0002, 0.006, 1500, 9000, 0.6)
+    ret _one(x, 0.4)
+  elif name == "whoosh"
+    x = _empty(0.7)
+    _howl(x, 420, 3.2, 0.5, _swing(len(x)), _swing(len(x)), 1)
+    ret _one(x, 0.5)
+  elif name == "jump"
+    x = _empty(0.3)
+    _glide(x, 0, 240, 620, 0.01, 0.24, 1)
+    ret _one(x, 0.35)
+  end
+  ret null
+end
+
+fn _swing(n) f32[]                               # up and down once
+  x = new f32[n / 64 + 2]
+  for i in n / 64: x[i] = pow(sin(i * 64 * 3.14159265 / n), 1.5)
+  ret x
+end
+
+# --- music, made note by note; its end leads into its beginning ---
+fn _hz(note f64) f64 = 440 * pow(2, (note - 69) / 12)
+
+fn _piano(l f32[], r f32[], at f64, note f64, loud f64)
+  f = _hz(note)
+  side = max(-0.6, min(0.6, (note - 62) / 30))
+  life = 7.5 * pow(2, (48 - note) / 22)
+  for n in 1..9
+    g = f * n * sqrt(1 + 0.00035 * n * n)
+    if g > 9000.0: break
+    a = loud * pow(float(n), -1.25 - (1 - loud) * 0.9) * (0.75 if n % 7 == 0 else 1.0)
+    t = life / (1 + 0.55 * (n - 1))
+    _ring(l, at, g * 0.99985, t, a * (0.55 - side * 0.35))
+    _ring(r, at + 0.0002, g * 1.00015, t * 0.96, a * (0.55 + side * 0.35))
+  end
+  _puff(l, at, 0.0006, 0.035, 300, 2600, loud * 0.05)
+  _puff(r, at, 0.0006, 0.035, 300, 2600, loud * 0.05)
+end
+
+# Many bows on one note.
+fn _strings(l f32[], r f32[], at f64, long_ f64, note f64, rise f64, bright f64, loud f64)
+  n = len(l)
+  f = _hz(note) / 48000
+  cut = 1 - exp(-_TURN * min(_hz(note) * bright, 9000.0) / 48000)
+  many = int((long_ + rise) * 48000)
+  for b in 5
+    phase = _of(0, 1)
+    d = f * (1 + (b - 2) * 0.0021 + _of(-0.0003, 0.0003))
+    side = [-0.8, 0.5, 0.0, -0.4, 0.8][b]
+    gl = loud * sqrt(0.5 - side * 0.42) * 0.3
+    gr = loud * sqrt(0.5 + side * 0.42) * 0.3
+    p = 0.0
+    q = 0.0
+    w = _of(4.6, 5.6) * _TURN / 48000
+    j = int(at * 48000 + _of(0, 1400)) % n
+    shake = 0.0
+    for i in many
+      if i & 63 == 0: shake = 1 + 0.0032 * sin(w * i) * min(i / 48000.0, 1.0)
+      s = d * shake
+      phase += s
+      if phase >= 1.0: phase -= 1
+      v = 2 * phase - 1
+      if phase < s                               # a rounded corner has no false high notes
+        t = phase / s
+        v -= t + t - t * t - 1
+      elif phase > 1 - s
+        t = (phase - 1) / s
+        v -= t * t + t + t + 1
+      end
+      p += (v - p) * cut
+      q += (p - q) * cut
+      t2 = i / 48000.0
+      e = min(t2 / rise, 1.0) * min((long_ + rise - t2) / rise, 1.0)
+      e = e * e * (3 - 2 * e)
+      l[j] += q * e * gl
+      r[j] += q * e * gr
+      j += 1
+      if j == n: j = 0
+    end
+  end
+end
+
+# A plucked string: a short noise runs round and round in it and loses its edge. `dull` 0 .. 1.
+fn _pluck(l f32[], r f32[], at f64, note f64, life f64, dull f64, side f64, loud f64)
+  n = len(l)
+  period = 48000 / _hz(note)
+  soft = 0.5 * (0.35 + 0.65 * dull)
+  size = int(period - soft - 0.1)
+  tune = period - soft - size                    # the rest, between two numbers
+  k = (1 - tune) / (1 + tune)
+  x = new f32[size]
+  a = 0.0
+  for i in size
+    a += (_n() - a) * (0.75 - dull * 0.35)
+    x[i] = a
+  end
+  m = size / 5
+  y = new f32[size]
+  for i in size: y[i] = x[i] - x[(i + m) % size]                         # where the finger plucks, some tones stay away
+  r_ = exp(-6.9078 * period / (life * 48000))
+  old = 0.0
+  past = 0.0
+  last = 0.0
+  j = int(at * 48000) % n
+  c = 0
+  gl = loud * sqrt(0.5 - side * 0.42)
+  gr = loud * sqrt(0.5 + side * 0.42)
+  for i in int(life * 48000)
+    v = y[c]
+    w = v * (1 - soft) + old * soft
+    old = v
+    u = k * w + past - k * last
+    past = w
+    last = u
+    y[c] = u * r_
+    c += 1
+    if c == size: c = 0
+    l[j] += v * gl
+    r[j] += v * gr
+    j += 1
+    if j == n
+      if not _round: ret
+      j = 0
+    end
+  end
+end
+
+fn _drum(l f32[], r f32[], at f64, hz f64, loud f64)
+  for x in [l, r]
+    _glide(x, at, hz * 1.7, hz, 0.001, 0.05, loud * 0.6)
+    _ring(x, at, hz, 0.9, loud)
+    _ring(x, at, hz * 1.59, 0.45, loud * 0.45)
+    _ring(x, at, hz * 2.3, 0.25, loud * 0.25)
+    _puff(x, at, 0.0008, 0.05, 90, 1600, loud * 0.45)
+  end
+end
+
+# A big room for the music, going round with it.
+fn _hall(l f32[], r f32[], long_ f64, much f64)
+  n = len(l)
+  size = [1557, 1777, 2081, 2371, 2689, 3011, 3389, 3779]
+  let keep f64[8]
+  let v f64[8]
+  let g f64[8]
+  for k in 8: g[k] = pow(10, -3.0 * size[k] / 48000 / long_)
+  e = new f32[8 * 4096]
+  wl = new f32[n]
+  wr = new f32[n]
+  start = max(n - int(long_ * 48000), 0)
+  for pass in 2                                  # once to fill the room, once to keep
+    for i in (start if pass == 0 else 0)..n
+      at = i + pass * n
+      a = l[i]
+      b = r[i]
+      sum = 0.0
+      for k in 8
+        h = keep[k]
+        h += (e[k * 4096 + ((at - size[k]) & 4095)] - h) * 0.68
+        keep[k] = h
+        v[k] = h * g[k]
+        sum += v[k]
+      end
+      sum = sum * 0.25
+      for k in 8: e[k * 4096 + (at & 4095)] = v[k] - sum + (a if k & 1 == 0 else b) * 0.5
+      if pass == 1
+        wl[i] = v[0] + v[2] - v[4] + v[6]
+        wr[i] = v[1] - v[3] + v[5] + v[7]
+      end
+    end
+  end
+  for i in n
+    l[i] += wl[i] * much
+    r[i] += wr[i] * much
+  end
+end
+
+fn music_of(mood str) Wave
+  _seed = hash(mood)
+  _round = true
+  w = _tune(mood)
+  if w != null: w.again = true
+  _round = false
+  ret w
+end
+
+fn _tune(mood str) Wave
+  if mood == "calm"
+    beat = 60 / 70.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    bass = [48.0, 45, 41, 43, 48, 52, 41, 43]
+    chord = [60.0, 64, 67, 71, 57, 60, 64, 67, 57, 60, 65, 69, 59, 62, 67, 69, 60, 64, 67, 74, 59, 64, 67, 71, 57, 60, 65, 72, 55, 59, 62, 69]
+    for c in 8
+      at = c * 4 * beat
+      _piano(l, r, at, bass[c] - 12, 0.5)
+      for i in 8
+        k = [0, 1, 2, 3, 2, 1, 3, 2][i]
+        _piano(l, r, at + i * beat / 2 + _of(0, 0.012), chord[c * 4 + k], _of(0.26, 0.40) * (1.2 if i == 0 else 1.0))
+      end
+      _piano(l, r, at + beat * 1.5, chord[c * 4 + 3] + 12, 0.36)
+      if c % 2 == 1: _piano(l, r, at + beat * 3, chord[c * 4 + 2] + 12, 0.30)
+      for k in 3: _strings(l, r, at, 4 * beat - 1.2, chord[c * 4 + k], 1.3, 3.2, 0.10)
+      _strings(l, r, at, 4 * beat - 1.2, bass[c], 1.3, 4, 0.13)
+    end
+    _hall(l, r, 2.6, 0.5)
+    ret _two(l, r, -25.0)
+  elif mood == "sad"
+    beat = 60 / 56.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    bass = [45.0, 41, 48, 40, 45, 38, 41, 40]
+    chord = [57.0, 60, 64, 57, 60, 65, 55, 60, 64, 56, 59, 64, 57, 60, 64, 57, 62, 65, 57, 60, 65, 56, 59, 62]
+    song = [76.0, 0, 74, 72, 72, 0, 69, 0, 67, 0, 69, 72, 71, 0, 0, 0, 76, 0, 77, 76, 74, 0, 72, 74, 72, 0, 69, 71, 68, 0, 0, 0]
+    for c in 8
+      at = c * 4 * beat
+      _piano(l, r, at, bass[c] - 12, 0.42)
+      _piano(l, r, at + beat, chord[c * 3], 0.24)
+      _piano(l, r, at + 2 * beat, chord[c * 3 + 1], 0.24)
+      _piano(l, r, at + 3 * beat, chord[c * 3 + 2], 0.22)
+      for k in 3: _strings(l, r, at, 4 * beat - 1.5, chord[c * 3 + k], 1.7, 2.8, 0.13)
+      _strings(l, r, at, 4 * beat - 1.5, bass[c], 1.7, 4, 0.18)
+      for i in 4
+        if song[c * 4 + i] > 0.0: _piano(l, r, at + i * beat + _of(0, 0.02), song[c * 4 + i], _of(0.42, 0.52))
+      end
+    end
+    _hall(l, r, 3.2, 0.6)
+    ret _two(l, r, -25.0)
+  elif mood == "happy"
+    beat = 60 / 116.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    root = [43.0, 50, 52, 48, 43, 50, 48, 50]
+    chord = [55.0, 59, 62, 67, 54, 57, 62, 66, 55, 59, 64, 67, 55, 60, 64, 67, 55, 59, 62, 67, 54, 57, 62, 69, 55, 60, 64, 72, 54, 57, 62, 66]
+    song = [79.0, 0, 78, 79, 0, 74, 71, 0, 74, 0, 73, 74, 0, 69, 0, 0, 76, 0, 74, 76, 0, 79, 74, 0, 72, 74, 76, 0, 79, 0, 0, 0,
+            79, 0, 78, 79, 0, 83, 81, 0, 78, 0, 76, 78, 0, 81, 0, 0, 84, 0, 83, 81, 0, 79, 76, 0, 74, 76, 78, 0, 81, 0, 0, 0]
+    for c in 8
+      at = c * 4 * beat
+      for i in 8                                 # the hand goes down and up over the strings
+        down = i % 2 == 0
+        for k in 4: _pluck(l, r, at + i * beat / 2 + (k if down else 3 - k) * 0.009, chord[c * 4 + k], 0.9, 0.35, 0.45, 0.30 * (1.2 if i % 4 == 2 else 0.8))
+        t = song[c * 8 + i]
+        if t > 0.0: _piano(l, r, at + i * beat / 2, t, 0.40)
+      end
+      for i in 4
+        _strings(l, r, at + i * beat, beat * 0.45, root[c] - (12 if root[c] > 47.0 else 0), 0.03, 3, 0.5)
+        if i % 2 == 0: _drum(l, r, at + i * beat, 58, 0.5)
+        else
+          _puff(l, at + i * beat, 0.0005, 0.09, 900, 5500, 0.16)
+          _puff(r, at + i * beat + 0.004, 0.0005, 0.09, 900, 5500, 0.16)
+        end
+        for q in 2
+          _puff(l, at + (i + q * 0.5) * beat, 0.001, 0.035, 6000, 14000, 0.05)
+          _puff(r, at + (i + q * 0.5) * beat, 0.001, 0.035, 6000, 14000, 0.035)
+        end
+      end
+    end
+    _hall(l, r, 1.4, 0.25)
+    ret _two(l, r, -23.0)
+  elif mood == "tense"
+    beat = 60 / 84.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    for c in 4
+      at = c * 8 * beat
+      _strings(l, r, at, 8 * beat - 1, [26.0, 26, 27, 25][c], 1.5, 9, 0.5)
+      _strings(l, r, at, 8 * beat - 1, [38.0, 38, 39, 37][c], 1.5, 5, 0.3)
+      for i in 32                                # bows that tremble
+        k = i / 32.0
+        for note in [[74.0, 75], [74.0, 77], [75.0, 76], [73.0, 74]][c]
+          _strings(l, r, at + i * beat / 4, 0.05, note, 0.045, 3.5, 0.22 + 0.3 * k * k)
+        end
+      end
+      for i in 8
+        _drum(l, r, at + i * beat, 41, 0.6)
+        if i % 2 == 1: _drum(l, r, at + i * beat + beat * 0.32, 41, 0.38)
+      end
+      _piano(l, r, at + beat * 2, [62.0, 63, 61, 62][c], 0.4)
+      _piano(l, r, at + beat * 6, [61.0, 62, 60, 61][c] + 12, 0.34)
+    end
+    _hall(l, r, 3.4, 0.55)
+    ret _two(l, r, -25.0)
+  elif mood == "epic"
+    beat = 60 / 88.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    bass = [38.0, 34, 41, 36, 38, 34, 43, 45]
+    chord = [62.0, 65, 69, 62, 65, 70, 60, 65, 69, 60, 64, 67, 62, 65, 69, 62, 65, 70, 62, 67, 70, 61, 64, 69]
+    song = [74.0, 0, 77, 76, 77, 0, 74, 0, 72, 0, 77, 76, 76, 0, 72, 0, 74, 0, 77, 79, 82, 0, 81, 79, 79, 0, 82, 0, 81, 0, 0, 0]
+    for c in 8
+      at = c * 4 * beat
+      _strings(l, r, at, 4 * beat - 0.25, bass[c] - 12, 0.3, 9, 0.6)
+      _strings(l, r, at, 4 * beat - 0.25, bass[c], 0.3, 7, 0.45)
+      for k in 3
+        _strings(l, r, at, 4 * beat - 0.4, chord[c * 3 + k], 0.5, 5, 0.26)
+        for i in 8: _strings(l, r, at + i * beat / 2, beat * 0.16, chord[c * 3 + k] - 12, 0.035, 6, 0.22 * (1.3 if i % 4 == 0 else 0.8))
+      end
+      for i in 4
+        if song[c * 4 + i] > 0.0
+          next = 2.0 if i < 3 and song[c * 4 + i + 1] == 0.0 else 1.0
+          _strings(l, r, at + i * beat, next * beat - 0.15, song[c * 4 + i], 0.16, 5, 0.34)
+          _strings(l, r, at + i * beat, next * beat - 0.15, song[c * 4 + i] - 12, 0.16, 5, 0.25)
+        end
+      end
+      for t in [0.0, 1.5, 2, 3, 3.5]: _drum(l, r, at + t * beat, 52, 1.0 if t == 0.0 else 0.6)
+      if c % 4 == 3
+        for i in 6: _drum(l, r, at + (3 + i / 6.0) * beat, 78, 0.35 + i * 0.09)
+      end
+    end
+    _hall(l, r, 2.8, 0.45)
+    ret _two(l, r, -22.0)
+  elif mood == "hope"                            # begins with almost nothing and opens wide
+    beat = 60 / 84.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    bass = [41.0, 43, 45, 48, 41, 43, 48, 43]
+    chord = [60.0, 65, 69, 59, 62, 67, 60, 64, 69, 60, 64, 67, 60, 65, 69, 62, 67, 71, 60, 64, 67, 62, 65, 67]
+    song = [72.0, 0, 77, 76, 74, 0, 79, 0, 76, 0, 72, 76, 79, 0, 84, 0, 81, 0, 79, 77, 79, 0, 74, 0, 76, 0, 79, 84, 83, 0, 79, 0]
+    for c in 8
+      at = c * 4 * beat
+      k1 = 0.6 + 0.4 * min(c / 3.0, 1.0)
+      _strings(l, r, at, 4 * beat - 0.5, bass[c] - 12, 0.6, 5, 0.42 * k1)
+      _strings(l, r, at, 4 * beat - 0.5, bass[c], 0.6, 5, 0.30 * k1)
+      _piano(l, r, at, bass[c] - 12, 0.42)
+      for k in 3: _strings(l, r, at, 4 * beat - 0.5, chord[c * 3 + k], 0.8, 4.5, 0.24 * k1)
+      for i in 16: _piano(l, r, at + i * beat / 4 + _of(0, 0.006), chord[c * 3 + [0, 1, 2, 1][i % 4]] + (12.0 if i % 8 >= 4 else 0.0), (0.24 if i % 4 == 0 else 0.15) * k1)
+      for i in 4
+        if song[c * 4 + i] > 0.0
+          next = 2.0 if i < 3 and song[c * 4 + i + 1] == 0.0 else 1.0
+          _strings(l, r, at + i * beat, next * beat - 0.10, song[c * 4 + i], 0.22, 5.5, 0.36 * k1)
+          _strings(l, r, at + i * beat, next * beat - 0.10, song[c * 4 + i] - 12, 0.22, 5, 0.20 * k1)
+        end
+      end
+      if c >= 2
+        for t in [0.0, 2, 3.5]: _drum(l, r, at + t * beat, 50, (0.55 if t == 0.0 else 0.32) * k1)
+      end
+    end
+    _hall(l, r, 3.0, 0.5)
+    ret _two(l, r, -23.0)
+  elif mood == "dombra"
+    beat = 60 / 132.0
+    s = 48 * beat
+    l = _empty(s)
+    r = _empty(s)
+    # two strings: the low one always sounds, the upper one sings; the hand gallops: long, short, short
+    song = [62.0, 62, 65, 67, 69, 67, 65, 62, 62, 65, 67, 65, 62, 60, 57, 57,
+            62, 65, 69, 72, 74, 72, 69, 67, 69, 72, 69, 67, 65, 67, 65, 62,
+            74, 74, 77, 74, 72, 69, 67, 69, 72, 69, 67, 65, 62, 65, 62, 62]
+    for i in 48
+      note = song[i]
+      low = 50.0 if note > 60.0 or i % 4 == 0 else 45.0
+      for k in 3
+        at = (i + [0.0, 0.5, 0.75][k]) * beat + _of(0, 0.006)
+        g = [1.0, 0.55, 0.7][k] * (1.15 if i % 4 == 0 else 1.0) * _of(0.88, 1.05)
+        back = 0.007 if k == 1 else 0.0
+        _pluck(l, r, at + back, low, 0.75, 0.55, -0.12, 0.50 * g)
+        _pluck(l, r, at + 0.007 - back, note, 0.60, 0.42, 0.12, 0.62 * g)
+        _puff(l, at, 0.0004, 0.018, 700, 4200, 0.10 * g)                 # nails on the wood
+        _puff(r, at, 0.0004, 0.018, 700, 4200, 0.10 * g)
+        _ring(l, at, 205, 0.06, 0.16 * g)
+        _ring(r, at, 205, 0.06, 0.16 * g)
+      end
+    end
+    for x in [l, r]                              # the body of the instrument
+      _shape(x, "bell", 215, 1.6, 4)
+      _shape(x, "bell", 460, 1.4, 4)
+      _shape(x, "bell", 1050, 1.0, 3)
+      _shape(x, "high", 95, 0.7, 0)
+      _shape(x, "low", 7800, 0.7, 0)
+    end
+    _hall(l, r, 1.1, 0.22)
+    ret _two(l, r, -23.0)
+  end
+  ret _kui(mood)
+end
+
+# --- music of the steppe: kobyz (two strings of horsehair under a bow), sybyzgy (a flute with much breath), dombra, drums ---
+# A voice that glides from note to note. tune: note, beats, note, beats ...; note 0 is a rest.
+fn _sing(l f32[], r f32[], at f64, tune f64[], beat f64, flute bool, side f64, loud f64)
+  long_ = 0.0
+  for i in len(tune) / 2: long_ += tune[i * 2 + 1] * beat
+  n = int((long_ + 0.35) * 48000)
+  x = new f32[n]
+  phase = 0.0
+  f = _hz(tune[0]) / 48000 * 0.94
+  want = f
+  a = 0.0                                        # loudness now
+  on = 0.0
+  fresh = 0                                      # samples since the note began
+  next = 0
+  k = -1
+  b1 = 0.0                                       # breath around the note
+  b2 = 0.0
+  glide = 1 - exp(-1 / (48000 * (0.022 if flute else 0.034)))
+  for i in n
+    if i >= next
+      k += 1
+      if k < len(tune) / 2
+        next = i + int(tune[k * 2 + 1] * beat * 48000)
+        if tune[k * 2] > 0.0
+          if on == 0.0: f = _hz(tune[k * 2]) / 48000 * 0.955
+          want = _hz(tune[k * 2]) / 48000
+          on = 1.0
+          fresh = 0
+        else: on = 0
+      else
+        on = 0
+        next = n
+      end
+    end
+    f += (want - f) * glide
+    t = fresh / 48000.0
+    fresh += 1
+    shake = sin(i * 0.000668 if not flute else i * 0.000589) * min(max(t - 0.12, 0.0) * 2.2, 1.0)
+    level = on * (0.62 + 0.38 * min(t / 0.16, 1.0)) * (1 - 0.18 * min(t / 2.4, 1.0))
+    a += (level - a) * (0.0011 if level > a else 0.00028)
+    if flute
+      phase += f * (1 + shake * 0.0035)
+      if phase >= 1.0: phase -= 1
+      g = _TURN * phase
+      w = _TURN * min(f * 2, 0.2)
+      z = _n()                                   # breath: noise that rings near the note
+      b1 += w * b2
+      b2 += w * (z - b1 - 0.45 * b2)
+      puff = 0.10 + 0.34 * exp(-t * 26)
+      x[i] = a * (1 + shake * 0.10) * (sin(g) * 0.62 + sin(2 * g) * 0.24 + sin(3 * g + 0.4) * 0.07 + b2 * puff * 0.55 + z * puff * 0.05)
+    else
+      s = f * (1 + shake * 0.0062)
+      phase += s
+      if phase >= 1.0: phase -= 1
+      v = 2 * phase - 1
+      if phase < s
+        q = phase / s
+        v -= q + q - q * q - 1
+      elif phase > 1 - s
+        q = (phase - 1) / s
+        v -= q * q + q + q + 1
+      end
+      z = _n()                                   # hair on hair
+      b1 += (z - b1) * 0.35
+      x[i] = a * (v * (0.88 + 0.12 * shake) + b1 * (0.13 + 0.5 * exp(-t * 18)) * (0.6 + 0.4 * v))
+    end
+  end
+  if not flute                                   # an open body of wood and skin sings through the nose
+    _shape(x, "bell", 330, 1.8, 5)
+    _shape(x, "bell", 760, 2.6, 8)
+    _shape(x, "bell", 1350, 2.4, 6)
+    _shape(x, "bell", 2700, 2.0, 3)
+    _shape(x, "low", 4300, 0.7, 0)
+    _shape(x, "high", 110, 0.7, 0)
+  end
+  m = len(l)
+  j = int(at * 48000) % m
+  gl = loud * sqrt(0.5 - side * 0.42) * (0.55 if not flute else 1.0)
+  gr = loud * sqrt(0.5 + side * 0.42) * (0.55 if not flute else 1.0)
+  for i in n
+    l[j] += x[i] * gl
+    r[j] += x[i] * gr
+    j += 1
+    if j == m: j = 0
+  end
+end
+
+# A hand over the two strings of a dombra.
+fn _strum(l f32[], r f32[], at f64, low f64, note f64, g f64, back bool)
+  d = 0.007
+  _pluck(l, r, at + (d if back else 0.0), low, 0.75, 0.55, -0.12, 0.50 * g)
+  _pluck(l, r, at + (0.0 if back else d), note, 0.60, 0.42, 0.12, 0.62 * g)
+  _puff(l, at, 0.0004, 0.018, 700, 4200, 0.10 * g)
+  _puff(r, at, 0.0004, 0.018, 700, 4200, 0.10 * g)
+  _ring(l, at, 205, 0.06, 0.16 * g)
+  _ring(r, at, 205, 0.06, 0.16 * g)
+end
+
+fn _wood(x f32[])                                # the body of a dombra
+  _shape(x, "bell", 215, 1.6, 4)
+  _shape(x, "bell", 460, 1.4, 4)
+  _shape(x, "bell", 1050, 1.0, 3)
+  _shape(x, "high", 60, 0.7, 0)
+end
+
+fn _shimmer(l f32[], r f32[], at f64, note f64, loud f64)          # light on crystals
+  side = _of(-0.8, 0.8)
+  for k in 3
+    f = _hz(note) * [1.0, 2.76, 5.4][k]
+    if f < 12000.0
+      _ring(l, at, f * 0.9995, [2.6, 1.3, 0.6][k], loud * [0.5, 0.18, 0.08][k] * (0.6 - side * 0.4))
+      _ring(r, at + 0.0004, f * 1.0005, [2.6, 1.3, 0.6][k], loud * [0.5, 0.18, 0.08][k] * (0.6 + side * 0.4))
+    end
+  end
+end
+
+fn _kui(mood str) Wave
+  if mood == "kobyz"                             # dark and slow, without a beat
+    s = 48.0
+    l = _empty(s)
+    r = _empty(s)
+    for c in 4
+      at = c * 12.0
+      _strings(l, r, at, 11, [38.0, 36, 38, 33][c], 2.4, 6, 0.42)
+      _strings(l, r, at, 11, [26.0, 24, 26, 21][c], 2.4, 9, 0.50)
+      _strings(l, r, at + 3, 7, [57.0, 55, 58, 52][c], 2.6, 2.6, 0.13)
+      _drum(l, r, at + 0.1, 36, 0.8)
+      _drum(l, r, at + 7.3, 33, 0.5)
+    end
+    _sing(l, r, 1.5, [50.0, 2.6, 53, 0.5, 52, 0.4, 50, 3.0, 0, 1.0, 57, 1.8, 58, 0.5, 57, 0.5, 55, 0.7, 53, 2.6, 0, 0.8, 55, 0.6, 53, 0.4, 52, 0.6, 50, 3.4, 0, 1.4,
+              62, 2.2, 60, 0.4, 62, 0.4, 58, 1.6, 57, 2.4, 0, 0.8, 57, 0.5, 55, 0.5, 53, 1.2, 52, 0.6, 53, 0.4, 50, 3.8], 1.12, false, -0.1, 0.62)
+    _hall(l, r, 3.8, 0.75)
+    ret _two(l, r, -25.0)
+  elif mood == "sybyzgy"                         # wonder: a flute, crystals, wide air
+    beat = 60 / 66.0
+    s = 40 * beat
+    l = _empty(s)
+    r = _empty(s)
+    bass = [38.0, 45, 43, 36, 41, 38, 43, 45, 38, 38]
+    chord = [62.0, 66, 69, 61, 64, 69, 59, 62, 67, 60, 64, 67, 60, 65, 69, 62, 66, 69, 62, 67, 71, 61, 64, 69, 62, 66, 69, 62, 67, 69]
+    for c in 10
+      at = c * 4 * beat
+      _strings(l, r, at, 4 * beat - 0.8, bass[c], 1.4, 4, 0.30)
+      for k in 3: _strings(l, r, at, 4 * beat - 0.8, chord[c * 3 + k], 1.5, 3.4, 0.17)
+      for i in 8: _shimmer(l, r, at + i * beat / 2 + _of(0, 0.03), chord[c * 3 + [0, 1, 2, 1, 2, 0, 1, 2][i]] + (24.0 if i % 3 != 1 else 12.0), _of(0.05, 0.13))
+    end
+    _sing(l, r, 2 * beat, [81.0, 2, 78, 0.5, 81, 0.5, 86, 2.5, 83, 0.5, 81, 2, 0, 1, 78, 0.5, 76, 0.5, 74, 3, 0, 1, 79, 1, 81, 0.5, 79, 0.5, 76, 2.5, 0, 0.5,
+              77, 1, 81, 1, 84, 1.5, 81, 0.5, 78, 0.5, 76, 0.5, 74, 2.5, 0, 0.5, 83, 1.5, 81, 0.5, 79, 1, 76, 1, 74, 3], beat, true, 0.15, 0.30)
+    _hall(l, r, 4.2, 0.85)
+    ret _two(l, r, -24.0)
+  elif mood == "fall"                            # an orchestra that grows and grows
+    s = 48.0
+    l = _empty(s)
+    r = _empty(s)
+    for c in 12
+      at = c * 4.0
+      k = 0.25 + 0.75 * c / 11
+      root = [38.0, 38, 39, 39, 41, 41, 42, 42, 44, 45, 46, 45][c]
+      _strings(l, r, at, 3.9, root - 12, 0.5, 9, 0.62 * k)
+      _strings(l, r, at, 3.9, root, 0.5, 6, 0.36 * k)
+      many = 16
+      for i in many
+        for q in [0.0, 3, 7, 12]: _strings(l, r, at + i * 0.25, 0.11, root + 24 + q + (1.0 if i % 4 == 3 else 0.0), 0.05, 4.5, 0.20 * k)
+      end
+      if c >= 3
+        _strings(l, r, at, 3.7, root + 36, 1.2, 4.5, 0.30 * k)
+        _strings(l, r, at + 2, 1.8, root + 39, 0.7, 4.5, 0.26 * k)
+      end
+      for i in (2 if c < 4 else 4 if c < 8 else 8): _drum(l, r, at + i * 4.0 / (2 if c < 4 else 4 if c < 8 else 8), 40, (0.9 if i == 0 else 0.5) * k)
+      if c > 4: _shimmer(l, r, at + 1, root + 48, 0.18)
+    end
+    _hall(l, r, 3.2, 0.5)
+    ret _two(l, r, -23.0)
+  elif mood == "funny"
+    beat = 60 / 112.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    bass = [43.0, 38, 43, 38, 48, 43, 45, 38, 43, 38, 40, 47, 48, 50, 43, 38]
+    for i in 32
+      at = i * beat
+      b = bass[i / 2]
+      if i % 2 == 0: _pluck(l, r, at, b - 12, 0.7, 0.5, -0.1, 0.95)
+      else
+        for q in [16.0, 19, 24]: _pluck(l, r, at + (q - 16) * 0.001, b + q - (0.0 if i / 2 % 2 == 0 else 1.0), 0.22, 0.5, 0.4, 0.26)
+      end
+      _ring(l, at + beat / 2, 1250, 0.05, 0.10)  # wood
+      _ring(r, at + beat / 2, 1250, 0.05, 0.16)
+    end
+    song = [67.0, 0.5, 0, 0.5, 71, 0.5, 0, 0.5, 74, 0.33, 73, 0.33, 74, 0.34, 71, 0.5, 0, 0.5, 69, 0.5, 0, 0.5, 66, 0.5, 0, 0.5, 67, 1, 0, 1,
+            72, 0.5, 0, 0.5, 76, 0.5, 0, 0.5, 79, 0.33, 78, 0.33, 79, 0.34, 76, 0.5, 0, 0.5, 74, 0.5, 72, 0.5, 71, 0.5, 69, 0.5, 67, 1, 0, 1]
+    _sing(l, r, 0, song, beat, true, 0.3, 0.34)
+    _sing(l, r, 16 * beat, song, beat, true, 0.3, 0.30)
+    _sing(l, r, 16 * beat + 0.02, [43.0, 1, 0, 1, 38, 1, 0, 1, 40, 0.5, 42, 0.5, 43, 1, 0, 1, 38, 1, 43, 1, 0, 1, 48, 1, 0, 1, 43, 1, 0, 1, 50, 1, 45, 1, 43, 1.5], beat, false, -0.3, 0.42)
+    _hall(l, r, 1.0, 0.22)
+    ret _two(l, r, -24.0)
+  elif mood == "march"                           # big drums and good spirits
+    beat = 60 / 100.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    bass = [38.0, 38, 43, 45, 38, 41, 43, 45]
+    song = [62.0, 1, 62, 0.5, 65, 0.5, 67, 1, 69, 1, 72, 1, 69, 0.5, 67, 0.5, 69, 2, 67, 1, 67, 0.5, 69, 0.5, 70, 1, 67, 1, 69, 1.5, 67, 0.5, 64, 2,
+            62, 1, 62, 0.5, 65, 0.5, 69, 1, 74, 1, 72, 1, 69, 0.5, 72, 0.5, 74, 2, 70, 1, 69, 0.5, 67, 0.5, 65, 1, 67, 1, 69, 1, 64, 1, 62, 2]
+    for c in 8
+      at = c * 4 * beat
+      _strings(l, r, at, 3.6 * beat, bass[c] - 12, 0.12, 8, 0.45)
+      for i in 4
+        _drum(l, r, at + i * beat, 46, 1.0 if i % 2 == 0 else 0.6)
+        _drum(l, r, at + (i + 0.5) * beat, 92, 0.32)
+        if i == 3
+          _drum(l, r, at + 3.25 * beat, 92, 0.36)
+          _drum(l, r, at + 3.75 * beat, 92, 0.40)
+        end
+        for q in 2: _strum(l, r, at + (i + q * 0.5) * beat, bass[c] + 12, bass[c] + 19 + (5.0 if i == 2 else 0.0), 0.5 if q == 0 else 0.34, q == 1)
+      end
+    end
+    at = 0.0
+    for i in len(song) / 2                       # low brass
+      _strings(l, r, at, song[i * 2 + 1] * beat - 0.12, song[i * 2] - 12, 0.06, 7, 0.55)
+      _strings(l, r, at, song[i * 2 + 1] * beat - 0.12, song[i * 2], 0.06, 6, 0.38)
+      at += song[i * 2 + 1] * beat
+    end
+    _hall(l, r, 1.8, 0.3)
+    ret _two(l, r, -23.0)
+  elif mood == "gallop"                          # the fastest dombra
+    beat = 60 / 172.0
+    s = 64 * beat
+    l = _empty(s)
+    r = _empty(s)
+    song = [69.0, 69, 72, 69, 67, 69, 65, 67, 69, 69, 74, 72, 69, 67, 65, 62, 67, 67, 70, 67, 65, 67, 64, 65, 67, 65, 64, 62, 60, 62, 64, 57,
+            69, 72, 74, 77, 76, 74, 72, 74, 69, 72, 74, 72, 69, 67, 69, 65, 70, 70, 74, 70, 69, 67, 65, 67, 69, 67, 65, 64, 62, 62, 62, 62]
+    for i in 64
+      note = song[i]
+      low = 50.0 if i % 32 < 16 or i > 55 else 55.0
+      for k in 3: _strum(l, r, (i + [0.0, 0.5, 0.75][k]) * beat + _of(0, 0.004), low, note, [1.0, 0.55, 0.72][k] * (1.18 if i % 4 == 0 else 0.95), k == 1)
+    end
+    _wood(l)
+    _wood(r)
+    for i in 32
+      _drum(l, r, i * 2 * beat, 62, 0.42 if i % 2 == 0 else 0.26)
+      _puff(l, (i * 2 + 1) * beat, 0.001, 0.04, 3000, 9000, 0.05)
+      _puff(r, (i * 2 + 1) * beat, 0.001, 0.04, 3000, 9000, 0.07)
+    end
+    _hall(l, r, 1.0, 0.2)
+    ret _two(l, r, -23.0)
+  elif mood == "mystery"
+    beat = 60 / 58.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    for c in 8
+      at = c * 4 * beat
+      root = [45.0, 45, 41, 43, 45, 48, 41, 40][c]
+      _strings(l, r, at, 4 * beat - 1, root - 12, 1.6, 6, 0.34)
+      _strings(l, r, at, 4 * beat - 1, root + 12, 1.6, 3, 0.15)
+      _strings(l, r, at, 4 * beat - 1, root + 19 - (1.0 if c == 7 else 0.0), 1.8, 3, 0.12)
+      for i in 4: _pluck(l, r, at + (i + 0.5) * beat, root + [12.0, 19, 24, 27][i] - (0.0 if c % 4 < 2 else 0.0), 1.4, 0.75, _of(-0.5, 0.5), 0.32)
+      _shimmer(l, r, at + 2.2 * beat, root + 48, 0.09)
+    end
+    _sing(l, r, 4 * beat, [69.0, 3, 72, 0.5, 71, 0.5, 69, 2, 0, 2, 65, 1, 67, 0.5, 65, 0.5, 64, 4, 0, 2, 69, 2, 76, 2, 74, 0.5, 72, 0.5, 71, 1, 69, 3], beat, true, -0.2, 0.17)
+    _hall(l, r, 3.6, 0.7)
+    ret _two(l, r, -26.0)
+  elif mood == "kui"                             # a long way: one instrument after another joins in
+    beat = 60 / 126.0
+    s = 192 * beat
+    l = _empty(s)
+    r = _empty(s)
+    song = [62.0, 62, 65, 67, 69, 67, 65, 67, 69, 72, 69, 67, 65, 64, 62, 62, 67, 67, 70, 72, 74, 72, 70, 67, 69, 67, 65, 64, 62, 60, 57, 57,
+            69, 69, 72, 74, 76, 74, 72, 74, 77, 76, 74, 72, 69, 67, 69, 69, 70, 69, 67, 65, 67, 65, 64, 62, 65, 64, 62, 60, 62, 62, 62, 62]
+    bass = [38.0, 38, 34, 36, 41, 43, 45, 38]
+    for i in 192
+      note = song[i % 64]
+      g = 0.95 if i < 128 else 0.75
+      for k in 3: _strum(l, r, (i + [0.0, 0.5, 0.75][k]) * beat + _of(0, 0.005), 50, note, [1.0, 0.5, 0.68][k] * (1.15 if i % 4 == 0 else 0.95) * g, k == 1)
+    end
+    _wood(l)
+    _wood(r)
+    for c in 24
+      at = c * 8 * beat
+      b = bass[c % 8]
+      if c >= 4
+        _strings(l, r, at, 8 * beat - 0.3, b, 0.5, 6, 0.40)
+        _strings(l, r, at, 8 * beat - 0.3, b - 12, 0.5, 8, 0.40)
+        for t in [0.0, 3, 4, 7]: _drum(l, r, at + t * beat, 48, 0.9 if t == 0.0 else 0.5)
+      end
+      if c >= 8
+        for q in [24.0, 28, 31]: _strings(l, r, at, 8 * beat - 0.4, b + q - (1.0 if q == 28.0 and b != 34.0 and b != 36.0 and b != 41.0 else 0.0), 0.8, 4, 0.19)
+      end
+      if c >= 16
+        for i in 16: _drum(l, r, at + i * beat / 2, 84, 0.30 if i % 4 == 0 else 0.14)
+      end
+    end
+    high = [74.0, 4, 77, 2, 76, 1, 74, 1, 72, 4, 69, 3, 0, 1, 70, 3, 72, 1, 74, 2, 77, 2, 76, 4, 72, 3, 0, 1, 81, 4, 79, 2, 77, 1, 76, 1, 77, 3, 74, 1, 69, 3, 0, 1,
+            70, 2, 74, 2, 72, 2, 69, 2, 74, 6, 0, 2]
+    deep = new f64[0]
+    for i, v in high: push(deep, v - 12 if i % 2 == 0 and v > 0.0 else v)
+    _sing(l, r, 32 * beat, deep, beat, false, -0.3, 0.52)
+    _sing(l, r, 96 * beat, high, beat, true, 0.3, 0.30)
+    _sing(l, r, 128 * beat, deep, beat, false, -0.3, 0.60)
+    at = 128 * beat
+    for i in len(high) / 2
+      if high[i * 2] > 0.0: _strings(l, r, at, high[i * 2 + 1] * beat - 0.1, high[i * 2], 0.2, 5, 0.42)
+      at += high[i * 2 + 1] * beat
+    end
+    _hall(l, r, 2.2, 0.35)
+    ret _two(l, r, -22.0)
+  elif mood == "feast"                           # dombras, a drum and a flute: people dance
+    beat = 60 / 118.0
+    s = 64 * beat
+    l = _empty(s)
+    r = _empty(s)
+    song = [67.0, 67, 71, 74, 72, 71, 69, 71, 72, 72, 76, 74, 71, 69, 67, 67, 74, 74, 79, 78, 76, 74, 72, 71, 69, 71, 72, 69, 67, 66, 67, 67]
+    for i in 64
+      note = song[i % 32]
+      low = 55.0 if i % 8 < 6 else 50.0
+      for k in 4
+        if k != 1: _strum(l, r, (i + k * 0.25) * beat + _of(0, 0.005), low, note, [1.0, 0, 0.62, 0.5][k] * (1.1 if i % 4 == 0 else 0.92), k == 2)
+      end
+      _drum(l, r, i * beat, 66, 0.62 if i % 2 == 0 else 0.30)
+      _drum(l, r, (i + 0.5) * beat, 120, 0.22)
+      if i % 4 == 3: _drum(l, r, (i + 0.75) * beat, 120, 0.26)
+      _puff(r, (i + 0.5) * beat, 0.001, 0.05, 5000, 12000, 0.08)
+    end
+    _wood(l)
+    _wood(r)
+    tune = [79.0, 2, 83, 1, 86, 1, 84, 1, 83, 1, 81, 2, 84, 2, 88, 1, 86, 1, 83, 1, 81, 1, 79, 2, 86, 2, 91, 1, 90, 1, 88, 1, 86, 1, 84, 1, 83, 1, 81, 1, 83, 1, 84, 1, 81, 1, 79, 3, 0, 1]
+    _sing(l, r, 32 * beat, tune, beat, true, 0.35, 0.30)
+    _hall(l, r, 1.3, 0.25)
+    ret _two(l, r, -23.0)
+  elif mood == "solemn"                          # a kobyz before a whole orchestra
+    beat = 60 / 62.0
+    s = 32 * beat
+    l = _empty(s)
+    r = _empty(s)
+    bass = [38.0, 34, 41, 36, 43, 34, 45, 38]
+    chord = [62.0, 65, 69, 62, 65, 70, 60, 65, 69, 60, 64, 67, 62, 67, 70, 62, 65, 70, 61, 64, 69, 62, 65, 69]
+    for c in 8
+      at = c * 4 * beat
+      _strings(l, r, at, 4 * beat - 0.4, bass[c] - 12, 0.7, 8, 0.50)
+      _strings(l, r, at, 4 * beat - 0.4, bass[c], 0.7, 6, 0.34)
+      for k in 3
+        _strings(l, r, at, 4 * beat - 0.5, chord[c * 3 + k], 0.9, 4, 0.24)
+        _strings(l, r, at, 4 * beat - 0.5, chord[c * 3 + k] - 12, 0.9, 4, 0.16)
+      end
+      _drum(l, r, at, 42, 0.9)
+      _drum(l, r, at + 2.5 * beat, 42, 0.4)
+      _drum(l, r, at + 3 * beat, 42, 0.55)
+    end
+    _sing(l, r, 0, [62.0, 2, 65, 1, 69, 1, 70, 1.5, 69, 0.5, 65, 2, 72, 2, 69, 1, 65, 1, 67, 3, 0, 1, 70, 1.5, 69, 0.5, 67, 1, 70, 1, 74, 2, 70, 1, 65, 1, 69, 1.5, 67, 0.5, 64, 1, 61, 1, 62, 3.5, 0, 0.5], beat, false, 0, 0.62)
+    _hall(l, r, 3.4, 0.6)
+    ret _two(l, r, -23.0)
+  end
+  ret null
+end

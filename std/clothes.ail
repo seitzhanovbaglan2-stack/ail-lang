@@ -1,0 +1,1187 @@
+# Coats, dresses, hats, boots and ornaments for std/person: cut from the body itself, so they fit everybody. Your program uses "std/person" and wear() instead.
+use "std/3d"
+use "std/human"
+use "std/skin"
+use "std/hair"
+
+struct Coat3d
+  c Cloth3d
+  left i32[]                # its front edges from the neck down; empty while it is closed
+  right i32[]
+  low i32[]                 # the lower edge, from the front around
+  neck i32[]
+  cuffs i32[][]             # ends of the sleeves, or the holes for the arms
+end
+
+fn _s(a f64, b f64, x f64) f64
+  t = max(0.0, min(1.0, (x - a) / (b - a)))
+  ret t * t * (3 - 2 * t)
+end
+
+fn _count(c Cloth3d) i32 = len(c.p) / 3
+
+# From the neck down to `low`, with sleeves down to `sleeve` (9: none).
+fn coat3d(o Human3d, low f64, sleeve f64, loose fn(f64, f64, f64, f64) f64, neck f64, fine bool) Coat3d
+  k = new Coat3d
+  c = cloth3d(o, 9, low, sleeve)
+  k.c = c
+  drape3d(o, c, loose, 8)
+  round_edge3d(o, c, 1.40, 1.70, neck, -0.30, 0.012)
+  soften3d(c, 4)
+  collar3d(o, c, 1.435)
+  if sleeve > 2.0: _round_holes(o, c)
+  even_edge3d(o, c, low, false)
+  if sleeve < 2.0: even_edge3d(o, c, sleeve, true)
+  if fine: finer3d(c)
+  settle3d(o, c)
+  edges3d(k)
+  ret k
+end
+
+# The holes for the arms: even lines.
+fn _round_holes(o Human3d, c Cloth3d)
+  for row in rims3d(c)
+    x = 0.0
+    for i in row: x += c.rest[i * 3] / len(row)
+    if abs(x) < 0.08: continue
+    m = len(row)
+    for again in 24
+      was = new f64[m * 3]
+      for i, v in row
+        for e in 3: was[i * 3 + e] = c.p[v * 3 + e]
+      end
+      for i, v in row
+        out = 0.0
+        for e in 3
+          c.p[v * 3 + e] = was[i * 3 + e] * 0.4 + (was[(i + 1) % m * 3 + e] + was[(i + m - 1) % m * 3 + e]) * 0.3
+          out += (c.p[v * 3 + e] - c.body[v * 6 + e]) * c.body[v * 6 + 3 + e]
+        end
+        far = 0.014 / o.k
+        if out < far
+          for e in 3: c.p[v * 3 + e] = c.p[v * 3 + e] + c.body[v * 6 + 3 + e] * (far - out)
+        end
+      end
+    end
+  end
+  # and the cloth beside them follows
+  n = _count(c)
+  mine = new bool[n]
+  for i in n: mine[i] = abs(c.rest[i * 3]) > 0.09 and c.rest[i * 3 + 1] > 1.15
+  for row in rims3d(c)
+    for i in row: mine[i] = false
+  end
+  for again in 12
+    sum = new f64[n * 3]
+    count = new f64[n]
+    for f in len(c.quads) / 4
+      for j in 4
+        a = c.quads[f * 4 + j]
+        b = c.quads[f * 4 + (j + 1) % 4]
+        for e in 3
+          sum[a * 3 + e] = sum[a * 3 + e] + c.p[b * 3 + e]
+          sum[b * 3 + e] = sum[b * 3 + e] + c.p[a * 3 + e]
+        end
+        count[a] = count[a] + 1
+        count[b] = count[b] + 1
+      end
+    end
+    for i in n
+      if not mine[i]: continue
+      best = 0.0
+      for e in 3
+        c.p[i * 3 + e] = c.p[i * 3 + e] * 0.5 + sum[i * 3 + e] / count[i] * 0.5
+        best += (c.p[i * 3 + e] - c.body[i * 6 + e]) * c.body[i * 6 + 3 + e]
+      end
+      far = 0.016 / o.k
+      if best < far
+        for e in 3: c.p[i * 3 + e] = c.p[i * 3 + e] + c.body[i * 6 + 3 + e] * (far - best)
+      end
+    end
+  end
+  settle3d(o, c)
+end
+
+fn edges3d(k Coat3d)
+  c = k.c
+  k.left = new i32[0]
+  k.right = new i32[0]
+  k.cuffs = new i32[][0]
+  for row in rims3d(c)
+    y = 0.0
+    x = 0.0
+    for i in row
+      y += c.rest[i * 3 + 1] / len(row)
+      x += c.rest[i * 3] / len(row)
+    end
+    if abs(x) > 0.08: push(k.cuffs, row)
+    elif y > 1.35: k.neck = row
+    else: k.low = row
+  end
+end
+
+# Cloth that hangs from the chest: below `from` it never comes closer than above, but for `in_` meters on each meter down.
+fn hang3d(o Human3d, k Coat3d, from f64, in_ f64)
+  c = k.c
+  n = _count(c)
+  order = new i32[0]
+  for i in n
+    if c.rest[i * 3 + 1] < from and on_arm3d(c, i) < 0.3: push(order, i)
+  end
+  many = 72
+  far = new f64[many]                          # how wide it is in each direction so far, and where that was
+  high = new f64[many]
+  for e in many: high[e] = from
+  for i in n
+    if c.rest[i * 3 + 1] < from or c.rest[i * 3 + 1] > from + 0.05 or on_arm3d(c, i) > 0.3: continue
+    e = _way(c.rest, i, many)
+    far[e] = max(far[e], _out(c.rest, i))
+  end
+  for e in many
+    if far[e] == 0.0: far[e] = max(far[(e + 1) % many], far[(e + many - 1) % many])
+  end
+  steps = 40
+  for s in steps
+    top_ = from - s * 0.02
+    for i in order
+      y = c.rest[i * 3 + 1]
+      if y > top_ or y <= top_ - 0.02: continue
+      e = _way(c.rest, i, many)
+      r = _out(c.rest, i)
+      want = 0.0
+      for q in [e, (e + 1) % many, (e + many - 1) % many]: want = max(want, far[q] - (high[q] - y) * in_)
+      want = min(want, r + 0.09)
+      if r < want: _push_out(o, c, i, want / r)
+      else
+        far[e] = r
+        high[e] = y
+      end
+    end
+  end
+  for i in n
+    if c.rest[i * 3 + 1] >= from and c.rest[i * 3 + 1] < from + 0.07 and on_arm3d(c, i) < 0.3: push(order, i)
+  end
+  _even(o, c, order, 8)
+end
+
+# What is worn under a coat lies close to the body where nobody sees it. gap: half the opening of the coat
+fn beneath3d(c Cloth3d, gap fn(f64) f64, k f64, sleeves bool)
+  for i in _count(c)
+    y = c.rest[i * 3 + 1]
+    if not sleeves and on_arm3d(c, i) > 0.2: continue
+    far = 1.0
+    if c.rest[i * 3 + 2] > 0.0: far = 0.55 + 0.45 * _s(gap(y) - 0.010, gap(y) + 0.008, abs(c.rest[i * 3]))
+    far = far * _s(1.47, 1.42, y + 0.3 * c.rest[i * 3 + 2])
+    out = 0.0
+    for e in 3: out += (c.p[i * 3 + e] - c.body[i * 6 + e]) * c.body[i * 6 + 3 + e]
+    out = (out - 0.001 / k) * far
+    for e in 3: c.p[i * 3 + e] = c.p[i * 3 + e] - c.body[i * 6 + 3 + e] * out
+  end
+end
+
+const _MIDDLE = -0.01        # the body stands around x 0, z here
+fn _way(at f64[], i, many) i32 = int((atan2(at[i * 3], at[i * 3 + 2] - _MIDDLE) / 6.283185307179586 + 1) * many) % many
+fn _out(at f64[], i) f64
+  x = at[i * 3]
+  z = at[i * 3 + 2] - _MIDDLE
+  ret sqrt(x * x + z * z)
+end
+
+# To another place of the standing person.
+fn _to(o Human3d, c Cloth3d, i, x f64, y f64, z f64)
+  at = made_from3d(o, [x, y, z], c.bones[i * 4:i * 4 + 4], c.weights[i * 4:i * 4 + 4])
+  for e in 3: c.p[i * 3 + e] = at[e]
+  c.rest[i * 3] = x
+  c.rest[i * 3 + 1] = y
+  c.rest[i * 3 + 2] = z
+end
+
+fn _push_out(o Human3d, c Cloth3d, i, k f64): _to(o, c, i, c.rest[i * 3] * k, c.rest[i * 3 + 1], (c.rest[i * 3 + 2] - _MIDDLE) * k + _MIDDLE)
+
+# These places a little nearer to the middle of their neighbours, `times` times.
+fn _even(o Human3d, c Cloth3d, who i32[], times)
+  n = _count(c)
+  mine = new bool[n]
+  for i in who: mine[i] = true
+  for row in rims3d(c)
+    for i in row: mine[i] = false
+  end
+  for _ in times
+    sum = new f64[n * 3]
+    count = new f64[n]
+    for f in len(c.quads) / 4
+      for j in 4
+        a = c.quads[f * 4 + j]
+        b = c.quads[f * 4 + (j + 1) % 4]
+        for e in 3
+          sum[a * 3 + e] = sum[a * 3 + e] + c.rest[b * 3 + e]
+          sum[b * 3 + e] = sum[b * 3 + e] + c.rest[a * 3 + e]
+        end
+        count[a] = count[a] + 1
+        count[b] = count[b] + 1
+      end
+    end
+    for i in who
+      if not mine[i]: continue
+      r = _out(c.rest, i)
+      x = c.rest[i * 3] * 0.5 + sum[i * 3] / count[i] * 0.5
+      y = c.rest[i * 3 + 1] * 0.5 + sum[i * 3 + 1] / count[i] * 0.5
+      z = c.rest[i * 3 + 2] * 0.5 + sum[i * 3 + 2] / count[i] * 0.5
+      far = max(sqrt(x * x + (z - _MIDDLE) * (z - _MIDDLE)), 0.01)
+      grow = max(r * 0.996 / far, 1.0)          # not into the body
+      _to(o, c, i, x * grow, y, (z - _MIDDLE) * grow + _MIDDLE)
+    end
+  end
+end
+
+# Cut open in front. gap: half the opening at a height.
+fn open3d(o Human3d, k Coat3d, gap fn(f64) f64)
+  c = k.c
+  n = _count(c)
+  let twin i32[] = new i32[n]
+  mid = new i32[0]
+  for i in n
+    twin[i] = -1
+    if abs(c.rest[i * 3]) < 0.003 and c.rest[i * 3 + 2] > 0.03
+      twin[i] = len(c.p) / 3
+      push(mid, i)
+      for e in 3: push(c.p, c.p[i * 3 + e])
+      for e in 3: push(c.rest, c.rest[i * 3 + e])
+      for e in 4
+        push(c.bones, c.bones[i * 4 + e])
+        push(c.weights, c.weights[i * 4 + e])
+      end
+    end
+  end
+  z = front3d(c, 1)
+  for f in len(c.quads) / 4
+    x = 0.0
+    for j in 4: x += c.rest[c.quads[f * 4 + j] * 3] / 4
+    if x > 0.0: continue
+    for j in 4
+      if twin[c.quads[f * 4 + j]] >= 0: c.quads[f * 4 + j] = twin[c.quads[f * 4 + j]]
+    end
+  end
+  for i in _count(c)
+    x = c.rest[i * 3]
+    y = c.rest[i * 3 + 1]
+    if abs(x) > 0.119 or c.rest[i * 3 + 2] < 0.03 or on_arm3d(c, i) > 0.3: continue
+    g = gap(y)
+    m = g + abs(x) * (0.12 - g) / 0.12
+    far = front_at3d(z, m, y)
+    if far <= 0.0: far = c.rest[i * 3 + 2]
+    side = 1.0 if x > 0.0 else -1.0
+    if i >= n: side = -1
+    elif twin[i] >= 0: side = 1
+    _to(o, c, i, m * side, y, far)
+  end
+  _by_height(c, mid)
+  k.left = mid
+  k.right = new i32[0]
+  for i in mid: push(k.right, twin[i])
+  # the edges that ran through the middle begin and end there now
+  k.low = _from_front(c, k.low, mid[len(mid) - 1], twin[mid[len(mid) - 1]])
+  k.neck = _from_front(c, k.neck, mid[0], twin[mid[0]])
+end
+
+# How far the front of a cloth is, seen from ahead, or its back: a map of its left half. side: 1 or -1.
+const _WIDE = 40
+const _LOW = 0.30
+fn front3d(c Cloth3d, side f64) f64[]
+  z = new f64[_WIDE * 250]
+  for f in len(c.quads) / 4
+    x = 0.0
+    y = 0.0
+    for j in 4
+      x += c.rest[c.quads[f * 4 + j] * 3] / 4
+      y += c.rest[c.quads[f * 4 + j] * 3 + 2] / 4 * side
+    end
+    if x < 0.0 or x > 0.21 or y < 0.0: continue
+    for u in 9
+      for v in 9
+        a = u / 8.0
+        b = v / 8.0
+        let at f64[] = [0.0, 0, 0]
+        for j in 4
+          w = (a if j == 1 or j == 2 else 1 - a) * (b if j > 1 else 1 - b)
+          for e in 3: at[e] = at[e] + c.rest[c.quads[f * 4 + j] * 3 + e] * w
+        end
+        if at[0] < 0.0 or at[0] > 0.198 or at[1] < _LOW: continue
+        q = int((at[1] - _LOW) / 0.005) * _WIDE + int(at[0] / 0.005)
+        if q < len(z): z[q] = max(z[q], at[2] * side)
+      end
+    end
+  end
+  for q in len(z)                              # what was missed: as beside it
+    if z[q] == 0.0 and q % _WIDE > 0: z[q] = z[q - 1]
+    k = len(z) - 1 - q
+    if z[k] == 0.0 and k % _WIDE < 12: z[k] = z[k + 1]
+  end
+  ret z
+end
+
+fn front_at3d(z f64[], x f64, y f64) f64
+  a = abs(x) / 0.005
+  b = (y - _LOW) / 0.005 - 0.5
+  q = int(a)
+  r = int(b)
+  if b < 0.0 or q > _WIDE - 2 or (r + 2) * _WIDE > len(z): ret 0
+  u = a - q
+  v = b - r
+  k = r * _WIDE + q
+  if z[k] <= 0.0 or z[k + 1] <= 0.0 or z[k + _WIDE] <= 0.0 or z[k + _WIDE + 1] <= 0.0: ret max(z[k], z[k + _WIDE])
+  ret (z[k] * (1 - u) + z[k + 1] * u) * (1 - v) + (z[k + _WIDE] * (1 - u) + z[k + _WIDE + 1] * u) * v
+end
+
+fn empty_cloth3d() Cloth3d
+  c = new Cloth3d
+  c.p = new f64[0]
+  c.rest = new f64[0]
+  c.bones = new i32[0]
+  c.weights = new f64[0]
+  c.quads = new i32[0]
+  ret c
+end
+
+# One more place of a cloth, given as the person stands straight, that goes with the joints of place `like` of another.
+# What nobody can see under something else is left out. gap: half the opening in front, or null; from the height `low` to `high`; sleeves: arms are covered too.
+fn covered3d(c Cloth3d, gap fn(f64) f64, low f64, high f64, sleeves bool)
+  kept = new i32[0]
+  n = len(c.rest) / 3
+  for f in len(c.quads) / 4
+    seen = false
+    for j in 4
+      i = c.quads[f * 4 + j]
+      if i >= n
+        seen = true
+        continue
+      end
+      x = abs(c.rest[i * 3])
+      y = c.rest[i * 3 + 1]
+      z = c.rest[i * 3 + 2]
+      if on_arm3d(c, i) > 0.15
+        if not sleeves or y < 0.98: seen = true
+      elif not sleeves and x > 0.105 and y > 1.12: seen = true
+      elif y < low or y > high - 0.3 * max(z, 0.0): seen = true
+      elif gap != null and z > 0.0 and x < gap(y) + 0.020 + 0.06 * _s(1.0, 0.8, y): seen = true
+    end
+    if seen: for j in 4: push(kept, c.quads[f * 4 + j])
+  end
+  c.quads = kept
+end
+
+fn joined_copy3d(a Cloth3d) Cloth3d
+  c = empty_cloth3d()
+  c.at = a.at
+  c.fold = a.fold
+  joined3d(c, a)
+  c.rest = a.rest
+  c.d = a.d
+  ret c
+end
+
+fn _add_place(o Human3d, c Cloth3d, x f64, y f64, z f64, bones i32[], weights f64[])
+  for v in made_from3d(o, [x, y, z], bones, weights): push(c.p, v)
+  for v in [x, y, z]: push(c.rest, v)
+  for e in 4
+    push(c.bones, bones[e])
+    push(c.weights, weights[e])
+  end
+end
+
+fn _nearest(c Cloth3d, x f64, y f64, z f64) i32
+  best = 1e9
+  at = 0
+  for i in len(c.rest) / 3
+    d = abs(c.rest[i * 3] - x) + abs(c.rest[i * 3 + 1] - y) + abs(c.rest[i * 3 + 2] - z)
+    if d < best
+      best = d
+      at = i
+    end
+  end
+  ret at
+end
+
+# A piece that lies on the front (side 1) or the back (-1) of c: for each height where it begins and ends. A pocket, a tie, the strip with the buttons.
+fn panel3d(o Human3d, to Cloth3d, c Cloth3d, z f64[], side f64, ys f64[], from f64[], till f64[], columns, over f64)
+  first = len(to.p) / 3
+  before = 0.0
+  for r, y in ys
+    for q in columns + 1
+      x = from[r] + (till[r] - from[r]) * q / columns
+      d = front_at3d(z, x, y)
+      if d <= 0.0 and q > 0: d = before
+      before = d
+      k = _nearest(c, x, y, d * side)
+      edge = q == 0 or q == columns or r == 0 or r == len(ys) - 1
+      if to.at != null
+        push(to.at, q / float(columns))
+        push(to.at, r / (len(ys) - 1.0))
+      end
+      _add_place(o, to, x, y, (d + (over * 0.2 if edge and to.at == null else over)) * side, c.bones[k * 4:k * 4 + 4], c.weights[k * 4:k * 4 + 4])
+    end
+    if r == 0: continue
+    a = first + (r - 1) * (columns + 1)
+    b = a + columns + 1
+    for q in columns
+      if side > 0.0: for v in [b + q, b + q + 1, a + q + 1, a + q]: push(to.quads, v)
+      else: for v in [b + q, a + q, a + q + 1, b + q + 1]: push(to.quads, v)
+    end
+  end
+end
+
+# Round buttons on the front of c, at x, y of each.
+fn buttons3d(o Human3d, to Cloth3d, c Cloth3d, z f64[], at f64[], wide f64, over f64)
+  for i in len(at) / 2
+    x = at[i * 2]
+    y = at[i * 2 + 1]
+    d = front_at3d(z, x, y) + over
+    k = _nearest(c, x, y, d)
+    b = c.bones[k * 4:k * 4 + 4]
+    w = c.weights[k * 4:k * 4 + 4]
+    first = len(to.p) / 3
+    _add_place(o, to, x, y, d + 0.0030, b, w)
+    for ring in 3
+      for q in 12
+        a = q * 0.5235987755982988
+        s = wide * [0.70, 1, 1][ring]
+        _add_place(o, to, x + cos(a) * s, y + sin(a) * s, d + [0.0032, 0.0024, -0.002][ring], b, w)
+      end
+    end
+    for q in 12
+      e = (q + 1) % 12
+      for v in [first, first + 1 + q, first + 1 + e, first + 1 + e]: push(to.quads, v)
+      for ring in 2
+        m = first + 1 + ring * 12
+        for v in [m + q, m + 12 + q, m + 12 + e, m + e]: push(to.quads, v)
+      end
+    end
+  end
+end
+
+# One cloth out of two.
+fn joined3d(a Cloth3d, b Cloth3d)
+  n = _count(a)
+  for v in b.p: push(a.p, v)
+  for v in b.bones: push(a.bones, v)
+  for v in b.weights: push(a.weights, v)
+  for v in b.quads: push(a.quads, v + n)
+end
+
+# Which joints cloth goes with that hangs around the legs.
+fn _hang_on(x f64, y f64, b i32[], g f64[])
+  left = _s(-0.13, 0.13, x)
+  if y > 0.70
+    up = _s(0.76, 0.97, y)
+    belly = _s(0.96, 1.05, y) * 0.6
+    for i, v in [0, 1, 13, 17]: b[i] = v
+    for i, v in [up * (1 - belly), up * belly, (1 - up) * left, (1 - up) * (1 - left)]: g[i] = v
+  else
+    shin = _s(0.60, 0.36, y) * 0.85
+    for i, v in [13, 17, 14, 18]: b[i] = v
+    for i, v in [left * (1 - shin), (1 - left) * (1 - shin), left * shin, (1 - left) * shin]: g[i] = v
+  end
+end
+
+# A row of folds sewn on a dress c at the height `high`, falling to `low`.
+fn ruffle3d(o Human3d, c Cloth3d, high f64, low f64, waves, deep f64, flare f64) Cloth3d
+  t_ = empty_cloth3d()
+  many = 72
+  far = new f64[many]
+  for i in len(c.rest) / 3
+    if abs(c.rest[i * 3 + 1] - high) > 0.035: continue
+    e = _way(c.rest, i, many)
+    far[e] = max(far[e], _out(c.rest, i))
+  end
+  for again in 9
+    for e in many
+      if far[e] == 0.0: far[e] = max(far[(e + 1) % many], far[(e + many - 1) % many])
+    end
+  end
+  m = waves * 8
+  rows = 7
+  for r in rows
+    t = r / (rows - 1.0)
+    y = high + (low - high) * t
+    for j in m
+      a = j * 6.283185307179586 / m
+      f = j * many / float(m)
+      q = int(f)
+      u = f - q
+      l = (far[(q + many - 1) % many] + far[q % many] * 2 + far[(q + 1) % many]) / 4 * (1 - u) + (far[q % many] + far[(q + 1) % many] * 2 + far[(q + 2) % many]) / 4 * u
+      w = a * waves + 1.3 * sin(a * 5) + 0.8 * sin(a * 13 + 1)
+      size = 0.55 + 0.45 * sin(a * 7 + 2) * sin(a * 11)
+      sharp = 1 - abs(sin(w * 0.5))            # narrow valleys between round folds
+      l += 0.003 + flare * t + deep * size * _s(-0.25, 0.8, t) * (1 - sharp * sharp * 1.0) + 0.006 * exp(-pow(t / 0.10, 2.0))
+      a += 0.30 * deep * _s(0, 0.8, t) * sin(w) / l
+      x = sin(a) * l
+      let b i32[4]
+      let g f64[4]
+      _hang_on(x, y, b, g)
+      _add_place(o, t_, x, y + 0.004 * t * cos(w), cos(a) * l + _MIDDLE, b, g)
+    end
+    if r == 0: continue
+    for j in m
+      i = (j + 1) % m
+      a = (r - 1) * m
+      b = r * m
+      for q in [a + i, a + j, b + j, b + i]: push(t_.quads, q)
+    end
+  end
+  settle3d(o, t_)
+  ret t_
+end
+
+# This place, but at least `far` above the cloth c. Gives back which place of c is under it, -1 none.
+fn _off(c Cloth3d, q f64[], far f64) i32
+  best = 1e9
+  at = 0
+  many = len(c.rest) / 3
+  if c.hem > 0: many = c.hem
+  for i in many
+    y = c.rest[i * 3 + 1] - q[1]
+    if y > 0.06 or y < -0.06: continue
+    x = c.rest[i * 3] - q[0]
+    z = c.rest[i * 3 + 2] - q[2]
+    d = x * x + y * y + z * z
+    if d < best
+      best = d
+      at = i * 3
+    end
+  end
+  if best > 0.0036: ret -1
+  out = 0.0
+  for e in 3: out += (q[e] - c.rest[at + e]) * c.d[at + e]
+  if out < far
+    for e in 3: q[e] = q[e] + c.d[at + e] * (far - out)
+  end
+  ret at / 3
+end
+
+# A collar that stands up and falls over: on the edge around the neck, high at the back; `points` longer in front.
+fn folded_collar3d(o Human3d, k Coat3d, up f64, down f64, points f64, wide f64) Cloth3d
+  t_ = empty_cloth3d()
+  c = k.c
+  rim = k.neck
+  m = len(rim)
+  closed = len(k.left) == 0
+  n = m + (1 if closed else 0)
+  lines = [0.0, 0.0, 0.55, 0.0, 0.95, 0.003, 1.0, 0.008, 0.80, 0.013, 0.3, 0.018, -0.35, 0.025, -1.0, 0.032]
+  rows = len(lines) / 2
+  g = new f64[m * rows * 3]
+  who = new i32[m * rows]
+  for j, i in rim
+    x = c.rest[i * 3]
+    z = c.rest[i * 3 + 2] - 0.024
+    l = max(sqrt(x * x + z * z), 0.001)
+    front = _s(-0.02, 0.09, z)
+    slim = wide * (1 if points < 1.0 else 0.10 + 0.90 * front)          # of a shirt: under the collar of the jacket
+    for r in rows
+      a = lines[r * 2]
+      high_ = a * (up * (1 - 0.35 * front) if a > 0.0 else down * (1 + points * front) * (1.0 if points < 1.0 else 0.05 + 0.95 * _s(0.010, 0.032, abs(x))))
+      out = (lines[r * 2 + 1] * (1 + 0.25 * front) + 0.30 * max(-high_, 0.0)) * slim + 0.001 + 0.012 * max(a, 0.0) * front
+      out -= 0.45 * (1 - front) * max(high_, 0.0)                      # the neck gets thinner above
+      at = (j * rows + r) * 3
+      g[at] = x + x / l * out
+      g[at + 1] = c.rest[i * 3 + 1] + high_
+      g[at + 2] = c.rest[i * 3 + 2] + z / l * out
+      who[j * rows + r] = i
+    end
+  end
+  for again in 6 if points < 1.0 else 3        # even all around, and nowhere in the cloth below
+    was = g[:]
+    for j in m
+      a = j - 1
+      b = j + 1
+      if closed
+        a = (j + m - 1) % m
+        b = (j + 1) % m
+      elif j == 0 or j == m - 1: continue
+      for r in 1..rows
+        at = (j * rows + r) * 3
+        for e in 3: g[at + e] = was[at + e] * 0.5 + (was[(a * rows + r) * 3 + e] + was[(b * rows + r) * 3 + e]) * 0.25
+      end
+    end
+    if again % 2 == 1: continue
+    for j in m
+      for r in 4..rows
+        at = (j * rows + r) * 3
+        let q f64[] = g[at:at + 3]
+        if points > 1.0 and q[2] < 0.060: continue             # there the jacket is over it
+        n_ = _off(c, q, 0.003 if r == rows - 1 else 0.007)
+        if n_ >= 0 and r > 4: who[j * rows + r] = n_       # what lies on the shoulders goes with them
+        for e in 3: g[at + e] = q[e]
+      end
+    end
+  end
+  for j in n
+    for r in rows
+      at = j % m * rows + r
+      v = who[at]
+      _add_place(o, t_, g[at * 3], g[at * 3 + 1], g[at * 3 + 2], c.bones[v * 4:v * 4 + 4], c.weights[v * 4:v * 4 + 4])
+    end
+    if j == 0: continue
+    a = (j - 1) * rows
+    b = j * rows
+    for r in rows - 1
+      if points > 1.0 and r > 2 and g[(j % m * rows + r) * 3 + 2] < 0.066: continue     # there the jacket is over it
+      for q in [b + r, b + r + 1, a + r + 1, a + r]: push(t_.quads, q)      # what was inside is seen where it is folded
+    end
+  end
+  soften3d(t_, 2)
+  settle3d(o, t_)
+  ret t_
+end
+
+# The front of a jacket folded back over the chest, with the collar around the neck.
+fn lapels3d(o Human3d, k Coat3d) Cloth3d
+  t_ = folded_collar3d(o, k, 0.030, 0.044, 0.5, 1.1)
+  for row in [k.left, turned_row(k.right)]
+    wides = new f64[0]
+    for i in row
+      y = k.c.rest[i * 3 + 1]
+      push(wides, -0.088 * _s(1.10, 1.34, y) * _s(1.418, 1.398, y))
+    end
+    b = band3d(o, k.c, row, false, 0, 5, 6, 0.1, wides)
+    b.at = null
+    joined3d(t_, b)
+  end
+  ret t_
+end
+
+# A tie, on the shirt c.
+fn tie3d(o Human3d, c Cloth3d) Cloth3d
+  t_ = empty_cloth3d()
+  ys = [1.462, 1.456, 1.428, 1.415, 1.408, 1.36, 1.30, 1.22, 1.14, 1.09, 1.045]
+  w = [0.017, 0.021, 0.017, 0.013, 0.016, 0.022, 0.028, 0.035, 0.041, 0.041, 0.001]
+  top = 0.0
+  for i in len(c.rest) / 3
+    if abs(c.rest[i * 3]) < 0.010 and c.rest[i * 3 + 2] > 0.03: top = max(top, c.rest[i * 3 + 1])
+  end
+  for i in 5: ys[i] = ys[i] + top - 1.474
+  minus = new f64[0]
+  for v in w: push(minus, -v)
+  panel3d(o, t_, c, front3d(c, 1), 1, ys, minus, w, 6, 0.0095)
+  settle3d(o, t_)
+  ret t_
+end
+
+# White cloth over shoulders and chest, as married Kazakh women wear it: around the neck and over what c is.
+fn cape3d(o Human3d, c Cloth3d) Coat3d
+  k = new Coat3d
+  t_ = empty_cloth3d()
+  k.c = t_
+  k.low = new i32[0]
+  m = 60
+  rows = 22
+  g = new f64[rows * m * 3]
+  far = new f64[m]
+  before = new f64[m]
+  y = new f64[m]
+  for r in rows
+    t = r / (rows - 1.0)
+    base = 1.585 - 0.41 * (0.55 * t + 0.45 * t * t * t)
+    for e in m
+      far[e] = 0
+      ca = cos(e * 6.283185307179586 / m)
+      y[e] = base - 0.045 * (1 - t) * _s(-0.5, 0.8, ca) - 0.10 * t * t * _s(-0.4, 0.9, ca) - 0.12 * t * t * _s(-0.3, 1, -ca)
+    end
+    for q in len(c.rest) / 3
+      if c.rest[q * 3 + 1] < y[0] - 0.15 or c.rest[q * 3 + 1] > base + 0.05: continue
+      for e in m
+        if c.rest[q * 3 + 1] < y[e] - 0.008 or c.rest[q * 3 + 1] > y[e] + 0.030: continue
+        a = e * 6.283185307179586 / m
+        far[e] = max(far[e], c.rest[q * 3] * sin(a) + (c.rest[q * 3 + 2] - _MIDDLE) * cos(a))
+      end
+    end
+    for j in m
+      a = j * 6.283185307179586 / m
+      l = 9.0
+      for q in 21: l = min(l, far[(j + q - 10 + m) % m] / cos((q - 10) * 6.283185307179586 / m))
+      l = max(l + 0.017, before[j] - 0.007)
+      if r == 0: l = 0.068 + 0.024 * cos(a)
+      before[j] = l
+      l += 0.012 * t * cos(a * 9 + sin(a * 2))
+      at = (r * m + j) * 3
+      g[at] = sin(a) * l
+      g[at + 1] = y[j]
+      g[at + 2] = cos(a) * l + _MIDDLE
+    end
+  end
+  for again in 5
+    was = g[:]
+    for i in m..(rows - 1) * m
+      j = i % m
+      let q f64[] = [0.0, 0, 0]
+      for e in 3: q[e] = was[i * 3 + e] * 0.4 + (was[(i - m) * 3 + e] + was[(i + m) * 3 + e] + was[(i - j + (j + 1) % m) * 3 + e] + was[(i - j + (j + m - 1) % m) * 3 + e]) * 0.15
+      if again % 2 == 0: _off(c, q, 0.013)
+      for e in 3: g[i * 3 + e] = q[e]
+    end
+  end
+  for i in rows * m
+    let q f64[] = g[i * 3:i * 3 + 3]
+    side = 5 if q[0] > 0.0 else 9
+    arm = _s(0.10, 0.22, abs(q[0])) * 0.8
+    head = _s(1.50, 1.57, q[1])
+    let b i32[] = [2, 3, side, side + 1]
+    let w f64[] = [(1 - head) * (1 - arm), head * (1 - arm), arm * 0.4, arm * 0.6]
+    near = _off(c, q, -1)
+    if near >= 0 and q[1] < 1.50
+      b = c.bones[near * 4:near * 4 + 4]
+      w = c.weights[near * 4:near * 4 + 4]
+    end
+    if i >= (rows - 1) * m: push(k.low, i)
+    _add_place(o, t_, q[0], q[1], q[2], b, w)
+    if i < m: continue
+    j = i % m
+    n = i - j + (j + 1) % m
+    for v in [n - m, i - m, i, n]: push(t_.quads, v)
+  end
+  soften3d(t_, 5)
+  settle3d(o, t_)
+  ret k
+end
+
+# The strip that buttons sit on, down the middle.
+fn placket3d(o Human3d, to Cloth3d, c Cloth3d, z f64[], high f64, low f64)
+  n = int((high - low) / 0.025) + 1
+  ys = new f64[0]
+  from = new f64[0]
+  till = new f64[0]
+  for i in n
+    push(ys, high + (low - high) * i / (n - 1.0))
+    push(from, -0.014)
+    push(till, 0.050)
+  end
+  panel3d(o, to, c, z, 1, ys, from, till, 5, 0.0032)
+end
+
+# A belt around what c is at that height.
+fn belt3d(o Human3d, c Cloth3d, high f64, wide f64) Cloth3d
+  t_ = empty_cloth3d()
+  t_.at = new f64[0]
+  many = 72
+  far = new f64[many]
+  for i in len(c.rest) / 3
+    if abs(c.rest[i * 3 + 1] - high) > wide * 0.6 + 0.008 or c.weights[i * 4] > 0.3 and c.bones[i * 4] > 4 and c.bones[i * 4] < 13: continue
+    for q in 13
+      a = (_way(c.rest, i, many) + q - 6 + many) % many
+      f = a * 6.283185307179586 / many
+      far[a] = max(far[a], c.rest[i * 3] * sin(f) + (c.rest[i * 3 + 2] - _MIDDLE) * cos(f))
+    end
+  end
+  n = many + 1
+  for r in 6
+    for j in n
+      a = j * 6.283185307179586 / many
+      l = 0.0
+      for q in 5: l += far[(j + q - 2 + many) % many] / 5
+      l += [-0.004, 0.0045, 0.0055, 0.0055, 0.0045, -0.004][r]
+      y = high + wide * [0.5, 0.5, 0.3, -0.3, -0.5, -0.5][r]
+      up = _s(0.96, 1.10, y) * 0.8
+      _add_place(o, t_, sin(a) * l, y, cos(a) * l + _MIDDLE, [0, 1, 0, 1], [1 - up, up, 0.0, 0.0])
+      push(t_.at, j * 8.0 / many)
+      push(t_.at, [0.0, 0.0, 0.2, 0.8, 1, 1][r])
+    end
+    if r == 0: continue
+    for j in many
+      a = (r - 1) * n + j
+      b = r * n + j
+      for q in [a + 1, a, b, b + 1]: push(t_.quads, q)
+    end
+  end
+  settle3d(o, t_)
+  ret t_
+end
+
+fn _by_height(c Cloth3d, a i32[])               # from above to below
+  for i in 1..len(a)
+    k = i
+    while k > 0 and c.rest[a[k] * 3 + 1] > c.rest[a[k - 1] * 3 + 1]
+      b = a[k]
+      a[k] = a[k - 1]
+      a[k - 1] = b
+      k -= 1
+    end
+  end
+end
+
+# A closed row that begins at a and has b, which stood at the same place, at its end.
+fn _from_front(c Cloth3d, row i32[], a, b) i32[]
+  r = new i32[0]
+  at = 0
+  for i, v in row
+    if v == a: at = i
+  end
+  next = row[(at + 1) % len(row)]
+  first = a if c.rest[next * 3] > 0.0 else b
+  push(r, first)
+  for i in 1..len(row): push(r, row[(at + i) % len(row)])
+  push(r, a + b - first)
+  ret r
+end
+
+# Longer below: down to `low`, over another cloth or null; as wide as hips and legs, and wider by `flare` meters at its end; `folds` waves around.
+fn longer3d(o Human3d, k Coat3d, low f64, rows, flare f64, folds f64, deep f64, over Cloth3d)
+  c = k.c
+  closed = len(k.left) == 0
+  chain = k.low
+  m = len(chain)
+  high = 0.0
+  for i in chain: high += c.rest[i * 3 + 1] / m
+  about = over if over != null else cloth3d(o, high + 0.05, low - 0.05, 9)
+  many = 60
+  far = new f64[many]
+  angle = new f64[m]
+  before = new f64[m]
+  top_ = new f64[m]
+  for j, i in chain
+    angle[j] = atan2(c.rest[i * 3], c.rest[i * 3 + 2] - _MIDDLE)
+    before[j] = _out(c.rest, i)
+    top_[j] = before[j]
+  end
+  last = chain[:]
+  for r in rows
+    t = (r + 1.0) / rows
+    y = high + (low - high) * t
+    for e in many: far[e] = 0
+    for q in len(about.rest) / 3
+      if abs(about.rest[q * 3 + 1] - y) > (0.035 if over == null else 0.050): continue
+      for e in many
+        a = e * 6.283185307179586 / many
+        far[e] = max(far[e], about.rest[q * 3] * sin(a) + (about.rest[q * 3 + 2] - _MIDDLE) * cos(a))
+      end
+    end
+    row = new i32[0]
+    for j in m
+      a = angle[j]
+      f = (a / 6.283185307179586 + 1) * many
+      l = 9.0
+      for q in 23                              # the narrowest of what holds everything
+        w = floor(f) + q - 11
+        l = min(l, far[int(w) % many] / max(cos((w - f) * 6.283185307179586 / many), 0.05))
+      end
+      before[j] = max(l + (0.022 if over == null else 0.027), before[j] - 0.010 * (1 - t))
+    end
+    for again in 5                             # no sharp folds from the waist down
+      was = before[:]
+      for j in m
+        if not closed and (j == 0 or j == m - 1): continue
+        before[j] = max(was[j] * 0.5 + (was[(j + 1) % m] + was[(j + m - 1) % m]) * 0.25, was[j] - 0.002)
+      end
+    end
+    for j in m
+      a = angle[j]
+      l = before[j]
+      s = t * sqrt(t)
+      wave = cos(a * folds + 0.8 * sin(a * 3 + 1.0)) * 0.6 + cos(a * (folds * 0.5 + 1.5) + 2.0) * 0.4
+      l += flare * s + deep * s * wave
+      let x f64 = sin(a) * l
+      let z f64 = cos(a) * l + _MIDDLE
+      let b i32[4]
+      let g f64[4]
+      _hang_on(x, y, b, g)
+      push(row, len(c.p) / 3)
+      for v in b: push(c.bones, v)
+      for v in g: push(c.weights, v)
+      for v in made_from3d(o, [x, y, z], b, g): push(c.p, v)
+      for v in [x, y, z]: push(c.rest, v)
+    end
+    for j in m
+      if closed or j < m - 1
+        i = (j + 1) % m
+        for q in [last[i], last[j], row[j], row[i]]: push(c.quads, q)
+      end
+    end
+    if not closed
+      if c.rest[row[1] * 3] > 0.0
+        push(k.left, row[0])
+        push(k.right, row[m - 1])
+      else
+        push(k.right, row[0])
+        push(k.left, row[m - 1])
+      end
+    end
+    last = row
+  end
+  k.low = last
+end
+
+# A strip sewn to an edge, as wide as `wide` (or `wides` for each place) and `over` millimeters higher: `rim` with the cloth on its left. Its picture is `tile` meters long and repeats.
+fn band3d(o Human3d, c Cloth3d, rim i32[], closed bool, wide f64, rows, over f64, tile f64, wides f64[]) Cloth3d
+  b = new Cloth3d
+  b.p = new f64[0]
+  b.bones = new i32[0]
+  b.weights = new f64[0]
+  b.quads = new i32[0]
+  b.at = new f64[0]
+  m = len(rim)
+  out = new f64[m * 3]
+  c_n = _count(c)
+  let mine i32[] = new i32[c_n]                # which way the cloth goes on from each place of the edge
+  for i in c_n: mine[i] = -1
+  for j, i in rim: mine[i] = j
+  for f in len(c.quads) / 4
+    for j in 4
+      a = c.quads[f * 4 + j]
+      if mine[a] < 0: continue
+      for q in [c.quads[f * 4 + (j + 1) % 4], c.quads[f * 4 + (j + 3) % 4]]
+        if mine[q] >= 0: continue
+        for e in 3: out[mine[a] * 3 + e] = out[mine[a] * 3 + e] + c.p[a * 3 + e] - c.p[q * 3 + e]
+      end
+    end
+  end
+  for again in 5
+    was = out[:]
+    for j in m
+      a = (j + m - 1) % m if closed else max(j - 1, 0)
+      z = (j + 1) % m if closed else min(j + 1, m - 1)
+      let v f64[] = [0.0, 0, 0]
+      let t f64[] = [0.0, 0, 0]
+      for e in 3
+        v[e] = was[a * 3 + e] + was[j * 3 + e] * 2 + was[z * 3 + e]
+        t[e] = c.p[rim[z] * 3 + e] - c.p[rim[a] * 3 + e]
+      end
+      t = _one(t)
+      k = v[0] * t[0] + v[1] * t[1] + v[2] * t[2]
+      v = _one([v[0] - t[0] * k, v[1] - t[1] * k, v[2] - t[2] * k])
+      for e in 3: out[j * 3 + e] = v[e]
+    end
+  end
+  long_ = 0.0
+  whole = 0.0
+  for j in m - (0 if closed else 1): whole += _apart(c.p, rim[j], rim[(j + 1) % m])
+  tiles = whole * o.k / tile
+  if closed: tiles = max(floor(tiles + 0.5), 1.0)
+  n = m + (1 if closed else 0)                 # a closed one has its first place twice, for the picture
+  for j in n
+    i = rim[j % m]
+    if j > 0: long_ += _apart(c.p, rim[j - 1], i)
+    for r in rows + 1
+      t = r * (wide if wides == null else wides[j % m]) / rows / o.k
+      for e in 3: push(b.p, c.p[i * 3 + e] + out[j % m * 3 + e] * t + c.d[i * 3 + e] * over * 0.001 / o.k * (1.0 if r < rows else 0.3))
+      for e in 4
+        push(b.bones, c.bones[i * 4 + e])
+        push(b.weights, c.weights[i * 4 + e])
+      end
+      push(b.at, long_ / whole * tiles)
+      push(b.at, r / (rows + 0.0))
+    end
+    if j == 0: continue
+    a = (j - 1) * (rows + 1)
+    z = j * (rows + 1)
+    for r in rows
+      for q in [z + r, a + r, a + r + 1, z + r + 1]: push(b.quads, q)
+    end
+  end
+  settle3d(o, b)
+  ret b
+end
+
+fn _one(v f64[]) f64[]
+  k = 1 / max(sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), 0.0000001)
+  ret [v[0] * k, v[1] * k, v[2] * k]
+end
+
+fn _apart(p f64[], a, b) f64
+  x = p[a * 3] - p[b * 3]
+  y = p[a * 3 + 1] - p[b * 3 + 1]
+  z = p[a * 3 + 2] - p[b * 3 + 2]
+  ret sqrt(x * x + y * y + z * z)
+end
+
+fn turned_row(a i32[]) i32[]                     # the other way round
+  r = new i32[0]
+  for i in len(a): push(r, a[len(a) - 1 - i])
+  ret r
+end
+
+# --- hats: round the head, whose half width, front and back are s ---
+# lines from above to below, five numbers each: height above the eyes, distance from the skull, how wide, how deep its corners are, place on the picture. `corners` of them around.
+fn crown3d(s f64[], lines f64[], corners, tiles f64, paint Paint3d, color) Model
+  n = len(lines) / 5
+  m = 73
+  g = new f64[n * m * 3]
+  at = new f32[n * m * 3]
+  for i in n
+    l = lines[i * 5:i * 5 + 5]
+    for k in m
+      a = k * 6.283185307179586 / (m - 1)
+      sa = sin(a)
+      ca = cos(a)
+      r = l[2] * (1 + l[3] * cos(a * corners))
+      o = (i * m + k) * 3
+      g[o] = (s[0] + l[1]) * r * sa
+      g[o + 1] = l[0] + 0.052
+      g[o + 2] = ((s[1] if ca > 0.0 else s[2]) + l[1]) * r * ca
+      at[o] = a / 6.283185307179586 * tiles
+      at[o + 1] = l[4]
+      if tiles == 0.0                          # one picture seen from above
+        at[o] = 0.5 + r * sa * 0.5
+        at[o + 1] = 0.5 - r * ca * 0.5
+      end
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, m, false)
+  if paint == null
+    c = mesh3d(d, color)
+    c.pattern = 11
+    c.shine = 0.05
+    ret c
+  end
+  corners_ = len(d) / 6
+  places = new f32[corners_ * 3]
+  order = new i32[corners_]
+  for i in corners_                            # as net3d puts them
+    o = [0, 2, 3, 0, 3, 1][i % 6]
+    v = ((i / 6 / (m - 1) + o / 2) * m + i / 6 % (m - 1) + o % 2) * 3
+    for e in 3: places[i * 3 + e] = at[v + e]
+    order[i] = i
+  end
+  r = painted3d(d, places, order, paint)
+  r.metal = 1
+  ret r
+end
+
+global _tuft = 1
+fn _chance() f64
+  _tuft = (_tuft * 48271 + 11) & 0x7FFFFFFF
+  ret (_tuft >> 7) % 65536 / 65536.0
+end
+
+# A roll of fur round the head: heights at the forehead and at the back, how thick, from which angle to which (0 in front, 180 behind; both sides).
+fn fur_roll3d(o Human3d, s f64[], front f64, back f64, thick f64, high f64, from f64, till f64, tufts, color) Model
+  _tuft = 5
+  all = group()
+  d = new f64[0]
+  for i in tufts
+    a = (from + (till - from) * _chance()) * 0.017453292519943295 * (1.0 if i % 2 == 0 else -1.0)
+    b = (_chance() * 1.35 - 0.62) * 1.5707963267948966 * 1.25
+    v = _on_roll(s, front, back, thick, high, a, b, 0.8)
+    push(d, v[0])
+    push(d, v[1])
+    push(d, v[2])
+    push(d, v[3] + (_chance() - 0.5) * 0.6)
+    push(d, v[4] + (_chance() - 0.5) * 0.7)
+    push(d, v[5] + (_chance() - 0.5) * 0.6)
+    push(d, thick * 0.95 + 0.004)
+    push(d, 0.005 + 0.004 * _chance())
+  end
+  f = add(all, fur3d(o, d).model)
+  f.paint.tint = color
+  m = 40
+  n = 9
+  p = new f32[0]
+  for side in 2
+    g = new f64[n * m * 3]
+    for i in n
+      for k in m
+        t = k / (m - 1.0) if side == 0 else 1 - k / (m - 1.0)
+        a = (from + (till - from) * t) * 0.017453292519943295 * (1.0 if side == 0 else -1.0)
+        v = _on_roll(s, front, back, thick, high, a, (1 - i * 2.0 / (n - 1)) * 2.0, 0.85)
+        for e in 3: g[(i * m + k) * 3 + e] = v[e]
+      end
+    end
+    net3d(p, g, n, m, false)
+  end
+  below = add(all, mesh3d(p, (color >> 16 & 255) * 6 / 10 << 16 | (color >> 8 & 255) * 6 / 10 << 8 | (color & 255) * 6 / 10))
+  below.pattern = 11
+  below.shine = 0.05
+  ret all
+end
+
+fn _on_roll(s f64[], front f64, back f64, thick f64, high f64, a f64, b f64, deep f64) f64[]
+  sa = sin(a)
+  ca = cos(a)
+  l = 1 / sqrt(pow(sa / s[0], 2) + pow(ca / (s[1] if ca > 0.0 else s[2]), 2))
+  y = back + (front - back) * _s(-0.6, 0.7, ca)
+  r = l + 0.012 + thick * cos(b) * deep
+  ret [sa * r, y + 0.052 + high * sin(b) * deep, ca * r, sa * cos(b), sin(b) * 0.8, ca * cos(b)]
+end
+
+# --- ornaments: horns of a ram, as Kazakhs sew them on everything ---
+struct _Asked
+  picture Picture3d
+  kind i32                  # 0 a strip, 1 one big flower, 2 small ones everywhere
+  what i32                  # 0 colors, 1 bumps, 2 how rough
+  cloth i32
+  thread i32
+end
+global _asked = new _Asked[0]
+
+# A picture of thread on cloth. kind: "strip" (goes on to both sides), "flower" (cloth is left out), "all over".
+fn ornament3d(name str, cloth, thread) Paint3d
+  kind = 0 if name == "strip" else 1 if name == "flower" else 2
+  k = new Paint3d
+  k.color = _ask(kind, 0, cloth, thread)
+  k.bumps = _ask(kind, 1, 0, 0)
+  k.rough = _ask(kind, 2, 0, 0)
+  k.strong = 1
+  k.tint = 0xFFFFFF
+  k.both = false
+  if kind == 1: k.cut = 0.5
+  ret k
+end
+
+fn _ask(kind, what, cloth, thread) Picture3d
+  for q in _asked
+    if q.kind == kind and q.what == what and q.cloth == cloth and q.thread == thread: ret q.picture
+  end
+  p = new Picture3d
+  p.width = 512
+  p.height = 256 if kind == 0 else 512
+  p.make = _sew
+  push(_asked, _Asked(p, kind, what, cloth, thread))
+  ret p
+end
+
+fn _as_text(c) str = f"vec3({(c >> 16 & 255) / 255.0:.4},{(c >> 8 & 255) / 255.0:.4},{(c & 255) / 255.0:.4})"
+
+fn _sew(p Picture3d)
+  for q in _asked
+    if q.picture != p: continue
+    paint_flat3d(p, "\n" + _HORNS + ["\n#define KIND 0\n", "\n#define KIND 1\n", "\n#define KIND 2\n"][q.kind] + _SEWN + ["void main(){float a=thread(u);vec3 b=" + _as_text(q.cloth) + ",t=" + _as_text(q.thread) + ";float y=yarn(u),s=shade(u);gl_FragColor=vec4(mix(b*(.88+.12*noise(vec3(u*200.,1.)))*(1.-.35*s),t*(.62+.45*y),a),KIND==1?a:1.);}",
+      "void main(){float e=1./512.,x=high(u+vec2(e,0.))-high(u-vec2(e,0.)),y=high(u+vec2(0.,e))-high(u-vec2(0.,e));vec3 n=normalize(vec3(-x*1.6,y*1.6,1.));gl_FragColor=vec4(n*.5+.5,1.);}",
+      "void main(){float a=thread(u);gl_FragColor=vec4(1.,mix(.88,.38+.2*(1.-yarn(u)),a),.55*a,1.);}"][q.what])
+    if q.kind != 1: repeat_picture3d(p)
+  end
+end
+
+# d(p): how far p is from the line of a pair of horns that grow from 0, 0 upward, one high
+const _HORNS = ("float arc(vec2 p,vec2 c,float r,float up){p-=c;return p.y*up>0.?abs(length(p)-r):min(length(p-vec2(r,0.)),length(p+vec2(r,0.)));}" +
+  "float horns(vec2 p){p.x=abs(p.x);float a=length(vec2(p.x,p.y-clamp(p.y,-.05,.52)))-.055;" +
+  "a=min(a,arc(p,vec2(.29,.52),.29,1.)-.062);a=min(a,arc(p,vec2(.385,.52),.195,-1.)-.050);a=min(a,arc(p,vec2(.29,.52),.10,1.)-.042);a=min(a,length(p-vec2(.36,.50))-.060);" +
+  "a=min(a,arc(p,vec2(.17,.10),.17,-1.)-.040);a=min(a,length(p-vec2(.335,.13))-.050);return a;}" +
+  "float rhomb(vec2 p,float s){p=abs(p);return(p.x+p.y-s)*.7071;}")
+const _SEWN = ("float d(vec2 u){" +
+  "\n#if KIND==0\n" +                          # the strip: horns up and down in turn between two cords
+  "vec2 p=vec2(u.x*2.,1.-u.y);float x=mod(p.x,2.)-1.;float a=horns(vec2(x,p.y-.20)/.66)*.66;x=mod(p.x+1.,2.)-1.;a=min(a,horns(vec2(x,.80-p.y)/.52)*.52);" +
+  "x=mod(p.x+.5,1.)-.5;return min(a,min(abs(p.y-.055)-.022,abs(p.y-.945)-.022));" +
+  "\n#elif KIND==1\n" +                        # four pairs of horns around a middle
+  "vec2 p=(u-.5)*2.;vec2 q=abs(p.x)>abs(p.y)?p.yx:p;q.y=abs(q.y);float a=horns((q-vec2(0.,.22))/.62)*.62;vec2 r=vec2(p.x-p.y,p.x+p.y)*.7071;r=abs(r.x)>abs(r.y)?r.yx:r;r.y=abs(r.y);" +
+  "a=min(a,horns((r-vec2(0.,.34))/.30)*.30);a=min(a,abs(rhomb(p,.20))-.030);a=min(a,rhomb(p,.075));return a;" +
+  "\n#else\n" +
+  "vec2 p=fract(u*2.)-.5;vec2 i=floor(u*2.);vec2 q=p*2.;float a=9.;q=abs(q.x)>abs(q.y)?q.yx:q;q.y=abs(q.y);a=horns((q-vec2(0.,.10))/.44)*.44;vec2 g=fract(u*2.+.5)-.5;a=min(a,(abs(rhomb(g*2.,.16))-.02));a=min(a,rhomb(g*2.,.05));return a;" +
+  "\n#endif\n" +
+  "}float thread(vec2 u){float e=.008;return smoothstep(e,-e,d(u));}float yarn(vec2 u){vec2 p=u*vec2(KIND==0?2.:1.,1.);return .5+.5*sin((p.x+p.y)*330.+3.*noise(vec3(p*9.,2.)));}" +
+  "float shade(vec2 u){return smoothstep(.05,.0,d(u));}float high(vec2 u){float a=smoothstep(.0,-.030,d(u));return a*(1.+.22*yarn(u))+.10*noise(vec3(u*260.,3.));}")
+
+# Many small balls as one model: four numbers for each, x y z and how big.
+fn beads3d(at f64[], color) Model
+  let d f32[] = new f32[0]
+  for b in len(at) / 4
+    for i in 5
+      for j in 8
+        for q in [0, 1, 2, 0, 2, 3]
+          u = (i + (1 if q == 1 or q == 2 else 0)) * 0.6283185307179586
+          v = (j + (1 if q > 1 else 0)) * 0.7853981633974483
+          n = [sin(u) * sin(v), cos(u), sin(u) * cos(v)]
+          if i == 0 and q == 3 or i == 4 and q == 2: n = [0.0, 1.0 if i == 0 else -1.0, 0.0]
+          for e in 3: push(d, at[b * 4 + e] + n[e] * at[b * 4 + 3])
+          for e in 3: push(d, n[e])
+        end
+      end
+    end
+  end
+  ret mesh3d(d, color)
+end

@@ -1,0 +1,680 @@
+# Bodies of animals, calculated: from the two lines one sees from the side, how wide they are between them, and the muscles on them. No picture, no file. Your program uses "std/horse" instead.
+# A part (trunk, neck, a leg) is a ladder. Each rung goes from one line to the other; ten numbers:
+#   y z of its upper or front end, y z of its lower or hind end, half its width, how far beside the middle of the body it is,
+#   where it is widest (0 below .. 1 above), how full it is above and below that place: 1 a roof, 2 round, 4 nearly square,
+#   and 0 (not used yet)
+# Parts flow into each other. x is to the left of the animal, y up, z ahead. Only the left half is calculated; the right one is its mirror.
+use "std/3d"
+
+struct Part3d
+  n i32
+  a f64[]                   # finer rungs, 14 numbers each: the ten, the direction along the ladder y z, how far that line is from the origin, the length
+  soft f64                  # over how many metres it flows into the others
+  box f64[]                 # y0 y1 z0 z1 x1
+  bones i32[]               # what it hangs on, from the first rung to the last
+  joints f64[]              # 5 for each joint between two of these bones: y z of it, the direction along the part, how softly it bends
+end
+
+struct Flesh3d
+  parts Part3d[]
+  strokes f64[]             # muscles, bones and veins (more), furrows (less): from x y z to x y z, how broad, how high
+  holes f64[]               # x y z, radius: eyes
+end
+
+struct Net3d
+  p f64[]                   # places
+  d f64[]                   # directions of the surface
+  quads i32[]
+  half i32                  # the first of these are the left half and the middle
+  mirror i32[]              # for each place of the right half: its left one
+end
+
+const _R = 14               # numbers of a fine rung
+
+fn flesh3d() Flesh3d
+  f = new Flesh3d
+  f.parts = new Part3d[0]
+  f.strokes = new f64[0]
+  f.holes = new f64[0]
+  ret f
+end
+
+# rungs: ten numbers each, see above
+fn part3d(f Flesh3d, soft f64, rungs f64[]) Part3d
+  p = new Part3d
+  p.soft = soft
+  many = len(rungs) / 10
+  step_ = 6
+  p.n = (many - 1) * step_ + 1
+  p.a = new f64[p.n * _R]
+  let k f64[] = new f64[4]
+  for i in p.n
+    s = min(i / step_, many - 2)
+    t = i / (step_ + 0.0) - s
+    for c in 10
+      for q in 4: k[q] = rungs[max(0, min(many - 1, s - 1 + q)) * 10 + c]
+      if s == 0: k[0] = 2 * k[1] - k[2]
+      if s == many - 2: k[3] = 2 * k[2] - k[1]
+      a = (k[2] - k[0]) * 0.5
+      b = (k[3] - k[1]) * 0.5
+      if c > 3                                       # widths never swing over
+        if (k[2] - k[1]) * (k[1] - k[0]) <= 0.0: a = 0
+        if (k[3] - k[2]) * (k[2] - k[1]) <= 0.0: b = 0
+      end
+      d = k[2] - k[1]
+      p.a[i * _R + c] = k[1] + t * (a + t * (3 * d - 2 * a - b + t * (a + b - 2 * d)))
+    end
+  end
+  for i in p.n
+    o = i * _R
+    ey = p.a[o] - p.a[o + 2]
+    ez = p.a[o + 1] - p.a[o + 3]
+    l = max(sqrt(ey * ey + ez * ez), 0.000001)
+    u = max(i - 1, 0) * _R
+    v = min(i + 1, p.n - 1) * _R
+    wy = p.a[v] + p.a[v + 2] - p.a[u] - p.a[u + 2]
+    wz = p.a[v + 1] + p.a[v + 3] - p.a[u + 1] - p.a[u + 3]
+    ny = -ez / l
+    nz = ey / l
+    if ny * wy + nz * wz < 0.0
+      ny = -ny
+      nz = -nz
+    end
+    p.a[o + 10] = ny
+    p.a[o + 11] = nz
+    p.a[o + 12] = -(ny * p.a[o + 2] + nz * p.a[o + 3])
+    p.a[o + 13] = l
+  end
+  p.box = [100.0, -100, 100, -100, -100]
+  for i in p.n
+    o = i * _R
+    p.box[0] = min(p.box[0], min(p.a[o], p.a[o + 2]))
+    p.box[1] = max(p.box[1], max(p.a[o], p.a[o + 2]))
+    p.box[2] = min(p.box[2], min(p.a[o + 1], p.a[o + 3]))
+    p.box[3] = max(p.box[3], max(p.a[o + 1], p.a[o + 3]))
+    p.box[4] = max(p.box[4], p.a[o + 5] + p.a[o + 4])
+  end
+  push(f.parts, p)
+  ret p
+end
+
+# How far a place is from the skin of this part, less than 0 inside.
+fn _part_at(p Part3d, x f64, y f64, z f64) f64
+  b = p.box
+  qy = max(b[0] - y, y - b[1])
+  qz = max(b[2] - z, z - b[3])
+  qx = x - b[4]
+  far = max(qx, max(qy, qz))
+  if far > 0.12: ret far
+  a = p.a
+  lo = 0
+  hi = p.n - 1
+  end_ = 0.0
+  g = a[10] * y + a[11] * z + a[12]
+  h = a[hi * _R + 10] * y + a[hi * _R + 11] * z + a[hi * _R + 12]
+  t = 0.0
+  if g <= 0.0
+    hi = 0
+    end_ = -g
+  elif h >= 0.0
+    lo = hi
+    end_ = h
+  else
+    while hi - lo > 1
+      m = (lo + hi) / 2
+      k = a[m * _R + 10] * y + a[m * _R + 11] * z + a[m * _R + 12]
+      if k > 0.0
+        lo = m
+        g = k
+      else
+        hi = m
+        h = k
+      end
+    end
+    t = g / (g - h)
+  end
+  _along = lo + t
+  i = lo * _R
+  j = hi * _R
+  s = 1 - t
+  ty = a[i] * s + a[j] * t
+  tz = a[i + 1] * s + a[j + 1] * t
+  by = a[i + 2] * s + a[j + 2] * t
+  bz = a[i + 3] * s + a[j + 3] * t
+  w = a[i + 4] * s + a[j + 4] * t
+  cx = a[i + 5] * s + a[j + 5] * t
+  mid = a[i + 6] * s + a[j + 6] * t
+  l = a[i + 13] * s + a[j + 13] * t
+  ey = (ty - by) / l
+  ez = (tz - bz) / l
+  u = (y - by) * ey + (z - bz) * ez - mid * l
+  v = x - cx
+  full = 0.0
+  r = 0.0
+  if u > 0.0
+    r = u / ((1 - mid) * l)
+    full = a[i + 7] * s + a[j + 7] * t
+  else
+    r = -u / (mid * l)
+    full = a[i + 8] * s + a[j + 8] * t
+  end
+  c = abs(v) / w
+  e = sqrt(r * r + c * c)
+  if full < 2.0: e += (r + c - e) * (2 - full)
+  elif full > 2.0: e += (sqrt(sqrt(r * r * r * r + c * c * c * c)) - e) * (full - 2) * 0.5
+  way = sqrt(u * u + v * v)
+  d = -min(w, l * 0.5) if e < 0.0001 else way - way / e
+  if end_ > 0.0
+    d = max(d, 0.0)
+    ret sqrt(d * d + end_ * end_)
+  end
+  ret d
+end
+
+global _along = 0.0
+global _each f64[]          # how far the last place was from each part
+fn each_part3d() f64[] = _each
+
+fn flesh_at3d(f Flesh3d, x_ f64, y f64, z f64) f64
+  x = abs(x_)
+  if _each == null or len(_each) < len(f.parts): _each = new f64[len(f.parts)]
+  d = 9.0
+  for i, p in f.parts
+    e = _part_at(p, x, y, z)
+    _each[i] = e
+    k = p.soft
+    h = k - abs(d - e)
+    d = min(d, e)
+    if h > 0.0: d -= h * h / k * 0.25
+  end
+  for i in len(f.holes) / 4
+    o = i * 4
+    a = x - f.holes[o]
+    b = y - f.holes[o + 1]
+    c = z - f.holes[o + 2]
+    if a * a + b * b + c * c < 0.01
+      e = f.holes[o + 3] - sqrt(a * a + b * b + c * c)
+      h = 0.006 - abs(d - e)
+      d = max(d, e)
+      if h > 0.0: d += h * h / 0.006 * 0.25
+    end
+  end
+  ret d
+end
+
+# The left half of the surface between y0..y1, z0..z1 and up to x1 from the middle, with a net as fine as `cell`.
+fn net_of3d(f Flesh3d, y0 f64, y1 f64, z0 f64, z1 f64, x1 f64, cell f64) Net3d
+  nx = int(x1 / cell) + 3
+  ny = int((y1 - y0) / cell) + 2
+  nz = int((z1 - z0) / cell) + 2
+  g = new f64[nx * ny * nz]
+  block = 6
+  far = cell * block * 0.87 * 1.35 + 0.012
+  for bx in (nx + block - 1) / block
+    for by in (ny + block - 1) / block
+      for bz in (nz + block - 1) / block
+        d = flesh_at3d(f, (bx * block + 2.0) * cell, y0 + (by * block + 2.5) * cell, z0 + (bz * block + 2.5) * cell)
+        near = abs(d) < far
+        for i in bx * block..min((bx + 1) * block, nx)
+          x = (i - 0.5) * cell
+          for j in by * block..min((by + 1) * block, ny)
+            o = (i * ny + j) * nz
+            for k in bz * block..min((bz + 1) * block, nz)
+              g[o + k] = flesh_at3d(f, x, y0 + j * cell, z0 + k * cell) if near else d
+            end
+          end
+        end
+      end
+    end
+  end
+  r = new Net3d
+  r.p = new f64[0]
+  which = new i32[nx * ny * nz]
+  yz = ny * nz
+  let at i32[] = [0, 1, nz, nz + 1, yz, yz + 1, yz + nz, yz + nz + 1]
+  let e0 i32[] = [0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3]
+  let e1 i32[] = [1, 3, 5, 7, 2, 3, 6, 7, 4, 5, 6, 7]
+  for i in nx - 1
+    for j in ny - 1
+      for k in nz - 1
+        o = (i * ny + j) * nz + k
+        which[o] = -1
+        many = 0
+        for q in 8
+          if g[o + at[q]] < 0.0: many += 1
+        end
+        if many == 0 or many == 8: continue
+        sx = 0.0
+        sy = 0.0
+        sz = 0.0
+        n = 0
+        for e in 12
+          a = g[o + at[e0[e]]]
+          b = g[o + at[e1[e]]]
+          if (a < 0.0) == (b < 0.0): continue
+          t = a / (a - b)
+          u = e0[e]
+          v = e1[e]
+          sx += (u >> 2) + ((v >> 2) - (u >> 2)) * t
+          sy += (u >> 1 & 1) + ((v >> 1 & 1) - (u >> 1 & 1)) * t
+          sz += (u & 1) + ((v & 1) - (u & 1)) * t
+          n += 1
+        end
+        which[o] = len(r.p) / 3
+        push(r.p, 0.0 if i == 0 else (i - 0.5 + sx / n) * cell)
+        push(r.p, y0 + (j + sy / n) * cell)
+        push(r.p, z0 + (k + sz / n) * cell)
+      end
+    end
+  end
+  quads = new i32[0]
+  for i in 1..nx - 1
+    for j in 1..ny - 1
+      for k in 1..nz - 1
+        o = (i * ny + j) * nz + k
+        a = g[o] < 0.0
+        if a != (g[o + 1] < 0.0): _quad(quads, which, o, yz, nz, a)
+        if a != (g[o + nz] < 0.0): _quad(quads, which, o, 1, yz, a)
+        if a != (g[o + yz] < 0.0): _quad(quads, which, o, nz, 1, a)
+      end
+    end
+  end
+  r.quads = quads
+  _onto(f, r, 2)
+  _even(r)
+  _onto(f, r, 1)
+  _even(r)
+  _onto(f, r, 1)
+  r.half = len(r.p) / 3
+  directions_of3d(r)
+  ret r
+end
+
+fn _quad(quads i32[], which i32[], o, u, v, a bool)
+  if a
+    push(quads, which[o - u - v])
+    push(quads, which[o - v])
+    push(quads, which[o])
+    push(quads, which[o - u])
+  else
+    push(quads, which[o - u - v])
+    push(quads, which[o - u])
+    push(quads, which[o])
+    push(quads, which[o - v])
+  end
+end
+
+# Each place goes exactly onto the skin.
+fn _onto(f Flesh3d, r Net3d, times)
+  p = r.p
+  e = 0.0015
+  for i in len(p) / 3
+    o = i * 3
+    for _ in times
+      x = p[o]
+      y = p[o + 1]
+      z = p[o + 2]
+      d = flesh_at3d(f, x, y, z)
+      gx = 0.0 if x == 0.0 else (flesh_at3d(f, x + e, y, z) - d) / e
+      gy = (flesh_at3d(f, x, y + e, z) - d) / e
+      gz = (flesh_at3d(f, x, y, z + e) - d) / e
+      k = d / max(gx * gx + gy * gy + gz * gz, 0.2)
+      k = max(-0.01, min(0.01, k))
+      p[o] = x - gx * k
+      p[o + 1] = y - gy * k
+      p[o + 2] = z - gz * k
+    end
+  end
+end
+
+# The net gets even: each place goes half the way to the middle of its neighbours.
+fn _even(r Net3d)
+  n = len(r.p) / 3
+  sum = new f64[n * 3]
+  many = new i32[n]
+  for q in len(r.quads) / 4
+    for c in 4
+      a = r.quads[q * 4 + c]
+      b = r.quads[q * 4 + (c + 1) % 4]
+      for e in 3
+        sum[a * 3 + e] = sum[a * 3 + e] + r.p[b * 3 + e]
+        sum[b * 3 + e] = sum[b * 3 + e] + r.p[a * 3 + e]
+      end
+      many[a] = many[a] + 1
+      many[b] = many[b] + 1
+    end
+  end
+  for i in n
+    if many[i] < 6: continue
+    for e in 3
+      if e == 0 and r.p[i * 3] == 0.0: continue
+      r.p[i * 3 + e] = r.p[i * 3 + e] * 0.5 + sum[i * 3 + e] / many[i] * 0.5
+    end
+  end
+end
+
+# Only the squares around the places that are wanted.
+fn cut_net3d(r Net3d, keep fn(f64, f64, f64) bool)
+  n = len(r.p) / 3
+  new_ = new i32[n]
+  for i in n: new_[i] = -1
+  p = new f64[0]
+  d = new f64[0]
+  quads = new i32[0]
+  for q in len(r.quads) / 4
+    o = q * 4
+    x = 0.0
+    y = 0.0
+    z = 0.0
+    for c in 4
+      a = r.quads[o + c] * 3
+      x += r.p[a] * 0.25
+      y += r.p[a + 1] * 0.25
+      z += r.p[a + 2] * 0.25
+    end
+    if not keep(x, y, z): continue
+    for c in 4
+      a = r.quads[o + c]
+      if new_[a] < 0
+        new_[a] = len(p) / 3
+        for e in 3
+          push(p, r.p[a * 3 + e])
+          push(d, r.d[a * 3 + e])
+        end
+      end
+      push(quads, new_[a])
+    end
+  end
+  r.p = p
+  r.d = d
+  r.quads = quads
+  r.half = len(p) / 3
+end
+
+# A net of n lines with m points: round if each line comes back to its begin, turned if its outside would be inside.
+fn grid_net3d(p f64[], n, m, round bool, turned bool) Net3d
+  r = new Net3d
+  r.p = p
+  r.quads = new i32[0]
+  last = m if round else m - 1
+  for i in n - 1
+    for k in last
+      a = i * m + k
+      b = i * m + (k + 1) % m
+      for v in ([a, b, b + m, a + m] if not turned else [a, a + m, b + m, b]): push(r.quads, v)
+    end
+  end
+  r.half = n * m
+  directions_of3d(r)
+  ret r
+end
+
+# The right half.
+fn mirror_net3d(r Net3d)
+  right = new i32[r.half]
+  r.mirror = new i32[0]
+  for i in r.half
+    if r.p[i * 3] < 0.00001
+      right[i] = i
+      continue
+    end
+    right[i] = r.half + len(r.mirror)
+    push(r.mirror, i)
+  end
+  for i in r.mirror
+    push(r.p, -r.p[i * 3])
+    push(r.d, -r.d[i * 3])
+    for e in 1..3
+      push(r.p, r.p[i * 3 + e])
+      push(r.d, r.d[i * 3 + e])
+    end
+  end
+  for q in len(r.quads) / 4
+    for c in 4: push(r.quads, right[r.quads[q * 4 + 3 - c]])
+  end
+end
+
+# Directions of the surface from its quads.
+fn directions_of3d(r Net3d)
+  n = len(r.p) / 3
+  d = new f64[n * 3]
+  p = r.p
+  for q in len(r.quads) / 4
+    a = r.quads[q * 4] * 3
+    b = r.quads[q * 4 + 1] * 3
+    c = r.quads[q * 4 + 2] * 3
+    e = r.quads[q * 4 + 3] * 3
+    ux = p[c] - p[a]
+    uy = p[c + 1] - p[a + 1]
+    uz = p[c + 2] - p[a + 2]
+    vx = p[e] - p[b]
+    vy = p[e + 1] - p[b + 1]
+    vz = p[e + 2] - p[b + 2]
+    x = uy * vz - uz * vy
+    y = uz * vx - ux * vz
+    z = ux * vy - uy * vx
+    for k in 4
+      o = r.quads[q * 4 + k] * 3
+      d[o] = d[o] + x
+      d[o + 1] = d[o + 1] + y
+      d[o + 2] = d[o + 2] + z
+    end
+  end
+  for i in n
+    o = i * 3
+    if r.mirror == null and p[o] == 0.0: d[o] = 0                # the middle of the left half
+    l = max(sqrt(d[o] * d[o] + d[o + 1] * d[o + 1] + d[o + 2] * d[o + 2]), 0.0000000001)
+    for e in 3: d[o + e] = d[o + e] / l
+  end
+  r.d = d
+end
+
+# Muscles and furrows: the left half before it is mirrored.
+fn strokes3d(f Flesh3d, r Net3d)
+  s = f.strokes
+  p = r.p
+  add_ = new f64[r.half]
+  for q in len(s) / 8
+    o = q * 8
+    ax = s[o]
+    ay = s[o + 1]
+    az = s[o + 2]
+    bx = s[o + 3] - ax
+    by = s[o + 4] - ay
+    bz = s[o + 5] - az
+    l = max(bx * bx + by * by + bz * bz, 0.0000001)
+    w = s[o + 6]
+    high = s[o + 7]
+    most = w * w * 6.0
+    for i in r.half
+      x = p[i * 3] - ax
+      y = p[i * 3 + 1] - ay
+      z = p[i * 3 + 2] - az
+      t = max(0.0, min(1.0, (x * bx + y * by + z * bz) / l))
+      x -= bx * t
+      y -= by * t
+      z -= bz * t
+      e = x * x + y * y + z * z
+      if e < most: add_[i] = add_[i] + high * exp(-e / (w * w))
+    end
+  end
+  for i in r.half
+    for e in 3: p[i * 3 + e] = p[i * 3 + e] + r.d[i * 3 + e] * add_[i]
+  end
+  directions_of3d(r)
+end
+
+# How much the muscles and furrows add at one place.
+fn stroke_at3d(f Flesh3d, px f64, py f64, pz f64) f64
+  s = f.strokes
+  sum = 0.0
+  for q in len(s) / 8
+    o = q * 8
+    bx = s[o + 3] - s[o]
+    by = s[o + 4] - s[o + 1]
+    bz = s[o + 5] - s[o + 2]
+    x = abs(px) - s[o]
+    y = py - s[o + 1]
+    z = pz - s[o + 2]
+    t = max(0.0, min(1.0, (x * bx + y * by + z * bz) / max(bx * bx + by * by + bz * bz, 0.0000001)))
+    x -= bx * t
+    y -= by * t
+    z -= bz * t
+    e = x * x + y * y + z * z
+    w = s[o + 6]
+    if e < w * w * 6.0: sum += s[o + 7] * exp(-e / (w * w))
+  end
+  ret sum
+end
+
+# The nearest place of the skin, so far above it, and the way out of it there: six numbers.
+fn on_skin3d(f Flesh3d, x f64, y f64, z f64, above f64) f64[]
+  e = 0.003
+  let p f64[] = [x, y, z]
+  let n f64[] = [0.0, 1, 0]
+  for i in 7
+    d = flesh_at3d(f, p[0], p[1], p[2])
+    gx = flesh_at3d(f, p[0] + e, p[1], p[2]) - d if abs(p[0]) > 0.0001 else 0.0
+    gy = flesh_at3d(f, p[0], p[1] + e, p[2]) - d
+    gz = flesh_at3d(f, p[0], p[1], p[2] + e) - d
+    l = max(sqrt(gx * gx + gy * gy + gz * gz), 0.0000001)
+    n = [gx / l, gy / l, gz / l]
+    if i == 6: d = -above - max(stroke_at3d(f, p[0], p[1], p[2]), -0.004)
+    else: d = max(-0.05, min(0.05, d))
+    for k in 3: p[k] = p[k] - n[k] * d
+  end
+  ret [p[0], p[1], p[2], n[0], n[1], n[2]]
+end
+
+# --- a skin that hangs on bones ---
+struct Hide3d
+  model Model
+  p f64[]                   # places and directions as made; the length of a direction says what it is made of: 1 is coat
+  d f64[]
+  order i32[]
+  bones i32[]               # four for each place
+  weights f64[]
+  out f32[]
+end
+
+fn hide3d() Hide3d
+  h = new Hide3d
+  h.p = new f64[0]
+  h.d = new f64[0]
+  h.order = new i32[0]
+  h.bones = new i32[0]
+  h.weights = new f64[0]
+  ret h
+end
+
+# A net becomes a part of the hide. hang: says for a place on which bones it hangs: four pairs of bone and weight. other: the same bone on the right side.
+fn sew3d(h Hide3d, r Net3d, stuff f64, hang fn(f64, f64, f64) f64[], other fn(i32) i32)
+  from = len(h.p) / 3
+  n = len(r.p) / 3
+  for i in r.half
+    w = hang(r.p[i * 3], r.p[i * 3 + 1], r.p[i * 3 + 2])
+    for q in 4
+      push(h.bones, int(w[q * 2]))
+      push(h.weights, w[q * 2 + 1])
+    end
+  end
+  for i in n - r.half
+    u = (from + r.mirror[i]) * 4
+    for q in 4
+      push(h.bones, other(h.bones[u + q]))
+      push(h.weights, h.weights[u + q])
+    end
+  end
+  for x in r.p: push(h.p, x)
+  for x in r.d: push(h.d, x * stuff)
+  for q in len(r.quads) / 4
+    for c in [0, 1, 2, 0, 2, 3]: push(h.order, from + r.quads[q * 4 + c])
+  end
+end
+
+# Another animal with the same body.
+fn same_hide3d(h Hide3d, paint Paint3d) Hide3d
+  at = new f32[len(h.p)]
+  for i in len(h.p): at[i] = h.p[i]
+  ret worn3d(h, at, paint)
+end
+
+# at: where each place lies on the picture, three numbers as for painted3d.
+fn worn3d(h Hide3d, at f32[], paint Paint3d) Hide3d
+  s = new Hide3d
+  s.p = h.p
+  s.d = h.d
+  s.order = h.order
+  s.bones = h.bones
+  s.weights = h.weights
+  n = len(h.p) / 3
+  s.out = new f32[n * 6]
+  for i in n
+    for e in 3
+      s.out[i * 6 + e] = h.p[i * 3 + e]
+      s.out[i * 6 + 3 + e] = h.d[i * 3 + e]
+    end
+  end
+  s.model = painted3d(s.out[:], at, h.order[:], paint)
+  room3d(s.model, [-1.2, -0.5, -1.7, 1.2, 2.9, 2.0])
+  ret s
+end
+
+# m: 12 numbers for each bone, turned and moved, from the place as made to where it is.
+fn bend_hide3d(h Hide3d, m f64[])
+  p = h.p
+  d = h.d
+  b = h.bones
+  w = h.weights
+  r = h.out
+  for i in len(p) / 3
+    o = i * 3
+    x = p[o]
+    y = p[o + 1]
+    z = p[o + 2]
+    j = b[i * 4] * 12
+    f = w[i * 4]
+    m0 = m[j] * f
+    m1 = m[j + 1] * f
+    m2 = m[j + 2] * f
+    m3 = m[j + 3] * f
+    m4 = m[j + 4] * f
+    m5 = m[j + 5] * f
+    m6 = m[j + 6] * f
+    m7 = m[j + 7] * f
+    m8 = m[j + 8] * f
+    m9 = m[j + 9] * f
+    ma = m[j + 10] * f
+    mb = m[j + 11] * f
+    if f < 0.999
+      for q in 1..4
+        f = w[i * 4 + q]
+        if f <= 0.0: break
+        j = b[i * 4 + q] * 12
+        m0 += m[j] * f
+        m1 += m[j + 1] * f
+        m2 += m[j + 2] * f
+        m3 += m[j + 3] * f
+        m4 += m[j + 4] * f
+        m5 += m[j + 5] * f
+        m6 += m[j + 6] * f
+        m7 += m[j + 7] * f
+        m8 += m[j + 8] * f
+        m9 += m[j + 9] * f
+        ma += m[j + 10] * f
+        mb += m[j + 11] * f
+      end
+    end
+    u = i * 6
+    r[u] = m0 * x + m1 * y + m2 * z + m9
+    r[u + 1] = m3 * x + m4 * y + m5 * z + ma
+    r[u + 2] = m6 * x + m7 * y + m8 * z + mb
+    x = d[o]
+    y = d[o + 1]
+    z = d[o + 2]
+    r[u + 3] = m0 * x + m1 * y + m2 * z
+    r[u + 4] = m3 * x + m4 * y + m5 * z
+    r[u + 5] = m6 * x + m7 * y + m8 * z
+  end
+  remesh3d(h.model, r)
+end

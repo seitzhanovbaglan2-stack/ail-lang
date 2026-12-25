@@ -1,0 +1,53 @@
+# tool: a command for files: counts lines and words, finds text.  ail tool.ail count FILE    ail tool.ail find TEXT FOLDER
+use "std/file"
+use "std/text"
+
+fn words(line str) i32
+  n = 0
+  for w in split(trim(line), " ")
+    if w != "": n += 1
+  end
+  ret n
+end
+
+fn count(path str) i32
+  if not file_exists(path)
+    print("no such file:", path)
+    ret 1
+  end
+  all = 0
+  lines = read_lines(path)
+  for line in lines: all += words(line)
+  print(len(lines), "lines,", all, "words,", file_size(path), "bytes")
+  ret 0
+end
+
+fn search(text str, folder str) i32           # also in the folders inside
+  found = 0
+  for name in list_files(folder)
+    path = folder + "/" + name
+    if ends(name, "/"): found += search(text, folder + "/" + substr(name, 0, len(name) - 1))
+    elif ends(name, ".txt") or ends(name, ".ail") or ends(name, ".md")
+      lines = read_lines(path)
+      for i in len(lines)
+        if find(lines[i], text) >= 0
+          print(path + ":" + str(i + 1) + ":", trim(lines[i]))
+          found += 1
+        end
+      end
+    end
+  end
+  ret found
+end
+
+words_given = args()                           # 0 is the program itself
+if len(words_given) == 3 and words_given[1] == "count": exit(count(words_given[2]))
+if len(words_given) == 4 and words_given[1] == "find"
+  print(search(words_given[2], words_given[3]), "found")
+  exit(0)
+end
+print("count FILE          lines, words and bytes of a file")
+print("find TEXT FOLDER    where the text is")
+exit(2)
+
+test words(" a  b ") == 2

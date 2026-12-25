@@ -1,0 +1,885 @@
+# The program on phones and other computers too: everybody works with the same data at the same time. They need nothing but a browser.
+#   use "std/share"
+#   share_app(8080)            one line before run_app(). Pages, fields, tables, charts, records(...) of std/app are then seen in browsers as well
+# At the left below the program now has "Open on a phone". Nobody can come in before it was pressed for the first time; then it shows
+# a picture for the camera of the phone, the address and the code that lets people in, and stays open for them until "Stop" is pressed there.
+# This computer keeps the data: the others work while the program is open here, in the same Wi-Fi or office network.
+# Windows asks once whether the program may be reached from the network: the person at this computer has to allow it. If a phone finds nothing,
+# that was refused (Windows Defender Firewall, "Allow an app"), or the network keeps its devices apart as guest networks do.
+#   Each person has a page, a form and a search of their own. What somebody saves is seen by the others within three seconds.
+#   If two people change the same record, the second one is told what the first wrote, and decides.
+#   With  staff()  (ail help staff) each person also has a name, a PIN and rights of their own.
+#   person()                   who presses now: 0 at this computer, 1 2 3 ... the others.     only_here(page("Salaries"))   a page that the others do not have
+#   Give files with ask_new_file and take them with ask_file: a browser then saves or sends the file. Other windows (message, open_dialog, print_paper) open at this computer.
+#   A `global` of your program is common to all people; keep what belongs to one of them in fields.
+# share_app_here(8080)         only this computer can reach it: http://localhost:8080
+# The code and the key stand in share.dat beside the data as long as it is open. "New code" in the same place locks everybody out until they enter it.
+# It is made for a home, shop or office network. What is sent is not encrypted, so do not open the port to the internet.
+use "std/app"
+use "std/server"
+use "std/crypto"
+use "std/qr"
+use "std/window"
+use "std/text"
+use "std/file"
+
+extern _startup "ws2_32.dll" "WSAStartup" (i32, ptr) i32
+extern _socket "ws2_32.dll" "socket" (i32, i32, i32) i64
+extern _option "ws2_32.dll" "setsockopt" (i64, i32, i32, ptr, i32) i32
+extern _bind "ws2_32.dll" "bind" (i64, ptr, i32) i32
+extern _listen "ws2_32.dll" "listen" (i64, i32) i32
+extern _accept "ws2_32.dll" "accept" (i64, ptr, ptr) i64
+extern _receive "ws2_32.dll" "recv" (i64, ptr, i32, i32) i32
+extern _send "ws2_32.dll" "send" (i64, ptr, i32, i32) i32
+extern _shut "ws2_32.dll" "shutdown" (i64, i32) i32
+extern _close "ws2_32.dll" "closesocket" (i64) i32
+extern _connect "ws2_32.dll" "connect" (i64, ptr, i32) i32
+extern _own_name "ws2_32.dll" "getsockname" (i64, ptr, ptr) i32
+extern _tell "ws2_32.dll" "WSAAsyncSelect" (i64, ptr, i32, i32) i32       # Windows tells our window what happens on it: nothing ever waits
+extern _name_of "ws2_32.dll" "gethostname" (ptr, i32) i32
+extern _host "ws2_32.dll" "gethostbyname" (ptr) ptr
+extern _temp "kernel32.dll" "GetTempPathW" (i32, ptr) i32
+
+const _JS = embed("share.js")
+const _CSS = embed("share.css")
+const _FIRST = 0x8001            # messages for our window, one number for each connection
+const _MANY = 0x3000
+
+struct _Link                     # one connection of a browser
+  socket i64
+  number i32
+  from str
+  data Text
+  stop i32                       # where the headers end, -1: not here yet
+  need i32
+  request Request
+  out str
+  at i32
+  sent bool
+  begun i32
+end
+
+struct _Guest                    # one tab of a browser
+  key str
+  person i32                     # 0: away for long, what they had typed is forgotten
+  seen i32
+  n i32                          # the number of the picture they have: a click on an older one is not carried out
+  version i64
+  page i32
+  waits Part                     # the button that wants a file from them
+  kinds str
+  file str                       # one for them to save
+  file_name str
+  token str
+  fresh_file bool
+end
+
+global _port = 0
+global _network = false
+global _listener i64 = -1
+global _failed = false
+global _links _Link[]
+global _numbers = 0
+global _guests _Guest[]
+global _code = ""
+global _secret = ""
+global _wrong_at i32[]
+global _wrong_from str[]
+global _pictures str[]
+global _tag = ""
+
+fn share_app(port): _share(port, true)
+fn share_app_here(port): _share(port, false)
+
+fn _share(port, network bool)
+  _port = port
+  _network = network
+  on_start(_start)
+end
+
+fn _start()
+  _tag = substr(sha256(_JS + _CSS + _colors() + app_title()), 0, 8)
+  app_corner(0xE8EA, by_language("Телефоннан кіру|Вход с телефона|Open on a phone"), _show_way)
+  if app_window() != null
+    on_message(_hear)
+    every(1000, _tidy)
+  end
+  if _read_key(): _open_door()
+end
+
+# From now on others can come in, until _shut_door; share.dat keeps that for the next time.
+fn _open_door()
+  if app_window() == null or _listener != -1: ret           # a test without a window
+  _failed = not _begin()
+  if not _failed: ret
+  _close(_listener)
+  _listener = -1
+  say(_busy())
+end
+
+fn _shut_door()
+  _close(_listener)
+  _listener = -1
+  for l in _links: _close(l.socket)
+  _links = new _Link[0]
+  _all_leave()
+  delete_file("share.dat")
+  _code = ""
+  close_panel()
+end
+
+fn _all_leave()
+  for g in _guests: if g.person > 0: app_leaves(g.person)
+  _guests = new _Guest[0]
+end
+
+fn _busy() str = by_language("Порт бос емес, басқа бағдарлама ұстап тұр: |Порт занят другой программой: |Another program uses the port: ") + str(_port)
+
+fn _place(a, b, c, d, port) bytes
+  p = new bytes[16]
+  p[0] = 2
+  p[2] = port >> 8
+  p[3] = port
+  p[4] = a
+  p[5] = b
+  p[6] = c
+  p[7] = d
+  ret p
+end
+
+global _awake = false
+fn _wake()                           # the network part of Windows
+  if _awake: ret
+  _awake = true
+  about = new bytes[408]
+  _startup(0x202, about)
+end
+
+fn _begin() bool
+  _wake()
+  _listener = _socket(2, 1, 6)
+  let on i32[1]
+  on[0] = 1
+  _option(_listener, 0xFFFF, -5, on, 4)          # nobody else can take the port over
+  place = _place(0, 0, 0, 0, _port) if _network else _place(127, 0, 0, 1, _port)
+  if _bind(_listener, place, 16) != 0: ret false
+  if _tell(_listener, app_window(), _FIRST, 8) != 0: ret false
+  ret _listen(_listener, 64) == 0
+end
+
+# --- the code that lets people in ---
+fn _read_key() bool
+  s = read_file("share.dat")
+  if s == null: ret false
+  l = split(replace(s, "\r", ""), "\n")
+  if len(l) < 2 or len(l[0]) != 8 or len(l[1]) != 64: ret false
+  _code = l[0]
+  _secret = l[1]
+  ret true
+end
+
+fn _new_key()
+  _code = ""
+  while len(_code) < 8
+    b = int(random_bytes(1)[0])
+    if b < 250: _code += str(b % 10)
+  end
+  _secret = random_token(32)
+  if not write_file("share.dat", _code + "\n" + _secret + "\n"): print("share.dat was not written: the code will be another one next time")
+end
+
+fn share_code() str = _code
+
+fn _spaced() str = substr(_code, 0, 4) + " " + substr(_code, 4, 4)
+
+# The address of this computer in its network. Nothing is sent for that.
+fn _address() str
+  if not _network: ret "localhost"
+  _wake()
+  s = _socket(2, 2, 17)
+  p = _place(8, 8, 8, 8, 53)
+  size = 16
+  ok = _connect(s, p, 16) == 0
+  if ok: ok = _own_name(s, p, addr(size)) == 0
+  _close(s)
+  ret f"{int(p[4])}.{int(p[5])}.{int(p[6])}.{int(p[7])}" if ok else ""
+end
+
+# Its other addresses: with a second network or a VPN the first one may be the wrong one.
+fn _others(first str) str[]
+  out = new str[0]
+  let name bytes[256]
+  if _name_of(name, 256) != 0: ret out
+  h = _host(name)
+  if h == null: ret out
+  list = pointer(i64(load(h + 24)) & 0xFFFFFFFF | i64(load(h + 28)) << 32)
+  for i in 8
+    p = pointer(i64(load(list + i * 8)) & 0xFFFFFFFF | i64(load(list + i * 8 + 4)) << 32)
+    if p == null: break
+    s = f"{int(p[0])}.{int(p[1])}.{int(p[2])}.{int(p[3])}"
+    if s != first: push(out, s)
+  end
+  ret out
+end
+
+global _way bool[][]
+
+fn _show_way()
+  first = _code == ""
+  if first: _new_key()
+  _open_door()
+  g = panel(by_language("Телефоннан кіру|Вход с телефона|Open on a phone"))
+  g._wide = 420
+  where = _address()
+  if _failed: words(_busy())
+  elif where == "": words(by_language("Бұл компьютер желіге қосылмаған. Wi-Fi-ға қосыңыз.|Компьютер не подключён к сети. Подключите Wi-Fi.|This computer is not in a network. Connect it to Wi-Fi."))
+  else
+    url = f"http://{where}:{_port}"
+    _way = qr_code(url + "/#" + _code)
+    words(by_language("Телефон осы компьютермен бір Wi-Fi-да болсын. Камераны суретке бағыттаңыз.|Телефон должен быть в той же сети Wi-Fi. Наведите камеру на рисунок.|The phone must be in the same Wi-Fi. Point its camera at the picture."))
+    canvas(210, _draw_way)
+    words(by_language("Немесе браузерде мына мекенжайды ашып, кодты жазыңыз:|Или откройте в браузере адрес и введите код:|Or open this address in a browser and enter the code:"))
+    heading(url)
+    heading(by_language("Код: |Код: |Code: ") + _spaced())
+    others = _others(where) if _network else null
+    for i, o in others: others[i] = f"http://{o}:{_port}"
+    if len(others) > 0: words(by_language("Ашылмаса, мынаны көріңіз: |Если не открывается, попробуйте: |If it does not open, try: ") + join(others, "  "))
+    if first and _network: words(by_language("Windows рұқсат сұраса, «Рұқсат беру» дегенді басыңыз.|Если Windows спросит разрешение, нажмите «Разрешить доступ».|If Windows asks, press \"Allow access\"."))
+    many = 0
+    for q in _guests: if time_ms() - q.seen < 15000: many += 1
+    words(by_language("Қазір қосулы: |Сейчас подключено: |Connected now: ") + str(many))
+  end
+  row()
+  if not _failed and where != ""
+    button(by_language("Жаңа код|Новый код|New code"), _ask_new_code).main = false
+    button(by_language("Тоқтату|Остановить|Stop"), _ask_stop).main = false
+  end
+  space()
+  button(app_word(28), close_panel).main = true
+  end_panel()
+  open_panel(g)
+end
+
+fn _draw_way(x, y, w, h): draw_qr(_way, x, y, w, h)
+
+fn _ask_new_code(): ask_first(by_language("Жаңа код жасалсын ба? Қосылып тұрғандардың бәрі қайта кіруі керек болады.|Создать новый код? Всем придётся войти заново.|Make a new code? Everybody will have to enter again."), _change_code)
+
+fn _ask_stop(): ask_first(by_language("Телефоннан кіруді тоқтатамыз ба? Қосылып тұрғандар шығып қалады.|Закрыть вход с телефона? Все подключённые выйдут.|Stop it? Everybody who is connected will be out."), _shut_door)
+
+fn _change_code()
+  _new_key()
+  _all_leave()
+  close_panel()
+  _show_way()
+end
+
+# --- connections ---
+fn _hear(message, a i64, b i64) bool
+  if message < _FIRST or message > _FIRST + _MANY: ret false
+  what = int(b & 0xFFFF)
+  if message == _FIRST
+    if what == 8: _new_link()
+    ret true
+  end
+  let l _Link = null
+  for q in _links: if q.number == message: l = q
+  if l == null: ret true
+  if what == 1 and not l.sent and l.out == null: _more_came(l)
+  elif what == 2 and l.out != null and not l.sent: _send_on(l)
+  elif what == 32: _end(l)
+  ret true
+end
+
+fn _new_link()
+  place = new bytes[16]
+  size = 16
+  s = _accept(_listener, place, addr(size))
+  if s == -1: ret
+  from = f"{int(place[4])}.{int(place[5])}.{int(place[6])}.{int(place[7])}"
+  same = 0
+  for l in _links: if l.from == from: same += 1
+  if same >= 40 or len(_links) >= 200            # one device cannot take all the places
+    _close(s)
+    ret
+  end
+  _numbers = _numbers % (_MANY - 1) + 1
+  l = new _Link
+  l.socket = s
+  l.number = _FIRST + _numbers
+  l.from = from
+  l.data = new_text()
+  l.stop = -1
+  l.begun = time_ms()
+  push(_links, l)
+  _tell(s, app_window(), l.number, 1 | 2 | 32)
+end
+
+fn _end(l _Link)
+  _close(l.socket)
+  rest = new _Link[0]
+  for q in _links: if q != l: push(rest, q)
+  _links = rest
+end
+
+fn _more_came(l _Link)
+  part = alloc(65536)
+  n = _receive(l.socket, part, 65536, 0)
+  if n > 0: add(l.data, str_from(part, n))
+  free(part)
+  if n <= 0: ret
+  if l.stop < 0
+    s = text_str(l.data)
+    l.stop = find(s, "\r\n\r\n")
+    if l.stop < 0
+      if l.data.size > MOST_HEADERS: _give(l, Reply(413, "text/plain", "The headers are too long", ""), "GET")
+      ret
+    end
+    l.request = new Request
+    refusal = read_head(s, l.stop, l.request, _network, _port)
+    if refusal == null and body_size(l.request) > 65536 and _who(l.request) == "": refusal = Reply(413, "text/plain", "The body is too long", "")
+    if refusal != null
+      _give(l, refusal, "GET")
+      ret
+    end
+    l.need = l.stop + 4 + body_size(l.request)
+  end
+  if l.data.size < l.need: ret
+  l.request.body = substr(text_str(l.data), l.stop + 4, l.need - l.stop - 4)
+  l.data = new_text()
+  _give(l, share_answer(l.request, l.from), l.request.method)
+end
+
+fn _give(l _Link, r Reply, method str)
+  l.out = reply_text(r, method)
+  l.begun = time_ms()
+  _send_on(l)
+end
+
+fn _send_on(l _Link)
+  let p ptr = l.out
+  while l.at < len(l.out)
+    n = _send(l.socket, p + l.at, len(l.out) - l.at, 0)
+    if n <= 0: ret                               # Windows tells when it can go on
+    l.at += n
+    l.begun = time_ms()
+  end
+  l.sent = true
+  _shut(l.socket, 1)
+end
+
+fn _tidy()
+  late = new _Link[0]
+  for l in _links: if time_ms() - l.begun > (5000 if l.sent else 20000): push(late, l)
+  for l in late: _end(l)
+  stay = new _Guest[0]
+  for g in _guests
+    away = time_ms() - g.seen
+    if away > 600000: g.file = null
+    if away > 1800000 and g.person > 0 and g.person != person()
+      app_leaves(g.person)
+      g.person = 0
+    end
+    if away < 86400000 or g.person > 0: push(stay, g)
+  end
+  if len(stay) != len(_guests): _guests = stay
+end
+
+# --- what browsers ask for ---
+const _SAFE = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n"
+const _NOW = "Cache-Control: no-store\r\n"
+const _LONG = "Cache-Control: max-age=31536000\r\n"
+
+# A request of a browser at the address `from`. Public so that a test can ask without a network.
+fn share_answer(r Request, from str) Reply
+  if r.path == "/a.js": ret Reply(200, "text/javascript", _JS, _LONG)
+  if r.path == "/a.css": ret Reply(200, "text/css", _colors() + _CSS, _LONG)
+  if r.path == "/icon.svg": ret Reply(200, "image/svg+xml", _sign(), _LONG)
+  if r.path == "/enter" and r.method == "POST": ret _enter(r, from)
+  id = _who(r)
+  if r.path == "/": ret _door("", 200) if id == "" else _shell()
+  if id == "": ret Reply(401, "text/plain", "", _NOW)
+  if r.path == "/got": ret _file_for(r, id)
+  if r.path == "/pic": ret _picture(int(query(r, "i")))
+  if r.method != "POST": ret not_found()
+  if r.path == "/leave": ret Reply(303, "text/plain", "", f"Location: /\r\nSet-Cookie: ail{_port}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict\r\n")
+  tab = header(r, "X-Tab")
+  if len(tab) != 24: ret Reply(400, "text/plain", "", _NOW)
+  g = _guest(id + tab)
+  g.seen = time_ms()
+  if r.path == "/new": ret Reply(200, "text/plain", "0" if g.person > 0 and g.version == app_version() else "1", _NOW)
+  if r.path == "/do" or r.path == "/file"
+    before = person()
+    at = form(r, "at") if r.path == "/do" else ""
+    if g.page < 0 and at != "": g.page = int(at)
+    _come(g)
+    if r.path == "/do": _do(r, g)
+    else: _take_file(r, g)
+    s = _seen(g)
+    app_turn(before)
+    ret Reply(200, "text/html", s, _NOW)
+  end
+  ret not_found()
+end
+
+fn _guest(key str) _Guest
+  for g in _guests: if g.key == key: ret g
+  if len(_guests) >= 200                         # the one who was away for the longest time goes
+    old = 0
+    for i, g in _guests: if time_ms() - g.seen > time_ms() - _guests[old].seen: old = i
+    if _guests[old].person > 0: app_leaves(_guests[old].person)
+    _guests[old] = _guests[len(_guests) - 1]
+    pop(_guests)
+  end
+  g = new _Guest
+  g.key = key
+  g.page = -1
+  push(_guests, g)
+  ret g
+end
+
+# Their turn. Those who were away for long begin at the page where they were.
+fn _come(g _Guest)
+  if g.person > 0
+    app_turn(g.person)
+    ret
+  end
+  g.person = app_person(substr(g.key, 0, 32))
+  app_turn(g.person)
+  g.version = app_version()
+  if g.page >= 0: app_go(g.page)
+end
+
+fn _who(r Request) str                # the owner of a right cookie, "" without one
+  name = f"ail{_port}="
+  for part in split(header(r, "Cookie"), ";")
+    c = trim(part)
+    if not starts(c, name): continue
+    v = split(substr(c, len(name), len(c)), ".")
+    if len(v) != 2 or len(v[0]) != 32: continue
+    if same_text(hmac_sha256(_secret, v[0]), v[1]): ret v[0]
+  end
+  ret ""
+end
+
+fn _enter(r Request, from str) Reply
+  at = new i32[0]
+  who = new str[0]
+  own = 0
+  for i, t in _wrong_at                          # what was wrong in the last minute
+    if time_ms() - t > 60000: continue
+    push(at, t)
+    push(who, _wrong_from[i])
+    if _wrong_from[i] == from: own += 1
+  end
+  _wrong_at = at
+  _wrong_from = who
+  if own >= 5 or len(at) >= 20: ret _door(by_language("Қате код тым көп жазылды. Бір минуттан кейін қайталаңыз.|Слишком много неверных кодов. Повторите через минуту.|Too many wrong codes. Try again in a minute."), 429)
+  code = new_text()
+  for c in form(r, "code"): if c >= '0' and c <= '9': add_byte(code, int(c))
+  if not same_text(text_str(code), _code)
+    push(_wrong_at, time_ms())
+    push(_wrong_from, from)
+    ret _door(by_language("Код дұрыс емес|Неверный код|This is not the code"), 401)
+  end
+  id = random_token(16)
+  mac = hmac_sha256(_secret, id)
+  ret Reply(303, "text/plain", "", f"Location: /\r\nSet-Cookie: ail{_port}={id}.{mac}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict\r\n")
+end
+
+fn _html(inside str, status) Reply
+  s = "<!doctype html><html lang='" + app_language_now() + "'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
+  s += "<meta name='theme-color' content='" + _color(app_colors()[2]) + "'><title>" + escape(app_title()) + "</title><link rel='icon' href='/icon.svg?" + _tag + "'><link rel='stylesheet' href='/a.css?" + _tag + "'>"
+  ret Reply(status, "text/html", s + inside + "<script src='/a.js?" + _tag + "'></script>", _SAFE + _NOW)
+end
+
+fn _door(wrong str, status) Reply
+  s = "<form id='door' method='post' action='/enter'><img src='/icon.svg' alt='' width='56' height='56'><h1>" + escape(app_title()) + "</h1><label for='code'>"
+  s += by_language("Кіру коды|Код входа|Code") + "</label><input id='code' name='code' inputmode='numeric' autocomplete='off' maxlength='12' required autofocus>"
+  if wrong != "": s += "<small class='err' role='alert'>" + escape(wrong) + "</small>"
+  s += "<button class='btn main'>" + by_language("Кіру|Войти|Enter") + "</button><p>" + by_language("Код негізгі компьютерде, «Телефоннан кіру» деген жерде тұр.|Код показан на главном компьютере, в разделе «Вход с телефона».|The code is on the main computer, under \"Open on a phone\".")
+  ret _html(s + "</p></form>", status)
+end
+
+fn _shell() Reply = _html("<div id='app' data-n='0'></div><div id='lost' hidden>" + by_language("Байланыс үзілді. Қайта қосылып жатыр…|Связь прервалась. Подключаемся…|The connection is lost. Trying again…") + "</div><div id='note' role='status' hidden></div>", 200)
+
+fn _color(c) str = "#" + hex(_three(c >> 16 & 255, c >> 8 & 255, c & 255))
+
+fn _three(a, b, c) str
+  p = new bytes[4]
+  p[0] = a
+  p[1] = b
+  p[2] = c
+  ret str_from(p, 3)
+end
+
+fn _colors() str
+  s = ":root{color-scheme:" + ("dark" if app_is_dark() else "light")
+  names = ["a", "back", "face", "ink", "soft", "edge", "bad"]
+  for i, c in app_colors(): s += ";--" + (names[i] if i < 7 else "c" + str(i - 7)) + ":" + _color(c)
+  ret s + "}\n"
+end
+
+# The picture of the program in a tab and on the first screen of a phone: its first letter.
+fn _sign() str
+  t = app_title()
+  n = 1
+  while n < len(t) and int(t[n]) & 0xC0 == 0x80: n += 1
+  ret "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='" + _color(app_colors()[0]) + "'/><text x='32' y='45' font-family='sans-serif' font-size='36' font-weight='bold' text-anchor='middle' fill='#fff'>" + escape(upper(substr(t, 0, n))) + "</text></svg>"
+end
+
+fn _picture(i) Reply
+  if i < 0 or i >= len(_pictures): ret not_found()
+  data = read_file(_pictures[i])
+  if data == null: ret not_found()
+  end_ = lower(ends_of(_pictures[i]))
+  ret Reply(200, "image/png" if end_ == ".png" else "image/gif" if end_ == ".gif" else "image/bmp" if end_ == ".bmp" else "image/jpeg", data, _NOW)
+end
+
+fn _file_for(r Request, id str) Reply
+  want = query(r, "t")
+  for g in _guests
+    if not starts(g.key, id) or g.file == null or len(want) != 32 or g.token != want: continue
+    end_ = lower(ends_of(g.file_name))
+    type = "application/pdf" if end_ == ".pdf" else "text/csv" if end_ == ".csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if end_ == ".xlsx" else "application/octet-stream"
+    ret Reply(200, type, g.file, _NOW + "Content-Disposition: attachment; filename*=UTF-8''" + encode_url(g.file_name) + "\r\n")
+  end
+  ret not_found()
+end
+
+# --- what they do ---
+fn _do(r Request, g _Guest)
+  late = g.version != app_version()
+  ops = split(r.body, "&")
+  right = false
+  for o in ops: if o == "n=" + str(g.n): right = true
+  if right
+    for o in ops
+      at = find(o, "=")
+      if at < 0: continue
+      name = substr(o, 0, at)
+      value = _plain(decode_url(substr(o, at + 1, len(o))))
+      dot = find(name, ".")
+      _one(g, substr(name, 0, dot) if dot >= 0 else name, substr(name, dot + 1, len(name)) if dot >= 0 else "", value)
+    end
+  end
+  g.page = app_open()
+  if len(app_panels()) == 0
+    if late: app_refresh()
+    g.version = app_version()
+  elif not late: g.version = app_version()
+end
+
+# What came as text: no control characters, no broken letters, not without end.
+fn _plain(s str) str
+  t = new_text()
+  i = 0
+  while i < len(s) and i < 100000
+    c = int(s[i])
+    n = 1 if c < 128 else 2 if c >= 0xC2 and c < 0xE0 else 3 if c >= 0xE0 and c < 0xF0 else 4 if c >= 0xF0 and c < 0xF5 else 0
+    good = n > 0 and i + n <= len(s) and (c >= 32 or c == 10 or c == 9) and c != 127
+    for k in 1..n: if good and int(s[i + k]) & 0xC0 != 0x80: good = false
+    if good: add(t, substr(s, i, n))
+    i += n if good else 1
+  end
+  ret text_str(t)
+end
+
+# "a12" the 12th part of the page, "b3" of the first panel, "c0" of the one over it. Only what is in front can be used.
+fn _part_of(id str) Part
+  if len(id) < 2 or len(id) > 6 or int(id[0]) - 'a' != len(app_panels()): ret null
+  for i, c in id: if i > 0 and (c < '0' or c > '9'): ret null
+  i = int(substr(id, 1, len(id)))
+  g = app_active()
+  ret g.parts[i] if i < len(g.parts) else null
+end
+
+fn _one(g _Guest, what str, id str, value str)
+  if what == "n" or what == "at": ret
+  if g.waits != null
+    if what == "nofile": g.waits = null
+    ret
+  end
+  if what == "go"
+    app_go(int(value))
+    ret
+  end
+  if what == "corner"
+    app_press_corner(int(value))
+    ret
+  end
+  if what == "close"
+    if len(app_panels()) > 0: close_panel()
+    ret
+  end
+  if what == "fresh": ret                        # _do reads everything again
+  p = _part_of(id)
+  if p == null: ret
+  if what == "more" and p.kind == "table": p._out = min(max(p._out, 100) + 200, 100000)
+  elif what in ["type", "left", "pick", "tick", "sort", "row", "click", "enter"]
+    if what == "row" or what == "click" or what == "enter": _press(g, p, what, value)
+    else: app_act(p, what, value)
+  end
+end
+
+fn _temp_path() str
+  let p bytes[1040]
+  _temp(520, p)
+  ret from_wide(p) + "ail-" + random_token(12)
+end
+
+# A button may give a file or want one.
+fn _press(g _Guest, p Part, what str, value str)
+  path = _temp_path()
+  app_save_to(path)
+  app_act(p, what, value)
+  if app_saved() != ""
+    whole = path + ends_of(app_saved())
+    data = read_file(whole)
+    if data != null
+      g.file = data
+      g.file_name = app_saved()
+      g.token = random_token(16)
+      g.fresh_file = true
+      delete_file(whole)
+    end
+  end
+  kinds = app_wanted()
+  if kinds != "" and what == "click"
+    g.waits = p
+    g.kinds = kinds
+  end
+end
+
+fn _take_file(r Request, g _Guest)
+  p = g.waits
+  g.waits = null
+  if p == null: ret
+  end_ = lower(ends_of(_plain(decode_url(header(r, "X-Name")))))
+  if end_ == "" or end_ not in _ends(g.kinds)
+    say(by_language("Бұл файлдың түрі келмейді|Этот файл не подходит|This kind of file does not fit"))
+    ret
+  end
+  path = _temp_path() + end_
+  if not write_file(path, r.body): ret
+  app_give(path)
+  _press(g, p, "click", "")
+  app_give(null)
+  delete_file(path)
+  g.version = app_version()
+end
+
+# "Excel, CSV|*.xlsx;*.csv" gives .xlsx .csv; *.* gives nothing, as a program or a script is never taken.
+fn _ends(kinds str) str[]
+  out = new str[0]
+  for i, k in split(kinds, "|")
+    if i % 2 == 0: continue
+    for e in split(k, ";"): if len(ends_of(e)) > 1 and ends_of(e) != ".*": push(out, lower(ends_of(e)))
+  end
+  ret out
+end
+
+# --- how it is seen: HTML ---
+global _ICONS i32[] = [0xE710, 0xE74D, 0xE70F, 0xE749, 0xE721, 0xE80F, 0xE787, 0xE77B, 0xE7BF, 0xE719, 0xE9D2, 0xE713, 0xE715, 0xE717, 0xE8EA, 0xE896, 0xE8E5, 0xEA90, 0xE711, 0xE73E, 0xF3B1, 0xE716, 0xE823, 0xE8F1]
+global _LINES str[] = ["M12 5v14M5 12h14", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6", "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3", "M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z",
+  "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 0 0 0-13M15.5 15.5L20 20", "M4 11l8-7 8 7M6 10v10h4v-6h4v6h4V10", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4", "M12 4a4 4 0 1 0 0 8a4 4 0 0 0 0-8M4 21c0-5 4-7 8-7s8 2 8 7",
+  "M3 4h3l2.5 11h10L21 7H7M9.5 18a1 1 0 1 0 0 2a1 1 0 0 0 0-2M17 18a1 1 0 1 0 0 2a1 1 0 0 0 0-2", "M5 8h14v12H5zM9 8V6a3 3 0 0 1 6 0v2", "M4 4v16h16M8 16v-4M12 16V8M16 16v-6",
+  "M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4a2 2 0 0 0 0-4M9 15a2 2 0 1 0 0 4a2 2 0 0 0 0-4", "M4 6h16v12H4zM4 7l8 6 8-6", "M6 4h3l2 5-2 1.5a11 11 0 0 0 4.5 4.5L15 13l5 2v3a2 2 0 0 1-2 2A14 14 0 0 1 4 6a2 2 0 0 1 2-2z",
+  "M8 3h8v18H8zM11 18h2", "M12 4v12M7 11l5 5 5-5M5 20h14", "M14 3H6v18h12V7zM14 3v4h4M12 18v-6M9.5 14.5L12 12l2.5 2.5", "M14 3H6v18h12V7zM14 3v4h4M9 13h6M9 17h6", "M6 6l12 12M18 6L6 18", "M5 12.5l5 5L19 7", "M10 4H5v16h5M14 8l4 4-4 4M18 12H9",
+  "M9 5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 0 0 0-7M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M15.5 5.3a3.5 3.5 0 0 1 0 6.4M17.5 14.4c2.5.9 4 2.8 4 5.6", "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17M12 7v5l3.5 2", "M4 5h4v15H4zM8 5h4v15H8zM13.5 5.5l3.8-1 3.7 14.5-3.8 1z"]
+
+fn _icon(code) str
+  for i, c in _ICONS: if c == code: ret "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='" + _LINES[i] + "'/></svg>"
+  ret ""
+end
+
+fn _seen(g _Guest) str
+  t = new_text()
+  panels = app_panels()
+  add(t, f"<div id='app' data-n='{g.n + 1}' data-p='{len(panels)}'")
+  g.n += 1
+  note = app_note()
+  if note != "": add(t, " data-note='" + escape(note) + "'")
+  if g.fresh_file: add(t, " data-get='/got?t=" + g.token + "'")
+  g.fresh_file = false
+  add(t, ">")
+  pages = app_pages()
+  shown = app_seen()
+  if len(shown) > 1
+    add(t, "<nav><b>" + escape(app_title()) + "</b>")
+    for i in shown
+      q = pages[i]
+      add(t, f"<button data-do='go' data-v='{i}'" + (" class='on' aria-current='page'" if i == app_open() else "") + ">")
+      sign = _icon(q.icon)
+      if sign == ""
+        n = 1
+        while n < len(q.name) and int(q.name[n]) & 0xC0 == 0x80: n += 1
+        sign = "<i>" + escape(substr(q.name, 0, n)) + "</i>"
+      end
+      add(t, sign + "<span>" + escape(q.name) + "</span></button>")
+    end
+    add(t, "</nav>")
+  end
+  here = pages[app_open()]
+  add(t, "<main" + (" class='narrow'" if here._narrow else "") + (" inert" if len(panels) > 0 or g.waits != null else "") + ">")
+  if not here._narrow
+    add(t, "<header><h1>" + escape(here.name) + "</h1>")
+    signs = 0
+    for i in app_corners()
+      name = app_corner_word(i)
+      if name == "": continue
+      signs += 1
+      add(t, f"<button data-do='corner' data-v='{i}'>" + _icon(app_corner_icon(i)) + "<span>" + escape(name) + "</span></button>")
+    end
+    if signs == 0: add(t, "<form method='post' action='/leave'><button title='" + by_language("Шығу|Выйти|Leave") + "'>" + _icon(0xF3B1) + "</button></form>")
+    add(t, "</header>")
+  end
+  _parts(t, pages[app_open()], "a")
+  add(t, "</main>")
+  for i, q in panels
+    add(t, f"<div class='over' data-k='{q._key}'><section class='panel' role='dialog' aria-modal='true' style='max-width:{q._wide}px'" + (" inert" if i + 1 < len(panels) or g.waits != null else "") + ">")
+    if q.name != "": add(t, "<header><h2>" + escape(q.name) + "</h2><button data-do='close' title='" + escape(app_word(28)) + "'>" + _icon(0xE711) + "</button></header>")
+    _parts(t, q, chr('b' + i))
+    add(t, "</section></div>")
+  end
+  if g.waits != null
+    add(t, "<div class='over' data-k='file'><section class='panel' role='dialog' aria-modal='true' style='max-width:420px'><header><h2>" + by_language("Файлды таңдаңыз|Выберите файл|Choose the file") + "</h2></header><input type='file' id='file' accept='" + escape(join(_ends(g.kinds), ",")) + "'>")
+    add(t, "<div class='row'><div style='flex:1'></div><button class='btn' data-do='nofile'>" + escape(app_word(3)) + "</button></div></section></div>")
+  end
+  add(t, "</div>")
+  ret text_str(t)
+end
+
+fn _parts(t Text, g Page, letter str)
+  app_ready(g)
+  n = len(g.parts)
+  i = 0
+  while i < n                                    # the same rows as in the window
+    p = g.parts[i]
+    if p.hidden
+      i += 1
+      continue
+    end
+    j = i + 1
+    while j < n
+      q = g.parts[j]
+      if not q.hidden and not (p._row != 0 and q._row == p._row) and not (p._row == 0 and q._row == 0 and p.kind == q.kind and p.kind in ["button", "card"]): break
+      j += 1
+    end
+    add(t, "<div class='row'>")
+    for k in i..j: if not g.parts[k].hidden: _part(t, g.parts[k], letter + str(k), g._over)
+    add(t, "</div>")
+    i = j
+  end
+end
+
+fn _share_of(p Part, least) str = f" style='flex:{p.wide * 100:.0f} 1 {least}px'"
+
+fn _part(t Text, p Part, id str, over bool)
+  tip = " title='" + escape(p.tip) + "'" if p.tip != "" and p.kind not in ["table", "search"] else ""
+  if p.kind == "heading": add(t, f"<h3 id='{id}'>" + escape(p.label) + "</h3>")
+  elif p.kind == "words": add(t, f"<p id='{id}'" + (" style='color:" + _color(p.color) + "'" if p.color != 0 else "") + ">" + escape(p.text) + "</p>")
+  elif p.kind == "button"
+    add(t, f"<button id='{id}' data-do='click' class='btn" + (" main" if p.main else " bad" if p.bad else "") + (" sign" if p.label == "" else "") + "'" + tip + (" aria-label='" + escape(p.tip) + "'" if p.label == "" else "") + (" disabled" if app_off(p) else "") + ">")
+    add(t, (_icon(p.icon) if p.icon != 0 else "") + escape(p.label) + "</button>")
+  elif p.kind == "tick"
+    add(t, "<label class='tick'" + tip + f"><input type='checkbox' id='{id}' data-do='tick'" + (" checked" if p.on else "") + (" disabled" if p.off else "") + "><span>" + escape(p.label) + "</span></label>")
+  elif p.kind == "card"
+    add(t, f"<div class='card' id='{id}'" + _share_of(p, 150) + tip + "><span>" + escape(p.label) + "</span><b" + (" style='color:" + _color(p.color) + "'" if p.color != 0 else "") + ">" + escape(p.text) + "</b></div>")
+  elif p.kind == "table": _table(t, p, id)
+  elif p.kind == "chart": _chart(t, p, id)
+  elif p.kind == "image"
+    at = -1
+    for i, x in _pictures: if x == p.label: at = i
+    if at < 0
+      push(_pictures, p.label)
+      at = len(_pictures) - 1
+    end
+    add(t, f"<img id='{id}' src='/pic?i={at}' height='{p.tall}' alt=''>")
+  elif p.kind == "space": add(t, f"<div class='space' style='flex:{p.wide * 100:.0f} 1 0px'></div>")
+  elif p.kind != "canvas": _field(t, p, id, tip)
+end
+
+fn _field(t Text, p Part, id str, tip str)
+  mark = f" id='{id}'" + (" disabled" if p.off else "") + (" aria-invalid='true'" if p.error != "" else "") + (" data-f='1'" if p == app_focus() else "")
+  if p.kind == "search"
+    add(t, "<label class='search'" + _share_of(p, 200) + ">" + _icon(0xE721) + "<input type='search'" + mark + " data-do='type' autocomplete='off' placeholder='" + escape(p.tip) + "' aria-label='" + escape(p.tip) + "' value='" + escape(p._typed) + "'></label>")
+    ret
+  end
+  add(t, "<label class='field'" + _share_of(p, 220 if p.kind == "area" else 150) + tip + "><span>" + escape(p.label) + "</span>")
+  if p.kind == "area": add(t, "<textarea" + mark + " data-do='type' rows='4'>\n" + escape(p._typed) + "</textarea>")
+  elif p.kind == "pick"
+    add(t, "<select" + mark + " data-do='pick'><option value=''" + (" selected" if p.chosen < 0 else "") + ">" + escape(app_word(17)) + "</option>")
+    for i, c in p.choices: add(t, "<option" + (" selected" if i == p.chosen else "") + ">" + escape(c) + "</option>")
+    add(t, "</select>")
+  elif p.kind == "day": add(t, "<input type='date'" + mark + " data-do='type' value='" + escape(p.text) + "'>")
+  else: add(t, ("<input type='password' autocomplete='new-password'" if p.secret else "<input type='text' autocomplete='off'") + mark + " data-do='type'" + (" inputmode='decimal'" if p.kind == "number" else "") + " placeholder='" + escape(p.tip) + "' value='" + escape(p._typed) + "'>")
+  if p.error != "": add(t, "<small class='err' role='alert'>" + escape(p.error) + "</small>")
+  add(t, "</label>")
+end
+
+fn _amount(kind str) bool = kind in ["number", "money", "price"]
+
+fn _table(t Text, p Part, id str)
+  app_table(p)
+  add(t, f"<div class='table' id='{id}'" + _share_of(p, 300) + ">")
+  if p.label != "": add(t, "<h3>" + escape(p.label) + "</h3>")
+  add(t, "<table" + (" class='first-day'" if p._kinds[0] == "day" else "") + "><thead><tr>")
+  for i, h in p.names
+    add(t, f"<th data-do='sort' data-v='{i}' class='" + ("num" if _amount(p._kinds[i]) else "") + (" up" if p._sort == i + 1 else " down" if p._sort == -(i + 1) else "") + "'>" + escape(h) + "</th>")
+  end
+  add(t, "</tr></thead><tbody>")
+  most = min(max(p._out, 100), len(p._order))
+  can = p.opened != null or p.changed != null
+  for k in most
+    r = p.rows[p._order[k]]
+    add(t, f"<tr data-v='{k}'" + (" data-do='row' tabindex='0'" if can else "") + (" class='on'" if p._order[k] == p.chosen else "") + ">")
+    for i, kind in p._kinds
+      v = r[i] if i < len(r) and r[i] != null else ""
+      if kind == "yes": add(t, "<td class='yes' data-h='" + escape(p.names[i]) + "'>" + (_icon(0xE73E) if v != "" and v != "0" else "") + "</td>")
+      else: add(t, "<td" + (" class='num'" if _amount(kind) else "") + " data-h='" + escape(p.names[i]) + "'>" + escape(shown_as(kind, v)) + "</td>")
+    end
+    add(t, "</tr>")
+  end
+  add(t, "</tbody>")
+  if p.totals and len(p.rows) > 0
+    add(t, "<tfoot><tr>")
+    for i, kind in p._kinds
+      if i == 0: add(t, "<td>" + escape(app_word(20)) + ": " + number_text(len(p.rows)) + "</td>")
+      elif _amount(kind) and kind != "price": add(t, "<td class='num' data-h='" + escape(p.names[i]) + "'>" + escape(shown_as(kind, plain_number(p.values[i]))) + "</td>")
+      else: add(t, "<td></td>")
+    end
+    add(t, "</tr></tfoot>")
+  end
+  add(t, "</table>")
+  if len(p.rows) == 0: add(t, "<p class='none'>" + escape(p.tip if p.tip != "" else app_word(7)) + "</p>")
+  if most < len(p._order): add(t, "<button class='btn more' data-do='more'>" + by_language("Тағы көрсету|Показать ещё|Show more") + f" ({len(p._order) - most})</button>")
+  add(t, "</div>")
+end
+
+fn _said(s str) str                  # a text in JSON
+  t = new_text()
+  add(t, "\"")
+  for c in s
+    if c == '"' or c == '\\': add_byte(t, '\\')
+    add_byte(t, int(c) if int(c) >= 32 else ' ')
+  end
+  add(t, "\"")
+  ret text_str(t)
+end
+
+fn _chart(t Text, p Part, id str)
+  s = "{\"kind\":" + _said(p.text) + ",\"units\":" + _said(app_big_units()) + ",\"comma\":" + _said("." if app_language_now() == "en" else ",") + ",\"rest\":" + _said(app_word(19)) + ",\"zero\":" + _said(money_text(0) if p.money else "0") + ",\"names\":["
+  for i, x in p.names: s += ("," if i > 0 else "") + _said(x)
+  s += "],\"lines\":["
+  for l in len(p._more) + 1
+    v = p.values if l == 0 else p._sets[l - 1]
+    s += ("," if l > 0 else "") + "{\"name\":" + _said(p.label if l == 0 else p._more[l - 1]) + ",\"v\":["
+    for i in len(p.names): s += ("," if i > 0 else "") + (plain_number(v[i]) if i < len(v) else "0")
+    s += "],\"t\":["
+    for i in len(p.names): s += ("," if i > 0 else "") + _said((money_text(v[i]) if p.money else number_text(v[i])) if i < len(v) else "0")
+    s += "]}"
+  end
+  add(t, f"<div class='chart' id='{id}'" + _share_of(p, 280) + ">" + ("<h3>" + escape(p.label) + "</h3>" if p.label != "" and (len(p._more) == 0 or p.text == "pie") else ""))
+  if len(p.values) == 0 or len(p.names) == 0: add(t, "<p class='none'>" + escape(app_word(7)) + "</p></div>")
+  else: add(t, "<div class='plot' data-c='" + escape(s + "]}") + "'></div></div>")
+end

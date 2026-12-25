@@ -1,0 +1,881 @@
+# Sound. Everything is calculated, no files are needed: 48000 numbers a second, left and right, with distance, walls that answer and passing cars that change their pitch.
+#   use "std/sound"
+#   play("coin")                      once.  Works in 3D programs, films and std/window programs
+#   s = loop("rain", 0.5)             on and on, at this loudness (1 is usual).  s.power = 0.2   s.pitch = 1.2   stop(s, 2) dies away in 2 seconds
+#   ready_sounds("crash coin")        calculates them before the game begins, else it stops for a moment when they are heard first
+#   play_at("explosion", x, y, z, 1)  in the 3D scene: far is quiet and dull, left is left.   loop_at("fire", x, y, z, 1)   loop_on("siren", model, 1) goes along with it
+#   sounds()                          the scene sounds by itself: rain, wind, fires, steps, motors, doors, blows, splashes. world(...) of std/scenes does it for you
+#   music("calm", 0.5)                calm sad happy tense epic hope; Kazakh: dombra gallop feast kui (grows for 90 s) kobyz (dark) solemn sybyzgy (wonder) mystery march funny fall (grows); music("", 0) ends it softly.  The first call of each takes up to a second: in games make it before the start
+#   play_file("my.wav", 1)   loop_file("my.wav", 1)     your own files.  place_sound(s, x, y, z) puts any of these sounds into the scene
+#   volume(0.7) for all together      space("room")   how the place answers: none room hall street forest cave      stop_all()
+#   save_sound("a.wav", 5)            the next 5 seconds into a file.  A film saved by std/film has its sound in the .mp4 by itself
+#   listen(3)                         only for programs without a window: waits 3 seconds while it sounds
+# On and on: rain drizzle wind fire sea stream fountain birds crickets city crowd road wet_road skid horn siren wipers bicycle engine1 engine2 engine3 engine4 rumble (the earth shakes) cave
+# Once: step_stone step_wood step_grass step_sand step_snow step_wet  hoof_grass hoof_stone  hit_metal hit_wood hit_glass hit_stone hit_plastic hit_rubber hit_soft (big_metal ... deeper)
+#   call_goose call_duck call_swan call_gull call_pelican feathers wing bike_bell  bark howl bleat camel
+#   crack (the ground breaks) creak (a gate) magic hiss gulp slurp sneeze
+#   door car_door latch shatter crash splash drip explosion thunder shot clap applause whoosh coin win lose bell beep click jump
+# People who speak with a voice: std/voice
+use "std/3d"
+use "std/sound_make"
+
+struct Sound
+  name str
+  power f64
+  pitch f64
+  x f64
+  y f64
+  z f64
+  near f64                  # up to so many metres it is as loud as it can be
+  on Model
+  playing bool
+  _wave Wave
+  _again bool
+  _level f64                # how loud the wave itself is, for what goes on and on
+  _placed bool
+  _voice bool
+  _dry bool                 # the place does not answer
+  _at f64
+  _left f64
+  _right f64
+  _room f64
+  _ear_l f64                # how much later each ear hears it
+  _ear_r f64
+  _dull_l f64
+  _dull_r f64
+  _keep_l f64
+  _keep_r f64
+  _far f64
+  _rush f64                 # its pitch changes when it comes or goes
+  _fade f64
+  _fade_by f64
+  _new bool
+end
+
+struct _Hum
+  kind str
+  model Model
+  parts Sound[]
+  seen f64
+  power f64
+  speed f64
+end
+
+struct _Speaker
+  handle ptr
+  heads ptr
+  data ptr
+  put i32
+  gone i32
+  last f64
+  frame f64
+end
+
+extern _open_out "winmm.dll" "waveOutOpen" (ptr, i32, ptr, ptr, ptr, i32) i32
+extern _ready_out "winmm.dll" "waveOutPrepareHeader" (ptr, ptr, i32) i32
+extern _write_out "winmm.dll" "waveOutWrite" (ptr, ptr, i32) i32
+extern _reset_out "winmm.dll" "waveOutReset" (ptr) i32
+extern _copy "kernel32.dll" "RtlMoveMemory" (ptr, ptr, i64)
+extern _timer "user32.dll" "SetTimer" (ptr, i64, i32, fn(ptr, i32, i64, i32)) i64
+
+const _BLOCK = 480          # 10 milliseconds
+const _BLOCKS = 40
+
+global _sounds Sound[]
+global _waves Wave[]
+global _hums _Hum[]
+global _speaker _Speaker
+global _l f32[]
+global _r f32[]
+global _send f32[]
+global _packed i32[]
+global _volume = 0.8
+global _awake = 1.0
+global _music Sound
+global _gone_by = 0.0
+global _clock = 0.0         # seconds that have sounded
+global _ready = false
+global _eye f64[]
+global _side_x = 1.0
+global _side_z = 0.0
+global _front_x = 0.0
+global _front_z = -1.0
+
+# --- what programs call ---
+fn play(name str) Sound = _start(name, 1, false, false)
+
+# Calculates these now, "crash coin skid", so that a game does not stop for it at the moment they are heard first.
+fn ready_sounds(names str)
+  _begin()
+  for name in split(names, " ")
+    many = 4 if name[:5] == "step_" or name[:5] == "hoof_" or name[:4] == "hit_" or name[:4] == "big_" or name == "splash" or name == "clap" or name == "drip" else 1
+    for i in many: _wave(name, i)
+  end
+end
+
+fn play_at(name str, x f64, y f64, z f64, power f64) Sound
+  s = _start(name, power, false, true)
+  s.x = x
+  s.y = y
+  s.z = z
+  ret s
+end
+
+fn loop(name str, power f64) Sound = _start(name, power, true, false)
+
+fn loop_at(name str, x f64, y f64, z f64, power f64) Sound
+  s = _start(name, power, true, true)
+  s.x = x
+  s.y = y
+  s.z = z
+  ret s
+end
+
+fn loop_on(name str, m Model, power f64) Sound
+  s = _start(name, power, true, true)
+  s.on = m
+  ret s
+end
+
+fn stop(s Sound, seconds_ f64)
+  if s == null: ret
+  s._fade_by = -1 / max(seconds_, 0.01)
+end
+
+fn stop_all()
+  if _sounds != null
+    for s in _sounds: stop(s, 0.05)
+  end
+  _hums = new _Hum[0]
+  _music = null
+end
+
+fn volume(v f64): _volume = v * 0.8
+
+fn music(name str, power f64)
+  if _music != null
+    if _music.name == "music_" + name
+      _music.power = power
+      ret
+    end
+    stop(_music, 2.5)
+  end
+  _music = null
+  if name == "": ret
+  _music = _start("music_" + name, power, true, false)
+  _music._dry = true
+  _music._fade = 0
+  _music._fade_by = 0.5
+end
+
+fn listen(seconds_ f64)
+  _begin()
+  until = seconds() + seconds_
+  while seconds() < until
+    _pump()
+    sleep(8)
+  end
+end
+
+# How much later the loudspeaker is than the picture, in seconds.
+fn late3d() f64
+  if _speaker == null or sounding3d() != 0: ret 0
+  ret 0.02 + (_speaker.put - _speaker.gone) * _BLOCK / 48000.0
+end
+
+fn heard3d() f64 = _clock                       # seconds that have been mixed so far
+
+# The next seconds of what sounds as a file, faster than it would play.
+fn save_sound(path str, seconds_ f64) bool
+  _begin()
+  ret save_waves3d(path, int(seconds_ * 48000), null)
+end
+
+# --- waves ---
+fn _wave(name str, which) Wave
+  if _waves == null: _waves = new Wave[0]
+  own = name + "#" + str(which)
+  for w in _waves
+    if w.name == own: ret w
+  end
+  if name[-4:] == ".wav"
+    print(f"a file: play_file(\"{name}\", 1) or loop_file(\"{name}\", 1)")
+    exit(1)
+  end
+  let w Wave = null
+  if name[:6] == "music_"
+    if is_quick3d() and name[6:] in ["calm", "sad", "happy", "tense", "epic", "hope", "dombra", "kobyz", "sybyzgy", "fall", "funny", "march", "gallop", "mystery", "kui", "feast", "solemn"]: w = wave_of("fountain", 0)       # as loud, and ready at once
+    else: w = music_of(name[6:])
+    if w == null
+      print("no music", name[6:] + "; there is: calm sad happy tense epic hope dombra kobyz sybyzgy fall funny march gallop mystery kui feast solemn")
+      exit(1)
+    end
+  else: w = wave_of(name, which)
+  if w == null
+    print("no sound", name + "; there are: rain drizzle wind fire sea stream fountain birds crickets city crowd road wet_road skid horn siren wipers door car_door latch " +
+          "step_stone step_wood step_grass step_sand step_snow step_wet hit_metal hit_wood hit_glass hit_stone hit_plastic hit_rubber hit_soft shatter crash splash drip " +
+          "rumble cave crack creak magic hiss gulp slurp sneeze hoof_grass hoof_stone bark howl bleat camel explosion thunder shot clap applause whoosh coin win lose bell beep click jump; play_file(\"my.wav\", 1) plays a file")
+    exit(1)
+  end
+  w.name = own
+  push(_waves, w)
+  ret w
+end
+
+fn _u32(d str, i) i32 = int(d[i]) | int(d[i + 1]) << 8 | int(d[i + 2]) << 16 | int(d[i + 3]) << 24
+
+fn _u16(d str, i) i32 = int(d[i]) | int(d[i + 1]) << 8
+
+# A .wav file: 8, 16, 24 or 32 bits, any speed, one or more channels. null if it is not one.
+fn wave_file(path str) Wave = wave_in(read_file(path), path)
+
+# The same from the inside of such a file.
+fn wave_in(d str, path str) Wave
+  if d == null or len(d) < 44: ret null
+  if d[:4] != "RIFF" or d[8:12] != "WAVE": ret null
+  at = 12
+  kind = 1
+  many = 1
+  rate = 48000
+  bits = 16
+  while at + 8 <= len(d)
+    size = _u32(d, at + 4)
+    if size < 0: ret null
+    name = d[at:at + 4]
+    if name == "fmt "
+      kind = _u16(d, at + 8)
+      many = max(_u16(d, at + 10), 1)
+      rate = _u32(d, at + 12)
+      bits = _u16(d, at + 22)
+      if kind == 0xFFFE: kind = _u16(d, at + 32)
+    elif name == "data"
+      size = min(size, len(d) - at - 8)
+      step = many * bits / 8
+      if step == 0 or rate < 1000: ret null
+      n = size / step
+      l = _samples(d, at + 8, n, step, bits, kind)
+      let r f32[] = null
+      if many > 1: r = _samples(d, at + 8 + bits / 8, n, step, bits, kind)
+      ret Wave(path, _faster(l, rate), _faster(r, rate), false)
+    end
+    at += 8 + size + size % 2
+  end
+  ret null
+end
+
+fn _samples(d str, at, n, step, bits, kind) f32[]
+  x = new f32[n]
+  for i in n
+    p = at + i * step
+    if bits == 16: x[i] = ((int(d[p]) << 16 | int(d[p + 1]) << 24) >> 16) / 32768.0
+    elif bits == 24: x[i] = (int(d[p]) << 8 | int(d[p + 1]) << 16 | int(d[p + 2]) << 24) / 2147483648.0
+    elif bits == 8: x[i] = (int(d[p]) - 128) / 128.0
+    elif kind == 3                               # numbers with a point: sign, 8 bits of size, 23 bits
+      v = _u32(d, p)
+      e = v >> 23 & 255
+      if e > 0 and e < 255: x[i] = (1 + (v & 0x7FFFFF) / 8388608.0) * pow(2, e - 127) * (1.0 if v >= 0 else -1.0)
+    else: x[i] = _u32(d, p) / 2147483648.0
+  end
+  ret x
+end
+
+# The same sound with 48000 numbers a second: each is a sum of 24 neighbours, so that nothing gets dull or rough.
+fn _faster(x f32[], rate) f32[]
+  if x == null or rate == 48000: ret x
+  n = int(i64(len(x)) * 48000 / rate)
+  y = new f32[n]
+  k = rate / 48000.0
+  cut = min(1.0, 1 / k)
+  let table f64[] = new f64[12 * 128 + 130]
+  for i in len(table)
+    t = i / 128.0
+    v = t * 3.14159265358979
+    w = 0.5 + 0.5 * cos(v / 12)
+    table[i] = (1.0 if i == 0 else sin(v) / v) * w if t < 12.0 else 0.0
+  end
+  for i in n
+    p = i * k
+    j = int(p)
+    f = p - j
+    sum = 0.0
+    all = 0.0
+    for q in -11..13
+      t = abs(q - f) * cut * 128
+      c = int(t)
+      if c >= 12 * 128: continue
+      g = table[c] + (table[c + 1] - table[c]) * (t - c)
+      all += g
+      if j + q >= 0 and j + q < len(x): sum += x[j + q] * g
+    end
+    y[i] = sum / all
+  end
+  ret y
+end
+
+fn play_file(path str, power f64) Sound = play_wave(_file(path), power, false)
+
+fn loop_file(path str, power f64) Sound = play_wave(_file(path), power, true)
+
+fn _file(path str) Wave
+  if _waves == null: _waves = new Wave[0]
+  for w in _waves
+    if w.name == path: ret w
+  end
+  w = wave_file(path)
+  if w == null
+    print("cannot read the sound file (it has to be a .wav)", path)
+    exit(1)
+  end
+  push(_waves, w)
+  ret w
+end
+
+# A sound made of a wave of your own, once or on and on.
+fn play_wave(w Wave, power f64, again bool) Sound
+  s = _new_sound(w, power, again, false)
+  s.name = w.name
+  ret s
+end
+
+fn place_sound(s Sound, x f64, y f64, z f64)
+  s.x = x
+  s.y = y
+  s.z = z
+  s._placed = true
+end
+
+# For std/voice: somebody speaks at this place; music and the place itself get out of the way.
+fn voice3d(w Wave, x f64, y f64, z f64, placed bool) Sound
+  s = _new_sound(w, 1, false, placed)
+  s.name = "voice"
+  s.near = 5
+  s._voice = true
+  s.x = x
+  s.y = y
+  s.z = z
+  ret s
+end
+
+global _aside = 1.0
+global _bed = 0.0           # how loud everything together is
+
+# --- starting ---
+fn _near(name str) f64
+  if name[:5] == "step_" or name == "clap" or name == "drip" or name == "click": ret 1.6
+  if name in ["explosion", "thunder", "rumble", "crack", "howl"]: ret 30
+  if name in ["crash", "shatter", "siren", "shot", "sea", "bark", "camel"]: ret 9
+  if name in ["horn", "fountain", "stream", "applause", "crowd", "skid", "creak"]: ret 6
+  ret 3
+end
+
+fn _start(name str, power f64, again bool, placed bool) Sound
+  which = 0
+  if not again and (name[:5] == "step_" or name[:5] == "hoof_" or name[:4] == "hit_" or name[:4] == "big_" or name == "splash" or name == "clap" or name == "drip"): which = random(4)
+  s = _new_sound(_wave(name, which), power, again, placed)
+  s.name = name
+  s.near = _near(name)
+  ret s
+end
+
+fn _new_sound(w Wave, power f64, again bool, placed bool) Sound
+  _begin()
+  s = new Sound
+  s.power = power
+  s.pitch = 1
+  s.near = 3
+  s.playing = true
+  s._wave = w
+  s._again = again
+  s._placed = placed
+  s._far = -1
+  s._rush = 1
+  s._fade = 1
+  s._new = true
+  if again and w.again: s._at = random(len(w.left))
+  if again
+    i = 0
+    while i < len(w.left)
+      s._level += w.left[i] * w.left[i]
+      i += 37
+    end
+    s._level = sqrt(s._level * 37 / len(w.left))
+  end
+  if len(_sounds) > 90
+    for i in len(_sounds)
+      if not _sounds[i]._again
+        _drop(i)
+        break
+      end
+    end
+  end
+  push(_sounds, s)
+  ret s
+end
+
+fn _drop(i)
+  _sounds[i].playing = false
+  _sounds[i] = _sounds[-1]
+  _sounds[i] = pop(_sounds)
+end
+
+fn _begin()
+  if _ready: ret
+  _ready = true
+  if _sounds == null: _sounds = new Sound[0]
+  _l = new f32[4096]
+  _r = new f32[4096]
+  _send = new f32[4096]
+  _packed = new i32[4096]
+  _echo = new f32[8 * 8192]
+  _before = new f32[8192]
+  _wait_l = new f32[128]
+  _wait_r = new f32[128]
+  if _answer == 0.0: space("none")
+  on_record3d(_record)
+  each_frame3d(_frame)
+  _timer(null, 0, 15, _tick)
+end
+
+fn _tick(w ptr, message, id i64, time_)
+  if message != 0 or w == null: _pump()
+end
+
+fn _frame(dt f64)
+  _gone_by += dt
+  if _gone_by > 0.014
+    _look(_gone_by)
+    _gone_by = 0
+  end
+  if _hums != null: _go_on()
+  _pump()
+end
+
+# Where the ears are, and how fast everything comes nearer.
+fn _look(dt f64)
+  _eye = eye3d()
+  st = stage3d()
+  fx = st.look_x - _eye[0]
+  fz = st.look_z - _eye[2]
+  k = 1 / max(sqrt(fx * fx + fz * fz), 0.0001)
+  _front_x = fx * k
+  _front_z = fz * k
+  _side_x = -_front_z
+  _side_z = _front_x
+  for s in _sounds
+    if s._placed
+      if s.on != null
+        p = place_of3d(s.on)
+        if p != null and p[15] != 0.0
+          s.x = p[12]
+          s.y = p[13]
+          s.z = p[14]
+        else
+          s.x = s.on.x
+          s.y = s.on.y
+          s.z = s.on.z
+        end
+      end
+      d = _away(s)
+      if s._far >= 0.0
+        v = (d - s._far) / dt
+        want = 343 / (343 + v) if abs(v) < 90.0 else 1.0           # faster than that only a cut of the film is
+        s._rush += (want - s._rush) * min(dt * 9, 1.0)
+      end
+      s._far = d
+    end
+  end
+end
+
+fn _away(s Sound) f64
+  if _eye == null: _eye = eye3d()
+  dx = s.x - _eye[0]
+  dy = s.y - _eye[1]
+  dz = s.z - _eye[2]
+  ret sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+# --- mixing ---
+fn _part(s Sound, n)
+  w = s._wave
+  size = len(w.left)
+  if s._fade_by != 0.0
+    s._fade += s._fade_by * n / 48000
+    if s._fade <= 0.0 and s._fade_by < 0.0
+      s.playing = false
+      ret
+    end
+    if s._fade >= 1.0
+      s._fade = 1
+      s._fade_by = 0
+    end
+  end
+  gl = s.power * s._fade
+  if s._again and not s._voice: gl = gl * (_aside if s != _music else _aside * _aside)
+  gr = gl
+  room = 0.0 if s._dry else gl * 0.35
+  el = 0.0
+  er = 0.0
+  dl = 1.0
+  dr = 1.0
+  if s._placed
+    d = s._far if s._far >= 0.0 else _away(s)
+    far = s.near / max(d, s.near)
+    side = ((s.x - _eye[0]) * _side_x + (s.z - _eye[2]) * _side_z) / max(d, 0.7)
+    ahead = ((s.x - _eye[0]) * _front_x + (s.z - _eye[2]) * _front_z) / max(d, 0.7)
+    gl = gl * far
+    room = 0.0 if s._dry else gl / far * sqrt(far) * min(0.45 + d * 0.01, 0.8) * min(1.0, far * 6)
+    gr = gl * sqrt(1 + side * 0.88)
+    gl = gl * sqrt(1 - side * 0.88)
+    el = max(side, 0.0) * 31
+    er = max(-side, 0.0) * 31
+    open_ = 21000 * exp(-d / 110) + 500
+    if ahead < 0.0: open_ = open_ * (1 + 0.45 * ahead)
+    dl = 1 - exp(-6.2832 * open_ * (1 - 0.72 * max(side, 0.0)) / 48000)
+    dr = 1 - exp(-6.2832 * open_ * (1 - 0.72 * max(-side, 0.0)) / 48000)
+  end
+  step = s.pitch * s._rush
+  loud = gl + gr + s._left + s._right
+  if loud < 0.002 or (s._again and loud * s._level < _bed * 0.02)    # nobody can hear it among all the others, but it goes on
+    s._at += step * n
+    s._left = gl
+    s._right = gr
+    _turn(s, size)
+    ret
+  end
+  if s._new
+    s._new = false
+    s._left = gl
+    s._right = gr
+    s._room = room
+    s._ear_l = el
+    s._ear_r = er
+    s._dull_l = dl
+    s._dull_r = dr
+  end
+  # what changes, changes smoothly within these few milliseconds
+  k = 0.3
+  tl = s._left + (gl - s._left) * k
+  tr = s._right + (gr - s._right) * k
+  s._dull_l += (dl - s._dull_l) * k
+  s._dull_r += (dr - s._dull_r) * k
+  tel = s._ear_l + (el - s._ear_l) * k * 0.5
+  ter = s._ear_r + (er - s._ear_r) * k * 0.5
+  room = s._room + (room - s._room) * k
+  s._room = room
+  step_l = step - (tel - s._ear_l) / n
+  step_r = step - (ter - s._ear_r) / n
+  two = w.right if w.right != null else w.left
+  s._keep_l = _ear(w.left, _l, s._at - s._ear_l, step_l, s._again, s._left, tl, s._keep_l, s._dull_l, room * 0.5, n)
+  s._keep_r = _ear(two, _r, s._at - s._ear_r, step_r, s._again, s._right, tr, s._keep_r, s._dull_r, room * 0.5, n)
+  s._left = tl
+  s._right = tr
+  s._ear_l = tel
+  s._ear_r = ter
+  s._at += step * n
+  _turn(s, size)
+end
+
+fn _turn(s Sound, size)
+  if s._again
+    if s._at >= size: s._at -= floor(s._at / size) * size
+  elif s._at > size + 64: s.playing = false
+end
+
+# What one ear hears: the wave read at any speed between its numbers, made duller and louder or weaker on the way.
+fn _ear(x f32[], out f32[], at f64, step f64, again bool, from f64, to f64, keep f64, dull f64, room f64, n) f64
+  size = len(x)
+  g = from
+  dg = (to - from) / n
+  p = at
+  last = at + step * n
+  if last < size - 3 and at > 2.0 and step > 0.0
+    for i in n
+      j = int(p)
+      f = p - j
+      a = x[j - 1]
+      b = x[j]
+      c = x[j + 1]
+      d = x[j + 2]
+      v = b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+      keep += (v - keep) * dull
+      out[i] += keep * g
+      _send[i] += keep * room
+      g += dg
+      p += step
+    end
+    ret keep
+  end
+  for i in n
+    j = int(floor(p))
+    f = p - j
+    v = 0.0
+    if again
+      j = (j % size + size) % size
+      a = x[(j + size - 1) % size]
+      b = x[j]
+      c = x[(j + 1) % size]
+      d = x[(j + 2) % size]
+      v = b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+    else
+      b = x[j] if j >= 0 and j < size else 0.0
+      c = x[j + 1] if j >= -1 and j + 1 < size else 0.0
+      v = b + (c - b) * f
+    end
+    keep += (v - keep) * dull
+    out[i] += keep * g
+    _send[i] += keep * room
+    g += dg
+    p += step
+  end
+  ret keep
+end
+
+# --- how a place answers ---
+global _echo f32[]
+global _before f32[]
+global _answer = 0.0
+global _early = 0.0
+global _long f64[]
+global _damp = 0.3
+global _gap = 0
+global _big = 1.0
+global _echo_at = 0
+global _lines f64[]
+global _hold f64[]
+global _deep = 0.0
+
+fn space(name str)
+  w = [0.0001, 0.0, 0.3, 0.3, 0, 1]
+  if name == "room": w = [0.30, 0.32, 0.42, 0.42, 3, 0.42]
+  elif name == "hall": w = [0.42, 0.25, 2.3, 0.30, 18, 1.7]
+  elif name == "street": w = [0.26, 0.34, 1.25, 0.30, 24, 1.5]
+  elif name == "forest": w = [0.17, 0.12, 0.9, 0.16, 32, 1.9]
+  elif name == "cave": w = [0.55, 0.35, 3.4, 0.36, 26, 2.1]
+  elif name != "none"
+    print("no space", name + "; there are: none room hall street forest cave")
+    exit(1)
+  end
+  _answer = w[0]
+  _early = w[1]
+  _damp = w[3]
+  _gap = int(w[4] * 48)
+  _big = w[5]
+  _lines = new f64[8]
+  _long = new f64[8]
+  if _hold == null: _hold = new f64[8]
+  for i in 8
+    _lines[i] = floor([1433.0, 1601, 1867, 2053, 2251, 2399, 2617, 2797][i] * w[5])
+    _long[i] = pow(10, -3 * _lines[i] / 48000 / w[2])                   # after so many seconds a thousandth is left
+  end
+end
+
+fn _reverb(n)
+  let taps i32[8]
+  let len_ i32[8]
+  let v f64[8]
+  ms = [11.0, 17, 23, 31, 41, 53, 67, 83]
+  for k in 8
+    taps[k] = int(ms[k] * _big * 0.62 * 48)
+    len_[k] = int(_lines[k])
+  end
+  at = _echo_at
+  for i in n
+    x = _send[i]
+    _deep += (x - _deep) * 0.02                                          # the deepest part would only drone
+    x -= _deep
+    _before[at & 8191] = x
+    x = _before[(at - _gap) & 8191]
+    el = 0.0
+    er = 0.0
+    if _early > 0.0
+      for k in 4
+        el += _before[(at - taps[k * 2]) & 8191] * (0.8 - k * 0.15)
+        er += _before[(at - taps[k * 2 + 1]) & 8191] * (0.8 - k * 0.15)
+      end
+    end
+    sum = 0.0
+    for k in 8
+      a = _hold[k]
+      a += (_echo[k * 8192 + ((at - len_[k]) & 8191)] - a) * (1 - _damp)
+      _hold[k] = a
+      v[k] = a * _long[k]
+      sum += v[k]
+    end
+    sum = sum * 0.25
+    for k in 8: _echo[k * 8192 + (at & 8191)] = v[k] - sum + (x if k & 1 == 0 else -x)
+    _l[i] += (v[0] + v[2] - v[4] + v[6]) * _answer + el * _early
+    _r[i] += (v[1] - v[3] + v[5] + v[7]) * _answer + er * _early
+    at += 1
+  end
+  _echo_at = at & 0xFFFFFF
+end
+
+# --- the end: never louder than the loudspeaker can ---
+global _wait_l f32[]
+global _wait_r f32[]
+global _wait_at = 0
+global _press = 1.0
+global _hot = 0.0
+global _dither = 1
+
+fn _record(n) i32[]
+  if _sounds == null: _begin()
+  for i in n
+    _l[i] = 0
+    _r[i] = 0
+    _send[i] = 0
+  end
+  speaks = false
+  for s in _sounds: speaks = speaks or s._voice
+  _aside += ((0.62 if speaks else 1.0) - _aside) * min(n / (6000.0 if speaks else 30000.0), 1.0)
+  i = 0
+  while i < len(_sounds)
+    s = _sounds[i]
+    _part(s, n)
+    if s.playing: i += 1
+    else
+      last = pop(_sounds)
+      if i < len(_sounds): _sounds[i] = last
+    end
+  end
+  if _answer > 0.001: _reverb(n)
+  sum = 0.0
+  calm = 0.0 if held3d() else 1.0                  # a menu is open
+  for i in n
+    _awake += (calm - _awake) * 0.0006
+    a = _l[i] * _volume * _awake
+    b = _r[i] * _volume * _awake
+    sum += _l[i] * _l[i] + _r[i] * _r[i]
+    top = max(abs(a), abs(b))
+    _hot = max(top, _hot * 0.99985)
+    want = 0.92 / _hot if _hot > 0.92 else 1.0
+    _press += (want - _press) * (0.06 if want < _press else 0.0008)
+    j = _wait_at & 127
+    x = _wait_l[(_wait_at - 90) & 127] * _press
+    y = _wait_r[(_wait_at - 90) & 127] * _press
+    _wait_l[j] = a
+    _wait_r[j] = b
+    _wait_at += 1
+    _dither = _dither * 1664525 + 1013904223
+    q = (_dither >> 8 & 0xFFFF) / 65536.0 + (_dither >> 15 & 0xFFFF) / 65536.0 - 1
+    x = max(-32767.0, min(32767.0, x * 32767 + q))
+    y = max(-32767.0, min(32767.0, y * 32767 + q))
+    _packed[i] = (int(floor(x + 0.5)) & 0xFFFF) | (int(floor(y + 0.5)) << 16)
+  end
+  _bed += (sqrt(sum / n) - _bed) * min(n / 9600.0, 1.0)
+  _clock += n / 48000.0
+  ret _packed
+end
+
+# --- the loudspeaker ---
+fn _pump()
+  if sounding3d() != 0: ret
+  now = seconds()
+  if _speaker == null
+    _speaker = new _Speaker
+    _speaker.last = now
+    form = [0x20001, 48000, 192000, 0x100004, 0]
+    let h ptr = null
+    if _open_out(addr(h), -1, form, null, null, 0) != 0: ret           # a computer without sound stays silent
+    _speaker.handle = h
+    _speaker.heads = alloc(48 * _BLOCKS)
+    _speaker.data = pixels(_BLOCK * 4 * _BLOCKS)
+    for i in 48 * _BLOCKS: _speaker.heads[i] = 0
+    for i in _BLOCKS
+      head = [address(_speaker.data) + i * _BLOCK * 4, i64(_BLOCK * 4), 0, 0, 0, 0]
+      _copy(pointer(address(_speaker.heads) + i * 48), head, 48)
+      _ready_out(h, pointer(address(_speaker.heads) + i * 48), 48)
+    end
+  end
+  sp = _speaker
+  if sp.handle == null: ret
+  sp.frame += (min(now - sp.last, 0.2) - sp.frame) * 0.1
+  sp.last = now
+  while sp.gone < sp.put and sp.heads[(sp.gone % _BLOCKS) * 48 + 24] & 1 != 0: sp.gone += 1
+  want = max(6, min(_BLOCKS - 4, 4 + int(sp.frame * 220)))             # slow pictures need more in store
+  while sp.put - sp.gone < want
+    i = sp.put % _BLOCKS
+    _copy(pointer(address(sp.data) + i * _BLOCK * 4), _record(_BLOCK), i64(_BLOCK * 4))
+    _write_out(sp.handle, pointer(address(sp.heads) + i * 48), 48)
+    sp.put += 1
+  end
+end
+
+# --- the scene by itself ---
+fn sounds()
+  _begin()
+  if _hums == null: _hums = new _Hum[0]
+  on_noise3d(_heard, _hummed)
+end
+
+# Every blow has its place, its strength and a size.
+fn _heard(kind str, v f64[])
+  power = v[3]
+  if power < 0.01: ret
+  name = kind
+  if v[4] > 1.8 and name[:4] == "hit_": name = "big_" + name[4:]
+  same = 0
+  for s in _sounds
+    if s.name == name and s._at < 1600.0 and not s._again: same += 1    # many at once sound like a few
+  end
+  if same > 2: ret
+  if _eye == null: _eye = eye3d()
+  d = sqrt((v[0] - _eye[0]) * (v[0] - _eye[0]) + (v[1] - _eye[1]) * (v[1] - _eye[1]) + (v[2] - _eye[2]) * (v[2] - _eye[2]))
+  if power * _near(name) / max(d, 1.0) < 0.004: ret
+  s = play_at(name, v[0], v[1], v[2], min(power, 1.6))
+  size = v[4] / 3 if name[:4] == "big_" else v[4]
+  s.pitch = max(0.5, min(1.9, 1 / sqrt(max(size, 0.1)))) * (0.94 + random(100) / 830.0)
+end
+
+fn _hummed(kind str, m Model, power f64, speed f64)
+  for h in _hums
+    if h.model == m and h.kind == kind
+      h.seen = 0
+      h.power = power
+      h.speed = speed
+      ret
+    end
+  end
+  if power < 0.01: ret
+  h = _Hum(kind, m, new Sound[0], 0, power, speed)
+  names = ["engine1", "engine2", "engine3", "engine4"] if kind == "engine" else [kind]
+  for name in names
+    s = loop_on(name, m, 0)
+    if m == null: s._placed = false
+    if kind == "engine": s._at = 0
+    push(h.parts, s)
+  end
+  push(_hums, h)
+end
+
+fn _go_on()
+  i = 0
+  while i < len(_hums)
+    h = _hums[i]
+    h.seen += 1
+    if h.seen > 6.0                              # nobody says that it goes on
+      for s in h.parts: stop(s, 0.25)
+      last = pop(_hums)
+      if i < len(_hums): _hums[i] = last
+      continue
+    end
+    if h.kind == "engine"                        # four motors recorded at different speeds: the two nearest are heard
+      rpm = max(h.speed, 400.0)
+      base = [850.0, 1800, 3300, 5400]
+      for k in 4
+        g = 0.0
+        if k == 0 and rpm <= base[0] or k == 3 and rpm >= base[3]: g = 1
+        elif k < 3 and rpm >= base[k] and rpm < base[k + 1]: g = 1 - log(rpm / base[k]) / log(base[k + 1] / base[k])
+        elif k > 0 and rpm >= base[k - 1] and rpm < base[k]: g = log(rpm / base[k - 1]) / log(base[k] / base[k - 1])
+        s = h.parts[k]
+        s.pitch = rpm / base[k]
+        s.power = sqrt(g) * (0.65 + 0.6 * h.power) * (0.6 + min(rpm / 7000, 0.7))
+        s.near = 3.5
+      end
+    else
+      h.parts[0].power = h.power
+      h.parts[0].pitch = h.speed
+    end
+    i += 1
+  end
+end

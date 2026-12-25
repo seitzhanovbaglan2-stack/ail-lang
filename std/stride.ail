@@ -1,0 +1,898 @@
+# How animals with four legs move: every joint calculated from where its feet are. Walk, trot, canter and gallop; standing, eating, lying, rearing. Your program uses "std/horse" or "std/animal" instead.
+# What differs between them stands in a Plan3d; the one of the horse is below.
+use "std/steed"
+
+const _LEG = 16             # where the numbers of the legs begin in a pose: left and right in front, left and right behind
+const _Q = 52
+# a pose: 0 1 2 the body moved x y z, 3 its pitch (front down), 4 yaw, 5 roll, 6 pelvis tucked, 7 chest, 8 9 10 neck down, 11 nose down, 12 neck to the left, 13 its roll, 14 tail up, 15 tail to the left
+# each leg: x y z of its fetlock, how much the knee is bent, the pastern from straight down ahead, the hoof (toe down), the pastern against the cannon, and how much that counts
+# after the legs: 48 the mouth open 0 .. 1, 49 the ears back
+
+struct Plan3d                # of one kind of animal; the numbers of the horse are in _horse_plan
+  joints f64[]              # x y z of each, see bones in std/steed
+  eye f64[]                 # out of the left eye, towards the nose, up: three directions
+  k f64                     # its lengths against those of a horse
+  v f64                     # its speeds against those of a horse
+  middle f64[]              # a foot in the middle of its step is so far ahead: front for walk, trot, gallop, then behind
+  rest f64[]                # and when it stands: front, behind
+  beside f64[]              # and to the side: front, behind
+  narrow f64[]              # how much of that is left in walk, trot, gallop
+  stride f64[]              # one stride: metres, and more for each metre a second; walk, trot, gallop
+  change f64[]              # metres a second: from here it trots, gallops; walks again, gallops surely, trots again
+  duty f64[]                # part of a stride on the ground: walk, trot, gallop
+  beat f64[]                # when each foot comes down, left right in front, left right behind: walk, trot, gallop with the left ahead, with the right
+  high f64[]                # how high the feet are lifted: front for walk, trot, gallop, behind
+  foot f64[]                # the toe ahead of the middle of the foot; front: its joint ahead of the middle, how high, the next joint so far above; the same behind
+  slope f64[]               # degrees of the bone above it from straight down when it stands, front, behind; how much more under load in walk, trot, gallop; the heel up before it leaves, front, behind
+  fold f64[]                # the foot folds back in the air: front for walk, trot, gallop, behind; then how far it stretches before it comes down
+  bend f64[]                # the knee of the front leg: walk, trot, gallop
+  body f64[]                # up and down, pitch, roll and yaw against a horse; the back bends in the gallop: pelvis, chest
+  neck f64[]                # lower in walk, trot, gallop, standing; how much it nods
+  nose f64[]                # the head lower in walk, trot, gallop, standing
+  tail f64[]                # up in walk, trot, gallop, standing; how much it swishes
+  tail_up f64[]             # what of that each of its four bones takes
+  tail_side f64[]
+  ears f64                  # degrees back in the gallop
+  jaw f64                   # degrees when the mouth is open
+  lid f64                   # degrees when the eye is shut
+  blade f64                 # the shoulder is straight when the foot is so far ahead
+  tired f64                 # does it rest a hind leg
+  act fn(Stride3d, str, f64[])                 # poses that last
+  once fn(Stride3d, str, f64[], f64, f64)      # movements that end: time, how long all of it is
+  once_long fn(str) f64
+  moves_legs fn(str) bool
+end
+
+struct Stride3d
+  plan Plan3d
+  b f64[]                   # of each bone: 9 numbers how it is turned, 3 where to
+  p f64[]                   # where each joint is
+  phase f64
+  fast f64                  # metres a second, for a horse of the usual size
+  going f64                 # 0 stands .. 1 goes
+  kind f64                  # 0 walk, 1 trot, 2 gallop
+  left_lead bool
+  foot f64[]                # 10 for each: where it stands in the world x y z, where it left the ground, how far the step was then, does it stand, step while standing, -
+  touched i32               # which feet came down in this step, as bits
+  was f64[]                 # where it was and how fast in the step before
+  act str
+  act_time f64
+  act_much f64
+  _old str
+  once str
+  once_time f64
+  yaw f64                   # looks there
+  pitch f64
+  jaw f64
+  ear_l f64
+  ear_r f64
+  lid f64
+  clock f64
+  uneven f64[]              # how much higher the ground is under each foot
+  gather f64                # the rider holds it, or it is proud: the neck higher, the nose in
+  chew f64                  # the jaw to the side
+  wag f64                   # the tail to the left, degrees
+  tail_more f64             # the tail higher
+end
+
+fn stride3d() Stride3d = stride_of3d(_horse_plan())
+
+fn stride_of3d(plan Plan3d) Stride3d
+  s = new Stride3d
+  s.plan = plan
+  s.b = new f64[BONES * 12]
+  s.p = new f64[BONES * 3]
+  s.foot = new f64[40]
+  s.act = "stand"
+  s._old = "stand"
+  s.once = ""
+  s.uneven = new f64[4]
+  ret s
+end
+
+fn _mix(a f64, b f64, t f64) f64 = a + (b - a) * t
+fn _s(a f64, b f64, x f64) f64
+  t = max(0.0, min(1.0, (x - a) / (b - a)))
+  ret t * t * (3 - 2 * t)
+end
+fn _part(x f64) f64 = x - floor(x)
+
+# Three numbers for walk, trot and gallop: what they are for this mixture.
+fn _of(s Stride3d, a f64, b f64, c f64) f64 = _mix(a, b, s.kind) if s.kind < 1.0 else _mix(b, c, s.kind - 1)
+
+global _horse Plan3d
+fn _horse_plan() Plan3d
+  if _horse != null: ret _horse
+  p = new Plan3d
+  p.joints = joints_of3d()
+  p.eye = eye_frame3d()
+  p.k = 1
+  p.v = 1
+  p.middle = [0.60, 0.62, 0.66, -0.60, -0.60, -0.50]
+  p.rest = [0.595, -0.625]
+  p.beside = [0.138, 0.132]
+  p.narrow = [0.85, 0.75, 0.62]                                     # the faster, the nearer to one line
+  p.stride = [0.95, 0.50, 0.90, 0.46, 1.25, 0.36]
+  p.change = [2.2, 4.6, 1.9, 5.0, 4.2]
+  p.duty = [0.64, 0.44, 0.36]
+  p.beat = [0.25, 0.75, 0, 0.5, 0.5, 1, 0, 0.5, 0.50, 0.36, 0.11, 0, 0.36, 0.50, 0, 0.11]
+  p.high = [0.105, 0.19, 0.27, 0.085, 0.145, 0.22]
+  p.foot = [0.055, -0.040, 0.075, 0.1510, -0.026, 0.074, 0.1604]
+  p.slope = [32.0, 30.5, 12, 23, 32, 32, 38]
+  p.fold = [26.0, 42, 56, 14, 26, 36, 24]
+  p.bend = [50.0, 76, 98]
+  p.body = [1.0, 1, 1, 11, -2.5]
+  p.neck = [9.0, 3, 25, 4, 1]
+  p.nose = [-3.0, 0, -24, 0]
+  p.tail = [0.0, 4, 30, 0, 1]
+  p.tail_up = [0.9, 0.55, 0.30, 0.15]
+  p.tail_side = [0.35, 0.35, 0.3, 0.2]
+  p.ears = 26
+  p.jaw = 17
+  p.lid = 62
+  p.blade = 0.51
+  p.tired = 1
+  p.act = _act_pose
+  p.once = _once_pose
+  p.once_long = once_long3d
+  p.moves_legs = _moves_legs
+  _horse = p
+  ret p
+end
+fn _moves_legs(name str) bool = name != "nod"
+
+# When each foot comes down, 0 .. 1 of a stride. Two behind each other in the walk, crosswise pairs in the trot, one after the other in the gallop.
+fn _beat(s Stride3d, i) f64
+  b = s.plan.beat
+  walk = b[i]
+  trot = b[4 + i]
+  run = b[8 + i] if s.left_lead else b[12 + i]
+  if s.kind < 1.0: ret _mix(walk, trot, s.kind)
+  ret _mix(trot, run + (1.0 if i == 1 else 0.0), s.kind - 1)
+end
+
+fn stride_long3d(s Stride3d) f64
+  l = s.plan.stride
+  ret _of(s, l[0] + l[1] * s.fast, l[2] + l[3] * s.fast, l[4] + l[5] * s.fast)
+end
+fn _duty(s Stride3d) f64
+  d = s.plan.duty
+  ret _of(s, d[0], d[1], max(d[2] - 0.013 * max(s.fast / s.plan.v - 4.0, 0.0), d[2] * 0.6666666666666667))
+end
+fn _three(s Stride3d, a f64[], i) f64 = _of(s, a[i], a[i + 1], a[i + 2])
+
+# The middle of the place where a foot is on the ground: the hoof, ahead of the middle of the body
+fn _middle(s Stride3d, i) f64 = _three(s, s.plan.middle, 0 if i < 2 else 3)
+fn _beside(s Stride3d, i) f64 = s.plan.beside[i / 2] * (1 if i % 2 == 0 else -1)
+fn _rest_z(s Stride3d, i) f64 = s.plan.rest[i / 2]
+
+# --- one moment of a horse that goes or stands ---
+# w: 9 numbers how it is turned and sized, 3 where it is, its size. on_the_spot: the ground runs away below it.
+fn stride_step3d(s Stride3d, speed f64, dt f64, w f64[], on_the_spot bool)
+  size = w[12]
+  k1 = s.plan.k
+  slow = 0.25 * s.plan.v
+  c = s.plan.change
+  want = speed / size
+  s.clock += dt
+  s.touched = 0
+  # no time went by: it was just put here, or it is only drawn once more
+  new_ = false
+  at_once = dt <= 0.0 and is_anew3d()
+  if s.was == null: s.was = new f64[14]
+  if dt <= 0.0
+    for i in 13: new_ = new_ or abs(s.was[i] - w[i]) > 0.0000001
+    at_once = at_once or new_
+    new_ = new_ or abs(s.was[13] - speed) > 0.0000001
+  end
+  for i in 13: s.was[i] = w[i]
+  s.was[13] = speed
+  k = 1.0 if new_ else 1 - exp(-dt * 6)
+  s.fast += (want - s.fast) * k
+  kind = 0.0 if want < c[0] else 1.0 if want < c[1] else 2.0
+  if s.kind > 0.6 and s.kind < 1.4 and want > c[2] and want < c[3]: kind = 1       # not to and fro between two of them
+  if s.kind > 1.6 and want > c[4]: kind = 2
+  if s.kind < 0.1 and kind == 2.0 and dt > 0.0: kind = 1
+  step_ = dt * 3.0
+  if new_: s.kind = kind
+  s.kind += max(-step_, min(step_, kind - s.kind))
+  goes = want > 0.10 * s.plan.v
+  s.going += ((1.0 if goes else 0.0) - s.going) * (1.0 if new_ else 1 - exp(-dt * 7))
+  if goes: s.phase = _part(s.phase + dt * max(s.fast, slow) / stride_long3d(s))
+  duty = _duty(s)
+  reach = s.fast * duty * stride_long3d(s) / max(s.fast, slow) / 2
+  free = s.act != "stand" or s.once != "" and s.plan.moves_legs(s.once)
+  busy = false
+  for i in 4
+    if s.foot[i * 10 + 7] < 0.5 and s.foot[i * 10 + 8] > 0.0: busy = true
+  end
+  for i in 4
+    f = i * 10
+    o = s.foot
+    m = _into(w, o[f], o[f + 1], o[f + 2])
+    if on_the_spot and dt > 0.0
+      m[2] = m[2] - speed * dt / size
+      _plant(s, i, w, m[0], m[1], m[2])
+    end
+    far = 2.6 * k1 if o[f + 7] > 0.5 else 2.6 * k1 + stride_long3d(s)                      # a foot in the air is left behind until it comes down
+    if new_ or abs(m[0]) + abs(m[2]) > far                                  # it was put somewhere
+      z = _rest_z(s, i)
+      if goes
+        ph = _part(s.phase - _beat(s, i))
+        z = _middle(s, i) + reach * (1 - 2 * ph / duty) if ph < duty else _middle(s, i)
+      end
+      _plant(s, i, w, _beside(s, i), 0, z)
+      o[f + 7] = 1
+      o[f + 8] = 0
+      m = [_beside(s, i), 0.0, z]
+    end
+    if goes
+      ph = _part(s.phase - _beat(s, i))
+      if ph < duty
+        if o[f + 7] < 0.5                                                      # it comes down
+          _plant(s, i, w, _beside(s, i) * _narrow(s), 0, _middle(s, i) + reach * (1 - 2 * ph / duty))
+          s.touched = s.touched | 1 << i
+        end
+        o[f + 7] = 1
+        o[f + 8] = 0
+      elif o[f + 7] > 0.5
+        o[f + 3] = m[0]
+        o[f + 4] = m[1]
+        o[f + 5] = m[2]
+        o[f + 6] = (ph - duty) / (1 - duty)
+        o[f + 7] = 0
+      end
+    elif not free
+      if o[f + 7] < 0.5                                                        # a step to where it stands well
+        if o[f + 8] <= 0.0
+          p = _hoof_in_air(s, i, _part(s.phase - _beat(s, i)), duty, reach)
+          o[f + 3] = p[0]
+          o[f + 4] = p[1]
+          o[f + 5] = p[2]
+          o[f + 6] = 0
+          o[f + 8] = 0.35
+        end
+        o[f + 8] = o[f + 8] + dt / 0.42
+        if o[f + 8] >= 1.0
+          _plant(s, i, w, _beside(s, i), 0, _rest_z(s, i))
+          s.touched = s.touched | 1 << i
+          o[f + 7] = 1
+          o[f + 8] = 0
+        end
+      elif not busy and abs(m[2] - _rest_z(s, i)) + abs(m[0] - _beside(s, i)) > 0.07 * k1
+        o[f + 3] = m[0]
+        o[f + 4] = m[1]
+        o[f + 5] = m[2]
+        o[f + 6] = 0
+        o[f + 7] = 0
+        o[f + 8] = 0.001
+        busy = true
+      end
+    end
+  end
+  q = _going_pose(s, w, duty, reach)
+  _act_step(s, q, 9.0 if at_once else dt, dt)
+  _solve(s, q)
+end
+
+fn _narrow(s Stride3d) f64 = _three(s, s.plan.narrow, 0)
+
+# From the world into the horse and back.
+fn _into(w f64[], x f64, y f64, z f64) f64[]
+  a = x - w[9]
+  b = y - w[10]
+  c = z - w[11]
+  k = 1 / (w[12] * w[12])
+  ret [(w[0] * a + w[3] * b + w[6] * c) * k, (w[1] * a + w[4] * b + w[7] * c) * k, (w[2] * a + w[5] * b + w[8] * c) * k]
+end
+
+fn _plant(s Stride3d, i, w f64[], x f64, y f64, z f64)
+  for e in 3: s.foot[i * 10 + e] = w[e * 3] * x + w[e * 3 + 1] * y + w[e * 3 + 2] * z + w[9 + e]
+end
+
+# The hoof on its way ahead: x y z, and how far it is on its way.
+fn _hoof_in_air(s Stride3d, i, ph f64, duty f64, reach f64) f64[]
+  o = i * 10
+  u = (ph - duty) / (1 - duty)
+  u0 = s.foot[o + 6]
+  t = max(0.0, min(1.0, (u - u0) / max(1 - u0, 0.001)))
+  z1 = _middle(s, i) + reach
+  back = -reach * 2 / duty * (1 - duty) * 0.42                       # it leaves and comes back as fast as the ground
+  z0 = s.foot[o + 5]
+  d = z1 - z0
+  z = z0 + t * (back + t * (3 * d - 3 * back + t * (2 * back - 2 * d)))
+  x = _mix(s.foot[o + 3], _beside(s, i) * _narrow(s), t)
+  high = _three(s, s.plan.high, 0 if i < 2 else 3)
+  high = high * min(0.45 + s.fast / s.plan.v / _of(s, 2.4, 6.0, 14.0), 1.15)
+  e = t * (1 + 0.45 * (1 - t))                                        # higher in the first half
+  y = s.foot[o + 4] * (1 - t) + high * sin(3.141592653589793 * min(e, 1.0)) * (1.0 if e < 1.0 else 0.0)
+  ret [x, y, z, t]
+end
+
+# Everything of a horse that stands or goes.
+fn _going_pose(s Stride3d, w f64[], duty f64, reach f64) f64[]
+  q = new f64[_Q]
+  k = s.plan.k
+  v = s.plan.v
+  y = s.plan.body
+  g = s.going
+  a = s.phase * 6.283185307179586
+  t = s.clock
+  still = 1 - g
+  soft = min(s.fast / v / 1.2, 1.0) * g
+  # the body goes up and down, twice in a stride of walk and trot, once in the gallop
+  wa = max(1 - s.kind, 0.0) * soft
+  tr = max(1 - abs(s.kind - 1), 0.0) * soft
+  ru = max(s.kind - 1, 0.0) * soft
+  q[1] = (wa * 0.013 * cos(2 * a - 0.4) - tr * 0.034 * sin(2 * a + 0.35) + ru * (0.050 * cos(a - 5.0) - 0.035) - 0.012 * tr) * k * y[0]
+  q[3] = (wa * 0.9 * sin(2 * a + 0.8) + ru * 5.2 * sin(a - 1.75) + ru * 1.0) * y[1]
+  q[4] = (wa * 1.6 * cos(a) + tr * 0.8 * cos(a)) * y[2]
+  q[5] = (wa * 1.6 * sin(a + 0.5) + tr * 0.6 * sin(a)) * y[2]
+  q[6] = wa * 1.2 * sin(2 * a) + ru * (y[3] * cos(a + 0.35) + 1)
+  q[7] = ru * y[4] * cos(a + 0.35)
+  # the neck balances it: it nods with every step of the walk, reaches ahead with every leap
+  c = s.plan.neck
+  h = s.plan.nose
+  f = s.plan.tail
+  nod = (wa * 3.4 * sin(2 * a - 0.9) + tr * 0.7 * sin(2 * a) + ru * 6.5 * sin(a - 2.3)) * c[4]
+  low = wa * c[0] + tr * c[1] + ru * c[2] - s.gather * 9 + still * (c[3] + 2.5 * sin(t * 0.31) + 1.2 * sin(t * 0.83 + 1))
+  q[8] = low * 0.55 + nod * 0.55
+  q[9] = low * 0.30 + nod * 0.35
+  q[10] = low * 0.05 - ru * 3
+  q[11] = -nod * 0.75 + wa * h[0] + tr * h[1] + ru * h[2] + s.gather * 13 + still * (h[3] + 1.5 * sin(t * 0.47 + 2))
+  q[14] = f[0] * wa + f[1] * tr + f[2] * ru + f[3] * still + 8 * s.gather * g + s.tail_more
+  swish = max(sin(t * 0.41 + 1.7) - 0.55, 0.0) * 2.2 * (1 - ru)
+  q[15] = (26 * swish * sin(t * 4.4) + 4 * wa * sin(a)) * f[4] + s.wag
+  if g < 0.5                                                          # it breathes, and leans from leg to leg
+    q[0] = 0.010 * k * sin(t * 0.37) * still
+    q[5] = q[5] + 0.7 * sin(t * 0.37) * still
+  end
+  c = s.plan.slope
+  load_ = _three(s, c, 2)
+  for i in 4
+    o = i * 10
+    l = _LEG + i * 8
+    hind = i >= 2
+    ph = _part(s.phase - _beat(s, i))
+    rest_ = c[0] if not hind else c[1]
+    if s.foot[o + 7] > 0.5
+      m = _into(w, s.foot[o], s.foot[o + 1], s.foot[o + 2])
+      e = min(ph / duty, 1.0) if g > 0.3 else 0.5
+      sink = max(sin(3.141592653589793 * min(e * 1.08, 1.0)), 0.0) * load_ * soft
+      off = _s(0.76, 1.0, e) * (c[5] if not hind else c[6]) * soft
+      _on_ground(s, q, l, hind, m[0], s.uneven[i], m[2], rest_ + sink - off * 0.45, off)
+    else
+      u = 0.0
+      let p f64[] = null
+      if s.foot[o + 8] > 0.0
+        u = s.foot[o + 8]
+        e = _s(0, 1, u)
+        p = [_mix(s.foot[o + 3], _beside(s, i), e), _mix(s.foot[o + 4], 0, e) + 0.075 * k * sin(3.141592653589793 * u), _mix(s.foot[o + 5], _rest_z(s, i), e), u]
+      else
+        p = _hoof_in_air(s, i, ph, duty, reach)
+        u = p[3]
+      end
+      # hoof and pastern fold back, and stretch before it comes down
+      off = (c[5] if not hind else c[6]) * soft * _s(0.25, 0.0, u)
+      _on_ground(s, q, l, hind, p[0], s.uneven[i], p[2], rest_ - off * 0.45, off)
+      q[l + 1] = q[l + 1] + p[1]
+      much = _s(0.02, 0.22, u) * _s(0.98, 0.72, u)
+      q[l + 6] = -_three(s, s.plan.fold, 0 if not hind else 3) * sin(3.141592653589793 * min(u * 1.15, 1.0)) + s.plan.fold[6] * _s(0.6, 0.95, u)
+      q[l + 7] = much
+      bend = _three(s, s.plan.bend, 0) * min(0.5 + s.fast / v / _of(s, 3.0, 7.0, 16.0), 1.1)
+      if s.foot[o + 8] > 0.0: bend = 38
+      if not hind: q[l + 3] = bend * _s(0, 0.40, u) * _s(0.97, 0.45, u)
+    end
+  end
+  # a horse that stands long rests one of its hind legs
+  tired = _s(0.25, 0.5, sin(t * 0.11 + 0.4)) * _s(0.9, 1.0, still) * s.plan.tired
+  if tired > 0.0 and s.act == "stand" and s.once == ""
+    i = 3
+    l = _LEG + i * 8
+    q[l + 1] = q[l + 1] + 0.050 * k * tired
+    q[l + 2] = q[l + 2] + 0.070 * k * tired
+    q[l + 4] = q[l + 4] - 26 * tired
+    q[l + 5] = q[l + 5] + 36 * tired
+    q[5] = q[5] - 1.4 * tired
+    q[1] = q[1] - 0.008 * k * tired
+  end
+  ret q
+end
+
+# A hoof on the ground at x, z: where the fetlock is then. ahead: the pastern from straight down, toe: how much the heel is up.
+fn _on_ground(s Stride3d, q f64[], l, hind bool, x f64, y f64, z f64, ahead f64, toe f64)
+  # the hoof turns about its toe
+  c = s.plan.foot
+  o = 1 if not hind else 4
+  tz = c[0]
+  cz = c[o]
+  a = toe * 0.017453292519943295
+  dy = c[o + 1]
+  dz = cz - tz
+  hy = dy * cos(a) - dz * sin(a)
+  hz = tz + dy * sin(a) + dz * cos(a)
+  b = ahead * 0.017453292519943295
+  far = c[o + 2]
+  q[l] = x
+  q[l + 1] = y + hy + far * cos(b)
+  q[l + 2] = z + hz - far * sin(b)
+  q[l + 4] = ahead
+  q[l + 5] = toe
+end
+
+# --- what it does while it stands ---
+fn stride_act3d(s Stride3d, name str)
+  if name == s.act: ret
+  s._old = s.act
+  s.act = name
+  s.act_time = 0
+end
+
+fn stride_once3d(s Stride3d, name str)
+  s.once = name
+  s.once_time = 0
+end
+
+fn once_long3d(name str) f64
+  if name == "rear": ret 3.4
+  if name == "kick": ret 1.5
+  if name == "rise": ret 2.6
+  ret 1.7
+end
+
+# much: how far it comes into the pose; more than there is time if it was just put here
+fn _act_step(s Stride3d, q f64[], much f64, dt f64)
+  s.act_time += dt
+  if s.act != "stand" or s.act_much > 0.0
+    name = s.act if s.act != "stand" else s._old
+    s.act_much = max(0.0, min(1.0, s.act_much + much * (1 if s.act != "stand" else -1) / (1.1 if name == "eat" else 1.7)))
+    if s.act_much > 0.0
+      p = q[:]
+      s.plan.act(s, name, p)
+      e = _s(0, 1, s.act_much)
+      for i in _Q: q[i] = _mix(q[i], p[i], e)
+    end
+  end
+  if s.once != ""
+    s.once_time += dt
+    t = s.once_time
+    long_ = s.plan.once_long(s.once)
+    if t >= long_: s.once = ""
+    else: s.plan.once(s, s.once, q, t, long_)
+  end
+end
+
+# For other animals: a leg that is folded or stretched as a pose wants it. x y z of the joint above the foot, the knee bent, the foot folded against the bone above it, and how much that counts
+fn fold_leg3d(q f64[], i, x f64, y f64, z f64, bend f64, fold f64, much f64)
+  _air_leg(q, i, x, y, z, bend, fold)
+  q[_LEG + i * 8 + 7] = much
+end
+
+# A foot on the ground is set so many metres ahead (behind if less than 0).
+fn foot_ahead3d(q f64[], i, z f64)
+  l = _LEG + i * 8
+  q[l + 2] = q[l + 2] + z
+  q[l + 4] = q[l + 4] + z * 36
+end
+
+# The neck reaches ahead and down until the lips are at the height y. lips: y z from the joint of the head as the animal was made; face: how many degrees lower the head is than then
+# curve: how many degrees each of the three parts of the neck is steeper than the whole of it; [0, 0, 0] is a straight neck.  After q[1], q[3] and q[7]
+fn bow3d(s Stride3d, q f64[], lips f64[], face f64, y f64, curve f64[])
+  j = s.plan.joints
+  d = 0.017453292519943295
+  a = q[3] * d
+  top = j[TRUNK * 3 + 1] + q[1] + (j[CHEST * 3 + 1] - j[TRUNK * 3 + 1]) * cos(a) - (j[CHEST * 3 + 2] - j[TRUNK * 3 + 2]) * sin(a)
+  a += q[7] * d
+  top += (j[NECK * 3 + 1] - j[CHEST * 3 + 1]) * cos(a) - (j[NECK * 3 + 2] - j[CHEST * 3 + 2]) * sin(a)
+  top += lips[0] * cos(face * d) - lips[1] * sin(face * d)
+  far = [0.0, 0, 0]
+  up = [0.0, 0, 0]
+  for i in 3
+    dy = j[(NECK + i + 1) * 3 + 1] - j[(NECK + i) * 3 + 1]
+    dz = j[(NECK + i + 1) * 3 + 2] - j[(NECK + i) * 3 + 2]
+    far[i] = sqrt(dy * dy + dz * dz)
+    up[i] = atan2(dy, dz) / d
+  end
+  low = -80.0
+  high = 88.0
+  for _ in 14
+    m = (low + high) / 2
+    h = top
+    for i in 3: h -= far[i] * sin((m + curve[i]) * d)
+    if h > y: low = m
+    else: high = m
+  end
+  was_ = q[3] + q[7]
+  for i in 3
+    a = up[i] + low + curve[i]
+    q[8 + i] = a - was_
+    was_ = a
+  end
+  q[11] = face - was_
+end
+
+# A leg that is not on the ground: where its fetlock is against its shoulder or hip as the horse was made
+fn _air_leg(q f64[], i, x f64, y f64, z f64, bend f64, fold f64)
+  l = _LEG + i * 8
+  q[l] = x
+  q[l + 1] = y
+  q[l + 2] = z
+  q[l + 3] = bend
+  q[l + 6] = fold
+  q[l + 7] = 1
+end
+
+fn _act_pose(s Stride3d, name str, q f64[])
+  t = s.act_time
+  if name == "eat"
+    # one foot ahead, the lips at the grass; now and then it looks up and chews
+    up = _s(0.86, 0.96, sin(t * 0.23 - 1.2))
+    pull = sin(t * 1.9)
+    q[1] = q[1] - 0.045
+    q[3] = q[3] + 4.5
+    q[7] = _mix(7, 0, up)
+    bow3d(s, q, [-0.482, 0.412], _mix(21, 6, up) - 3 * pull, _mix(0.035, 1.15, up), [-8.0, 1, 8])
+    q[12] = 7 * sin(t * 0.37)
+    l = _LEG + 8
+    q[l + 2] = q[l + 2] + 0.16
+    q[l + 1] = q[l + 1] - 0.004
+    q[l + 4] = q[l + 4] + 6
+    l = _LEG
+    q[l + 2] = q[l + 2] - 0.10
+    q[l + 4] = q[l + 4] - 3
+  elif name == "lie"
+    # on its breast, the legs folded
+    q[0] = 0.03
+    q[1] = -0.795 + 0.006 * sin(t * 1.3)
+    q[3] = 1.5
+    q[5] = 13
+    q[6] = 10
+    q[8] = -9 + 1.5 * sin(t * 0.3)
+    q[9] = 0
+    q[10] = 2
+    q[11] = 14 + 2 * sin(t * 0.41)
+    q[14] = 24
+    _air_leg(q, 0, 0.20, 0.075, 0.42, 148, -14)
+    _air_leg(q, 1, -0.17, 0.070, 0.47, 146, -14)
+    _air_leg(q, 2, 0.36, 0.075, -0.18, 0, 6)
+    _air_leg(q, 3, -0.10, 0.075, 0.02, 0, 6)
+  elif name == "fall"
+    # on its side
+    q[0] = 0.45
+    q[1] = -0.985 + 0.004 * sin(t * 1.1)
+    q[3] = 0
+    q[5] = -88
+    q[8] = 26
+    q[9] = 12
+    q[10] = 2
+    q[11] = -14
+    q[14] = 24
+    for i in 4
+      f = 1.0 if i % 2 == 0 else -1.0
+      y = 0.23 + (0.13 if i % 2 == 0 else -0.10)
+      x = -0.50 if i < 2 else -0.54
+      _air_leg(q, i, x, max(y, 0.07), (0.62 if i < 2 else -0.66) + 0.10 * f, 22 + 14 * f if i < 2 else 0.0, 12)
+    end
+  end
+end
+
+fn _once_pose(s Stride3d, name str, q f64[], t f64, long_ f64)
+  if name == "nod"
+    e = _s(0, 0.25, t) * _s(long_, long_ - 0.3, t)
+    a = sin(t * 7.4) * e
+    q[8] = q[8] - 7 * a - 3 * e
+    q[9] = q[9] - 5 * a
+    q[11] = q[11] - 13 * a + 5 * e
+  elif name == "rear"
+    # it sinks onto its hind legs, throws itself up, beats with its front legs, comes down
+    sit = _s(0, 0.35, t) * _s(0.75, 0.45, t)
+    e = _s(0.28, 1.05, t) * _s(long_ - 0.12, long_ - 0.95, t)
+    up = 50 * e + 2.5 * e * sin(t * 5)
+    a = up * 0.017453292519943295
+    # about the hips, which come over the hind feet
+    hy = 1.20 - 1.25
+    hz = -0.56
+    ny = hy * cos(a) + hz * -sin(a) * -1.0
+    nz = -hy * sin(a) + hz * cos(a)
+    q[1] = q[1] - 0.09 * sit - 0.16 * e + (hy - ny)
+    q[2] = q[2] + (hz - nz) - 0.10 * e
+    q[3] = q[3] + 3 * sit - up
+    q[6] = 14 * e
+    q[8] = q[8] + 6 * sit + 10 * e
+    q[9] = q[9] + 6 * e
+    q[11] = q[11] + 22 * e
+    q[14] = 22 * e
+    for i in 2
+      l = _LEG + i * 8
+      beat = sin(t * 8.5 + i * 2.6)
+      sy = 1.09 - 1.25
+      sz = 0.665
+      py = 1.25 + q[1] + sy * cos(a) + sz * sin(a)
+      pz = q[2] - sy * sin(a) + sz * cos(a)
+      c = e * _s(0.30, 0.6, t)
+      q[l + 1] = _mix(q[l + 1], py - 0.40 + 0.11 * beat, c)
+      q[l + 2] = _mix(q[l + 2], pz + 0.27 + 0.10 * beat, c)
+      q[l + 3] = _mix(q[l + 3], 92 - 24 * beat, c)
+      q[l + 6] = -34
+      q[l + 7] = max(q[l + 7], c)
+    end
+  elif name == "kick"
+    e = _s(0, 0.30, t) * _s(long_, 0.75, t)
+    out = _s(0.30, 0.48, t) * _s(0.80, 0.52, t)
+    fold = _s(0.08, 0.30, t) * _s(0.95, 0.60, t)
+    q[3] = q[3] + 15 * e
+    q[1] = q[1] + 0.05 * e
+    q[2] = q[2] + 0.05 * e
+    q[6] = 12 * fold - 16 * out
+    q[8] = q[8] + 12 * e
+    q[11] = q[11] - 6 * e
+    q[14] = 30 * e
+    for i in 2..4
+      l = _LEG + i * 8
+      q[l + 1] = _mix(q[l + 1], _mix(0.62, 1.02, out), fold)
+      q[l + 2] = _mix(q[l + 2], _mix(-0.62, -1.66, out), fold)
+      q[l + 6] = -20 * (1 - out)
+      q[l + 7] = max(q[l + 7], fold)
+    end
+  elif name == "rise"
+    # from its breast: the front legs first, then with a push the hind ones
+    p = q[:]
+    was = s.act_time
+    s.act_time = 0
+    _act_pose(s, "lie", p)
+    s.act_time = was
+    front = _s(0.35, 1.25, t)
+    hind = _s(1.05, 1.95, t)
+    for i in _Q: p[i] = _mix(p[i], q[i], hind)
+    low = -0.795
+    f = front * (1 - hind)
+    p[1] = low * (1 - hind) + 0.30 * f
+    p[3] = _mix(1.5, q[3], hind) - 24 * f
+    p[5] = 13 * (1 - max(front, hind))
+    p[8] = p[8] + 14 * sin(3.141592653589793 * min(max(t - 0.9, 0.0) / 1.2, 1.0))
+    for i in 2
+      l = _LEG + i * 8
+      c = _s(0.05 + i * 0.28, 0.75 + i * 0.28, t)
+      let r f64[] = new f64[_Q]
+      _on_ground(s, r, l, false, _beside(s, i), 0, 0.98 - 0.38 * hind, 36, 0)
+      for k in 8: p[l + k] = _mix(p[l + k], r[l + k], c)
+      p[l + 3] = _mix(148, 6, c) * (1 - hind)
+    end
+    for i in 2..4
+      l = _LEG + i * 8
+      for k in 8: p[l + k] = _mix(p[l + k], q[l + k], _s(0.95, 1.35, t))
+    end
+    for i in _Q: q[i] = p[i]
+  end
+end
+
+# --- from the pose to the bones ---
+fn _turn(rx f64, ry f64, rz f64) f64[]
+  a = rx * 0.017453292519943295
+  b = ry * 0.017453292519943295
+  c = rz * 0.017453292519943295
+  sa = sin(a)
+  ca = cos(a)
+  sb = sin(b)
+  cb = cos(b)
+  sc = sin(c)
+  cc = cos(c)
+  ret [cb * cc + sb * sa * sc, sb * sa * cc - cb * sc, sb * ca, ca * sc, ca * cc, -sa, cb * sa * sc - sb * cc, sb * sc + cb * sa * cc, cb * ca]
+end
+
+fn _times(a f64[], b f64[]) f64[]
+  r = new f64[9]
+  for i in 3
+    for k in 3: r[i * 3 + k] = a[i * 3] * b[k] + a[i * 3 + 1] * b[3 + k] + a[i * 3 + 2] * b[6 + k]
+  end
+  ret r
+end
+
+# Bone i is turned like r and hangs on its joint.
+fn _hang_on(s Stride3d, i, r f64[])
+  j = s.plan.joints
+  u = hangs_on3d(i) * 12
+  o = i * 3
+  b = s.b
+  if u >= 0
+    for e in 3: s.p[o + e] = b[u + e * 3] * j[o] + b[u + e * 3 + 1] * j[o + 1] + b[u + e * 3 + 2] * j[o + 2] + b[u + 9 + e]
+  end
+  _bone(s, i, r)
+end
+
+fn _bone(s Stride3d, i, r f64[])
+  j = s.plan.joints
+  o = i * 3
+  a = i * 12
+  for e in 9: s.b[a + e] = r[e]
+  for e in 3: s.b[a + 9 + e] = s.p[o + e] - r[e * 3] * j[o] - r[e * 3 + 1] * j[o + 1] - r[e * 3 + 2] * j[o + 2]
+end
+
+fn _turned_of(s Stride3d, i) f64[] = s.b[i * 12:i * 12 + 9]
+
+fn _solve(s Stride3d, q f64[])
+  j = s.plan.joints
+  for e in 3: s.p[e] = j[e] + q[e]
+  body = _turn(q[3], q[4], q[5])
+  _bone(s, TRUNK, body)
+  _hang_on(s, PELVIS, _times(body, _turn(-q[6], 0, 0)))
+  chest = _times(body, _turn(q[7], 0, 0))
+  _hang_on(s, CHEST, chest)
+  n = chest
+  y = s.yaw + q[12]
+  roll = q[13]
+  p = s.pitch
+  open_ = max(s.jaw, q[48])
+  # it turns to the side around what is upright for its chest, not along its neck: a lowered head stays straight
+  a = q[8] + p * 0.22
+  _hang_on(s, NECK, _times(chest, _turn(a, y * 0.30, roll * 0.3)))
+  a += q[9] + p * 0.18
+  _hang_on(s, NECK + 1, _times(chest, _turn(a, y * 0.56, roll * 0.6)))
+  a += q[10] + p * 0.15
+  _hang_on(s, NECK + 2, _times(chest, _turn(a, y * 0.80, roll)))
+  a += q[11] + p * 0.45 - open_ * 2.5
+  n = _times(chest, _turn(a, y, roll + y * -0.10))
+  _hang_on(s, HEAD, n)
+  _hang_on(s, JAW, _times(n, _turn(open_ * s.plan.jaw, s.chew, 0)))
+  back = max(s.kind - 1, 0.0) * s.going * s.plan.ears + q[49] * 25
+  for k in 2
+    f = 1.0 if k == 0 else -1.0
+    e = s.ear_l if k == 0 else s.ear_r
+    _hang_on(s, EAR + k, _times(n, _turn(-back, (e + back * 1.2) * f, 0)))
+    _hang_on(s, LID + k, _times(n, _lid(s.plan, s.lid, k)))
+  end
+  t = _turned_of(s, PELVIS)
+  for i in 4
+    t = _times(t, _turn(q[14] * s.plan.tail_up[i], 0, q[15] * s.plan.tail_side[i]))
+    _hang_on(s, TAIL + i, t)
+  end
+  for i in 2: _fore(s, q, i)
+  for i in 2: _hind(s, q, i)
+end
+
+# The upper lid shuts about the line between the corners of the eye.
+fn _lid(p Plan3d, much f64, k) f64[]
+  a = p.eye
+  f = 1.0 if k == 0 else -1.0
+  x = a[3] * f
+  y = a[4]
+  z = a[5]
+  t = much * p.lid * 0.017453292519943295 * (1 if k == 0 else -1) * _lid_way(a)
+  c = cos(t)
+  d = sin(t)
+  e = 1 - c
+  ret [c + x * x * e, x * y * e - z * d, x * z * e + y * d, y * x * e + z * d, c + y * y * e, y * z * e - x * d, z * x * e - y * d, z * y * e + x * d, c + z * z * e]
+end
+fn _lid_way(a f64[]) f64                        # which way about that line goes from up to out
+  x = a[4] * a[8] - a[5] * a[7]
+  ret 1.0 if x * a[0] > 0.0 else -1.0
+end
+
+# How far down ahead a bone points as it was made, in degrees.
+fn _way_down(s Stride3d, a, b) f64
+  j = s.plan.joints
+  ret atan2(j[b * 3 + 2] - j[a * 3 + 2], j[a * 3 + 1] - j[b * 3 + 1]) * 57.29577951308232
+end
+fn _between(s Stride3d, a, b) f64
+  j = s.plan.joints
+  y = j[a * 3 + 1] - j[b * 3 + 1]
+  z = j[a * 3 + 2] - j[b * 3 + 2]
+  ret sqrt(y * y + z * z)
+end
+
+fn _fore(s Stride3d, q f64[], i)
+  l = _LEG + i * 8
+  a = FORE + i * 6
+  chest = _turned_of(s, CHEST)
+  # the blade swings with the leg
+  u = _along_body(s, q, l)
+  _hang_on(s, a, _times(chest, _turn(max(-15.0, min(17.0, (s.plan.blade - u) * 24 / s.plan.k)), 0, 0)))
+  j = s.plan.joints
+  o = (a + 1) * 3
+  b = s.b
+  for e in 3: s.p[o + e] = b[a * 12 + e * 3] * j[o] + b[a * 12 + e * 3 + 1] * j[o + 1] + b[a * 12 + e * 3 + 2] * j[o + 2] + b[a * 12 + 9 + e]
+  l1 = _between(s, a + 1, a + 2)
+  l2 = _between(s, a + 2, a + 3)
+  l3 = _between(s, a + 3, a + 4)
+  dx = q[l] - s.p[o] - (j[(a + 4) * 3] - j[o])
+  dy = q[l + 1] - s.p[o + 1]
+  dz = q[l + 2] - s.p[o + 2]
+  h = sqrt(dx * dx + dy * dy)
+  tilt = atan2(dx, -dy) * 57.29577951308232
+  far = sqrt(h * h + dz * dz)
+  bend = max(q[l + 3], 0.0) * 0.017453292519943295
+  k = sqrt(l2 * l2 + l3 * l3 + 2 * l2 * l3 * cos(bend))
+  if far > (l1 + k) * 0.998: far = (l1 + k) * 0.998
+  far = max(far, abs(l1 - k) + 0.01 * s.plan.k)
+  line = atan2(dz, h) * 57.29577951308232
+  c = max(-1.0, min(1.0, (l1 * l1 + far * far - k * k) / (2 * l1 * far)))
+  arm = line - _acos(c)                                             # the elbow is behind
+  t = arm * 0.017453292519943295
+  ey = -l1 * cos(t) + far * cos(line * 0.017453292519943295)
+  ez = far * sin(line * 0.017453292519943295) - l1 * sin(t)
+  strut = atan2(ez, ey) * 57.29577951308232
+  knee = atan2(l3 * sin(bend), l2 + l3 * cos(bend)) * 57.29577951308232
+  forearm = strut + knee                                            # the knee is ahead
+  cannon = forearm - q[l + 3]
+  pastern = _mix(q[l + 4], cannon + q[l + 6], q[l + 7])
+  hoof = _mix(q[l + 5], _way_down(s, a + 4, a + 5) - pastern, q[l + 7])
+  _leg_bone(s, a + 1, arm - _way_down(s, a + 1, a + 2), tilt)
+  _leg_bone(s, a + 2, forearm - _way_down(s, a + 2, a + 3), tilt)
+  _leg_bone(s, a + 3, cannon - _way_down(s, a + 3, a + 4), tilt)
+  _leg_bone(s, a + 4, pastern - _way_down(s, a + 4, a + 5), tilt * (1 - _flat(q, l)))
+  _leg_bone(s, a + 5, -hoof, tilt * (1 - _flat(q, l)))
+end
+
+fn _flat(q f64[], l) f64 = 1 - q[l + 7]                              # on the ground the hoof is level
+
+fn _along_body(s Stride3d, q f64[], l) f64                          # how far ahead the foot is, seen from the body
+  b = s.b
+  ret b[2] * (q[l] - s.p[0]) + b[5] * (q[l + 1] - s.p[1]) + b[8] * (q[l + 2] - s.p[2])
+end
+
+fn _acos(c f64) f64 = atan2(sqrt(max(1 - c * c, 0.0)), c) * 57.29577951308232
+
+fn _leg_bone(s Stride3d, i, ahead f64, tilt f64)
+  # first ahead, then the whole leg to the side
+  t = tilt * 0.017453292519943295
+  a = -ahead * 0.017453292519943295
+  c = cos(t)
+  d = sin(t)
+  e = cos(a)
+  f = sin(a)
+  _hang_on(s, i, [c, -d * e, d * f, d, c * e, -c * f, 0, f, e])
+end
+
+fn _hind(s Stride3d, q f64[], i)
+  l = _LEG + (i + 2) * 8
+  a = HIND + i * 5
+  j = s.plan.joints
+  o = a * 3
+  b = s.b
+  p = PELVIS * 12
+  for e in 3: s.p[o + e] = b[p + e * 3] * j[o] + b[p + e * 3 + 1] * j[o + 1] + b[p + e * 3 + 2] * j[o + 2] + b[p + 9 + e]
+  l1 = _between(s, a, a + 1)
+  l2 = _between(s, a + 1, a + 2)
+  l3 = _between(s, a + 2, a + 3)
+  dx = q[l] - s.p[o] - (j[(a + 3) * 3] - j[o])
+  dy = q[l + 1] - s.p[o + 1]
+  dz = q[l + 2] - s.p[o + 2]
+  h = sqrt(dx * dx + dy * dy)
+  tilt = atan2(dx, -dy) * 57.29577951308232
+  far = sqrt(h * h + dz * dz)
+  t1 = _way_down(s, a, a + 1)
+  t2 = _way_down(s, a + 1, a + 2)
+  t3 = _way_down(s, a + 2, a + 3)
+  # stifle and hock bend together, as their tendons make them
+  low = -42.0
+  high = 95.0
+  y = 0.0
+  z = 0.0
+  m = 0.0
+  for _ in 14
+    m = (low + high) / 2
+    k1 = (t1 + m * 0.5) * 0.017453292519943295
+    k2 = (t2 - m * 0.5) * 0.017453292519943295
+    k3 = (t3 + m * 0.42) * 0.017453292519943295
+    y = l1 * cos(k1) + l2 * cos(k2) + l3 * cos(k3)
+    z = l1 * sin(k1) + l2 * sin(k2) + l3 * sin(k3)
+    if y * y + z * z > far * far: low = m
+    else: high = m
+  end
+  r = (atan2(dz, h) - atan2(z, y)) * 57.29577951308232
+  cannon = t3 + m * 0.42 + r
+  pastern = _mix(q[l + 4], cannon + q[l + 6], q[l + 7])
+  hoof = _mix(q[l + 5], _way_down(s, a + 3, a + 4) - pastern, q[l + 7])
+  _leg_bone(s, a, m * 0.5 + r, tilt)
+  _leg_bone(s, a + 1, r - m * 0.5, tilt)
+  _leg_bone(s, a + 2, m * 0.42 + r, tilt)
+  _leg_bone(s, a + 3, pastern - _way_down(s, a + 3, a + 4), tilt * (1 - _flat(q, l)))
+  _leg_bone(s, a + 4, -hoof, tilt * (1 - _flat(q, l)))
+end
+
+# Where a place of the horse as it was made is now: b the bone it goes with.
+fn place_on3d(s Stride3d, i, x f64, y f64, z f64) f64[]
+  a = i * 12
+  b = s.b
+  ret [b[a] * x + b[a + 1] * y + b[a + 2] * z + b[a + 9], b[a + 3] * x + b[a + 4] * y + b[a + 5] * z + b[a + 10], b[a + 6] * x + b[a + 7] * y + b[a + 8] * z + b[a + 11]]
+end

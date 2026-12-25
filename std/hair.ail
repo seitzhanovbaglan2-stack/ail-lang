@@ -1,0 +1,655 @@
+# Hair and beards for std/person: many thin ribbons with single hairs on them, each grown from its root. Your program uses "std/person" instead.
+use "std/3d"
+use "std/human"
+use "std/skin"
+
+struct Hair3d
+  model Model
+  points f32[]              # six for each corner
+  roots i32[]               # for each ribbon: the place of the head it grows from; null when it does not move
+  still f64[]               # where these places were
+  many i32                  # corners of a ribbon
+end
+
+struct _Skull               # how far the surface is from the middle of the head, in all directions
+  r f64[]
+end
+
+const _AROUND = 64
+const _UPWARD = 40
+const _CY = 0.080           # the middle, above the joint of the head
+const _CZ = -0.003
+
+global _seed3 = 1
+fn _r() f64                 # 0 .. 1
+  _seed3 = (_seed3 * 48271 + 11) & 0x7FFFFFFF
+  ret (_seed3 >> 7) % 65536 / 65536.0
+end
+
+fn _s(a f64, b f64, x f64) f64
+  t = max(0.0, min(1.0, (x - a) / (b - a)))
+  ret t * t * (3 - 2 * t)
+end
+
+fn _norm(v f64[]) f64[]
+  k = 1 / max(sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), 0.000001)
+  ret [v[0] * k, v[1] * k, v[2] * k]
+end
+fn _cross3(a f64[], b f64[]) f64[] = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+fn _skull_of(f Face3d) _Skull
+  s = new _Skull
+  s.r = new f64[_AROUND * _UPWARD]
+  d = f.out
+  order = f.order
+  h = human_data3d()
+  ear = new bool[h.places * 2 + 1]               # by the shape all heads come from, the same on both sides
+  for i in h.places
+    ear[i] = h.mean[i * 3] > 0.70
+    if ear[i]: ear[h.mirror[i]] = true
+  end
+  for t in len(order) / 3
+    a = order[t * 3]
+    b = order[t * 3 + 1]
+    c = order[t * 3 + 2]
+    if ear[f.who[a]] or ear[f.who[b]] or ear[f.who[c]]: continue
+    for i in 5
+      for j in 5 - i
+        u = i / 4.0
+        v = j / 4.0
+        w = 1 - u - v
+        x = d[a * 6] * w + d[b * 6] * u + d[c * 6] * v
+        y = d[a * 6 + 1] * w + d[b * 6 + 1] * u + d[c * 6 + 1] * v - _CY
+        z = d[a * 6 + 2] * w + d[b * 6 + 2] * u + d[c * 6 + 2] * v - _CZ
+        n = _cell(x, y, z)
+        s.r[n] = max(s.r[n], sqrt(x * x + y * y + z * z))
+      end
+    end
+  end
+  for again in 8                                 # where nothing was seen: as beside it
+    for i in _UPWARD
+      for k in _AROUND
+        if s.r[i * _AROUND + k] > 0.0: continue
+        many = 0.0
+        sum = 0.0
+        for q in [(k + 1) % _AROUND + i * _AROUND, (k + _AROUND - 1) % _AROUND + i * _AROUND, k + max(i - 1, 0) * _AROUND, k + min(i + 1, _UPWARD - 1) * _AROUND]
+          if s.r[q] > 0.0
+            many += 1
+            sum += s.r[q]
+          end
+        end
+        if many > 0.0: s.r[i * _AROUND + k] = sum / many
+      end
+    end
+  end
+  ret s
+end
+
+fn _cell(x f64, y f64, z f64) i32
+  a = int((atan2(x, z) / 6.283185307179586 + 1) * _AROUND) % _AROUND
+  e = int((atan2(y, sqrt(x * x + z * z)) / 3.141592653589793 + 0.5) * _UPWARD)
+  ret min(max(e, 0), _UPWARD - 1) * _AROUND + a
+end
+
+# How far the skin is from the middle, that way.
+fn _radius(s _Skull, x f64, y f64, z f64) f64
+  a = (atan2(x, z) / 6.283185307179586 + 1) * _AROUND - 0.5
+  e = (atan2(y, sqrt(x * x + z * z)) / 3.141592653589793 + 0.5) * _UPWARD - 0.5
+  i = int(floor(a))
+  j = max(min(int(floor(e)), _UPWARD - 2), 0)
+  u = a - floor(a)
+  v = max(min(e - j, 1.0), 0.0)
+  k = (i + _AROUND) % _AROUND
+  l = (k + 1) % _AROUND
+  ret (s.r[j * _AROUND + k] * (1 - u) + s.r[j * _AROUND + l] * u) * (1 - v) + (s.r[(j + 1) * _AROUND + k] * (1 - u) + s.r[(j + 1) * _AROUND + l] * u) * v
+end
+
+global _man = 1.0
+# As in std/skin: above 0 there is hair.
+fn _scalp(x f64, y f64, z f64) f64 = y - (5.58 + 0.62 * _s(0.24, 0.32, z) - (0.05 + 0.20 * _man) * _s(0.58, 0.62, z) + 0.47 * _s(0.70, 0.80, z) + (0.12 + 0.09 * _man) * _s(0.80, 1, z) + (0.05 + 0.06 * _man) * _s(1, 1.25, z))
+
+fn _beard_at(x f64, y f64, z f64) f64
+  t = 5.97 - 0.37 * _s(0.70, 1, z) - 0.10 * _s(1, 1.2, z)
+  a = _s(-0.02, 0.05, t - y) * _s(0.52, 0.66, z) * _s(4.98, 5.10, y)
+  u = x / 0.250
+  v = (y - 5.462) / 0.100
+  ret a * _s(0.95, 1.10, sqrt(u * u + v * v))
+end
+
+fn _moustache_at(x f64, y f64, z f64) f64 = _s(5.68, 5.64, y + x * x * 0.5) * _s(5.535, 5.56, y) * _s(0.27, 0.22, x) * _s(1.15, 1.25, z)
+
+struct _Card
+  p f64[]                   # points along it
+  wide f64
+  shade f64                 # how light it is
+  root i32
+  thin f64                  # how much narrower its end is
+end
+
+struct _Room                # where hair may not go
+  skull _Skull
+  body f64[]                # places of shoulders and back with their directions
+end
+
+# Out of the head and the shoulders; `far` meters away from them.
+fn _free(o _Room, q f64[], far f64)
+  if q[1] > -0.075
+    x = q[0]
+    y = q[1] - _CY
+    z = q[2] - _CZ
+    r = sqrt(x * x + y * y + z * z)
+    k = (_radius(o.skull, x, y, z) + far) / max(r, 0.001)
+    if k > 1.0
+      q[0] = x * k
+      q[1] = y * k + _CY
+      q[2] = z * k + _CZ
+    end
+    if q[1] > 0.0: ret
+  end
+  b = o.body
+  best = 9.0
+  at = -1
+  for i in len(b) / 6
+    y = b[i * 6 + 1] - q[1]
+    if y > 0.05 or y < -0.05: continue
+    x = b[i * 6] - q[0]
+    z = b[i * 6 + 2] - q[2]
+    d = x * x + y * y + z * z
+    if d < best
+      best = d
+      at = i * 6
+    end
+  end
+  if at < 0: ret
+  k = (q[0] - b[at]) * b[at + 3] + (q[1] - b[at + 1]) * b[at + 4] + (q[2] - b[at + 2]) * b[at + 5]
+  if k < far + 0.006 and best < 0.01
+    for e in 3: q[e] = q[e] + b[at + 3 + e] * (far + 0.006 - k)
+  end
+end
+
+fn _shoulders(o Human3d) f64[]                  # as they are when it stands straight, seen from the head
+  r = new f64[0]
+  c = cloth3d(o, 1.50, 1.05, 9)
+  top = 1.20 + o.neck[0] + o.head[0]
+  back = o.neck[1] + o.head[1]
+  for i in len(c.p) / 3
+    push(r, c.rest[i * 3] / o.big)
+    push(r, (c.rest[i * 3 + 1] - top) / o.big)
+    push(r, (c.rest[i * 3 + 2] - back) / o.big)
+    for e in 3: push(r, c.d[i * 3 + e])
+  end
+  ret r
+end
+
+# Hair on this head. names: see _WAYS; number: which of many that are alike
+fn hair3d(o Human3d, f Face3d, name str, number, thick f64, flat_above f64) Hair3d
+  h = human_data3d()
+  _man = o.man
+  _seed3 = number * 7919 + 17
+  _r()
+  room = new _Room
+  room.skull = _skull_of(f)
+  room.body = new f64[0]
+  if name == "long" or name == "tail": room.body = _shoulders(o)
+  cards = new _Card[0]
+  below = "beard" in name or name == "moustache"
+  dense = 26000.0
+  if name == "long" or name == "tail" or name == "bun": dense = 23000
+  if name == "curly": dense = 21000
+  if below: dense = 60000
+  dense = dense * thick
+  # the size of a corner in the mean head: from it comes what grows there
+  map = new i32[h.full]
+  for i in len(map): map[i] = -1
+  for c, i in f.who: map[i] = c
+  for e in h.parts[1]
+    for side in 2
+      q = [0, 0, 0, 0]
+      m = [0, 0, 0, 0]
+      hidden = false
+      for j in 4
+        m[j] = h.of[h.faces[e * 4 + j]]
+        q[j] = map[m[j] if side == 0 else h.mirror[m[j]]]
+        if q[j] < 0: hidden = true
+      end
+      if hidden: continue
+      top = 0.0
+      for j in 4: top = max(top, h.mean[m[j] * 3 + 1])
+      if not below and top < 5.55 or below and top > 6.0: continue
+      d = f.out
+      a = [d[q[2] * 6] - d[q[0] * 6] + 0.0, d[q[2] * 6 + 1] - d[q[0] * 6 + 1], d[q[2] * 6 + 2] - d[q[0] * 6 + 2]]
+      b = [d[q[3] * 6] - d[q[1] * 6] + 0.0, d[q[3] * 6 + 1] - d[q[1] * 6 + 1], d[q[3] * 6 + 2] - d[q[1] * 6 + 2]]
+      x = _cross3(a, b)
+      area = sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) / 2
+      more = 1.0
+      if name == "long" and top > 6.75: more = 1.8
+      n = int(area * dense * more + _r())
+      for _ in n
+        u = _r()
+        v = _r()
+        w = [(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v]
+        let p f64[] = new f64[3]
+        let g f64[] = new f64[3]
+        let t f64[] = new f64[3]
+        for j in 4
+          for i in 3
+            p[i] = p[i] + d[q[j] * 6 + i] * w[j]
+            g[i] = g[i] + d[q[j] * 6 + 3 + i] * w[j]
+            t[i] = t[i] + h.mean[m[j] * 3 + i] * w[j]
+          end
+        end
+        near = 0
+        for j in 1..4
+          if w[j] > w[near]: near = j
+        end
+        c = _grown(room, name, p, _norm(g), t)
+        if c == null: continue
+        c.root = f.who[q[near]]
+        push(cards, c)
+      end
+    end
+  end
+  if name == "bun": _bun(room, cards)
+  if name == "tail": _tail(room, cards)
+  if flat_above < 1.0                            # a hat lies on it
+    for c in cards
+      for i in len(c.p) / 3
+        k = _s(flat_above + 0.035, flat_above + 0.060, c.p[i * 3 + 1])
+        x = c.p[i * 3]
+        y = c.p[i * 3 + 1] - _CY
+        z = c.p[i * 3 + 2] - _CZ
+        r = sqrt(x * x + y * y + z * z)
+        g = min(r, _radius(room.skull, x, y, z) + 0.006) / r * k + 1 - k
+        c.p[i * 3] = x * g
+        c.p[i * 3 + 1] = y * g + _CY
+        c.p[i * 3 + 2] = z * g + _CZ
+      end
+    end
+  end
+  ret _ribbons(o, cards, below)
+end
+
+global _bun_y = 0.128
+global _bun_z = -0.100
+
+# One ribbon from its root; null if nothing grows there.
+fn _grown(o _Room, name str, p f64[], out f64[], m f64[]) _Card
+  c = new _Card
+  c.p = p[:]
+  c.wide = 0.0075 + 0.005 * _r()
+  c.shade = 0.86 + 0.28 * _r()
+  c.thin = 0.45
+  high = 0.0006 + 0.004 * _r()
+  steps = 5
+  if name == "beard" or name == "long_beard" or name == "moustache"
+    much = _moustache_at(m[0], m[1], m[2]) if name == "moustache" else max(_beard_at(m[0], m[1], m[2]), _moustache_at(m[0], m[1], m[2]))
+    if much < 0.15 + 0.5 * _r(): ret null
+    lip = _moustache_at(m[0], m[1], m[2]) > 0.3
+    chin = _s(0.75, 1.25, m[2]) * _s(5.62, 5.35, m[1])
+    long_ = (0.010 + 0.022 * chin) * (0.7 + 0.6 * _r())
+    if name == "long_beard": long_ = (0.016 + 0.060 * chin) * (0.6 + 0.7 * _r())
+    if lip: long_ = 0.012 + 0.008 * _r()
+    side = 1.0 if p[0] > 0.0 else -1.0
+    way = [out[0] * 0.55 + side * 0.10, -1.0, out[2] * 0.75]
+    if lip: way = [side * (0.55 + 0.6 * _r()), -0.85, 0.35]
+    way = _norm(way)
+    c.wide = 0.0035 + 0.003 * _r()
+    c.thin = 0.25
+    steps = 4
+    turn_ = (_r() - 0.5) * 0.9
+    at = p[:]
+    for i in steps
+      l = long_ / steps
+      way = _norm([way[0] + turn_ * 0.12 - at[0] * 1.5 * chin, way[1] - 0.18, way[2] + 0.10 - 0.16 * i * chin + turn_ * 0.1])
+      for e in 3: at[e] = at[e] + way[e] * l
+      _free(o, at, 0.0015 + high * 0.8 + 0.002 * i)
+      for e in 3: push(c.p, at[e])
+    end
+    ret c
+  end
+  if _scalp(m[0], m[1], m[2]) < 0.012 + 0.03 * _r(): ret null
+  if m[0] > 0.68 and m[1] < 6.19 and m[2] > 0.2: ret null                       # on the ear
+  at = p[:]
+  if name == "short" or name == "curly"
+    # away from the crown of the head, up and forward in front
+    w = [0.012, 0.158, -0.050]
+    way = [at[0] - w[0], at[1] - w[1], at[2] - w[2]]
+    k = way[0] * out[0] + way[1] * out[1] + way[2] * out[2]
+    for e in 3: way[e] = way[e] - out[e] * k
+    way = _norm(way)
+    top = _s(0.095, 0.150, at[1])
+    front = _s(0.0, 0.07, at[2]) * top
+    edge = _s(0.0, 0.35, _scalp(m[0], m[1], m[2]))
+    long_ = (0.011 + 0.010 * edge + 0.028 * top) * (0.75 + 0.5 * _r())
+    lift = 0.05 + 0.07 * top + 0.30 * front
+    if name == "curly"
+      long_ = (0.020 + 0.030 * edge + 0.022 * top) * (0.8 + 0.5 * _r())
+      lift = 0.55
+      c.wide = 0.009 + 0.004 * _r()
+    end
+    sway = (_r() - 0.5) * 0.7
+    side = _cross3(out, way)
+    way = _norm([way[0] + out[0] * lift + side[0] * sway + 0.22 * front, way[1] + out[1] * lift + side[1] * sway, way[2] + out[2] * lift + side[2] * sway + 0.25 * front])
+    if name == "curly"
+      steps = 11
+      c.thin = 0.35
+    end
+    turn_ = _r() * 6.28
+    size_ = 0.0045 + 0.004 * _r()
+    for i in steps
+      l = long_ / steps
+      way = _norm([way[0], way[1] - 0.10 * (1 - top * 0.6), way[2]])
+      for e in 3: at[e] = at[e] + way[e] * l
+      _free(o, at, high * (0.6 + 0.4 * i) + 0.0008)
+      s = 0.0
+      if name == "curly": s = size_ * min(i * 0.4, 1.0)
+      push(c.p, at[0] + (side[0] * sin(turn_ + i * 1.25) + out[0] * cos(turn_ + i * 1.25)) * s)
+      push(c.p, at[1] + (side[1] * sin(turn_ + i * 1.25) + out[1] * cos(turn_ + i * 1.25)) * s)
+      push(c.p, at[2] + (side[2] * sin(turn_ + i * 1.25) + out[2] * cos(turn_ + i * 1.25)) * s)
+    end
+    ret c
+  end
+  if name == "long"
+    # over the head from the parting to the height of the ears, then down
+    c.wide = 0.009 + 0.005 * _r()
+    c.thin = 0.7
+    parted = 0.014
+    side = 1.0 if at[0] > parted else -1.0
+    a = _norm([at[0], at[1] - _CY, at[2] - _CZ])
+    back = max(min((0.075 - at[2]) / 0.150, 1.0), 0.0)
+    turn_ = (80 + 94 * back + 26 * (_r() - 0.5) * (0.35 + back)) * 0.0174533
+    low = min(-0.12 - 0.10 * _r(), a[1] - 0.10)
+    flat = sqrt(1 - low * low)
+    b = [side * sin(turn_) * flat, low, cos(turn_) * flat]
+    way = [0.0, -1, 0]
+    volume = 0.0025 + high * 2.4 + 0.004 * _r()
+    steps = 7
+    for i in 1..steps + 1
+      t = float(i) / steps
+      x = _norm([a[0] * (1 - t) + b[0] * t, a[1] * (1 - t) + b[1] * t + 0.06 * sin(t * 3.14) * max(a[1], 0.0), a[2] * (1 - t) + b[2] * t])
+      ear = _s(0.62, 0.95, abs(x[0])) * _s(0.12, -0.10, x[1]) * _s(-0.75, -0.2, x[2])
+      r = _radius(o.skull, x[0], x[1], x[2]) + volume * min(t * 2.5, 1.0) + 0.0008 + 0.013 * ear + 0.004 * _s(0.3, 0.8, t)
+      now = [x[0] * r, x[1] * r + _CY, x[2] * r + _CZ]
+      way = _norm([now[0] - at[0], now[1] - at[1], now[2] - at[2]])
+      at = now
+      for e in 3: push(c.p, at[e])
+    end
+    end_ = -0.225 - 0.05 * _r() - 0.02 * back
+    curl = (_r() - 0.5) * 0.5
+    wave_ = _r() * 6.28
+    steps = 9
+    l = max(at[1] - end_, 0.03) * 1.04 / steps
+    for i in steps
+      k = 0.34
+      way = _norm([way[0] * (1 - k) - at[0] * 0.8 * _s(-0.02, -0.09, at[1]) * _s(-0.16, -0.08, at[1]), way[1] * (1 - k) - k * 1.3, way[2] * (1 - k) - 0.03])
+      for e in 3: at[e] = at[e] + way[e] * l
+      _free(o, at, 0.002 + volume * 0.8 + 0.004 * _s(0.06, 0.0, at[1]))
+      s = 0.0040 * _s(1, 6, i)
+      push(c.p, at[0] + sin(wave_ + i * 0.8) * s + side * curl * 0.012 * _s(5, 9, i))
+      push(c.p, at[1])
+      push(c.p, at[2] + cos(wave_ + i * 0.8) * s + 0.014 * curl * _s(5, 9, i))
+    end
+    ret c
+  end
+  # pulled back to one place
+  c.wide = 0.007 + 0.004 * _r()
+  c.thin = 0.85
+  steps = 8
+  high = high * 0.55
+  a = _norm([at[0], at[1] - _CY, at[2] - _CZ])
+  b = _norm([(_r() - 0.5) * 0.10, _bun_y - _CY + (_r() - 0.5) * 0.012, _bun_z - _CZ])
+  for i in 1..steps + 1
+    t = float(i) / steps
+    x = _norm([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + 0.10 * sin(t * 3.14), a[2] + (b[2] - a[2]) * t])
+    r = _radius(o.skull, x[0], x[1], x[2]) + 0.0018 + high + 0.006 * _s(0.5, 1, t)
+    push(c.p, x[0] * r)
+    push(c.p, x[1] * r + _CY)
+    push(c.p, x[2] * r + _CZ)
+  end
+  ret c
+end
+
+fn _bun(o _Room, cards _Card[])                 # wound round a ball
+  mid = _behind(o, 0.020)
+  for i in 150
+    c = new _Card
+    c.p = new f64[0]
+    c.wide = 0.010 + 0.005 * _r()
+    c.shade = 0.75 + 0.5 * _r()
+    c.thin = 0.9
+    c.root = -1
+    a = _r() * 6.283
+    tip = (_r() - 0.5) * 1.1
+    e = (_r() - 0.35) * 1.2
+    r = 0.031 + 0.005 * _r()
+    for k in 9
+      t = k / 8.0
+      b = a + t * 1.9
+      y = e + tip * (t - 0.5)
+      u = cos(y) * cos(b) * r
+      v = cos(y) * sin(b) * r
+      w = -sin(y) * r * 0.80
+      push(c.p, mid[0] + u)
+      push(c.p, mid[1] + v - w * 0.25)
+      push(c.p, mid[2] + w)
+    end
+    push(cards, c)
+  end
+end
+
+# Where hair that is pulled back comes together, that far from the skin.
+fn _behind(o _Room, far f64) f64[]
+  a = _norm([0.0, _bun_y - _CY, _bun_z - _CZ])
+  r = _radius(o.skull, a[0], a[1], a[2]) + far
+  ret [0.0, a[1] * r + _CY, a[2] * r + _CZ]
+end
+
+fn _tail(o _Room, cards _Card[])
+  root = _behind(o, 0.004)
+  for i in 130
+    c = new _Card
+    c.wide = 0.010 + 0.005 * _r()
+    c.shade = 0.74 + 0.5 * _r()
+    c.thin = 0.55
+    c.root = -1
+    a = _r() * 6.283
+    s = sqrt(_r())
+    at = [cos(a) * 0.010 * s, root[1] + sin(a) * 0.010 * s, root[2]]
+    c.p = at[:]
+    way = _norm([cos(a) * 0.35 * s, 0.30 + sin(a) * 0.35 * s, -0.8])
+    long_ = 0.23 + 0.06 * _r()
+    for k in 12
+      way = _norm([way[0] * 0.80 - (at[0] - cos(a) * 0.016 * s) * 4, way[1] * 0.74 - 0.42, way[2] * 0.70 + 0.05 * _s(3, 8, k) + 0.05 * sin(a) * s])
+      for e in 3: at[e] = at[e] + way[e] * long_ / 12
+      _free(o, at, 0.004 + 0.012 * (1 - s))
+      for e in 3: push(c.p, at[e])
+    end
+    push(cards, c)
+  end
+end
+
+# A scarf around head and chin: the face looks out of it. Lines from its edge to the back of the head.
+fn scarf3d(f Face3d) Model
+  skull = _skull_of(f)
+  n = 22
+  m = 61
+  g = new f64[n * m * 3]
+  for i in n
+    t = i / (n - 1.0)
+    e = 0.80 + (3.141592653589793 - 0.80) * t
+    for k in m
+      a = k * 6.283185307179586 / (m - 1)
+      up = sin(a)
+      grow = _s(0.80, 1.7, e)
+      x = 0.088 * sin(e) * cos(a)
+      y = 0.026 + 0.030 * grow + (0.122 if up < 0.0 else 0.122 + 0.006 * grow) * sin(e) * up
+      z = -0.004 + 0.118 * cos(e) - 0.016 * _s(-0.2, -1, up) * (1 - grow)
+      dx = x
+      dy = y - _CY
+      dz = z - _CZ
+      r = sqrt(dx * dx + dy * dy + dz * dz)
+      want = _radius(skull, dx, dy, dz) + 0.0055 + 0.008 * _s(0, 0.12, t) + 0.0015 * cos(a * 14 + t * 5) * _s(0.05, 0.4, t)
+      if dy < -0.09: want = min(want, r)       # below the chin it goes its own way
+      q = max(want / r, 1.0)
+      o = (i * m + k) * 3
+      g[o] = dx * q
+      g[o + 1] = dy * q + _CY
+      g[o + 2] = dz * q + _CZ
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, m, false)
+  ret mesh3d(d, 0xFFFFFF)
+end
+
+# Fur: for each tuft its place on the head, the way it goes, how long and how wide.
+fn fur3d(o Human3d, tufts f64[]) Hair3d
+  _seed3 = 77
+  cards = new _Card[0]
+  for i in len(tufts) / 8
+    a = i * 8
+    c = new _Card
+    c.wide = tufts[a + 7]
+    c.shade = 0.95 + 0.55 * _r()
+    c.thin = 0.35
+    c.root = -1
+    c.p = new f64[0]
+    long_ = tufts[a + 6] * (0.75 + 0.5 * _r())
+    for k in 4
+      t = k / 3.0
+      push(c.p, tufts[a] + tufts[a + 3] * long_ * t)
+      push(c.p, tufts[a + 1] + (tufts[a + 4] * t - 0.45 * t * t) * long_)
+      push(c.p, tufts[a + 2] + tufts[a + 5] * long_ * t)
+    end
+    push(cards, c)
+  end
+  ret _ribbons(o, cards, false)
+end
+
+fn _ribbons(o Human3d, cards _Card[], moves bool) Hair3d
+  h = new Hair3d
+  d = new f32[0]
+  at = new f32[0]
+  order = new i32[0]
+  if moves
+    h.roots = new i32[0]
+    h.still = new f64[0]
+  end
+  for c in cards
+    n = len(c.p) / 3
+    base = len(d) / 6
+    column = int(_r() * 8)
+    flip = _r() < 0.5
+    long_ = 0.0
+    for i in 1..n
+      a = i * 3
+      long_ += sqrt((c.p[a] - c.p[a - 3]) * (c.p[a] - c.p[a - 3]) + (c.p[a + 1] - c.p[a - 2]) * (c.p[a + 1] - c.p[a - 2]) + (c.p[a + 2] - c.p[a - 1]) * (c.p[a + 2] - c.p[a - 1]))
+    end
+    begin_ = max(0.18 - 0.014 / max(long_, 0.01), 0.0)        # the roots are not longer because the hair is
+    if moves
+      push(h.roots, c.root)
+      push(h.roots, n * 2)
+      for e in 3: push(h.still, o.p[c.root * 3 + e])
+    end
+    for i in n
+      a = max(i - 1, 0) * 3
+      b = min(i + 1, n - 1) * 3
+      way = _norm([c.p[b] - c.p[a], c.p[b + 1] - c.p[a + 1], c.p[b + 2] - c.p[a + 2]])
+      x = c.p[i * 3]
+      y = c.p[i * 3 + 1]
+      z = c.p[i * 3 + 2]
+      out = _norm([x, (y - _CY) * _s(-0.02, 0.09, y), z - _CZ + 0.02 * _s(0.05, -0.05, y)])
+      side = _norm(_cross3(way, out))
+      t = i / (n - 1.0)
+      w = c.wide * 0.5 * (1 - (1 - c.thin) * t * t) * (0.65 + 0.35 * _s(0, 0.25, t))
+      for q in 2
+        f = -1.0 if q == 0 else 1.0
+        push(d, x + side[0] * w * f)
+        push(d, y + side[1] * w * f)
+        push(d, z + side[2] * w * f)
+        for e in 3: push(d, way[e])               # where it goes; the light needs that
+        push(at, (column + 0.02 + 0.96 * (q if not flip else 1 - q)) / 8)
+        push(at, begin_ + (1 - begin_) * t)
+        push(at, c.shade)
+      end
+      if i > 0
+        k = base + i * 2
+        for q in [k - 2, k - 1, k + 1, k - 2, k + 1, k]: push(order, q)
+      end
+    end
+  end
+  h.points = d
+  h.model = painted3d(d[:], at, order, _hair_paint())
+  ret h
+end
+
+# The corners of hair with directions that point out of it, as other programs want them.
+fn hair_out3d(d f32[]) f32[]
+  r = d[:]
+  for i in len(d) / 6
+    a = i * 6
+    y = d[a + 1]
+    o = [d[a] + 0.0, (y - _CY) * _s(-0.02, 0.09, y), d[a + 2] - _CZ + 0.02 * _s(0.05, -0.05, y)]
+    k = o[0] * d[a + 3] + o[1] * d[a + 4] + o[2] * d[a + 5]
+    o = _norm([o[0] - d[a + 3] * k, o[1] - d[a + 4] * k, o[2] - d[a + 5] * k])
+    for e in 3: r[a + 3 + e] = o[e]
+  end
+  ret r
+end
+
+# A beard goes with the jaw.
+fn hair_step3d(o Human3d, h Hair3d)
+  if h.roots == null: ret
+  d = h.points[:]
+  k = o.k / o.big
+  at = 0
+  for i in len(h.roots) / 2
+    a = h.roots[i * 2] * 3
+    x = (o.p[a] - h.still[i * 3]) * k
+    y = (o.p[a + 1] - h.still[i * 3 + 1]) * k
+    z = (o.p[a + 2] - h.still[i * 3 + 2]) * k
+    for _ in h.roots[i * 2 + 1]
+      d[at] = d[at] + x
+      d[at + 1] = d[at + 1] + y
+      d[at + 2] = d[at + 2] + z
+      at += 6
+    end
+  end
+  remesh3d(h.model, d)
+end
+
+# --- the picture on the ribbons: eight strands beside each other, roots above ---
+const _STRANDS = ("float line(float d,float w){return smoothstep(w,w*.35,abs(d));}" +
+  "void main(){vec2 g=vec2(u.x*8.,u.y);float c=floor(g.x),x=fract(g.x),y=g.y,a=0.,l=0.;" +
+  "for(int k=0;k<34;k++){float i=float(k),h=hash(vec3(c,i,1.)),h2=hash(vec3(c,i,2.)),h3=hash(vec3(c,i,3.)),x0=.06+.88*h,x1=.5+(x0-.5)*(.45+.9*h2)+(h3-.5)*.22;" +
+  "float p=mix(x0,x1,y)+.02*sin(y*(5.+6.*h2)+h3*6.)*y,e=.50+.50*h3,w=(.024+.014*h2)*(1.-.6*y/e),b=line(x-p,w)*smoothstep(e,e-.06,y);if(b>a){a=b;l=.50+.85*h2;}}" +
+  "float k1=noise(vec3(x*17.+c*9.,1.,c)),k2=noise(vec3(x*38.+c*7.+y*1.5,y*2.,5.)),body=smoothstep(.5,.34,abs(x-.5))*smoothstep(.30+.5*k1,.05+.5*k1,y);l=a>body?l:.40+.75*k2;a=max(a,body*.95);" +
+  "float k3=.20*noise(vec3(x*24.+c*3.,3.,c));a*=smoothstep(k3,k3+.05,y);gl_FragColor=vec4(vec3(clamp(l*.70,0.,1.)),a);}")
+
+global _strands Paint3d
+fn _hair_paint() Paint3d
+  k = new Paint3d
+  if _strands == null
+    _strands = new Paint3d
+    _strands.color = new Picture3d
+    _strands.color.width = 1024
+    _strands.color.height = 512
+    _strands.color.make = _paint_strands
+  end
+  k.color = _strands.color
+  k.cut = 0.35
+  k.both = true
+  k.hair = true
+  k.tint = 0x1A1310
+  ret k
+end
+
+# The same hair for manes and tails.
+fn strands3d(color) Paint3d
+  k = _hair_paint()
+  k.weave = 1
+  k.tint = color
+  ret k
+end
+
+fn _paint_strands(p Picture3d): paint_flat3d(p, _STRANDS)

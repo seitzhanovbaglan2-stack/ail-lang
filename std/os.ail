@@ -1,0 +1,219 @@
+# For programs that start without Windows: ail build prog.ail --os    (try one: ail prog.ail --os --picture screen.bmp)
+# print, input, read_key, files on the start disk, sleep, time_ms, text, lists and maps work there too; Windows functions do not.
+#   if not start_screen(): ret                 then draw into memory and show_screen() puts it on the display
+#   screen_width()  screen_height()            in pixels
+#   clear(0xRRGGBB)  draw_rect(x, y, width, height, color)  draw_line(x1, y1, x2, y2, color)  draw_circle(x, y, diameter, color)
+#   draw_pixel(x, y, color)  text_size(2)  draw_text(x, y, s, color)  text_width(s)  text_height()
+#   k = read_key()     waits; k = key_now() does not (-1: none). A character such as 'a' or 13 (Enter), or KEY_UP KEY_DOWN KEY_LEFT KEY_RIGHT KEY_ESC
+#   c = clock()        c.year c.month c.day c.hour c.minute c.second
+#   shutdown()  restart()
+#   port_out(port, byte)  port_in(port)  halt()     direct access to devices, for kernels
+const KEY_UP = 0x10001
+const KEY_DOWN = 0x10002
+const KEY_RIGHT = 0x10003
+const KEY_LEFT = 0x10004
+const KEY_ESC = 0x10017
+
+extern port_in "code" "89CA 31C0 EC C3" (i32) i32              # MOV EDX, ECX; XOR EAX, EAX; IN AL, DX
+extern _port_out "code" "4189D0 89CA 4489C0 EE C3" (i32, i32)   # OUT DX, AL
+extern halt "code" "F4 C3" ()                                   # sleep until something happens
+
+extern _long "code" "488B01 C3" (ptr) i64                      # the 8 bytes at an address
+
+# An address seen as a struct: the code returns what it is given.
+extern _as_display "code" "4889C8 C3" (ptr) _Display
+extern _as_runtime "code" "4889C8 C3" (ptr) _Runtime
+
+struct _Mode
+  count i32
+  current i32
+  about ptr
+  size i64
+  memory i64
+end
+
+struct _Display                  # EFI_GRAPHICS_OUTPUT_PROTOCOL
+  query ptr
+  choose ptr
+  copy fn(_Display, i32[], i32, i64, i64, i64, i64, i64, i64, i64) i64
+  mode _Mode
+end
+
+struct _Runtime
+  header1 i64
+  header2 i64
+  header3 i64
+  time fn(ptr, ptr) i64
+  other0 ptr
+  other1 ptr
+  other2 ptr
+  other3 ptr
+  other4 ptr
+  other5 ptr
+  other6 ptr
+  other7 ptr
+  other8 ptr
+  reset fn(i32, i64, i64, ptr)
+end
+
+struct Clock
+  year i32
+  month i32
+  day i32
+  hour i32
+  minute i32
+  second i32
+end
+
+global _display _Display
+global _points i32[]
+global _width = 0
+global _height = 0
+global _scale = 2
+
+fn port_out(port, value): _port_out(port, value)
+
+fn read_key() i32 = firmware_key(true)
+
+fn key_now() i32 = firmware_key(false)
+
+# --- screen ---
+fn start_screen() bool
+  _display = _as_display(firmware_service(0x4A3823DC9042A9DE, 0x6A5180D0DE7AFB96))
+  if _display == null: ret false
+  about = _display.mode.about
+  _width = load(about + 4)
+  _height = load(about + 8)
+  _points = new i32[_width * _height]
+  ret true
+end
+
+fn screen_width() i32 = _width
+
+fn screen_height() i32 = _height
+
+fn show_screen()
+  _display.copy(_display, _points, 2, 0, 0, 0, 0, i64(_width), i64(_height), 0)
+end
+
+fn clear(color): draw_rect(0, 0, _width, _height, color)
+
+fn draw_pixel(x, y, color)
+  if x >= 0 and y >= 0 and x < _width and y < _height: _points[y * _width + x] = color
+end
+
+fn draw_rect(x, y, width, height, color)
+  left = max(x, 0)
+  right = min(x + width, _width)
+  for row in max(y, 0)..min(y + height, _height)
+    at = row * _width
+    for i in at + left..at + right: _points[i] = color
+  end
+end
+
+fn draw_line(x1, y1, x2, y2, color)
+  steps = max(max(abs(x2 - x1), abs(y2 - y1)), 1)
+  for i in steps + 1
+    draw_pixel(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, color)
+  end
+end
+
+fn draw_circle(x, y, diameter, color)
+  for row in diameter
+    up = 2 * row + 1 - diameter
+    half = int(sqrt(diameter * diameter - up * up)) / 2
+    draw_rect(x + diameter / 2 - half, y + row, 2 * half, 1, color)
+  end
+end
+
+# --- text ---
+# Letters of 5 by 8 points, each a column from the top down, for ' '..'~', then for U+410..U+44F, then for the letters listed in _letter.
+const _FONT = "000000000000005F00000007000700147F147F14242A7F2A12231308646236495522500005030000001C2241000041221C0014083E081408083E080800503000000808080808006060000020100804023E5149453E00427F400042615149462141454B311814127F1027454545393C4A49493001710905033649494936064949291E003636000000563600000814224100141414141400412214080201510906324979413E7E1111117E7F494949363E414141227F4141221C7F494949417F090909013E4149497A7F0808087F00417F41002040413F017F081422417F404040407F020C027F7F0408107F3E4141413E7F090909063E4151215E7F09192946464949493101017F01013F4040403F1F2040201F3F4038403F631408146307087008076151494543007F41410002040810200041417F0004020102044040404040000102040020545454787F484444383844444420384444487F3854545418087E0901020C5252523E7F0804047800447D40002040443D007F1028440000417F40007C041804787C0804047838444444387C14141408081414187C7C080404084854545420043F4440203C4040207C1C2040201C3C4030403C44281028440C5050503C4464544C44000836410000007F000000413608001008081008"
+const _CYRILLIC = "7E1111117E7F494949317F494949367F01010103702927217F7F4949494177087F087722414949367F1008047F7F2011087F7F08142241403E01017F7F020C027F7F0808087F3E4141413E7F0101017F7F090909063E4141412201017F0101274848483F0E117F110E63140814633F20203F60070808087F7F407F407F3F203F207F017F4848307F4830007F7F48484830224149493E7F083E413E462919097F20545454783C4A4A49317C545428007C040404006038243C6038545454186C107C106C28445454287C2010087C7C2112097C7C10284400403804047C7C0810087C7C1010107C38444444387C0404047C7C14141408384444442004047C04040C5050503C18247E241844281028443C20203C600C1010107C7C407C407C3C203C207C047C5050207C5020007C7C5050200028445454387C10384438483414147C"
+const _KAZAKH = "304949493E3054545438087F090103107C1404007F081422C17C1028C4007F080808FF7C101010FC3E4949493E385454543807287028070428702804070870080704087008047F080404787F0804047800417F410000447D40007F494949413854545418"
+
+fn text_size(points): _scale = max(points, 1)
+
+fn text_width(s str) i32
+  n = 0
+  for c in s
+    if c & 0xC0 != 0x80: n += 1
+  end
+  ret n * 6 * _scale
+end
+
+fn text_height() i32 = 9 * _scale
+
+fn _digit(c) i32
+  if c >= 'A': ret c - 'A' + 10
+  ret c - '0'
+end
+
+fn _letter(x, y, c, color)
+  font = _FONT
+  if c > 126                                   # signs that look much like others
+    near = [0x2014, '-', 0x2013, '-', 0xAB, '"', 0xBB, '"', 0x201C, '"', 0x201D, '"', 0x2018, '\'', 0x2019, '\'', 0x2026, '.', 0xA0, ' ', 0xD7, 'x', 0x2116, 'N']
+    for i in range(0, len(near), 2)
+      if near[i] == c: c = near[i + 1]
+    end
+  end
+  at = c - 32
+  if c >= 0x410 and c < 0x450
+    font = _CYRILLIC
+    at = c - 0x410
+  elif c > 126
+    at = '?' - 32
+    more = [0x4D8, 0x4D9, 0x492, 0x493, 0x49A, 0x49B, 0x4A2, 0x4A3, 0x4E8, 0x4E9, 0x4B0, 0x4B1, 0x4AE, 0x4AF, 0x4BA, 0x4BB, 0x406, 0x456, 0x401, 0x451]
+    for i in len(more)
+      if more[i] == c
+        font = _KAZAKH
+        at = i
+      end
+    end
+  end
+  if at < 0: ret
+  for column in 5
+    bits = _digit(font[at * 10 + column * 2]) << 4 | _digit(font[at * 10 + column * 2 + 1])
+    for row in 8
+      if bits >> row & 1 == 1: draw_rect(x + column * _scale, y + row * _scale, _scale, _scale, color)
+    end
+  end
+end
+
+fn draw_text(x, y, s str, color)
+  at = x
+  i = 0
+  while i < len(s)
+    c = s[i]
+    if c >= 0xE0 and i + 2 < len(s)
+      c = (c & 15) << 12 | (s[i + 1] & 63) << 6 | s[i + 2] & 63
+      i += 2
+    elif c >= 0xC0 and i + 1 < len(s)
+      c = (c & 31) << 6 | s[i + 1] & 63
+      i += 1
+    end
+    _letter(at, y, c, color)
+    at += 6 * _scale
+    i += 1
+  end
+end
+
+# --- the computer ---
+fn _runtime() _Runtime = _as_runtime(pointer(_long(firmware() + 88)))
+
+fn clock() Clock
+  let t bytes[16]
+  r = _runtime()
+  r.time(t, null)
+  ret Clock(t[0] | t[1] << 8, t[2], t[3], t[4], t[5], t[6])
+end
+
+fn restart()
+  r = _runtime()
+  r.reset(0, 0, 0, null)
+end
+
+fn shutdown()
+  r = _runtime()
+  r.reset(2, 0, 0, null)
+end

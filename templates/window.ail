@@ -1,0 +1,68 @@
+# window: a desktop program with a menu, a list, buttons and a file that keeps the data
+use "std/window"
+use "std/file"
+use "std/list"
+
+const DATA = "notes.txt"
+
+global win ptr
+global entry ptr
+global items ptr
+global notes str[]
+
+fn show_notes()
+  set_items(items, notes)
+  redraw(win)
+end
+
+fn save()
+  text = ""
+  for n in notes: text += n + "\n"
+  if not write_file(DATA, text): message("Cannot write " + DATA)
+end
+
+fn on_add()
+  text = get_text(entry)
+  if text == "": ret
+  push(notes, text)
+  set_text(entry, "")
+  show_notes()
+  save()
+end
+
+fn on_remove()
+  i = selected(items)
+  if i < 0
+    message("Choose a note first.")
+    ret
+  end
+  if not ask(f"Remove \"{notes[i]}\"?"): ret
+  remove(notes, i)
+  show_notes()
+  save()
+end
+
+fn on_export()
+  path = save_dialog("notes.txt", "Text|*.txt|All files|*.*")
+  if path != null: copy_file(DATA, path)
+end
+
+fn on_exit(): close_window(win)
+
+fn paint()                                     # the part of the window without controls
+  draw_rect(0, 0, 420, 44, 0x2F5D8C)
+  text_size(20)
+  draw_text(12, 8, f"Notes: {len(notes)}", 0xFFFFFF)
+end
+
+notes = read_lines(DATA)
+win = window("Notes", 420, 360)
+menu(win, "File", "Export...", on_export)
+menu(win, "File", "-", null)
+menu(win, "File", "Exit", on_exit)
+entry = textbox(win, "", 12, 56, 290, 26)
+button(win, "Add", 312, 55, 96, 28, on_add)
+items = listbox(win, notes, 12, 94, 396, 220, null)
+button(win, "Remove", 312, 322, 96, 28, on_remove)
+on_draw(paint)
+run_window(win)

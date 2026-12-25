@@ -1,0 +1,1063 @@
+# Bicycles: frame, spokes, chain, brakes, basket, lamp and bell. The wheels, the chain and the pedals turn as it moves. For std/3d; std/film makes them look best.
+#   use "std/3d"
+#   use "std/bicycle"
+#   c = bicycle(0x5FA08E)        in the scene at once, standing at 0,0 and looking to +z.  c.x c.y c.z c.ry may be changed at any time: the wheels follow
+#   c.speed = 4                  rolls by itself, metres a second;  c.steer = 10 degrees to the left: it goes around a curve and leans into it
+#   cycle_way(c, [x,z, x,z, ...], 4)    rides through these places; c.there is true at the end
+#   place_cycle(c, x, z, 90)     stands there upright, at rest, after anything it did before; whoever rode it when it fell rides on.  cycle_up(c) the same where it lies
+#   Real physics by itself: it rolls over kerbs and ramps, flies over an edge, and falls when it hits something. Whoever rides it is thrown off. c.fallen tells
+#   cycle_fall(c)                loses its balance: wobbles for half a second and falls to its right side
+#   cycle_jump(c, 2)             jumps, 2 metres a second upwards: 0.2 m high, 4 is 0.8 m
+#   cycle_alone(c)               nobody holds it: it rolls on, or drops from c.y, and falls. In water it sinks
+#   c.tilt = 80                  leans or lies on its side (degrees to the right)      c.pedalling = false   rolls without turning the pedals
+#   c.lit = true                 the lamp shines (std/film)        ring_bell(c)
+#   c.frame.color c.basket.visible
+#   ride_bird(b, c) of std/bird and ride_person(p, c) of std/person put somebody on it; for other riders: c.seat_y c.seat_z, cycle_seat(c, 0.9) its height,
+#                                pedal_at(c, true) and grip_at(c, true) are x y z on the bicycle
+use "std/3d"
+use "std/physics"
+
+struct Bicycle
+  model Model
+  x f64
+  y f64
+  z f64
+  ry f64
+  speed f64
+  steer f64
+  tilt f64
+  pedalling bool
+  there bool
+  lit bool
+  seat_y f64
+  seat_z f64
+  turned f64                # degrees the pedals have turned
+  frame Model
+  basket Model
+  floor Model
+  _front Model
+  _wheels Model[]
+  _crank Model
+  _feet Model[]
+  _chain Model
+  _links f32[]
+  _chain_at f64
+  _light Lamp3d
+  _glass Model
+  _old_x f64
+  _old_z f64
+  _rolled f64
+  _lean f64
+  _way f64[]
+  _way_at f64
+  _actor Actor3d
+  fallen bool               # nobody holds it: it rolls on alone, falls and lies as real things do
+  flying bool               # neither wheel touches the ground
+  rider str                 # who fell or rides: "" nobody
+  rest f64                  # 1: it stands, and a foot of the rider is on the ground at its left
+  dip f64                   # metres the rider goes down after a jump
+  _dip_v f64
+  _wheel_y f64[]            # how high the wheels are, front and back, and how fast that changes
+  _wheel_v f64[]
+  _ground_y f64[]           # the ground below them, and how fast it came up lately
+  _ground_v f64[]
+  _base f64                 # a floor that is not solid, but somebody has put it there
+  _at_y f64
+  _at_ry f64
+  _fights f64               # seconds it has been losing its balance, -1 not
+  _lost bool
+  _roll f64                 # and how it leans then, to the right
+  _roll_v f64
+  _guard Body               # what others feel of it while it rides
+  _want f64[]
+  _load f64                 # weight of who rides
+  _parts Body[]             # frame, bars, front wheel, back wheel
+  _links_ Joint[]
+  _v f64[]                  # when it came loose: speed, turning, and the place it turned around
+  _w f64[]
+  _p f64[]
+  _bar f64
+  _saddle Model
+  _post Model
+end
+
+global _bicycles Bicycle[]
+const _R = 0.305            # wheel with its tyre
+const _BACK = -0.45
+const _FRONT = 0.55
+const _MID = 0.27           # height of the pedals' axle
+const _CRANK = 0.115
+const _RAKE_C = 0.9317      # the bars turn around a line that leans back 21 degrees, so a wheel that rolls finds its way by itself
+const _RAKE_S = 0.3633
+
+# --- parts: a tube along a smooth line through points ---
+fn _pipe(d f32[], w f64[], from_r f64, to_r f64, each, around)
+  n = len(w) / 3
+  if n == 2: each = 1
+  many = (n - 1) * each + 1
+  m = around + 1
+  g = new f64[(many + 2) * m * 3]
+  sx = 1.0
+  sy = 0.0
+  sz = 0.0
+  for i in many
+    at = i / float(each)
+    let p f64[3]
+    let q f64[3]
+    let t f64[3]
+    for c in 3
+      p[c] = way_point3d(w, 3, at, c)
+      q[c] = way_point3d(w, 3, at + 0.02, c) - way_point3d(w, 3, at - 0.02, c)
+      if i == 0: q[c] = way_point3d(w, 3, 0.04, c) - p[c]
+      if i == many - 1: q[c] = p[c] - way_point3d(w, 3, at - 0.04, c)
+    end
+    l = 1 / max(sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]), 0.0000001)
+    for c in 3: t[c] = q[c] * l
+    if i == 0 and abs(t[0]) > 0.9
+      sx = 0
+      sy = 1
+    end
+    e = sx * t[0] + sy * t[1] + sz * t[2]
+    sx = sx - e * t[0]
+    sy = sy - e * t[1]
+    sz = sz - e * t[2]
+    l = 1 / max(sqrt(sx * sx + sy * sy + sz * sz), 0.0000001)
+    sx = sx * l
+    sy = sy * l
+    sz = sz * l
+    ux = t[1] * sz - t[2] * sy
+    uy = t[2] * sx - t[0] * sz
+    uz = t[0] * sy - t[1] * sx
+    r = from_r + (to_r - from_r) * i / (many - 1.0)
+    for j in m
+      a = j * 6.283185307179586 / around
+      ca = cos(a) * r
+      sa = sin(a) * r
+      o = ((i + 1) * m + j) * 3
+      g[o] = p[0] + sx * ca + ux * sa
+      g[o + 1] = p[1] + sy * ca + uy * sa
+      g[o + 2] = p[2] + sz * ca + uz * sa
+      if i == 0
+        for c in 3: g[j * 3 + c] = p[c]
+      end
+      if i == many - 1
+        for c in 3: g[((many + 1) * m + j) * 3 + c] = p[c]
+      end
+    end
+  end
+  net3d(d, g, many + 2, m, false)
+end
+
+fn _made(to Model, d f32[], color, shine f64, metal f64, pattern) Model
+  m = add(to, mesh3d(d, color))
+  m.shine = shine
+  m.metal = metal
+  m.pattern = pattern
+  ret m
+end
+
+# A ring around the x axis whose cross-section is a line of points: radius,x radius,x ...
+fn _hoop(d f32[], line f64[], many, from_ f64, to f64)
+  n = len(line) / 2
+  g = new f64[n * (many + 1) * 3]
+  for i in n
+    for j in many + 1
+      a = (from_ + (to - from_) * j / many) * 0.017453292519943295
+      o = (i * (many + 1) + j) * 3
+      g[o] = line[i * 2 + 1]
+      g[o + 1] = cos(a) * line[i * 2]
+      g[o + 2] = sin(a) * line[i * 2]
+    end
+  end
+  net3d(d, g, n, many + 1, false)
+end
+
+fn _wheel(c Bicycle, to Model, z f64) Model
+  w = add(to, group())
+  put(w, 0, _R, z)
+  tyre = new f32[0]
+  line = new f64[0]
+  for i in 13                                  # the tyre: round, its tread a little flat
+    a = i * 6.283185307179586 / 12
+    push(line, _R - 0.021 + 0.021 * sin(a) * (1.0 if sin(a) < 0.8 else 0.97))
+    push(line, -0.0205 * cos(a))
+  end
+  _hoop(tyre, line, 72, 0, 360)
+  _made(w, tyre, 0x4A3D30, 0.22, 0, 0)
+  rib = new f32[0]
+  for i in 90                                  # knobs on the tread
+    a = i * 4 * 0.0174533
+    for s in 2
+      x = 0.008 * (1.0 - s * 2)
+      _pipe(rib, [x - 0.005, cos(a) * (_R - 0.0012), sin(a) * (_R - 0.0012), x + 0.005, cos(a + 0.03) * (_R - 0.0012), sin(a + 0.03) * (_R - 0.0012)], 0.0022, 0.0022, 1, 4)
+    end
+  end
+  _made(w, rib, 0x3A3028, 0.2, 0, 0)
+  metal = new f32[0]
+  _hoop(metal, [_R - 0.052, 0.0, _R - 0.050, -0.010, _R - 0.036, -0.0155, _R - 0.032, -0.0125, _R - 0.036, 0.0, _R - 0.032, 0.0125, _R - 0.036, 0.0155, _R - 0.050, 0.010, _R - 0.052, 0.0], 72, 0, 360)
+  _pipe(metal, [-0.034, 0, 0, 0.034, 0, 0], 0.013, 0.013, 1, 12)
+  _pipe(metal, [-0.031, 0, 0, -0.027, 0, 0], 0.025, 0.025, 1, 16)
+  _pipe(metal, [0.027, 0, 0, 0.031, 0, 0], 0.025, 0.025, 1, 16)
+  _pipe(metal, [-0.060, 0, 0, 0.060, 0, 0], 0.0055, 0.0055, 1, 8)
+  _made(w, metal, 0xB8B4AC, 0.72, 0.9, 0)
+  wires = new f32[0]
+  for i in 32
+    a = i * 6.283185307179586 / 32
+    x = 0.028 * (1.0 if i % 2 == 0 else -1.0)
+    b = a + (1.05 if i % 4 < 2 else -1.05)     # spokes cross each other
+    _pipe(wires, [x, cos(b) * 0.021, sin(b) * 0.021, x * 0.08, cos(a) * (_R - 0.048), sin(a) * (_R - 0.048)], 0.0013, 0.0013, 1, 4)
+  end
+  _made(w, wires, 0xC8C6C0, 0.65, 0.9, 0)
+  push(c._wheels, w)
+  ret w
+end
+
+fn _fender(to Model, z f64, from_ f64, end_ f64, color)
+  d = new f32[0]
+  r = _R + 0.022
+  _hoop(d, [r - 0.012, 0.030, r - 0.003, 0.024, r, 0.0, r - 0.003, -0.024, r - 0.012, -0.030, r - 0.0135, -0.030, r - 0.0045, -0.024, r - 0.0015, 0.0, r - 0.0045, 0.024, r - 0.0135, 0.030], 40, from_, end_)
+  put(_made(to, d, color, 0.7, 0.3, 25), 0, _R, z)
+end
+
+fn bicycle(color) Bicycle
+  if _bicycles == null
+    _bicycles = new Bicycle[0]
+  end
+  c = new Bicycle
+  feels = body_box(put(group(), 0, 0, 0), 0.36, 0.76, 1.52, 0.60, 14)            # it wakes std/physics before the bicycles, so they see what it did
+  if len(_bicycles) == 0: each_frame3d(_bicycles_each)
+  feels.weight = 0
+  feels.drag = 0
+  feels.grip = 0.2
+  feels.sound = "none"
+  feels.tag = "bicycle"
+  c._guard = feels
+  c._want = new f64[3]
+  c._wheel_y = new f64[2]
+  c._wheel_v = new f64[2]
+  c._ground_y = new f64[2]
+  c._ground_v = new f64[2]
+  c._base = -1000000
+  c.rider = ""
+  c.model = show(group())
+  c._actor = actor3d(c.model, "bicycle")
+  c._actor.heavy = true
+  c.pedalling = true
+  c.there = true
+  c._fights = -1
+  c.seat_y = 0.665
+  c.seat_z = -0.215
+  c._wheels = new Model[0]
+  c._feet = new Model[0]
+
+  d = new f32[0]                               # the painted frame, low in the middle
+  _pipe(d, [0, 0.60, 0.352, 0, 0.50, 0.385], 0.019, 0.019, 1, 14)
+  _pipe(d, [0, 0.535, 0.372, 0, 0.44, 0.31, 0, 0.325, 0.16, 0, _MID, -0.01], 0.0155, 0.0155, 8, 12)
+  _pipe(d, [0, 0.585, 0.357, 0, 0.50, 0.27, 0, 0.405, 0.10, 0, 0.375, -0.055], 0.0125, 0.0125, 8, 12)
+  _pipe(d, [0, _MID, 0, 0, 0.58, -0.155], 0.0150, 0.0150, 1, 12)
+  _pipe(d, [-0.037, _MID, 0, 0.037, _MID, 0], 0.021, 0.021, 1, 14)
+  for s in [-1.0, 1.0]
+    _pipe(d, [s * 0.018, _MID, -0.01, s * 0.040, 0.285, -0.10, s * 0.052, _R, _BACK], 0.0095, 0.0075, 6, 9)
+    _pipe(d, [s * 0.012, 0.545, -0.145, s * 0.040, 0.47, -0.25, s * 0.052, _R, _BACK], 0.0080, 0.0070, 6, 9)
+  end
+  c.frame = _made(c.model, d, color, 0.72, 0, 25)
+  steel = new f32[0]                           # seat post and carrier
+  _pipe(steel, [0, 0.57, -0.150, 0, 0.625, -0.178], 0.0115, 0.0115, 1, 12)
+  _pipe(steel, [0.032, _MID, 0, 0.060, _MID, 0], 0.009, 0.009, 1, 10)
+  _pipe(steel, [-0.060, _MID, 0, -0.032, _MID, 0], 0.009, 0.009, 1, 10)
+  for s in [-1.0, 1.0]
+    _pipe(steel, [s * 0.055, _R + 0.002, _BACK, s * 0.050, 0.655, _BACK - 0.03], 0.0035, 0.0035, 1, 7)
+    _pipe(steel, [s * 0.030, 0.655, -0.24, s * 0.055, 0.655, -0.30, s * 0.055, 0.655, -0.62, s * 0.030, 0.655, -0.665, 0, 0.655, -0.672], 0.0045, 0.0045, 5, 8)
+  end
+  for i in 5: _pipe(steel, [-0.055, 0.655, -0.33 - i * 0.065, 0.055, 0.655, -0.33 - i * 0.065], 0.0035, 0.0035, 1, 7)
+  _made(c.model, steel, 0xB0ACA4, 0.7, 0.9, 0)
+  _fender(c.model, _BACK, -95, 62, color)
+
+  # the saddle: wide behind, narrow ahead, old leather with springs
+  n = 17
+  m = 15
+  g = new f64[n * m * 3]
+  for i in n
+    t = i / (n - 1.0)
+    w = (0.088 - 0.066 * t * (1.6 - 0.6 * t)) * sqrt(max(1 - _pow4(2 * t - 1) * _pow4(2 * t - 1), 0.0)) + 0.002
+    for j in m
+      a = j * 6.283185307179586 / (m - 1)
+      o = (i * m + j) * 3
+      s = sin(a)
+      g[o] = cos(a) * w
+      g[o + 1] = (0.020 * s if s > 0.0 else 0.030 * s * (0.7 + 0.3 * abs(cos(a)))) * sqrt(max(1 - _pow4(2 * t - 1) * _pow4(2 * t - 1), 0.0)) + 0.010 * (2 * t - 1) * (2 * t - 1) + 0.005 * t
+      g[o + 2] = -0.105 + 0.245 * t
+    end
+  end
+  top = new f32[0]
+  net3d(top, g, n, m, true)
+  c._saddle = add(c.model, group())
+  put(_made(c._saddle, top, 0x5A3018, 0.55, 0, 17), 0, c.seat_y - 0.012, c.seat_z)
+  springs = new f32[0]
+  for s in [-1.0, 1.0]
+    w = new f64[0]
+    for i in 37
+      a = i * 0.7854
+      for v in [s * 0.048 + cos(a) * 0.0125, 0.603 + i * 0.0011, -0.275 + sin(a) * 0.0125]: push(w, v)
+    end
+    _pipe(springs, w, 0.0024, 0.0024, 1, 5)
+    _pipe(springs, [s * 0.048, 0.602, -0.275, s * 0.012, 0.612, -0.19, 0, 0.632, -0.09], 0.003, 0.003, 4, 6)
+  end
+  _made(c._saddle, springs, 0x8C8880, 0.6, 0.9, 0)
+
+  # what turns with the bars; it turns around the fork, a little slanted
+  f = add(c.model, group())
+  c._front = f
+  put(f, 0, 0.55, 0.369)
+  fork = new f32[0]
+  for s in [-1.0, 1.0]: _pipe(fork, [s * 0.020, -0.045, 0.012, s * 0.040, -0.075, 0.025, s * 0.044, -0.155, 0.075, s * 0.050, _R - 0.55, _FRONT - 0.369], 0.0100, 0.0065, 7, 10)
+  _pipe(fork, [-0.028, -0.052, 0.014, 0.028, -0.052, 0.014], 0.012, 0.012, 1, 10)
+  _made(f, fork, color, 0.72, 0, 25)
+  bars = new f32[0]
+  _pipe(bars, [0, -0.06, 0.018, 0, 0.215, -0.055], 0.0105, 0.0105, 1, 12)
+  _pipe(bars, [0, 0.207, -0.055, 0, 0.222, 0.005], 0.0120, 0.0120, 1, 12)
+  _pipe(bars, [-0.245, 0.225, -0.245, -0.245, 0.236, -0.150, -0.200, 0.262, -0.045, -0.090, 0.235, 0.010, 0, 0.222, 0.012, 0.090, 0.235, 0.010, 0.200, 0.262, -0.045, 0.245, 0.236, -0.150, 0.245, 0.225, -0.245], 0.0098, 0.0098, 7, 11)
+  for s in [-1.0, 1.0]
+    _pipe(bars, [s * 0.245, 0.222, -0.140, s * 0.243, 0.196, -0.165, s * 0.243, 0.190, -0.255], 0.0036, 0.0036, 5, 6)      # brakes
+    _pipe(bars, [s * 0.056, _R - 0.55, _FRONT - 0.369, s * 0.075, -0.05, 0.185], 0.0030, 0.0030, 1, 6)
+  end
+  _made(f, bars, 0xC4C0B8, 0.78, 0.92, 0)
+  wires = new f32[0]
+  for s in [-1.0, 1.0]: _pipe(wires, [s * 0.244, 0.215, -0.150, s * 0.170, 0.300, 0.030, s * 0.050, 0.235, 0.075, 0, 0.02, 0.045], 0.0022, 0.0022, 7, 5)
+  _made(f, wires, 0x18181A, 0.4, 0, 0)
+  grips = new f32[0]
+  for s in [-1.0, 1.0]: _pipe(grips, [s * 0.245, 0.2245, -0.252, s * 0.2455, 0.2300, -0.195, s * 0.245, 0.2362, -0.145], 0.0140, 0.0140, 5, 12)
+  _made(f, grips, 0x5A3018, 0.4, 0, 17)
+  bell = put(scale(sphere(1, 0xD8D4CC), 0.021, 0.017, 0.021), 0.115, 0.258, -0.004)
+  bell.shine = 0.85
+  bell.metal = 0.95
+  add(f, bell)
+  # lamp
+  shell = turn(put(tube(0.016, 0.034, 0.062, 0xC4C0B8), 0, 0.075, 0.118), 90, 0, 0)
+  shell.shine = 0.8
+  shell.metal = 0.9
+  add(f, shell)
+  c._glass = add(f, put(scale(sphere(1, 0xF4F0E0), 0.031, 0.031, 0.010), 0, 0.075, 0.149))
+  c._glass.shine = 0.9
+  c._light = lamp3d(f, 0, 0.075, 0.17, 0, -0.35, 6, 62, 0xFFE8C0, 0)
+  c.basket = add(f, _basket())
+  put(c.basket, 0, 0.10, 0.245)
+  _wheel(c, c.model, _BACK)
+  w = _wheel(c, f, _FRONT - 0.369)
+  w.y = _R - 0.55
+  front_guard = group()
+  _fender(front_guard, 0, -62, 48, color)
+  put(add(f, front_guard), 0, -0.55, _FRONT - 0.369)
+
+  # chain wheel, cranks and pedals
+  k = add(c.model, group())
+  put(k, 0, _MID, 0)
+  c._crank = k
+  ring_ = new f32[0]
+  _hoop(ring_, [0.082, 0.036, 0.082, 0.040, 0.072, 0.040, 0.072, 0.036, 0.082, 0.036], 60, 0, 360)
+  for i in 40
+    a = i * 9 * 0.0174533
+    _pipe(ring_, [0.038, cos(a) * 0.080, sin(a) * 0.080, 0.038, cos(a) * 0.0885, sin(a) * 0.0885], 0.0036, 0.0016, 1, 4)
+  end
+  for i in 5
+    a = i * 72 * 0.0174533
+    _pipe(ring_, [0.038, cos(a) * 0.012, sin(a) * 0.012, 0.038, cos(a + 0.25) * 0.045, sin(a + 0.25) * 0.045, 0.038, cos(a) * 0.076, sin(a) * 0.076], 0.0075, 0.0055, 5, 6)
+  end
+  _pipe(ring_, [0.034, 0, 0, 0.056, 0, 0], 0.016, 0.014, 1, 14)
+  _pipe(ring_, [-0.056, 0, 0, -0.034, 0, 0], 0.014, 0.016, 1, 14)
+  _pipe(ring_, [0.055, 0, 0, 0.062, _CRANK, 0], 0.0105, 0.0080, 1, 9)
+  _pipe(ring_, [-0.055, 0, 0, -0.062, -_CRANK, 0], 0.0105, 0.0080, 1, 9)
+  _pipe(ring_, [0.055, _CRANK, 0, 0.125, _CRANK, 0], 0.0050, 0.0050, 1, 7)
+  _pipe(ring_, [-0.125, -_CRANK, 0, -0.055, -_CRANK, 0], 0.0050, 0.0050, 1, 7)
+  _made(k, ring_, 0xA8A49C, 0.68, 0.9, 0)
+  for s in [1.0, -1.0]
+    foot = add(k, group())
+    put(foot, s * 0.100, s * _CRANK, 0)
+    block = new f32[0]
+    _pipe(block, [-0.034, 0, 0.026, 0.034, 0, 0.026], 0.0105, 0.0105, 1, 8)
+    _pipe(block, [-0.034, 0, -0.026, 0.034, 0, -0.026], 0.0105, 0.0105, 1, 8)
+    _made(foot, block, 0x222224, 0.3, 0, 0)
+    plate = new f32[0]
+    _pipe(plate, [-0.036, 0, -0.035, -0.036, 0, 0.035], 0.0060, 0.0060, 1, 6)
+    _pipe(plate, [0.036, 0, -0.035, 0.036, 0, 0.035], 0.0060, 0.0060, 1, 6)
+    _made(foot, plate, 0xB0ACA4, 0.7, 0.9, 0)
+    for q in [-1.0, 1.0]
+      eye = add(foot, put(box(0.040, 0.011, 0.004, 0xF08018), 0, 0, q * 0.0375))
+      eye.shine = 0.9
+    end
+    push(c._feet, foot)
+  end
+  small = new f32[0]                           # the small wheel behind
+  _hoop(small, [0.030, 0.036, 0.030, 0.040, 0.012, 0.040, 0.012, 0.036, 0.030, 0.036], 30, 0, 360)
+  put(_made(c.model, small, 0x8C8880, 0.6, 0.9, 0), 0, _R, _BACK)
+  c._links = new f32[96 * 36 * 6]
+  c._chain = _made(c.model, [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0], 0x4A4038, 0.55, 0.8, 0)
+  b = bounds3d(c._chain)
+  for i in 6: b[i] = -0.7 if i < 3 else 0.7
+  c._chain_at = -99
+  push(_bicycles, c)
+  _place_bicycle(c)
+  ret c
+end
+
+fn _pow4(x f64) f64 = x * x * x * x
+
+# Woven of thin rods.
+fn _basket() Model
+  d = new f32[0]
+  for i in 11                                  # the rods that go around, in waves about the ones that stand
+    y = -0.012 + i * 0.0185
+    big = 0.82 + 0.018 * i
+    w = new f64[0]
+    many = 56
+    for j in many + 1
+      t = j * 6.283185307179586 / many
+      wave = (0.0030 if (j + i) % 2 == 0 else -0.0030)
+      for v in [_square(cos(t)) * (0.150 * big + wave), y, _square(sin(t)) * (0.105 * big + wave)]: push(w, v)
+    end
+    _pipe(d, w, 0.0046, 0.0046, 1, 5)
+  end
+  for j in 28
+    t = j * 6.283185307179586 / 28
+    _pipe(d, [_square(cos(t)) * 0.123, -0.018, _square(sin(t)) * 0.086, _square(cos(t)) * 0.150, 0.182, _square(sin(t)) * 0.105], 0.0036, 0.0036, 1, 5)
+  end
+  for i in 9: _pipe(d, [-0.118, -0.016, -0.076 + i * 0.019, 0.118, -0.016, -0.076 + i * 0.019], 0.0050, 0.0050, 1, 5)
+  w = new f64[0]                               # the thick edge
+  for j in 49
+    t = j * 6.283185307179586 / 48
+    for v in [_square(cos(t)) * 0.152, 0.187 + 0.0015 * (j % 2), _square(sin(t)) * 0.107]: push(w, v)
+  end
+  _pipe(d, w, 0.0085, 0.0085, 1, 7)
+  m = mesh3d(d, 0x8A6238)
+  m.shine = 0.25
+  m.pattern = 1
+  ret m
+end
+
+fn _square(x f64) f64                          # a circle that is nearly a rectangle
+  s = 1.0 if x > 0.0 else -1.0
+  ret s * exp(0.5 * log(max(abs(x), 0.000001)))
+end
+
+# The chain: links one after another around both wheels.
+fn _draw_chain(c Bicycle)
+  shift = c.turned / 360 * 40                  # 40 teeth in front
+  if abs(shift - c._chain_at) < 0.001: ret
+  e = eye3d()
+  if abs(e[0] - c.x) + abs(e[1] - c.y) + abs(e[2] - c.z) > 9.0 and c._chain_at > -90.0: ret
+  c._chain_at = shift
+  d = c._links
+  r1 = 0.084
+  r2 = 0.032
+  dz = 0 - _BACK
+  dy = _MID - _R
+  far = sqrt(dz * dz + dy * dy)
+  tilt = atan2(dy, dz)
+  side = _asin((r1 - r2) / far)
+  straight = sqrt(far * far - (r1 - r2) * (r1 - r2))
+  around1 = r1 * (3.14159265 + 2 * side)
+  around2 = r2 * (3.14159265 - 2 * side)
+  all = around1 + around2 + 2 * straight
+  n = 96
+  at = 0
+  begin = shift - floor(shift / 2) * 2
+  for i in n
+    s = (i + begin) / n
+    s = (s - floor(s)) * all
+    let p f64[4]                               # y z and the direction
+    a = 0.0
+    if s < straight                            # above, forwards
+      a = 1.5707963 + side
+      p[0] = _R + sin(a + tilt) * r2 + sin(tilt + side) * s
+      p[1] = _BACK + cos(a + tilt) * r2 + cos(tilt + side) * s
+      a = tilt + side
+    elif s < straight + around1
+      a = 1.5707963 + side - (s - straight) / r1
+      p[0] = _MID + sin(a + tilt) * r1
+      p[1] = cos(a + tilt) * r1
+      a = a + tilt - 1.5707963
+    elif s < straight * 2 + around1
+      u = s - straight - around1
+      a = -1.5707963 - side
+      p[0] = _MID + sin(a + tilt) * r1 - sin(tilt - side) * u
+      p[1] = cos(a + tilt) * r1 - cos(tilt - side) * u
+      a = tilt - side + 3.14159265
+    else
+      a = -1.5707963 - side - (s - straight * 2 - around1) / r2
+      p[0] = _R + sin(a + tilt) * r2
+      p[1] = _BACK + cos(a + tilt) * r2
+      a = a + tilt - 1.5707963
+    end
+    wide = 0.0042 if i % 2 == 0 else 0.0028
+    long_ = all / n * 0.62
+    high = 0.0045 if i % 2 == 0 else 0.0038
+    at = _link(d, at, 0.038, p[0], p[1], sin(a), cos(a), wide, high, long_)
+  end
+  remesh3d(c._chain, d)
+end
+
+fn _asin(x f64) f64 = atan2(x, sqrt(max(1 - x * x, 0.0)))
+
+fn _link(d f32[], at, x f64, y f64, z f64, dy f64, dz f64, wide f64, high f64, long_ f64) i32
+  for f in 6
+    axis = f / 2
+    way = 1.0 - f % 2 * 2
+    for v in 6
+      a = [-1.0, 1, 1, -1, 1, -1][v]
+      b = [-1.0, -1, 1, -1, 1, 1][v] * way
+      px = way if axis == 0 else a if axis == 1 else b
+      py = b if axis == 0 else way if axis == 1 else a
+      pz = a if axis == 0 else b if axis == 1 else way
+      if axis == 0
+        py = a
+        pz = b
+      elif axis == 1
+        pz = a
+        px = b
+      else
+        px = a
+        py = b
+      end
+      nx = way if axis == 0 else 0.0
+      ny = way if axis == 1 else 0.0
+      nz = way if axis == 2 else 0.0
+      d[at] = x + px * wide
+      d[at + 1] = y + pz * long_ * dy + py * high * dz
+      d[at + 2] = z + pz * long_ * dz - py * high * dy
+      d[at + 3] = nx
+      d[at + 4] = nz * dy + ny * dz
+      d[at + 5] = nz * dz - ny * dy
+      at += 6
+    end
+  end
+  ret at
+end
+
+# --- where feet and hands belong, as x y z on the bicycle ---
+fn pedal_at(c Bicycle, left bool) f64[]
+  a = c.turned * 0.017453292519943295
+  s = 1.0 if left else -1.0
+  ret [s * 0.100, _MID + cos(a) * _CRANK * s, sin(a) * _CRANK * s]
+end
+
+fn grip_at(c Bicycle, left bool) f64[]
+  r = _bars_turned(c.steer)
+  x = 0.245 if left else -0.245
+  ret [r[0] * x + r[1] * 0.23 - r[2] * 0.20, 0.55 + r[3] * x + r[4] * 0.23 - r[5] * 0.20, 0.369 + r[6] * x + r[7] * 0.23 - r[8] * 0.20]
+end
+
+fn _bars_turned(steer f64) f64[]
+  a = steer * 0.017453292519943295
+  c = cos(a)
+  s = sin(a)
+  k = 1 - c
+  y = _RAKE_C
+  z = -_RAKE_S
+  ret [c, -z * s, y * s, z * s, c + y * y * k, y * z * k, -y * s, y * z * k, c + z * z * k]
+end
+
+fn cycle_way(c Bicycle, points f64[], speed f64)
+  if c.fallen: _hold_again(c)
+  c._way = points
+  c._way_at = 0
+  c.speed = speed
+  c.there = false
+  c.x = points[0]
+  c.z = points[1]
+  c.ry = atan2(points[2] - points[0], points[3] - points[1]) * 57.29577951308232
+end
+
+fn place_cycle(c Bicycle, x f64, z f64, ry f64)
+  _hold_again(c)
+  c.x = x
+  c.z = z
+  c.ry = ry
+  placed3d(c._actor)
+  c._actor.placed = true
+  c.y = stand3d(x, 0, z) if c.floor == null else land_height(c.floor, x, z)
+  c.speed = 0
+  c.steer = 0
+  c.tilt = 0
+  c.model.rx = 0
+  c.pedalling = true
+  c.there = true
+  c._way = null
+  c._base = -1000000
+  _set_down(c)
+end
+
+# Up again where it lies, and whoever rode it rides again.
+fn cycle_up(c Bicycle)
+  if c.fallen: place_cycle(c, c.x, c.z, c.ry)
+end
+
+fn cycle_fall(c Bicycle)
+  if c.fallen or c._fights >= 0.0: ret
+  c._fights = 0
+  c._lost = false
+  c._roll = -c._lean * 0.017453292519943295 + 0.02
+  c._roll_v = 0.3
+  c._way = null
+end
+
+# Nobody holds it from now on: it rolls on alone, or drops from where it is. Who rides it falls too: bird_off(), person_off() before it.
+fn cycle_alone(c Bicycle)
+  if c.fallen: ret
+  _place_bicycle(c)
+  _let_go(c)
+end
+
+fn cycle_jump(c Bicycle, up f64)
+  if c.fallen: ret
+  if abs(c._old_x - c.x) + abs(c._old_z - c.z) + abs(c._at_y - c.y) > 0.000001: _set_down(c)
+  c._old_x = c.x
+  c._old_z = c.z
+  c._at_y = c.y
+  for i in 2
+    c._wheel_v[i] = up
+    c._wheel_y[i] = c._wheel_y[i] + 0.001
+  end
+  c.flying = true
+end
+
+# How fast a place of the world went along with it at the moment when it came loose: for those who fall with it.
+fn cycle_speed3d(c Bicycle, x f64, y f64, z f64) f64[]
+  w = c._w
+  x -= c._p[0]
+  y -= c._p[1]
+  z -= c._p[2]
+  ret [c._v[0] + w[1] * z - w[2] * y, c._v[1] + w[2] * x - w[0] * z, c._v[2] + w[0] * y - w[1] * x]
+end
+
+fn cycle_turning3d(c Bicycle) f64[] = c._w
+
+# Which way a rider jumps clear of it: to the side it falls to, so many metres a second. x and z.
+fn cycle_clear3d(c Bicycle, speed f64) f64[]
+  w = c._w
+  over = sqrt(w[0] * w[0] + w[2] * w[2])
+  if over < 0.3: ret [0.0, 0]
+  ret [-w[2] * speed / over, w[0] * speed / over]
+end
+
+fn cycle_bodies3d(c Bicycle) Body[] = c._parts
+
+# The saddle at another height, for longer legs: 0.665 .. 0.95
+fn cycle_seat(c Bicycle, y f64)
+  up = max(0.665, min(y, 0.95)) - 0.665
+  c.seat_y = 0.665 + up
+  c.seat_z = -0.215 - up * 0.37
+  put(c._saddle, 0, up, -up * 0.37)
+  if c._post != null: c._post.visible = false
+  if up < 0.01: ret
+  d = new f32[0]
+  _pipe(d, [0, 0.60, -0.166, 0, 0.632 + up, -0.180 - up * 0.37], 0.0125, 0.0125, 1, 12)
+  c._post = _made(c.model, d, 0xB0ACA4, 0.7, 0.9, 0)
+end
+
+# Who rides: a name, and what it weighs. For std/bird, std/person and riders of your own.
+fn cycle_load3d(c Bicycle, name str, kg f64)
+  c.rider = name
+  c._load = kg
+  weigh3d(c._guard, 14 + kg)
+end
+
+fn ring_bell(c Bicycle): noise3d("bike_bell", c.x, c.y + 0.8, c.z, 0.8, 1)
+
+fn _place_bicycle(c Bicycle)
+  m = c.model
+  a = c.ry * 0.017453292519943295
+  # rolled since the last picture: wheels and pedals follow
+  moved = (c.x - c._old_x) * sin(a) + (c.z - c._old_z) * cos(a)
+  if abs(moved) > 3.0: moved = 0               # it was put somewhere else
+  c._rolled += moved / _R * 57.29577951308232
+  if c.pedalling and moved > 0.0 and not c.flying: c.turned += moved / _R * 57.29577951308232 * 0.42
+  m.x = c.x
+  m.y = c.y
+  m.z = c.z
+  m.ry = c.ry
+  m.rz = c.tilt - c._lean + c._roll * 57.29577951308232 - 7 * c.rest
+  c._bar = c.steer
+  for w in c._wheels: w.rx = c._rolled
+  _show_parts(c)
+end
+
+fn _show_parts(c Bicycle)
+  placed3d(c._actor)
+  c._old_x = c.x
+  c._old_z = c.z
+  c._at_y = c.y
+  c._at_ry = c.ry
+  r = angles_of3d(_bars_turned(c._bar))
+  turn(c._front, r[0], r[1], r[2])
+  c._crank.rx = c.turned
+  for f in c._feet: f.rx = -c.turned
+  c._light.power = 26 if c.lit else 0
+  c._glass.glow = 6 if c.lit else 0.0
+  _draw_chain(c)
+end
+
+global _done = -1
+fn _bicycles_each(dt f64): _step_all(dt)
+
+# Those who ride ask for this first, so that they never lag behind.
+fn bicycles3d(dt f64)
+  if _bicycles != null: _step_all(dt)
+end
+
+fn _step_all(dt f64)
+  if _done == frame3d(): ret
+  _done = frame3d()
+  for c in _bicycles
+    g = c._guard
+    if not c.model.visible or c.fallen: g.ghost = true
+    if not c.model.visible: continue
+    if moved3d(c._actor)
+      if c.fallen: _hold_again(c)
+      c.x = c.model.x
+      c.y = c.model.y
+      c.z = c.model.z
+      c.ry = c.model.ry
+    end
+    if c.fallen
+      if dt > 0.0: _lie(c)
+      _show_parts(c)
+      continue
+    end
+    if dt > 0.0: _felt(c)
+    if c.fallen
+      _show_parts(c)
+      continue
+    end
+    if abs(c.x - c._old_x) + abs(c.z - c._old_z) + abs(c.y - c._at_y) > 0.000001: _set_down(c)
+    if c._way != null and not c.flying: _follow_way(c, dt)
+    if dt > 0.0 and (c.speed != 0.0 or c.flying or c._fights >= 0.0) and not c.fallen
+      n = int(dt * 120 + 0.99)
+      for i in n
+        if not c.fallen: _ride(c, dt / n)
+      end
+    end
+    if c.speed != 0.0 and not c.flying: hum3d("bicycle", c.model, min(0.15 + abs(c.speed) * 0.05, 0.5), 0.6 + abs(c.speed) * 0.1)
+    down = c._load > 20.0 and c.speed == 0.0 and not c.flying and c._fights < 0.0 and c.tilt == 0.0
+    c.rest = max(0.0, min(1.0, c.rest + (dt / 0.35 if down else -dt / 0.25)))
+    c._dip_v += (-c.dip * 190 - c._dip_v * 15) * min(dt, 0.04)
+    c.dip += c._dip_v * min(dt, 0.04)
+    if c.fallen: continue
+    _place_bicycle(c)
+    a = c.ry * 0.017453292519943295
+    c._actor.vx = sin(a) * c.speed
+    c._actor.vz = cos(a) * c.speed
+    _put_guard(c)
+  end
+end
+
+# --- what others feel of it: a box that goes along, and tells when something came in its way ---
+fn _put_guard(c Bicycle)
+  g = c._guard
+  g.ghost = false
+  a = c.ry * 0.017453292519943295
+  m = g.model
+  k = c.model.rx * 0.017453292519943295
+  x = c.x + sin(a) * 0.08
+  y = c.y - sin(k) * 0.08
+  z = c.z + cos(a) * 0.08
+  if m.x != x or m.y != y or m.z != z or m.ry != c.ry or m.rx != c.model.rx: turn(put(m, x, y, z), c.model.rx, c.ry, 0)
+  w = c._want
+  w[0] = sin(a) * c.speed
+  w[1] = 0.45 * c._wheel_v[0] + 0.55 * c._wheel_v[1] if c.speed != 0.0 or c.flying else 0.0
+  w[2] = cos(a) * c.speed
+  if w[0] != 0.0 or w[1] != 0.0 or w[2] != 0.0 or not g.asleep: throw(g, w[0], w[1], w[2])         # it wakes up
+  g.wx = 0
+  g.wy = 0
+  g.wz = 0
+end
+
+fn _felt(c Bicycle)
+  g = c._guard
+  if g.ghost: ret
+  a = c.ry * 0.017453292519943295
+  dx = g.vx - c._want[0]
+  dy = g.vy - c._want[1]
+  dz = g.vz - c._want[2]
+  hard = sqrt(dx * dx + dz * dz)
+  if hard > (1.3 if c.speed != 0.0 or c._load > 0.0 else 0.6) or dy < -2.5 or (dy > 2.5 and c.flying)
+    _let_go(c)
+    # what hit it goes on pushing by itself; what it ran into stops it by itself
+    ret
+  end
+  if hard > 0.15 and c.speed != 0.0
+    on = c.speed + dx * sin(a) + dz * cos(a)
+    c.speed = max(on, 0.0) if c.speed > 0.0 else min(on, 0.0)
+  end
+end
+
+# --- riding: both wheels are heavy and follow the ground; where it goes away under them they fly ---
+fn _set_down(c Bicycle)
+  if c.floor != null: c.y = land_height(c.floor, c.x, c.z)
+  elif c.speed == 0.0 and c.y == c._at_y: c.y += (solid3d(c.x, c.y, c.z) - c.y) * 0.3
+  for i in 2
+    c._wheel_y[i] = c.y
+    c._wheel_v[i] = 0
+    c._ground_y[i] = -1000000
+    c._ground_v[i] = 0
+  end
+  c.flying = false
+  if c.speed == 0.0 or c.floor != null: ret
+  hit = floor_under3d(c.x, c.y + 0.25, c.z, 0.9)
+  c._base = c.y if hit == null else -1000000.0
+end
+
+# The height of the lowest place of a wheel that stands on what is below it: it rolls over an edge as something round does.
+fn _under_wheel(c Bicycle, x f64, y f64, z f64, sa f64, ca f64) f64
+  if c.floor != null: ret land_height(c.floor, x, z)
+  best = c._base
+  for d in [0.0, 0.10, -0.10, 0.19, -0.19, 0.26]
+    hit = floor_under3d(x + sa * d, y + 0.21, z + ca * d, 60)
+    if hit != null: best = max(best, hit.y - _R + sqrt(_R * _R - d * d))
+  end
+  ret best
+end
+
+fn _ride(c Bicycle, h f64)
+  a = c.ry * 0.017453292519943295
+  if c._fights >= 0.0
+    _lose_balance(c, h)
+    if c.fallen: ret
+  end
+  if c.speed != 0.0
+    bend = c.speed * c.speed * tan(c.steer * 0.017453292519943295) / (_FRONT - _BACK)
+    if not c.flying: c.ry += c.speed * tan(c.steer * 0.017453292519943295) / (_FRONT - _BACK) * h * 57.29577951308232
+    c.x += sin(a) * c.speed * h
+    c.z += cos(a) * c.speed * h
+    lean = atan2(bend, 9.81) * 57.29577951308232
+    if c._fights >= 0.0: lean = 0
+    c._lean += (max(-32.0, min(32.0, lean)) - c._lean) * (1 - exp(-h / 0.15))
+  else: c._lean = c._lean * exp(-h / 0.2)
+  a = c.ry * 0.017453292519943295
+  sa = sin(a)
+  ca = cos(a)
+  up = c._wheel_y
+  v = c._wheel_v
+  low = c._ground_y
+  come = c._ground_v
+  hit = 0.0
+  touch = 0
+  for i in 2
+    far = _FRONT if i == 0 else _BACK
+    g = _under_wheel(c, c.x + sa * far, up[i], c.z + ca * far, sa, ca)
+    if low[i] < -900000.0: low[i] = g
+    rise = max(-20.0, min(20.0, (g - low[i]) / h)) if g > -900000.0 else 0.0
+    low[i] = g
+    v[i] = v[i] - 9.81 * h
+    up[i] = up[i] + v[i] * h
+    if up[i] <= g + 0.0005
+      come[i] = come[i] + (rise - come[i]) * (1 - exp(-h / 0.07))
+      on = rise if rise < 0.0 else min(rise, max(come[i], 0.0))
+      hit = max(hit, on - v[i])
+      up[i] = g
+      v[i] = on
+      touch += 1
+    elif up[i] > g + 0.04: come[i] = 0
+    else: touch += 1
+  end
+  if touch == 0 and c._load > 0.0 and c._fights < 0.0            # in the air the rider turns it to the way it flies
+    pitch = up[0] - up[1]
+    want = max(-0.5, min(0.35, (v[0] + v[1]) / 2 / max(abs(c.speed), 2.0) * 0.6))
+    k = ((want - pitch) * 14 - (v[0] - v[1]) * 6) * h / 2
+    v[0] = v[0] + k
+    v[1] = v[1] - k
+  end
+  if hit > 0.5
+    c._dip_v -= min(hit, 6.0) * 0.55
+    if hit > 0.9: noise3d("hit_rubber", c.x, up[0], c.z, min(hit * 0.12, 0.7), 0.7)
+    if hit > 1.6: noise3d("bike_bell", c.x, up[0] + 0.7, c.z, min(hit * 0.05, 0.3), 1.1)
+    if hit > 1.2: effect3d("dust", c.x, up[1], c.z, 0, 0.3, 0, 5 + hit * 3, 0.06)
+  end
+  c.flying = touch == 0
+  c.y = up[1] + (up[0] - up[1]) * -_BACK
+  c.model.rx = -atan2(up[0] - up[1], _FRONT - _BACK) * 57.29577951308232
+  if hit > 7.0 or abs(c.model.rx) > 62.0 or (hit > 2.0 and abs(c.model.rx) > 48.0)
+    _place_bicycle(c)
+    _let_go(c)
+  end
+end
+
+# The rider steers under the fall, but too much and too late: each swing is wider, and one time it is not caught any more.
+# A bicycle leans as a pole does that stands on its end; steering moves its foot under it, the more the faster it goes.
+fn _lose_balance(c Bicycle, h f64)
+  c._fights += h
+  high = 0.95 if c._load > 0.0 else 0.55
+  r = c._roll
+  w = c._roll_v
+  v = max(abs(c.speed), 0.2)
+  if c._fights > 1.15 and w > 0.0 and r > 0.03: c._lost = true
+  want = 0.0
+  if not c._lost and not c.flying: want = atan2((-52 * r + 1.8 * w) * high - 9.81 * sin(r), v * v)
+  now = c.steer * 0.017453292519943295
+  now += (max(-0.55, min(0.55, want)) - now) * (1 - exp(-h / (0.035 if not c._lost else 0.12)))
+  c.steer = now * 57.29577951308232
+  w += (9.81 * sin(r) + v * v * tan(now) * cos(r)) / high * h
+  if r < 0.0 and w < 0.0 and not c._lost: w += (-r * 60 - w * 4) * h             # to its left it is always caught, so everybody knows where it falls
+  if c.flying: w = c._roll_v
+  c._roll_v = w
+  c._roll = r + w * h
+  c.speed = c.speed * exp(-h * 0.3)
+  if abs(c._roll) > 0.5
+    _place_bicycle(c)
+    _let_go(c)
+  end
+end
+
+# --- nobody holds it: a frame, bars that turn, two wheels that roll ---
+fn _let_go(c Bicycle)
+  if c.fallen: ret
+  m = c.model
+  a = c.ry * 0.017453292519943295
+  t = turning_of3d(m.rx, m.ry, m.rz)
+  c.fallen = true
+  c._way = null
+  # what it does now: it goes on, leans on, and turns with its bars
+  up = c._wheel_v
+  lift = 0.45 * up[0] + 0.55 * up[1]
+  tip = up[0] - up[1]
+  c._v = [sin(a) * c.speed, lift, cos(a) * c.speed]
+  c._p = [c.x, c.y, c.z]
+  round_ = c.speed * tan(c.steer * 0.017453292519943295) / (_FRONT - _BACK) if not c.flying else 0.0
+  c._w = [sin(a) * c._roll_v - cos(a) * tip, round_, cos(a) * c._roll_v + sin(a) * tip]
+
+  f = _bars_turned(c._bar)
+  let u f64[9]                                 # how the bars are turned in the world
+  for i in 3
+    for k in 3: u[i * 3 + k] = t[i * 3] * f[k] + t[i * 3 + 1] * f[3 + k] + t[i * 3 + 2] * f[6 + k]
+  end
+  all = new f64[0]
+  for x in u: push(all, x)
+  p = pedal_at(c, true)
+  q = pedal_at(c, false)
+  frame = body_bars(turn(put(group(), m.x, m.y, m.z), m.rx, m.ry, m.rz), 9, [0, 0.31, 0.01, 0, 0.55, 0.36, 0.022, 0, _MID, 0, 0, 0.63, -0.18, 0.022, 0, _R, _BACK, 0, _MID, 0, 0.045,
+    0, 0.655, -0.30, 0, 0.655, -0.64, 0.045, -0.05, c.seat_y, c.seat_z - 0.05, 0.05, c.seat_y, c.seat_z - 0.05, 0.04, p[0] * 1.3, p[1], p[2], q[0] * 1.3, q[1], q[2], 0.024])
+  n = angles_of3d(all)
+  s = _spot(m, t, 0, 0.55, 0.369)
+  list = [-0.245, 0.23, -0.16, 0.245, 0.23, -0.16, 0.022, 0, 0.16, -0.02, 0, -0.245, 0.181, 0.026]
+  if c.basket.visible
+    for x in [-0.09, 0.14, 0.26, 0.09, 0.14, 0.26, 0.105]: push(list, x)
+  end
+  bars = body_bars(turn(put(group(), s[0], s[1], s[2]), n[0], n[1], n[2]), 3.5, list)
+  c._parts = [frame, bars]
+  let hub f64[6]
+  for i in 2                                   # wheels
+    g = group()
+    add(g, turn(tube(_R, _R, 0.040, 0), 0, 0, 90))
+    e = [0.0, _R, _BACK] if i == 1 else [0.0, 0.55 + f[4] * (_R - 0.55) + f[5] * (_FRONT - 0.369), 0.369 + f[7] * (_R - 0.55) + f[8] * (_FRONT - 0.369)]
+    if i == 0: e[0] = f[1] * (_R - 0.55) + f[2] * (_FRONT - 0.369)
+    s = _spot(m, t, e[0], e[1], e[2])
+    for k in 3: hub[i * 3 + k] = s[k]
+    if i == 0: turn(put(g, s[0], s[1], s[2]), n[0], n[1], n[2])
+    else: turn(put(g, s[0], s[1], s[2]), m.rx, m.ry, m.rz)
+    w = body(g, 2.2)
+    w.grip = 0.9
+    w.sound = "rubber"
+    push(c._parts, w)
+  end
+  frame.sound = "metal"
+  bars.sound = "metal"
+  frame.grip = 0.5
+  bars.grip = 0.5
+  bars.crash = _rings
+  s = _spot(m, t, 0, 0.55, 0.369)
+  steer = hinge(frame, bars, s[0], s[1], s[2], t[1] * _RAKE_C - t[2] * _RAKE_S, t[4] * _RAKE_C - t[5] * _RAKE_S, t[7] * _RAKE_C - t[8] * _RAKE_S)
+  limit(steer, -75 - c._bar, 75 - c._bar)
+  motor(steer, 0, 0.12)
+  front = hinge(bars, c._parts[2], hub[0], hub[1], hub[2], u[0], u[3], u[6])
+  back = hinge(frame, c._parts[3], hub[3], hub[4], hub[5], t[0], t[3], t[6])
+  for j in [front, back]: motor(j, 0, 0.05)
+  c._links_ = [steer, front, back]
+  for i, b in c._parts: fills3d(b, 0.35 if i < 2 else 0.10)          # it goes down in water
+  one_team(c._parts)
+  for i, b in c._parts
+    v = cycle_speed3d(c, b.x, b.y, b.z)
+    throw(b, v[0], v[1], v[2])
+    b.wx = c._w[0]
+    b.wy = c._w[1]
+    b.wz = c._w[2]
+    if i >= 2
+      spin = c.speed / _R
+      b.wx += spin * (u[0] if i == 2 else t[0])
+      b.wy += spin * (u[3] if i == 2 else t[3])
+      b.wz += spin * (u[6] if i == 2 else t[6])
+    end
+  end
+  c._fights = -1
+  c._roll = 0
+  c._roll_v = 0
+  c._lean = 0
+  c.speed = 0
+  c.flying = false
+  c._guard.ghost = true
+  c._actor.vx = 0
+  c._actor.vz = 0
+end
+
+fn _spot(m Model, t f64[], x f64, y f64, z f64) f64[] = [m.x + t[0] * x + t[1] * y + t[2] * z, m.y + t[3] * x + t[4] * y + t[5] * z, m.z + t[6] * x + t[7] * y + t[8] * z]
+
+fn _rings(b Body, hit f64[])
+  if hit[3] > 1.5: noise3d("bike_bell", hit[0], hit[1], hit[2], min(hit[3] * 0.12, 0.6), 0.9)
+end
+
+# The picture goes where the bodies are.
+fn _lie(c Bicycle)
+  f = c._parts[0].model
+  m = c.model
+  turn(put(m, f.x, f.y, f.z), f.rx, f.ry, f.rz)
+  c._bar = c._links_[0].angle + c.steer
+  c._wheels[1].rx = c._rolled + c._links_[1].angle
+  c._wheels[0].rx = c._rolled + c._links_[2].angle
+  c.x = m.x
+  c.y = m.y
+  c.z = m.z
+  c.ry = m.ry
+end
+
+# Held by its rider again.
+fn _hold_again(c Bicycle)
+  c._fights = -1
+  c._roll = 0
+  c._roll_v = 0
+  c._lean = 0
+  c.dip = 0
+  c.rest = 0
+  c._dip_v = 0
+  c.flying = false
+  if not c.fallen: ret
+  c.fallen = false
+  c.steer = 0
+  c.speed = 0
+  c.model.rx = 0
+  c.model.rz = 0
+  for b in c._parts: remove_body(b)
+  c._parts = null
+  c._links_ = null
+end
+
+fn _follow_way(c Bicycle, dt f64)
+  w = c._way
+  n = len(w) / 2
+  i = int(c._way_at) + 1
+  if i >= n
+    c._way = null
+    c.speed = 0
+    c.steer = 0
+    c.there = true
+    ret
+  end
+  x = w[i * 2] - c.x
+  z = w[i * 2 + 1] - c.z
+  far = sqrt(x * x + z * z)
+  if i == n - 1                                # up to the last place itself, not beyond it
+    a = c.ry * 0.017453292519943295
+    if x * sin(a) + z * cos(a) < abs(c.speed) * dt: c._way_at += 1
+    if far < 1.5: ret
+  elif far < max(0.6, c.speed * 0.45): c._way_at += 1
+  turn_ = atan2(x, z) * 57.29577951308232 - c.ry
+  turn_ = turn_ - floor(turn_ / 360 + 0.5) * 360
+  c.steer += (max(-28.0, min(28.0, turn_ * 0.8)) - c.steer) * (1 - exp(-dt / 0.2))
+end

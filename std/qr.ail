@@ -1,0 +1,244 @@
+# QR codes: any text of up to 213 bytes as squares that the camera of a phone reads.
+#   q = qr_code("https://example.com")        q[y][x] is true where it is dark; len(q) squares on each side; leave 4 light ones around it
+#   print(qr_text(q))                         shows it in the terminal
+#   In a program with std/app:   canvas(200, show)     fn show(x, y, w, h): draw_qr(q, x, y, w, h)     (from std/window; global q bool[][])
+use "std/text"
+
+# For each size: check bytes of a block, blocks, bytes in them, longer blocks, bytes in those. Level M: 15 % may be damaged.
+global _SIZES i32[][] = [[10, 1, 16, 0, 0], [16, 1, 28, 0, 0], [26, 1, 44, 0, 0], [18, 2, 32, 0, 0], [24, 2, 43, 0, 0],
+  [16, 4, 27, 0, 0], [18, 4, 31, 0, 0], [22, 2, 38, 2, 39], [22, 3, 36, 2, 37], [26, 4, 43, 1, 44]]
+global _MARKS i32[][] = [[0], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]]
+
+struct _Code
+  size i32
+  dark bool[][]
+  kept bool[][]             # squares that are the same for every text
+end
+
+fn _times(a, b) i32         # in the field of 256 numbers that QR codes count in
+  r = 0
+  for i in 8
+    r = r << 1 ^ (r >> 7) * 0x11D
+    if b >> 7 - i & 1 == 1: r = r ^ a
+  end
+  ret r
+end
+
+fn _checks(data i32[], n) i32[]
+  by = new i32[n]
+  by[n - 1] = 1
+  root = 1
+  for _ in n
+    for j in n
+      by[j] = _times(by[j], root)
+      if j + 1 < n: by[j] = by[j] ^ by[j + 1]
+    end
+    root = _times(root, 2)
+  end
+  rest = new i32[n]
+  for d in data
+    k = d ^ rest[0]
+    for j in n - 1: rest[j] = rest[j + 1]
+    rest[n - 1] = 0
+    for j in n: rest[j] = rest[j] ^ _times(by[j], k)
+  end
+  ret rest
+end
+
+fn _put(bits i32[], value, n): for i in n: push(bits, value >> n - 1 - i & 1)
+
+# All bytes in the order in which they are drawn.
+fn _bytes(s str, version) i32[]
+  z = _SIZES[version - 1]
+  room = z[1] * z[2] + z[3] * z[4]
+  bits = new i32[0]
+  _put(bits, 4, 4)
+  _put(bits, len(s), 8 if version < 10 else 16)
+  for c in s: _put(bits, int(c), 8)
+  _put(bits, 0, min(4, room * 8 - len(bits)))
+  while len(bits) % 8 != 0: push(bits, 0)
+  data = new i32[0]
+  for i in len(bits) / 8
+    v = 0
+    for k in 8: v = v << 1 | bits[i * 8 + k]
+    push(data, v)
+  end
+  fill = 0xEC
+  while len(data) < room
+    push(data, fill)
+    fill = fill ^ 0xEC ^ 0x11
+  end
+  blocks = new i32[][0]
+  checks = new i32[][0]
+  at = 0
+  for b in z[1] + z[3]
+    n = z[2] if b < z[1] else z[4]
+    push(blocks, data[at:at + n])
+    push(checks, _checks(data[at:at + n], z[0]))
+    at += n
+  end
+  out = new i32[0]
+  for i in max(z[2], z[4]): for b in blocks: if i < len(b): push(out, b[i])
+  for i in z[0]: for c in checks: push(out, c[i])
+  ret out
+end
+
+fn _set(q _Code, x, y, dark bool)
+  if x < 0 or y < 0 or x >= q.size or y >= q.size: ret
+  q.dark[y][x] = dark
+  q.kept[y][x] = true
+end
+
+fn _eye(q _Code, x, y)
+  for dy in -4..5: for dx in -4..5
+    far = max(abs(dx), abs(dy))
+    _set(q, x + dx, y + dy, far != 2 and far != 4)
+  end
+end
+
+fn _format(q _Code, mask)
+  rest = mask
+  for _ in 10: rest = rest << 1 ^ (rest >> 9) * 0x537
+  bits = (mask << 10 | rest) ^ 0x5412
+  n = q.size
+  for i in 15
+    on = bits >> i & 1 == 1
+    if i < 6: _set(q, 8, i, on)
+    elif i < 8: _set(q, 8, i + 1, on)
+    elif i == 8: _set(q, 7, 8, on)
+    else: _set(q, 14 - i, 8, on)
+    if i < 8: _set(q, n - 1 - i, 8, on)
+    else: _set(q, 8, n - 15 + i, on)
+  end
+  _set(q, 8, n - 8, true)
+end
+
+fn _masked(mask, x, y) bool
+  if mask == 0: ret (x + y) % 2 == 0
+  if mask == 1: ret y % 2 == 0
+  if mask == 2: ret x % 3 == 0
+  if mask == 3: ret (x + y) % 3 == 0
+  if mask == 4: ret (x / 3 + y / 2) % 2 == 0
+  if mask == 5: ret x * y % 2 + x * y % 3 == 0
+  if mask == 6: ret (x * y % 2 + x * y % 3) % 2 == 0
+  ret ((x + y) % 2 + x * y % 3) % 2 == 0
+end
+
+fn _turn(q _Code, mask): for y in q.size: for x in q.size: if not q.kept[y][x] and _masked(mask, x, y): q.dark[y][x] = not q.dark[y][x]
+
+# How hard it is to read: long lines, blocks, what looks like a corner, too much of one color.
+fn _bad(q _Code) i32
+  n = q.size
+  bad = 0
+  dark = 0
+  for way in 2: for a in n
+    run = 0
+    last = 0
+    seen = 0
+    for b in n
+      on = 1 if (q.dark[a][b] if way == 0 else q.dark[b][a]) else 0
+      if way == 0: dark += on
+      run = run + 1 if b > 0 and on == last else 1
+      if run == 5: bad += 3
+      elif run > 5: bad += 1
+      last = on
+      seen = (seen << 1 | on) & 0x7FF
+      if b >= 10 and (seen == 0x5D0 or seen == 0x05D): bad += 40
+    end
+  end
+  for y in n - 1: for x in n - 1
+    c = q.dark[y][x]
+    if q.dark[y][x + 1] == c and q.dark[y + 1][x] == c and q.dark[y + 1][x + 1] == c: bad += 3
+  end
+  ret bad + abs(dark * 20 - n * n * 10) / (n * n) * 10
+end
+
+fn qr_code(s str) bool[][]
+  version = 1
+  while version <= 10
+    z = _SIZES[version - 1]
+    if len(s) + (2 if version < 10 else 3) <= z[1] * z[2] + z[3] * z[4]: break
+    version += 1
+  end
+  if version > 10
+    print("qr_code: the text is too long, at most 213 bytes fit")
+    ret new bool[][0]
+  end
+  n = version * 4 + 17
+  q = _Code(n, new bool[][n], new bool[][n])
+  for i in n
+    q.dark[i] = new bool[n]
+    q.kept[i] = new bool[n]
+  end
+  for i in n
+    _set(q, 6, i, i % 2 == 0)
+    _set(q, i, 6, i % 2 == 0)
+  end
+  _eye(q, 3, 3)
+  _eye(q, n - 4, 3)
+  _eye(q, 3, n - 4)
+  marks = _MARKS[version - 1]
+  last = len(marks) - 1
+  if last > 0
+    for i, cy in marks: for j, cx in marks
+      if i == 0 and j == 0 or i == 0 and j == last or i == last and j == 0: continue
+      for dy in -2..3: for dx in -2..3: _set(q, cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+    end
+  end
+  _format(q, 0)
+  if version >= 7
+    rest = version
+    for _ in 12: rest = rest << 1 ^ (rest >> 11) * 0x1F25
+    bits = version << 12 | rest
+    for i in 18
+      on = bits >> i & 1 == 1
+      _set(q, n - 11 + i % 3, i / 3, on)
+      _set(q, i / 3, n - 11 + i % 3, on)
+    end
+  end
+  data = _bytes(s, version)
+  at = 0
+  right = n - 1
+  while right >= 1
+    if right == 6: right = 5
+    for v in n: for j in 2
+      x = right - j
+      y = n - 1 - v if (right + 1 & 2) == 0 else v
+      if q.kept[y][x] or at >= len(data) * 8: continue
+      q.dark[y][x] = data[at >> 3] >> 7 - (at & 7) & 1 == 1
+      at += 1
+    end
+    right -= 2
+  end
+  best = 0
+  least = -1
+  for mask in 8
+    _turn(q, mask)
+    _format(q, mask)
+    bad = _bad(q)
+    if least < 0 or bad < least
+      least = bad
+      best = mask
+    end
+    _turn(q, mask)
+  end
+  _turn(q, best)
+  _format(q, best)
+  ret q.dark
+end
+
+fn qr_text(q bool[][]) str
+  t = new_text()
+  for y in -2..len(q) + 2
+    for x in -2..len(q) + 2: add(t, "  " if y >= 0 and x >= 0 and y < len(q) and x < len(q) and q[y][x] else "██")
+    add(t, "\n")
+  end
+  ret text_str(t)
+end
+
+test "check bytes as in the standard"
+  c = _checks([32, 91, 11, 120, 209, 114, 220, 77, 67, 64, 236, 17, 236, 17, 236, 17], 10)
+  assert c[0] == 196
+  assert c[1] == 35
+  assert c[9] == 23
+end

@@ -1,0 +1,149 @@
+# A database in one file: the SQLite that comes with Windows.
+#   db = open_db("shop.db")                     makes the file if needed; ":memory:" keeps everything in memory
+#   db_run(db, "create table if not exists items(id integer primary key, name text, price real)", [])
+#   db_run(db, "insert into items(name, price) values(?, ?)", ["Tea", str(2.5)])
+#   for row in db_rows(db, "select name, price from items where price < ?", ["10"]): print(row[0], row[1])
+#   s = db_value(db, "select count(*) from items", [])             the first value, or null if there is no row
+#   db_try(...) is db_run that gives false instead of stopping the program; db_error(db) then says why
+#   db_last_id(db)   the id of the last inserted row        close_db(db)
+#   db_copy(db, "copy.db")   the whole database into another file, also while it is used;   db_copy_from(db, "copy.db")  back again. false: did not work
+#   Many changes at once are quick between db_run(db, "begin", []) and db_run(db, "commit", [])
+# Always give values through ? and never join them into the SQL text: then no value can change what the command does.
+struct Database
+  handle ptr
+end
+
+extern _open "winsqlite3.dll" "sqlite3_open" (str, ptr) i32
+extern _close "winsqlite3.dll" "sqlite3_close_v2" (ptr) i32
+extern _prepare "winsqlite3.dll" "sqlite3_prepare_v2" (ptr, str, i32, ptr, ptr) i32
+extern _bind "winsqlite3.dll" "sqlite3_bind_text" (ptr, i32, str, i32, i64) i32
+extern _count "winsqlite3.dll" "sqlite3_bind_parameter_count" (ptr) i32
+extern _step "winsqlite3.dll" "sqlite3_step" (ptr) i32
+extern _columns "winsqlite3.dll" "sqlite3_column_count" (ptr) i32
+extern _text "winsqlite3.dll" "sqlite3_column_text" (ptr, i32) ptr
+extern _bytes "winsqlite3.dll" "sqlite3_column_bytes" (ptr, i32) i32
+extern _finish "winsqlite3.dll" "sqlite3_finalize" (ptr) i32
+extern _message "winsqlite3.dll" "sqlite3_errmsg" (ptr) ptr
+extern _last "winsqlite3.dll" "sqlite3_last_insert_rowid" (ptr) i64
+extern _copy_begin "winsqlite3.dll" "sqlite3_backup_init" (ptr, str, ptr, str) ptr
+extern _copy_step "winsqlite3.dll" "sqlite3_backup_step" (ptr, i32) i32
+extern _copy_end "winsqlite3.dll" "sqlite3_backup_finish" (ptr) i32
+extern _patience "winsqlite3.dll" "sqlite3_busy_timeout" (ptr, i32) i32
+
+fn open_db(path str) Database
+  let handle ptr = null
+  if _open(path, addr(handle)) != 0
+    print("cannot open the database", path)
+    exit(3)
+  end
+  _patience(handle, 5000)
+  db = Database(handle)
+  db_run(db, "pragma foreign_keys = on", [])
+  ret db
+end
+
+fn close_db(db Database)
+  _close(db.handle)
+  db.handle = null
+end
+
+fn _copied(to ptr, from ptr) bool
+  work = _copy_begin(to, "main", from, "main")
+  if work == null: ret false
+  done = _copy_step(work, -1)
+  ret _copy_end(work) == 0 and done == 101
+end
+
+fn _other(path str) ptr
+  let handle ptr = null
+  if _open(path, addr(handle)) != 0
+    _close(handle)
+    ret null
+  end
+  _patience(handle, 5000)
+  ret handle
+end
+
+fn db_copy(db Database, path str) bool
+  other = _other(path)
+  if other == null: ret false
+  good = _copied(other, db.handle)
+  _close(other)
+  ret good
+end
+
+# All that was in `db` is replaced by what the file has; if the file is no database, nothing is changed.
+fn db_copy_from(db Database, path str) bool
+  if read_file(path) == null: ret false
+  other = _other(path)
+  if other == null: ret false
+  good = _whole(other) and _copied(db.handle, other)
+  _close(other)
+  ret good
+end
+
+fn _whole(handle ptr) bool                # is nothing in it damaged
+  rows = new str[][0]
+  ret _run(Database(handle), "pragma quick_check(1)", [], rows) and len(rows) > 0 and rows[0][0] == "ok"
+end
+
+fn db_error(db Database) str = str(_message(db.handle))
+
+fn db_last_id(db Database) i64 = _last(db.handle)
+
+# Runs one command. `rows` receives its rows, if not null. False if it failed.
+fn _run(db Database, sql str, values str[], rows str[][]) bool
+  if db.handle == null
+    print("the database is closed")
+    exit(3)
+  end
+  let command ptr = null
+  if _prepare(db.handle, sql, len(sql), addr(command), null) != 0: ret false
+  if _count(command) != len(values)
+    print("the SQL has", _count(command), "signs ? but got", len(values), "values:", sql)
+    exit(3)
+  end
+  for i in len(values)
+    if values[i] != null: _bind(command, i + 1, values[i], len(values[i]), -1)
+  end
+  while true
+    got = _step(command)
+    if got != 100                                # 100: a row, 101: done
+      _finish(command)
+      ret got == 101
+    end
+    if rows != null
+      row = new str[_columns(command)]
+      for i in len(row)
+        p = _text(command, i)
+        if p != null: row[i] = str_from(p, _bytes(command, i))
+      end
+      push(rows, row)
+    end
+  end
+  ret false
+end
+
+fn _failed(db Database, sql str)
+  print("SQL error:", db_error(db), "in", sql)
+  exit(3)
+end
+
+fn db_try(db Database, sql str, values str[]) bool = _run(db, sql, values, null)
+
+fn db_run(db Database, sql str, values str[])
+  if not _run(db, sql, values, null): _failed(db, sql)
+end
+
+# A NULL of the database becomes null.
+fn db_rows(db Database, sql str, values str[]) str[][]
+  rows = new str[][0]
+  if not _run(db, sql, values, rows): _failed(db, sql)
+  ret rows
+end
+
+fn db_value(db Database, sql str, values str[]) str
+  rows = db_rows(db, sql, values)
+  if len(rows) == 0: ret null
+  ret rows[0][0]
+end

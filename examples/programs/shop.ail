@@ -1,0 +1,66 @@
+# A shop: goods, sales, customers and a report. All of it is kept in shop.db beside the program.
+# With share_app the sellers work in it from their phones and other computers at the same time, each with a name, a PIN and rights of their own.
+use "std/records"
+use "std/staff"
+use "std/share"
+
+app("Дүкен")
+app_data("shop.db")
+
+page_icon(page("Басты бет"), 0xE80F)
+card("Бүгінгі сату", "")
+card("Қоймадағы тауар", "")
+card("Қарыз", "")
+row()
+week = chart("bar", [], [])
+week.label = "Соңғы 7 күн"
+week.money = true
+week.wide = 1.6
+best = chart("pie", [], [])
+best.label = "Не көп сатылды"
+best.money = true
+end_row()
+on_show(count_all)
+
+page_icon(page("Сату"), 0xE7BF)
+records("sales", "Күні: day, Тауар!: from goods, Саны: number, Бағасы: price, Сомасы: money = Саны * Бағасы, Сатып алушы: from people, Төленді: yes, Сатушы: who")
+on_form("sales", fill_price)
+on_check("sales", enough)
+
+page_icon(page("Тауарлар"), 0xE719)
+records("goods", "Аты, Түрі: Сүт|Нан|Ет|Көкөніс|Басқа, Бағасы: price, Келгені: number, Қалғаны: number = Келгені - (select coalesce(sum(Саны), 0) from sales where sales.Тауар = goods.Аты)")
+
+page_icon(page("Сатып алушылар"), 0xE77B)
+records("people", "Аты, Телефон, Қарызы: money = (select coalesce(sum(Сомасы), 0) from sales where sales.Сатып_алушы = people.Аты and Төленді = 0), Ескерту: long")
+
+role("Сатушы", "Сату: add, Сатып алушылар, Тауарлар: see")
+role("Қоймашы", "Тауарлар")
+staff()
+share_app(8080)
+run_app()
+
+fn count_all()
+  part("Бүгінгі сату").text = money_text(sum_of("sales", "Сомасы", "Күні = ?", [today()]))
+  part("Қоймадағы тауар").text = money_text(sum_of("goods", "Қалғаны * Бағасы", "", []))
+  debt = sum_of("sales", "Сомасы", "Төленді = 0", [])
+  part("Қарыз").text = money_text(debt)
+  part("Қарыз").color = 0xC92A35 if debt > 0 else 0
+  chart_days(part("Соңғы 7 күн"), "sales", "Күні", "Сомасы", 7)
+  chart_of(part("Не көп сатылды"), "sales", "Тауар", "Сомасы", "", [])
+end
+
+# The price comes from the goods as soon as they are chosen.
+fn fill_price()
+  if form_number("Бағасы") == 0 and form_text("Тауар") != ""
+    price = db_value(app_db(), "select Бағасы from goods where Аты = ?", [form_text("Тауар")])
+    if price != null: set_form("Бағасы", price)
+  end
+  if form_is_new() and form_number("Саны") == 0: set_form("Саны", "1")
+end
+
+fn enough()
+  if form_text("Тауар") == "": ret
+  left = sum_of("goods", "Қалғаны", "Аты = ?", [form_text("Тауар")])
+  if form_text("Тауар") == form_before("Тауар"): left += number_of(form_before("Саны"))
+  if form_number("Саны") > left: form_error("Саны", "Қоймада " + number_text(left) + " қалды")
+end

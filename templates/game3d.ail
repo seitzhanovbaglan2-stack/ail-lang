@@ -1,0 +1,82 @@
+# game3d: a 3D game in a town: find the coins on foot or by car. W A S D or arrows, Shift runs, Space jumps, E gets into a car and out
+use "std/3d"
+use "std/film"
+use "std/scenes"
+use "std/sound"                                # steps, cars and the town sound by themselves
+
+const SECONDS = 120
+
+struct Coin
+  model Model
+  x f64
+  z f64
+  taken bool
+end
+
+global me Person
+global coins Coin[]
+global found = 0
+global left f64 = 120.0
+global line Caption
+
+fn coin(x f64, z f64)
+  m = show(put(group(), x, 1.1, z))
+  add(m, surface(turn(cylinder(0.45, 0.08, 0xFFC830), 90, 0, 0), "gold"))
+  push(coins, Coin(m, x, z, false))
+end
+
+fn step(dt f64)                                # before every picture
+  if found == len(coins) or left <= 0.0: ret
+  left -= dt
+  x = me.x
+  z = me.z
+  c = hero_car()
+  if c != null                                 # inside a car the place is that of the car
+    x = c.x
+    z = c.z
+  end
+  for k in coins
+    k.model.ry += 120 * dt
+    near = 2.4 if c != null else 1.2
+    if not k.taken and abs(k.x - x) < near and abs(k.z - z) < near
+      k.taken = true
+      k.model.visible = false
+      burst("sparks", k.x, 1.1, k.z, 0, 2, 0, 40, 0.05)
+      found += 1
+      play("coin")
+    end
+  end
+  line.text = f"Coins {found} of {len(coins)}    {int(left)} s"
+  if found == len(coins)
+    line.text = f"All coins found, {int(left)} seconds left!"
+    act(me, "cheer")
+    play("win")
+  elif left <= 0.0
+    line.text = f"Time is over: {found} of {len(coins)} coins"
+    play("lose")
+  end
+end
+
+window3d("Coins", 1280, 720)
+film("day")
+look.bars = 0
+look.blur = 0.15
+world("street")                                # or village park forest beach
+traffic(6)
+crowd(10)
+
+coins = new Coin[0]
+for i in 6
+  coin(5.8 if i % 2 == 0 else -5.8, -50.0 + i * 20)
+  coin(-50.0 + i * 20, 5.8 if i % 2 == 1 else -5.8)
+end
+left = float(SECONDS)
+mine = car("sport", 0xC02020)                  # one that waits for you
+place_car(mine, 2.9, 22, 180)
+me = person("man")
+place_person(me, 6, 26, 180)
+line = screen_text(24, 20, "", 30, 0xFFFFFF)
+hero(me)
+music("happy", 0.25)
+on_frame(step)
+run_film()

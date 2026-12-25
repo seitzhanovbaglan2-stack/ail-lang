@@ -1,0 +1,182 @@
+# city3d: a taxi game in the real city of Shymkent, with a menu (Esc). W A S D or arrows drive and walk, Space brakes or jumps, E gets into a car and out, M shows the whole city: click where you want to be
+# icon: city3d.png
+use "std/3d"
+use "std/film"
+use "std/scenes"
+use "std/sound"                                # engines, steps and the town sound by themselves
+use "std/town"
+use "std/shymkent"                             # the map: every street and house of the city
+use "std/menu"
+
+global t Town
+global me Person
+global mine Car
+global goal Place
+global left f64 = 0.0
+global money = 0
+global line Caption
+global more Caption
+global note Caption
+global board Caption
+global note_time = 0.0
+global wrong = 0.0
+global kinds str[] = ["taxi", "cobalt", "nexia", "lacetti", "matiz", "camry", "accent", "golf", "audi", "mercedes", "lada", "priora", "prado", "damas", "gazelle"]
+global places str[] = ["Орталық саябақ", "Ордабасы", "Арбат", "Тәуке хан", "Қонаев даңғылы", "Нурсат", "Самал-1", "Шұғыла", "Дендропарк", "Сайрам", "Тұран"]
+global times str[] = ["day", "sunset", "night", "morning"]
+global skies str[] = ["none", "rain", "snow"]
+global time_ = 0
+global sky_ = 0
+
+fn next_goal()
+  goal = town_somewhere(t, mine.x, mine.z, 250, 900)      # a known place that far away
+  town_goal(t, goal.x, goal.z)
+  dx = goal.x - mine.x
+  dz = goal.z - mine.z
+  left = 30 + sqrt(dx * dx + dz * dz) / 6
+end
+
+fn say_note(text str, color)
+  note.text = text
+  note.color = color
+  note_time = 2.5
+end
+
+fn step(dt f64)                                # before every picture, not while the menu is open
+  s = mouse3d()
+  note.x = int(s[3] / 2) - len(note.text) * 5
+  note.y = int(s[4] * 0.24)
+  note_time -= dt
+  note.visible = note_time > 0.0
+  dx = goal.x - mine.x
+  dz = goal.z - mine.z
+  far = sqrt(dx * dx + dz * dz)
+  if far > 2500.0: next_goal()                 # M took us to another part of the city
+  line.text = f"Жолаушыны апар: {goal.name}"
+  more.text = f"{int(far)} м    {int(left)} с    {money} ₸"
+  box_size(board, max(caption_width3d(line), 260) + 26, 76)
+  if hero_car() == null
+    more.text = f"Көлікке мін: E    {money} ₸"
+    ret
+  end
+  fault = town_fault(t, hero_car())
+  if fault == "red"
+    money = max(money - 300, 0)
+    say_note("Қызылға өттің!  -300 ₸", 0xFF6048)
+    play("lose")
+  elif fault == "way"
+    wrong += dt
+    say_note("Қарсы бағыт!", 0xFFB020)
+    if wrong > 4.0
+      wrong = 0
+      money = max(money - 500, 0)
+      say_note("Қарсы бағытпен жүрдің!  -500 ₸", 0xFF6048)
+      play("lose")
+    end
+  end
+  left -= dt
+  if far < 9.0
+    pay = 500 + int(left) * 20
+    money += pay
+    say_note(f"Жеткіздің!  +{pay} ₸", 0x70E080)
+    play("coin")
+    next_goal()
+  elif left <= 0.0
+    say_note("Уақыт бітті", 0xFF6048)
+    play("lose")
+    next_goal()
+  end
+end
+
+# --- what the menu does ---
+fn pick_place(i)
+  p = town_place(t, places[i])
+  if p != null: town_go(t, p[0], p[1])
+  next_goal()
+end
+
+fn pick_car(i)
+  inside = hero_car() != null
+  if inside: hero_use()                        # out of it
+  old = mine
+  mine = car(kinds[i], 0)
+  place_car(mine, old.x, old.z, old.ry)
+  remove_car(old)
+  if inside: hero_use()                        # into the new one
+  mine.lights = times[time_] == "night"
+  menu_view(mine.model)
+end
+
+fn pick_time(i)
+  time_ = i
+  town_sky(t, times[time_], skies[sky_])
+  mine.lights = times[time_] == "night"
+end
+
+fn pick_sky(i)
+  sky_ = i
+  town_sky(t, times[time_], skies[sky_])
+end
+
+fn pick_traffic(i)
+  town_rush(t, i == 2)
+  if i < 2: town_traffic(t, 14 if i == 0 else 40)
+end
+
+fn pick_quality(i): look.quality = [0.7, 1.0, 2.0][i]
+fn pick_screen(i): full_screen(i == 1)
+fn pick_sound(i): volume([0.7, 0.35, 0.0][i])
+fn leave(): exit(0)
+
+window3d("Шымкент", 1280, 720)
+loading("ШЫМКЕНТ", "Жарық пен бояулар", 0.05)
+film("day")                                    # or night sunset morning
+look.bars = 0
+look.blur = 0
+loading("ШЫМКЕНТ", "Қала картасы оқылып жатыр", 0.15)
+t = town(shymkent(), places[0])                # 0,0 is there; any name of the city goes
+p = town_road(t, 0, 0)                         # the nearest street: x, z and the way to look
+loading("ШЫМКЕНТ", "Көліктер мен адамдар", 0.25)
+mine = car("taxi", 0)
+place_car(mine, p[0], p[1], p[2])
+me = person("man")
+place_person(me, p[0] - 2, p[1] - 2, p[2])
+ready_person(me)
+hero(me)                                       # the camera follows; keys move the hero
+town_traffic(t, 40)
+town_crowd(t, 7)
+town_map(t)
+loading("ШЫМКЕНТ", "Дыбыстар", 0.4)
+ready_sounds("crash shatter hit_metal hit_stone hit_wood big_metal skid coin win lose horn car_door latch step_stone step_grass engine1 engine2 engine3 engine4 road wet_road rain")
+board = screen_box(268, 16, 10, 76, 0x070B10, 0.5)    # dark behind the words
+line = screen_text(280, 20, "", 28, 0xFFFFFF)
+more = screen_text(280, 56, "", 24, 0xFFD860)
+note = screen_text(0, 0, "", 40, 0xFFFFFF)
+speedometer("км/сағ")
+next_goal()
+
+menu("ШЫМКЕНТ", "Қала көшелеріндегі такси")
+menu_view(mine.model)                          # the camera goes around it
+menu_play("Ойнау", "Жалғастыру")
+menu_choice("Аудан", places, 0, pick_place)
+menu_choice("Көлік", ["Такси", "Cobalt", "Nexia", "Lacetti", "Matiz", "Camry", "Accent", "Golf", "Audi", "Mercedes", "Нива", "Приора", "Prado", "Damas", "Газель"], 0, pick_car)
+menu_choice("Уақыт", ["Күндіз", "Кешке", "Түнде", "Таңертең"], 0, pick_time)
+menu_choice("Ауа райы", ["Ашық", "Жаңбыр", "Қар"], 0, pick_sky)
+menu_choice("Көлік қозғалысы", ["Аз", "Орташа", "Қарбалас"], 1, pick_traffic)
+menu_page("Баптау")
+menu_choice("Сапасы", ["Жылдам", "Өзі таңдайды", "Ең жоғары"], 1, pick_quality)
+menu_choice("Экран", ["Терезе", "Толық"], 0, pick_screen)
+menu_choice("Дыбыс", ["Қатты", "Ақырын", "Жоқ"], 0, pick_sound)
+menu_top()
+menu_page("Басқару")
+menu_text("W A S D  немесе  ↑ ← ↓ →     жүру")
+menu_text("Space     тежегіш, жаяуда секіру")
+menu_text("Shift     жүгіру")
+menu_text("E     көлікке міну, түсу")
+menu_text("M     бүкіл қала картасы, басқан жерге апарады")
+menu_text("Esc     мәзір, кідірту")
+menu_text("Қызылға өтсең не қарсы жүрсең, айыппұл")
+menu_top()
+menu_button("Шығу", leave)
+loading("ШЫМКЕНТ", "Көшелер мен үйлер салынып жатыр", 0.55)      # the first picture builds all that is near
+on_frame(step)
+run_film()

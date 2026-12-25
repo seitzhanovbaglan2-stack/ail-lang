@@ -1,0 +1,689 @@
+# Saddle, blanket, girths, breast strap, crupper, bridle, reins and stirrups for std/horse, all calculated on the horse's own skin. Your program uses "std/horse" and saddle() instead.
+use "std/3d"
+use "std/beast"
+use "std/steed"
+use "std/stride"
+use "std/skin"
+use "std/clothes"
+
+const _HUNG = 38             # after the bones of the horse: the left and the right stirrup
+const _DROP = 0.47           # how far below its beginning the stirrup hangs
+const _LINE = 22             # places along a rein
+
+struct _Piece
+  h Hide3d
+  at f64[]
+  paint Paint3d
+  shine f64
+  metal f64
+end
+
+struct Tack3d
+  model Model               # a group: add() it to the horse
+  parts Hide3d[]
+  at f32[][]                # where the places of each part lie on its picture
+  kind str
+  reins Model
+  line f32[]                # the corners of the reins
+  bones f64[]               # of the horse and two more: the stirrups
+  _swing f64[]              # of the stirrups, and how fast
+end
+
+global _f Flesh3d
+fn _s(a f64, b f64, x f64) f64
+  t = max(0.0, min(1.0, (x - a) / (b - a)))
+  ret t * t * (3 - 2 * t)
+end
+
+fn _piece(paint Paint3d, shine f64, metal f64) _Piece
+  q = new _Piece
+  q.h = hide3d()
+  q.at = new f64[0]
+  q.paint = paint
+  q.shine = shine
+  q.metal = metal
+  ret q
+end
+
+# One corner: place, direction, where on the picture, on which bones it hangs.
+fn _corner(q _Piece, x f64, y f64, z f64, nx f64, ny f64, nz f64, u f64, v f64, w f64[]) i32
+  l = max(sqrt(nx * nx + ny * ny + nz * nz), 0.0000001)
+  for e in [x, y, z]: push(q.h.p, e)
+  for e in [nx / l, ny / l, nz / l]: push(q.h.d, e)
+  for e in [u, v, 0.0]: push(q.at, e)
+  for i in 4
+    push(q.h.bones, int(w[i * 2]))
+    push(q.h.weights, w[i * 2 + 1])
+  end
+  ret len(q.h.p) / 3 - 1
+end
+
+# Three corners, turned so that they are seen from where they look to.
+fn _three(q _Piece, a, b, c)
+  p = q.h.p
+  d = q.h.d
+  let u f64[] = [0.0, 0, 0]
+  let v f64[] = [0.0, 0, 0]
+  for e in 3
+    u[e] = p[b * 3 + e] - p[a * 3 + e]
+    v[e] = p[c * 3 + e] - p[a * 3 + e]
+  end
+  x = u[1] * v[2] - u[2] * v[1]
+  y = u[2] * v[0] - u[0] * v[2]
+  z = u[0] * v[1] - u[1] * v[0]
+  way = 0.0
+  for i in [a, b, c]: way += d[i * 3] * x + d[i * 3 + 1] * y + d[i * 3 + 2] * z
+  push(q.h.order, a)
+  push(q.h.order, b if way >= 0.0 else c)
+  push(q.h.order, c if way >= 0.0 else b)
+end
+
+fn _four(q _Piece, a, b, c, d)
+  _three(q, a, b, c)
+  _three(q, a, c, d)
+end
+
+# Everything since `from` once more on the right side.
+fn _both(q _Piece, from, order)
+  h = q.h
+  n = len(h.p) / 3
+  for i in from..n
+    let w f64[] = new f64[8]
+    for k in 4
+      w[k * 2] = _right(h.bones[i * 4 + k])
+      w[k * 2 + 1] = h.weights[i * 4 + k]
+    end
+    _corner(q, -h.p[i * 3], h.p[i * 3 + 1], h.p[i * 3 + 2], -h.d[i * 3], h.d[i * 3 + 1], h.d[i * 3 + 2], q.at[i * 3], q.at[i * 3 + 1], w)
+  end
+  last = len(h.order)
+  for i in (last - order) / 3
+    push(h.order, h.order[order + i * 3] + n - from)
+    push(h.order, h.order[order + i * 3 + 2] + n - from)
+    push(h.order, h.order[order + i * 3 + 1] + n - from)
+  end
+end
+
+fn _right(b) i32 = b + 1 if b == _HUNG else right_bone3d(b)
+
+# A strap over these places (three numbers each), on the skin all along. over: it lies on the blanket. snug: a wide one that follows the skin across too.
+fn _strap(q _Piece, path f64[], wide f64, above f64, over bool, snug bool)
+  c = _line(path, 0.022)
+  n = len(c) / 3
+  let s f64[][] = new f64[][0]
+  for i in n: push(s, on_skin3d(_f, c[i * 3], c[i * 3 + 1], c[i * 3 + 2], 0))
+  u = 0.0
+  let before i32[] = null
+  for i in n
+    a = s[max(i - 1, 0)]
+    b = s[min(i + 1, n - 1)]
+    k = s[i]
+    if i > 0
+      o = s[i - 1]
+      u += sqrt((k[0] - o[0]) * (k[0] - o[0]) + (k[1] - o[1]) * (k[1] - o[1]) + (k[2] - o[2]) * (k[2] - o[2]))
+    end
+    let t f64[] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    let g f64[] = [k[4] * t[2] - k[5] * t[1], k[5] * t[0] - k[3] * t[2], k[3] * t[1] - k[4] * t[0]]
+    l = max(sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]), 0.0000001)
+    w = hang_of3d(k[0], k[1], k[2])
+    up = above + (0.011 * _s(0.985, 1.02, k[1]) * _s(-0.37, -0.34, k[2]) * _s(0.35, 0.32, k[2]) if over else 0.0)
+    row = new i32[0]
+    many = 7 if snug else 4
+    for j in many
+      f = [-1.0, -0.88, 0.88, 1.0][j] if not snug else [-1.0, -0.94, -0.5, 0, 0.5, 0.94, 1.0][j]
+      let p f64[] = [k[0] + g[0] / l * f * wide / 2, k[1] + g[1] / l * f * wide / 2, k[2] + g[2] / l * f * wide / 2, k[3], k[4], k[5]]
+      if snug: p = on_skin3d(_f, p[0], p[1], p[2], 0)
+      edge = j == 0 or j == many - 1
+      h = -0.001 if edge else up
+      side = f * 1.4 if edge else f * 0.25
+      push(row, _corner(q, p[0] + p[3] * h, p[1] + p[4] * h, p[2] + p[5] * h, p[3] + g[0] / l * side, p[4] + g[1] / l * side, p[5] + g[2] / l * side, u / (wide * 2), 0.5 + f * 0.5, w))
+    end
+    if before != null
+      for j in many - 1: _four(q, before[j], before[j + 1], row[j + 1], row[j])
+    end
+    before = row
+  end
+end
+
+# Through these places in a soft curve, with a place at least every `far` metres.
+fn _line(p f64[], far f64) f64[]
+  n = len(p) / 3
+  r = new f64[0]
+  for i in n - 1
+    a = i * 3
+    l = 0.0
+    for e in 3: l += (p[a + 3 + e] - p[a + e]) * (p[a + 3 + e] - p[a + e])
+    many = int(sqrt(l) / far) + 1
+    for k in many
+      t = k / (many + 0.0)
+      for e in 3
+        p1 = p[a + e]
+        p2 = p[a + 3 + e]
+        p0 = p[a - 3 + e] if i > 0 else p1 * 2 - p2
+        p3 = p[a + 6 + e] if i < n - 2 else p2 * 2 - p1
+        push(r, p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0))))
+      end
+    end
+  end
+  for e in 3: push(r, p[(n - 1) * 3 + e])
+  ret r
+end
+
+# On the skin around a middle at y z, from so many degrees to so many: 0 is where uy uz points, 90 the left side.
+fn _around(y f64, z f64, uy f64, uz f64, from f64, till f64, many) f64[]
+  r = new f64[0]
+  for i in many + 1
+    a = (from + (till - from) * i / many) * 0.017453292519943295
+    x = sin(a)
+    c = cos(a)
+    low = 0.0
+    high = 0.60
+    for _ in 14
+      m = (low + high) / 2
+      if flesh_at3d(_f, x * m, y + c * uy * m, z + c * uz * m) < 0.0: low = m
+      else: high = m
+    end
+    push(r, x * low)
+    push(r, y + c * uy * low)
+    push(r, z + c * uz * low)
+  end
+  ret r
+end
+
+# A cloth or a piece of leather over the back: from z0 to z1, from so many degrees from the top to so many.
+fn _spread(q _Piece, z0 f64, z1 f64, from f64, till fn(f64) f64, above f64, tile f64, rows, columns)
+  let before i32[] = null
+  for i in rows + 1
+    t = i / (rows + 0.0)
+    line = _around(1.20, z0 + (z1 - z0) * t, 1, 0, from, till(t), columns)
+    row = new i32[0]
+    v = 0.0
+    for j in columns + 1
+      k = on_skin3d(_f, line[j * 3], line[j * 3 + 1], line[j * 3 + 2], 0)
+      if j > 0
+        let o f64[] = line[j * 3 - 3:j * 3]
+        v += sqrt((line[j * 3] - o[0]) * (line[j * 3] - o[0]) + (line[j * 3 + 1] - o[1]) * (line[j * 3 + 1] - o[1]))
+      end
+      rim = i == 0 or i == rows or j == columns or j == 0 and from > 1.0
+      h = above if not rim else 0.0
+      if j == 0 and from < 1.0: k[3] = 0
+      push(row, _corner(q, k[0] + k[3] * h, k[1] + k[4] * h, k[2] + k[5] * h, k[3], k[4], k[5], (z0 + (z1 - z0) * t) / tile, v / tile, hang_of3d(k[0], k[1], k[2])))
+    end
+    if before != null
+      for j in columns: _four(q, before[j], before[j + 1], row[j + 1], row[j])
+    end
+    before = row
+  end
+end
+fn _blanket_end(t f64) f64 = 122 - 13 * pow(abs(t * 2 - 1), 6)
+fn _flap_end(t f64) f64 = 98 - 22 * pow(abs(t * 2 - 1), 2.5)
+
+# A round knob on a surface.
+fn _knob(q _Piece, k f64[], wide f64, high f64, w f64[])
+  a = [k[4], -k[3], 0.0]
+  if abs(k[3]) + abs(k[4]) < 0.01: a = [1.0, 0, 0]
+  l = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+  for e in 3: a[e] = a[e] / l
+  b = [k[4] * a[2] - k[5] * a[1], k[5] * a[0] - k[3] * a[2], k[3] * a[1] - k[4] * a[0]]
+  let before i32[] = null
+  for i in 5
+    t = i * 0.39269908169872414
+    row = new i32[0]
+    for j in 12
+      s = j * 0.5235987755982988
+      let p f64[] = new f64[6]
+      for e in 3
+        o = (a[e] * cos(s) + b[e] * sin(s)) * sin(t)
+        p[e] = k[e] + o * wide + k[3 + e] * cos(t) * high
+        p[3 + e] = o * high + k[3 + e] * cos(t) * wide
+      end
+      push(row, _corner(q, p[0], p[1], p[2], p[3], p[4], p[5], 0, 0, w))
+    end
+    if before != null
+      for j in 12: _four(q, before[j], before[(j + 1) % 12], row[(j + 1) % 12], row[j])
+    end
+    before = row
+  end
+end
+
+# A bent rod through these places.
+fn _rod(q _Piece, p f64[], thick f64, closed bool, w f64[])
+  n = len(p) / 3
+  let before i32[] = null
+  let first i32[] = null
+  for i in n
+    a = ((i - 1 + n) % n if closed else max(i - 1, 0)) * 3
+    b = ((i + 1) % n if closed else min(i + 1, n - 1)) * 3
+    let t f64[] = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]]
+    l = max(sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]), 0.0000001)
+    for e in 3: t[e] = t[e] / l
+    let o f64[] = [0.0, 0, 1] if abs(t[2]) < 0.6 else [1.0, 0, 0]
+    let g f64[] = [t[1] * o[2] - t[2] * o[1], t[2] * o[0] - t[0] * o[2], t[0] * o[1] - t[1] * o[0]]
+    l = max(sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]), 0.0000001)
+    for e in 3: g[e] = g[e] / l
+    o = [t[1] * g[2] - t[2] * g[1], t[2] * g[0] - t[0] * g[2], t[0] * g[1] - t[1] * g[0]]
+    row = new i32[0]
+    for j in 8
+      s = j * 0.7853981633974483
+      let d f64[] = new f64[3]
+      for e in 3: d[e] = g[e] * cos(s) + o[e] * sin(s)
+      push(row, _corner(q, p[i * 3] + d[0] * thick, p[i * 3 + 1] + d[1] * thick, p[i * 3 + 2] + d[2] * thick, d[0], d[1], d[2], 0, 0, w))
+    end
+    if before != null
+      for j in 8: _four(q, before[j], before[(j + 1) % 8], row[(j + 1) % 8], row[j])
+    else: first = row
+    before = row
+  end
+  if closed
+    for j in 8: _four(q, before[j], before[(j + 1) % 8], first[(j + 1) % 8], first[j])
+  end
+end
+
+# A solid thing out of ladders, stiff on the back.
+fn _solid(q _Piece, f Flesh3d, box f64[], cell f64, tile f64)
+  r = net_of3d(f, box[0], box[1], box[2], box[3], box[4], cell)
+  mirror_net3d(r)
+  from = len(q.h.p) / 3
+  p = r.p
+  for i in len(p) / 3: _corner(q, p[i * 3], p[i * 3 + 1], p[i * 3 + 2], r.d[i * 3], r.d[i * 3 + 1], r.d[i * 3 + 2], p[i * 3] / tile, p[i * 3 + 2] / tile, [TRUNK, 1.0, 0, 0, 0, 0, 0, 0])
+  for i in len(r.quads) / 4: _four(q, from + r.quads[i * 4], from + r.quads[i * 4 + 1], from + r.quads[i * 4 + 2], from + r.quads[i * 4 + 3])
+end
+
+fn _frame(kazakh bool) Flesh3d
+  f = flesh3d()
+  part3d(f, 0.02, [
+    1.572, -0.285, 1.525, -0.285, 0.060, 0, 0.45, 2.2, 2.4, 0,
+    1.590, -0.255, 1.480, -0.255, 0.130, 0, 0.40, 2.2, 2.4, 0,
+    1.578, -0.180, 1.450, -0.180, 0.160, 0, 0.40, 2.2, 2.6, 0,
+    1.556, -0.080, 1.435, -0.080, 0.165, 0, 0.40, 2.1, 2.6, 0,
+    1.550, 0.030, 1.430, 0.030, 0.150, 0, 0.40, 2.0, 2.6, 0,
+    1.562, 0.130, 1.440, 0.130, 0.130, 0, 0.40, 1.9, 2.6, 0,
+    1.590, 0.215, 1.460, 0.215, 0.120, 0, 0.40, 1.9, 2.6, 0,
+    1.600, 0.275, 1.500, 0.275, 0.100, 0, 0.40, 2.0, 2.4, 0,
+    1.575, 0.305, 1.535, 0.305, 0.050, 0, 0.45, 2.0, 2.2, 0])
+  if kazakh
+    # a high head in front, wide at its top, and a low round wall behind
+    part3d(f, 0.018, [
+      1.540, 0.275, 1.540, 0.205, 0.110, 0, 0.5, 2.6, 2.6, 0,
+      1.600, 0.288, 1.600, 0.232, 0.085, 0, 0.5, 2.6, 2.6, 0,
+      1.660, 0.300, 1.660, 0.254, 0.062, 0, 0.5, 2.6, 2.6, 0,
+      1.710, 0.312, 1.710, 0.268, 0.064, 0, 0.5, 2.6, 2.6, 0,
+      1.750, 0.322, 1.750, 0.280, 0.080, 0, 0.5, 2.6, 2.6, 0,
+      1.775, 0.326, 1.775, 0.288, 0.078, 0, 0.5, 2.4, 2.4, 0,
+      1.795, 0.324, 1.795, 0.296, 0.050, 0, 0.5, 2.2, 2.2, 0,
+      1.802, 0.318, 1.802, 0.304, 0.018, 0, 0.5, 2.0, 2.0, 0])
+    part3d(f, 0.018, [
+      1.500, -0.200, 1.500, -0.262, 0.165, 0, 0.5, 2.4, 2.4, 0,
+      1.560, -0.222, 1.560, -0.276, 0.172, 0, 0.5, 2.6, 2.6, 0,
+      1.610, -0.250, 1.610, -0.290, 0.168, 0, 0.5, 2.6, 2.6, 0,
+      1.645, -0.272, 1.645, -0.302, 0.146, 0, 0.5, 2.5, 2.5, 0,
+      1.668, -0.286, 1.668, -0.310, 0.100, 0, 0.5, 2.3, 2.3, 0,
+      1.678, -0.294, 1.678, -0.308, 0.040, 0, 0.5, 2.0, 2.0, 0])
+  else
+    part3d(f, 0.030, [
+      1.560, 0.300, 1.560, 0.210, 0.090, 0, 0.5, 2.2, 2.2, 0,
+      1.605, 0.300, 1.605, 0.235, 0.070, 0, 0.5, 2.2, 2.2, 0,
+      1.632, 0.292, 1.632, 0.258, 0.036, 0, 0.5, 2.0, 2.0, 0])
+    part3d(f, 0.030, [
+      1.540, -0.190, 1.540, -0.275, 0.150, 0, 0.5, 2.2, 2.2, 0,
+      1.595, -0.225, 1.595, -0.285, 0.135, 0, 0.5, 2.2, 2.2, 0,
+      1.628, -0.258, 1.628, -0.292, 0.080, 0, 0.5, 2.0, 2.0, 0])
+  end
+  ret f
+end
+
+fn _cushion() Flesh3d
+  f = flesh3d()
+  part3d(f, 0.01, [
+    1.592, -0.215, 1.550, -0.215, 0.070, 0, 0.5, 2.2, 2.2, 0,
+    1.622, -0.180, 1.530, -0.180, 0.140, 0, 0.42, 2.4, 2.4, 0,
+    1.612, -0.080, 1.500, -0.080, 0.176, 0, 0.42, 2.4, 2.4, 0,
+    1.604, 0.030, 1.495, 0.030, 0.166, 0, 0.42, 2.3, 2.4, 0,
+    1.612, 0.120, 1.510, 0.120, 0.140, 0, 0.42, 2.2, 2.4, 0,
+    1.622, 0.180, 1.540, 0.180, 0.105, 0, 0.45, 2.2, 2.2, 0,
+    1.606, 0.215, 1.570, 0.215, 0.055, 0, 0.5, 2.0, 2.0, 0])
+  ret f
+end
+
+fn _head_path(a f64[]) f64[]
+  r = new f64[0]
+  for i in len(a) / 3
+    push(r, a[i * 3])
+    push(r, head_y3d(a[i * 3 + 1], a[i * 3 + 2]))
+    push(r, head_z3d(a[i * 3 + 1], a[i * 3 + 2]))
+  end
+  ret r
+end
+
+# --- pictures ---
+struct _Strip
+  picture Picture3d
+  what i32                  # 0 colors, 1 bumps, 2 how rough and how much metal
+  kind i32                  # 0 a strap with stitches, 1 with silver on it, 2 a large piece of leather
+  color i32
+end
+global _strips = new _Strip[0]
+
+fn _leather(kind, color) Paint3d
+  k = new Paint3d
+  k.color = _strip(kind, 0, color)
+  k.bumps = _strip(kind, 1, 0)
+  k.rough = _strip(kind, 2, 0)
+  k.strong = 1
+  k.tint = 0xFFFFFF
+  k.both = true
+  ret k
+end
+
+fn _strip(kind, what, color) Picture3d
+  for q in _strips
+    if q.kind == kind and q.what == what and q.color == color: ret q.picture
+  end
+  p = new Picture3d
+  p.width = 256
+  p.height = 256 if kind == 2 else 128
+  p.make = _paint_strip
+  push(_strips, _Strip(p, what, kind, color))
+  ret p
+end
+
+fn _paint_strip(p Picture3d)
+  for q in _strips
+    if q.picture != p: continue
+    c = f"vec3({(q.color >> 16 & 255) / 255.0:.4},{(q.color >> 8 & 255) / 255.0:.4},{(q.color & 255) / 255.0:.4})"
+    paint_flat3d(p, "\n" + ["#define KIND 0", "#define KIND 1", "#define KIND 2"][q.kind] + "\n" + _STRIP + ["void main(){float m=metal(u);gl_FragColor=vec4(mix(" + c + "*(.72+.5*grain(u))*(1.-.45*edge(u))+thread(u)*vec3(.30,.24,.15),vec3(.80,.77,.70)*(.62+.38*smoothstep(0.,.6,dome(u))),m),1.);}",
+      "void main(){float e=1./256.;float x=high(u+vec2(e,0.))-high(u-vec2(e,0.)),y=high(u+vec2(0.,e))-high(u-vec2(0.,e));gl_FragColor=vec4(normalize(vec3(-x*3.,y*3.,1.))*.5+.5,1.);}",
+      "void main(){float m=metal(u);gl_FragColor=vec4(1.,mix(.50+.2*grain(u),.30,m),m,1.);}"][q.what])
+    repeat_picture3d(p)
+  end
+end
+
+const _STRIP = ("float grain(vec2 u){return fbm(vec3(u*(KIND==2?9.:5.),1.))*.6+.4*noise(vec3(u*vec2(90.,60.),2.));}" +
+  "\n#if KIND==2\n" +
+  "float edge(vec2 u){return 0.;}float thread(vec2 u){return 0.;}float dome(vec2 u){return 0.;}" +
+  "\n#else\n" +
+  "float edge(vec2 u){return smoothstep(.40,.49,abs(u.y-.5));}" +
+  "float thread(vec2 u){float a=abs(abs(u.y-.5)-.36);return smoothstep(.022,.012,a)*smoothstep(.36,.26,abs(fract(u.x*12.)-.5));}" +
+  "\n#if KIND==1\n" +
+  "float ball(vec2 p,float r){return sqrt(max(1.-dot(p,p)/(r*r),0.));}" +
+  "float dome(vec2 u){vec2 p=vec2((fract(u.x)-.5)*2.,u.y-.5);vec2 q=vec2((fract(u.x+.5)-.5)*2.,u.y-.5);float r=length(p),a=atan(p.y,p.x);" +
+  "float f=.30+.035*cos(a*8.);float d=smoothstep(f,f-.03,r)*(.35+.25*cos(r*46.))+ball(p,.12);d=max(d,ball(q-vec2(0.,.17),.07));d=max(d,ball(q+vec2(0.,.17),.07));return max(d,ball(q,.055));}" +
+  "\n#else\n" +
+  "float dome(vec2 u){return 0.;}" +
+  "\n#endif\n" +
+  "\n#endif\n" +
+  "float metal(vec2 u){return smoothstep(.02,.10,dome(u));}" +
+  "float high(vec2 u){return dome(u)*.8+thread(u)*.5*(1.-metal(u))+grain(u)*.22*(1.-metal(u))-edge(u)*.8;}")
+
+# --- the whole tack ---
+struct _Made                # a kind of it that was calculated already
+  kind str
+  pieces _Piece[]
+end
+global _made = new _Made[0]
+
+global _RUG = ["red", "blue", "green", "black", "brown", "white"]
+global _RUGS = [0x7E1418, 0x1B3A78, 0x1D5238, 0x201C1E, 0x5A3A20, 0xD8CFBC]
+global _THREAD = [0xE2B65A, 0xE6D9B0, 0xE8C878, 0xD8A848, 0xE0C890, 0x8E1B1E]
+
+# kind: "kazakh" or "plain", then a color if you like: "kazakh blue"
+fn tack3d(kind str) Tack3d
+  let made _Made = null
+  for m in _made
+    if m.kind == kind: made = m
+  end
+  if made == null
+    made = _Made(kind, _tack(kind))
+    push(_made, made)
+  end
+  t = new Tack3d
+  t.model = group()
+  t.parts = new Hide3d[0]
+  t.at = new f32[][0]
+  t.kind = kind
+  for q in made.pieces
+    at = new f32[0]
+    for x in q.at: push(at, x)
+    h = worn3d(q.h, at, q.paint)
+    h.model.shine = q.shine
+    h.model.metal = q.metal
+    push(t.parts, h)
+    push(t.at, at)
+    add(t.model, h.model)
+  end
+  t.bones = new f64[(BONES + 2) * 12]
+  t._swing = new f64[8]
+  _new_reins(t, made.pieces[0].paint)
+  ret t
+end
+
+fn _tack(kind str) _Piece[]
+  words = split(kind, " ")
+  kazakh = words[0] == "kazakh"
+  c = 0 if kazakh else 4
+  for w in words
+    for i, name in _RUG
+      if name == w: c = i
+    end
+  end
+  if _f == null: _f = steed_flesh3d()
+  brown = 0x3A1E12 if kazakh else 0x4A2814
+  straps = _piece(_leather(1 if kazakh else 0, brown), 0.45, 1)
+  hide = _piece(_leather(2, brown), 0.50, 0)
+  silver = new Paint3d
+  silver.tint = 0xCFC8BA if kazakh else 0xB9BBBE
+  metal = _piece(silver, 0.74, 1)
+  cloth = _piece(ornament3d("all over", _RUGS[c], _THREAD[c]) if kazakh else ornament3d("all over", _RUGS[c], _RUGS[c]), 0.12, 1)
+  band = _piece(ornament3d("strip", 0x1C1414 if c != 3 else 0x7E1418, _THREAD[c]), 0.12, 1)
+  stiff = [TRUNK, 1.0, 0, 0, 0, 0, 0, 0]
+
+  # blanket with its border
+  _spread(cloth, -0.36, 0.33, 0, _blanket_end, 0.010, 0.52, 14, 16)
+  _both(cloth, 0, 0)
+  if kazakh
+    _strap(band, _around(1.20, 0.283, 1, 0, 0, 113, 14), 0.088, 0.0135, false, true)
+    _strap(band, _around(1.20, -0.313, 1, 0, 0, 113, 14), 0.088, 0.0135, false, true)
+    low = new f64[0]
+    for i in 11
+      for x in _around(1.20, -0.33 + 0.63 * i / 10.0, 1, 0, 0, 113.5 - 2.0 * pow(abs(i / 5.0 - 1), 4), 1)[3:]: push(low, x)
+    end
+    _strap(band, low, 0.088, 0.0150, false, true)
+    _both(band, 0, 0)
+  end
+
+  # girths under the belly, then flaps over them
+  _strap(straps, _around(1.17, 0.185, 1, 0, 50, 180, 16), 0.062, 0.006, true, true)
+  if kazakh: _strap(straps, _around(1.17, -0.130, 1, 0, 50, 180, 16), 0.050, 0.006, true, true)
+  # breast strap and crupper
+  _strap(straps, [0.225, 1.455, 0.235, 0.262, 1.365, 0.400, 0.215, 1.265, 0.600, 0.110, 1.185, 0.745, 0, 1.165, 0.790], 0.040, 0.007, true, false)
+  if kazakh: _strap(straps, [0.120, 1.545, -0.250, 0.115, 1.560, -0.420, 0.100, 1.520, -0.620, 0.070, 1.440, -0.755, 0.035, 1.360, -0.815, 0, 1.335, -0.825], 0.034, 0.006, true, false)
+  # bridle: over the poll and down the cheek, brow, nose, throat
+  _strap(straps, _head_path([0, -0.020, -0.005, 0.045, -0.010, -0.040, 0.085, 0.045, -0.100, 0.105, 0.150, -0.150, 0.090, 0.270, -0.140, 0.065, 0.400, -0.110, 0.055, 0.500, -0.086]), 0.024, 0.0045, false, false)
+  _strap(straps, _head_path([0, 0.090, 0.020, 0.055, 0.082, 0.004, 0.090, 0.062, -0.050, 0.092, 0.052, -0.102]), 0.026, 0.0050, false, false)
+  _strap(straps, _around(head_y3d(0.375, -0.095), head_z3d(0.375, -0.095), 0.643, 0.766, 0, 180, 12), 0.026, 0.0050, false, false)
+  _strap(straps, _head_path([0.088, 0.050, -0.105, 0.094, 0.062, -0.190, 0.050, 0.085, -0.262, 0, 0.090, -0.280]), 0.017, 0.0040, false, false)
+  _both(straps, 0, 0)
+
+  # saddle
+  f = _frame(kazakh)
+  _solid(hide, f, [1.40, 1.83, -0.34, 0.36, 0.20], 0.0125, 0.30)
+  if kazakh: _solid(cloth, _cushion(), [1.46, 1.66, -0.25, 0.25, 0.20], 0.0125, 0.36)
+  from = len(hide.h.p) / 3
+  order = len(hide.h.order)
+  _spread(hide, -0.150, 0.225, 34, _flap_end, 0.0235, 0.30, 8, 9)
+  _both(hide, from, order)
+
+  # stirrups: a strap and an iron, below their beginning
+  hung = [_HUNG, 1.0, 0, 0, 0, 0, 0, 0]
+  b = stirrup_place3d()
+  from = len(straps.h.p) / 3
+  order = len(straps.h.order)
+  for side in 2
+    way = 1.0 if side == 0 else -1.0
+    let before i32[] = null
+    for i in 9
+      y = b[1] - (_DROP - 0.155) * i / 8.0
+      row = [_corner(straps, b[0] + 0.0025 * way, y, b[2] - 0.016, way, 0, 0, i * 0.7, 0, hung), _corner(straps, b[0] + 0.0025 * way, y, b[2] + 0.016, way, 0, 0, i * 0.7, 1, hung)]
+      if before != null: _four(straps, before[0], before[1], row[1], row[0])
+      before = row
+    end
+  end
+  _both(straps, from, order)
+  arch = new f64[0]
+  for i in 13
+    a = (-118 + 236 * i / 12.0) * 0.017453292519943295
+    for x in [b[0] + 0.060 * sin(a) * (1.06 if abs(sin(a)) > 0.8 else 1.0), b[1] - _DROP + 0.075 + 0.082 * cos(a), b[2]]: push(arch, x)
+  end
+  _rod(metal, arch, 0.0052, false, hung)
+  for j in 2                                               # what the foot stands on
+    y = b[1] - _DROP + (0.040 if j == 0 else 0.030)
+    let c4 i32[] = new i32[0]
+    for k in 4: push(c4, _corner(metal, b[0] + [-0.056, 0.056, 0.056, -0.056][k], y, b[2] + [-0.030, -0.030, 0.030, 0.030][k], 0, 1 if j == 0 else -1, 0, 0, 0, hung))
+    _four(metal, c4[0], c4[1], c4[2], c4[3])
+  end
+  _rod(metal, [b[0] - 0.056, b[1] - _DROP + 0.035, b[2] - 0.030, b[0] + 0.056, b[1] - _DROP + 0.035, b[2] - 0.030], 0.0056, false, hung)
+  _rod(metal, [b[0] - 0.056, b[1] - _DROP + 0.035, b[2] + 0.030, b[0] + 0.056, b[1] - _DROP + 0.035, b[2] + 0.030], 0.0056, false, hung)
+  # rings of the bit, knobs where straps meet
+  head = [HEAD, 1.0, 0, 0, 0, 0, 0, 0]
+  k = on_skin3d(_f, 0.06, head_y3d(0.508, -0.088), head_z3d(0.508, -0.088), 0.007)
+  ring = new f64[0]
+  for i in 16
+    a = i * 0.39269908169872414
+    for x in [k[0] + 0.001, k[1] + 0.025 * cos(a), k[2] + 0.025 * sin(a)]: push(ring, x)
+  end
+  _rod(metal, ring, 0.0040, true, head)
+  for a in ([[0.092, 0.052, -0.100, 0.016], [0.070, 0.375, -0.115, 0.013]] if kazakh else [[0.070, 0.375, -0.115, 0.009]])
+    k = on_skin3d(_f, a[0], head_y3d(a[1], a[2]), head_z3d(a[1], a[2]), 0.004)
+    _knob(metal, k, a[3], a[3] * 0.45, hang_of3d(k[0], k[1], k[2]))
+  end
+  if kazakh
+    k = on_skin3d(_f, 0.215, 1.265, 0.600, 0.006)
+    _knob(metal, k, 0.026, 0.010, hang_of3d(k[0], k[1], k[2]))
+    k = on_skin3d(_f, 0.115, 1.560, -0.420, 0.005)
+    _knob(metal, k, 0.021, 0.009, hang_of3d(k[0], k[1], k[2]))
+    for i in 9                                             # along the wall behind and around the head in front
+      a = i / 8.0 * 1.45
+      _knob(metal, [0.150 * sin(a), 1.598 + 0.062 * cos(a), -0.300 + 0.008 * sin(a), 0, 0.25, -0.97], 0.0085, 0.006, stiff)
+    end
+    for i in 7
+      a = i / 6.0 * 1.9
+      _knob(metal, [0.062 * sin(a), 1.752 + 0.032 * cos(a), 0.325 - 0.002 * i, 0, 0.1, 0.995], 0.0070, 0.005, stiff)
+    end
+  end
+  _both(metal, 0, 0)
+  if kazakh
+    k = on_skin3d(_f, 0, 1.165, 0.800, 0.006)
+    _knob(metal, k, 0.040, 0.016, hang_of3d(0, k[1], k[2]))
+    _knob(metal, [0.0, 1.735, 0.320, 0, 0.05, 0.998], 0.026, 0.010, stiff)
+  end
+  r = [straps, hide, metal, cloth]
+  if kazakh: push(r, band)
+  ret r
+end
+
+fn stirrup_place3d() f64[] = [0.290, 1.390, 0.075]
+
+# --- moving ---
+fn _new_reins(t Tack3d, paint Paint3d)
+  t.line = new f32[_LINE * 4 * 6]
+  at = new f32[0]
+  order = new i32[0]
+  for s in 2
+    for i in _LINE
+      for k in 2
+        push(at, i * 1.0)
+        push(at, k)
+        push(at, 0)
+      end
+      if i > 0
+        a = (s * _LINE + i) * 2
+        for x in [a - 2, a - 1, a + 1, a - 2, a + 1, a]: push(order, x)
+      end
+    end
+  end
+  for i in _LINE * 4
+    t.line[i * 6 + 1] = 1.5
+    t.line[i * 6 + 3] = 1
+  end
+  t.reins = painted3d(t.line[:], at, order, paint)
+  t.reins.shine = 0.45
+  t.reins.metal = 1
+  room3d(t.reins, [-0.8, -0.5, -0.8, 0.8, 3.0, 2.2])
+  add(t.model, t.reins)
+end
+
+# hands, feet: left x y z, right x y z as places of the horse, or null: the reins lie on the saddle, the stirrups hang.
+fn tack_step3d(t Tack3d, s Stride3d, speed f64, dt f64, hands f64[], feet f64[])
+  m = t.bones
+  for i in BONES * 12: m[i] = s.b[i]
+  b = stirrup_place3d()
+  for side in 2
+    way = 1.0 if side == 0 else -1.0
+    from = place_on3d(s, TRUNK, b[0] * way, b[1], b[2])
+    let to f64[] = new f64[3]
+    if feet != null
+      for e in 3: to[e] = feet[side * 3 + e]
+    else
+      x = t._swing[side]
+      v = t._swing[2 + side]
+      hit = sin((s.phase + side * 0.5) * 6.283185307179586) * min(speed, 9.0) * 1.7
+      v += (hit - x * 60 - v * 3.0) * min(dt, 0.05)
+      x = max(-0.5, min(0.5, x + v * min(dt, 0.05)))
+      t._swing[side] = x
+      t._swing[2 + side] = v
+      to = place_on3d(s, TRUNK, (b[0] + 0.070) * way, b[1] - _DROP * cos(x), b[2] + _DROP * sin(x))
+    end
+    _reach(m, (_HUNG + side) * 12, from, to, b, way)
+  end
+  for i in t.parts: bend_hide3d(i, m)
+  for side in 2
+    way = 1.0 if side == 0 else -1.0
+    a = place_on3d(s, HEAD, 0.066 * way, head_y3d(0.530, -0.100), head_z3d(0.530, -0.100))
+    let c f64[] = place_on3d(s, TRUNK, 0.066 * way, 1.612, 0.268)
+    if hands != null: c = hands[side * 3:side * 3 + 3]
+    p = place_on3d(s, NECK + 1, 0.150 * way, 1.640, 0.700)
+    if hands == null: p = place_on3d(s, NECK, 0.168 * way, 1.520, 0.640)
+    let line f64[] = new f64[_LINE * 3]
+    for i in _LINE
+      u = i / (_LINE - 1.0)
+      for e in 3                                          # through a, p at the middle, c
+        g = 2 * p[e] - (a[e] + c[e]) / 2
+        line[i * 3 + e] = (1 - u) * (1 - u) * a[e] + 2 * u * (1 - u) * g + u * u * c[e]
+      end
+    end
+    for i in _LINE
+      o = max(i - 1, 0) * 3
+      w = min(i + 1, _LINE - 1) * 3
+      dy = line[w + 1] - line[o + 1]
+      dz = line[w + 2] - line[o + 2]
+      l = max(sqrt(dy * dy + dz * dz), 0.0000001)
+      for k in 2
+        f = 0.010 if k == 0 else -0.010
+        r = ((side * _LINE + i) * 2 + k) * 6
+        t.line[r] = line[i * 3]
+        t.line[r + 1] = line[i * 3 + 1] + dz / l * f
+        t.line[r + 2] = line[i * 3 + 2] - dy / l * f
+        t.line[r + 3] = way
+        t.line[r + 4] = 0
+        t.line[r + 5] = 0
+      end
+    end
+  end
+  remesh3d(t.reins, t.line)
+end
+
+# A strap that was made hanging straight down from b goes from one place to another.
+fn _reach(m f64[], o, from f64[], to f64[], b f64[], way f64)
+  let d f64[] = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
+  l = max(sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), 0.0000001)
+  for e in 3: d[e] = d[e] / l
+  long_ = max(0.75, min(1.3, l / _DROP))
+  vx = -d[2]                                              # turns 0 -1 0 to d
+  vz = d[0]
+  k = 1 / max(1 - d[1], 0.05)
+  let r f64[] = [1 - vz * vz * k, -vz, vx * vz * k, vz, 1 - (vx * vx + vz * vz) * k, -vx, vx * vz * k, vx, 1 - vx * vx * k]
+  for e in 3
+    r[e * 3 + 1] = r[e * 3 + 1] * long_
+    for c in 3: m[o + e * 3 + c] = r[e * 3 + c]
+    m[o + 9 + e] = from[e] - r[e * 3] * b[0] * way - r[e * 3 + 1] * b[1] - r[e * 3 + 2] * b[2]
+  end
+end

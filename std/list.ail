@@ -1,0 +1,81 @@
+# Everyday work with arrays of any type. Those that return an array make a new one.
+#   index_of(xs, x) (-1 if absent)  contains(xs, x)  last(xs)  sum(xs)  reverse(xs) (in place)
+#   insert(xs, i, x)  remove(xs, i) (gives the element)  append(xs, more)  slice(xs, from, to)  clone(xs)
+#   filter(xs, keep)  fn keep(x T) bool        transform(xs, f)  fn f(x T) U        count(xs, keep)
+fn index_of<T>(xs T[], x T) i32
+  for i in len(xs)
+    if xs[i] == x: ret i
+  end
+  ret -1
+end
+
+fn contains<T>(xs T[], x T) bool = index_of(xs, x) >= 0
+
+fn last<T>(xs T[]) T = xs[len(xs) - 1]
+
+fn sum<T>(xs T[]) T
+  let s T = 0
+  for x in xs: s += x
+  ret s
+end
+
+fn reverse<T>(xs T[])
+  n = len(xs)
+  for i in n / 2
+    x = xs[i]
+    xs[i] = xs[n - 1 - i]
+    xs[n - 1 - i] = x
+  end
+end
+
+fn insert<T>(xs T[], at, x T)
+  push(xs, x)
+  i = len(xs) - 1
+  while i > at
+    xs[i] = xs[i - 1]
+    i -= 1
+  end
+  xs[at] = x
+end
+
+fn remove<T>(xs T[], at) T
+  x = xs[at]
+  for i in at + 1..len(xs): xs[i - 1] = xs[i]
+  pop(xs)
+  ret x
+end
+
+fn append<T>(xs T[], more T[])
+  for i in len(more): push(xs, more[i])
+end
+
+# The elements from..to - 1.
+fn slice<T>(xs T[], from, to) T[]
+  out = new T[max(to - from, 0)]
+  for i in len(out): out[i] = xs[from + i]
+  ret out
+end
+
+fn clone<T>(xs T[]) T[] = slice(xs, 0, len(xs))
+
+fn filter<T>(xs T[], keep fn(T) bool) T[]
+  out = new T[0]
+  for x in xs
+    if keep(x): push(out, x)
+  end
+  ret out
+end
+
+fn count<T>(xs T[], keep fn(T) bool) i32
+  n = 0
+  for x in xs
+    if keep(x): n += 1
+  end
+  ret n
+end
+
+fn transform<T, U>(xs T[], f fn(T) U) U[]
+  out = new U[len(xs)]
+  for i in len(xs): out[i] = f(xs[i])
+  ret out
+end

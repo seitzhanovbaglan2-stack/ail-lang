@@ -1,0 +1,621 @@
+# Wild and magic places: rocks, cliffs, caves, crystals, mushrooms that shine, rivers. With std/film: the surfaces are its "rock" "crystal" "petal" "hills" "water".
+#   use "std/film"
+#   use "std/nature"
+#   show(put(boulder(1.5, 7, 0x8A8078), 3, 0, 2))      a rock of 1.5 m; 7: each number gives another one.  m.metal = 1 of "rock": moss on it, -1 blue moss
+#   cliff(30, 12, 1, color)         a wall of rock 30 m wide and 12 m high, it looks to +z, its foot is at y = 0
+#   crystals(2, 3, 0x35D9FF)        a group of crystals 2 m high, they shine: m.glow 0 .. 4.  Put a lamp of that color beside big ones
+#   old_tree(18, 3, 0x6A5846, 0x4E7A3A)     a huge tree of a deep forest, 18 m; make 3 and copy() them    green_fern(0.7, 2, 0x4E7A3A)
+#   mushroom(0.6, 5, 0xA855F7)      0.6 m high, it shines.       fern(1.2, 4, 0x7A45E0)  long leaves that roll in       vine(3, 2, color)  hangs down 3 m
+#   spike(4, 2, color)              a stone cone 4 m long, standing; turn(m, 180, 0, 0) hangs it from the roof of a cave
+#   tunnel(9, 200, 1, color)        a pit 200 m deep with rough walls, 9 m wide to each side, from y = 0 down: seen from inside
+#   cave_roof(120, 40, 1, color)       the roof of a cave 120 m to each side and 40 m high in the middle
+#   river([x, z, x, z, ...], 6, y, color)      water 6 m wide along these places at the height y
+#   ground_of(200, height, color)   ground 200 m wide, fn height(x f64, z f64) f64 tells how high it is: people stand on it. surface(m, "hills")
+#   rough(x, y, z)  0 .. 1 soft noise    ridges(x, y, z)  0 .. 1 with sharp edges: for grounds of your own
+use "std/3d"
+use "std/film"
+
+fn _hash3(x, y, z) f64
+  h = x * 374761393 + y * 668265263 + z * 1440662683
+  h = (h ^ h >> 13 & 0x7FFFF) * 1274126177
+  ret float((h ^ h >> 16 & 0xFFFF) & 0xFFFF) / 65535
+end
+
+fn rough(x f64, y f64, z f64) f64
+  i = int(floor(x))
+  j = int(floor(y))
+  k = int(floor(z))
+  a = x - i
+  b = y - j
+  c = z - k
+  a = a * a * (3 - 2 * a)
+  b = b * b * (3 - 2 * b)
+  c = c * c * (3 - 2 * c)
+  l = ((_hash3(i, j, k) * (1 - a) + _hash3(i + 1, j, k) * a) * (1 - b) + (_hash3(i, j + 1, k) * (1 - a) + _hash3(i + 1, j + 1, k) * a) * b) * (1 - c)
+  ret l + ((_hash3(i, j, k + 1) * (1 - a) + _hash3(i + 1, j, k + 1) * a) * (1 - b) + (_hash3(i, j + 1, k + 1) * (1 - a) + _hash3(i + 1, j + 1, k + 1) * a) * b) * c
+end
+
+fn ridges(x f64, y f64, z f64) f64
+  s = 0.0
+  a = 0.5
+  k = 1.0
+  for i in 5
+    v = 1 - abs(2 * rough(x, y, z) - 1)
+    v = v * v
+    s += v * a * k
+    k = min(v * 1.6, 1.0)
+    a *= 0.5
+    x = x * 2.07 + 3.7
+    y = y * 2.07 + 3.7
+    z = z * 2.07 + 3.7
+  end
+  ret s
+end
+
+fn _any(seed, i) f64 = _hash3(seed * 7 + 3, i, seed + 11)
+
+fn boulder(size f64, seed, color) Model
+  n = 40
+  m = 57
+  g = new f64[0]
+  cuts = new f64[0]
+  for i in 17                                  # broken off along planes
+    a = _any(seed, i) * 6.2832
+    y = _any(seed, i + 40) * 1.7 - 0.7
+    r = sqrt(max(1 - y * y, 0.0))
+    for v in [cos(a) * r, y, sin(a) * r, 0.60 + 0.38 * _any(seed, i + 80)]: push(cuts, v)
+  end
+  for i in n
+    b = i * 3.141592653589793 / (n - 1)
+    for k in m
+      a = k * 6.283185307179586 / (m - 1)
+      x = sin(b) * cos(a)
+      y = cos(b)
+      z = sin(b) * sin(a)
+      r = 1.0
+      for q in 17
+        d = x * cuts[q * 4] + y * cuts[q * 4 + 1] + z * cuts[q * 4 + 2]
+        if d > 0.05: r = min(r, cuts[q * 4 + 3] / d)
+      end
+      r = r * (0.86 + 0.22 * ridges(x * 1.3 + seed, y * 1.3, z * 1.3) + 0.05 * ridges(x * 4 + seed, y * 4, z * 4))
+      push(g, x * r * size * 0.62)
+      push(g, (y * 0.78 + 0.55) * r * size * 0.62)
+      push(g, z * r * size * 0.62)
+    end
+  end
+  ret _made(g, n, m, true, color, "rock")
+end
+
+fn _made(g f64[], n, m, other bool, color, name str) Model
+  d = new f32[0]
+  net3d(d, g, n, m, other)
+  ret surface(mesh3d(d, color), name)
+end
+
+fn cliff(width f64, height f64, seed, color) Model
+  m = min(int(width / 0.45) + 8, 220)
+  n = min(int(height / 0.45) + 8, 120)
+  g = new f64[0]
+  for i in n
+    t = 1 - float(i) / (n - 1)                 # from the top down
+    for k in m
+      x = (float(k) / (m - 1) - 0.5) * width
+      y = t * height
+      top = height * (0.72 + 0.28 * rough(x * 0.13 + seed, 3, seed))
+      y = min(y, top)
+      z = ridges(x * 0.09 + seed, y * 0.035, 2) * 4.2 + ridges(x * 0.30 + seed, y * 0.22, 5) * 1.3 + floor(y * 0.55 + rough(x * 0.2, y * 0.2, 1) * 2) * -0.42 - y * 0.10
+      if i == 0: z -= 6.0
+      push(g, x)
+      push(g, y)
+      push(g, z)
+    end
+  end
+  ret _made(g, n, m, false, color, "rock")
+end
+
+fn spike(length f64, seed, color) Model
+  n = 30
+  m = 23
+  g = new f64[0]
+  wide = length * (0.13 + 0.07 * _any(seed, 1))
+  for i in n
+    t = float(i) / (n - 1)
+    for k in m
+      a = k * 6.283185307179586 / (m - 1)
+      r = wide * (pow(t, 1.5) + 0.05 * t + 0.03) * (0.75 + 0.5 * ridges(cos(a) * 1.1 + seed, t * 2.2, sin(a) * 1.1))
+      push(g, cos(a) * r + (rough(t * 2, seed, 1) - 0.5) * wide * 0.7 * (1 - t))
+      push(g, length * (1 - t))
+      push(g, sin(a) * r + (rough(t * 2, seed, 9) - 0.5) * wide * 0.7 * (1 - t))
+    end
+  end
+  ret _made(g, n, m, true, color, "rock")
+end
+
+fn crystals(size f64, seed, color) Model
+  d = new f32[0]
+  many = 6 + int(_any(seed, 0) * 5)
+  for i in many
+    a = i * 2.39996 + _any(seed, i + 10)
+    far = 0.0 if i == 0 else (0.10 + 0.22 * _any(seed, i + 20)) * size
+    long_ = size * (1.0 if i == 0 else 0.30 + 0.5 * _any(seed, i + 30))
+    _one_crystal(d, cos(a) * far, sin(a) * far, cos(a) * (0.12 if i == 0 else 0.25 + 0.75 * _any(seed, i + 40)), sin(a) * (0.12 if i == 0 else 0.25 + 0.75 * _any(seed, i + 40)), long_, long_ * (0.085 + 0.05 * _any(seed, i + 50)), seed * 31 + i)
+  end
+  ret surface(mesh3d(d, color), "crystal")
+end
+
+# Six sides, each of another width, and a point that is not in the middle.
+fn _one_crystal(d f32[], x f64, z f64, lx f64, lz f64, long_ f64, r f64, seed)
+  l = 1 / sqrt(1 + lx * lx + lz * lz)
+  ux = lx * l
+  uy = l
+  uz = lz * l
+  ax = uy
+  ay = -ux
+  k = 1 / sqrt(ax * ax + ay * ay)
+  ax *= k
+  ay *= k
+  bx = 0 - uz * ay
+  by = uz * ax
+  bz = ux * ay - uy * ax
+  let p f64[63]
+  for s in 6
+    a = s * 1.0471975512 + (_any(seed, s) - 0.5) * 0.35
+    for q in 3
+      rr = r * [0.80, 1.0, 0.86][q]
+      h = long_ * [-0.12, 0.35, 0.74 + 0.13 * _any(seed, s + 9)][q]
+      c = cos(a) * rr
+      e = sin(a) * rr
+      o = (q * 7 + s) * 3
+      p[o] = x + ux * h + ax * c + bx * e
+      p[o + 1] = uy * h + ay * c + by * e
+      p[o + 2] = z + uz * h + bz * e
+    end
+  end
+  tx = (_any(seed, 20) - 0.5) * r * 0.9
+  tz = (_any(seed, 21) - 0.5) * r * 0.9
+  let tip f64[3]
+  tip[0] = x + ux * long_ + ax * tx + bx * tz
+  tip[1] = uy * long_ + ay * tx + by * tz
+  tip[2] = z + uz * long_ + bz * tz
+  for s in 6
+    t = (s + 1) % 6
+    for q in 2
+      _face(d, p, (q * 7 + s) * 3, (q * 7 + 7 + s) * 3, (q * 7 + 7 + t) * 3)
+      _face(d, p, (q * 7 + s) * 3, (q * 7 + 7 + t) * 3, (q * 7 + t) * 3)
+    end
+    for c in 3: p[60 + c] = tip[c]
+    _face(d, p, (14 + s) * 3, 60, (14 + t) * 3)
+  end
+end
+
+fn _face(d f32[], p f64[], a, b, c)
+  ux = p[b] - p[a]
+  uy = p[b + 1] - p[a + 1]
+  uz = p[b + 2] - p[a + 2]
+  vx = p[c] - p[a]
+  vy = p[c + 1] - p[a + 1]
+  vz = p[c + 2] - p[a + 2]
+  nx = uy * vz - uz * vy
+  ny = uz * vx - ux * vz
+  nz = ux * vy - uy * vx
+  l = 1 / max(sqrt(nx * nx + ny * ny + nz * nz), 0.0000001)
+  for i in [a, b, c]
+    for q in 3: push(d, p[i + q])
+    push(d, nx * l)
+    push(d, ny * l)
+    push(d, nz * l)
+  end
+end
+
+fn _turned_net(lines f64[], x f64, y f64, z f64, m, wave f64, seed) f64[]        # radius, height for each line
+  g = new f64[0]
+  for i in len(lines) / 2
+    for k in m
+      a = k * 6.283185307179586 / (m - 1)
+      r = lines[i * 2] * (1 + wave * sin(a * 3 + seed) + wave * 0.7 * sin(a * 5 + seed * 2))
+      push(g, x + cos(a) * r)
+      push(g, y + lines[i * 2 + 1] + lines[i * 2] * wave * 0.8 * sin(a * 2 + seed))
+      push(g, z + sin(a) * r)
+    end
+  end
+  ret g
+end
+
+fn mushroom(height f64, seed, color) Model
+  all = group()
+  h = height
+  w = h * (0.34 + 0.22 * _any(seed, 1))
+  lean = (_any(seed, 2) - 0.5) * 0.35 * h
+  side = (_any(seed, 3) - 0.5) * 0.35 * h
+  g = new f64[0]
+  for i in 14                                  # the stem
+    t = 1 - i / 13.0
+    r = h * (0.045 + 0.05 * pow(1 - t, 3) + 0.018 * pow(t, 4))
+    for k in 13
+      a = k * 6.283185307179586 / 12
+      push(g, cos(a) * r + lean * t * t)
+      push(g, h * 0.86 * t)
+      push(g, sin(a) * r + side * t * t)
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, 14, 13, false)
+  stem = surface(mesh3d(d, _mixed(color, 0xB8B4A8, 0.72)), "petal")
+  stem.glow = 0.16
+  stem.metal = 26 / h
+  add(all, stem)
+  cap = new f64[0]
+  flat = 0.40 + 0.35 * _any(seed, 4)
+  for i in 15
+    t = i / 14.0
+    push(cap, w * sin(t * 1.72))
+    push(cap, w * flat * (cos(t * 1.72) + 0.12 * exp(-t * t * 40)) + h * 0.80)
+  end
+  d = new f32[0]
+  net3d(d, _turned_net(cap, lean, 0, side, 33, 0.055, seed), 15, 33, false)
+  c = surface(mesh3d(d, color), "petal")
+  c.glow = 0.5
+  c.metal = 6.5 / w
+  add(all, c)
+  d = new f32[0]                               # below it: leaves of light
+  below = new f64[0]
+  for i in 7
+    t = i / 6.0
+    push(below, w * (0.985 - 0.86 * t))
+    push(below, h * 0.80 + w * flat * (-0.14 + 0.22 * t))
+  end
+  g = new f64[0]
+  for i in 7
+    for k in 97
+      a = k * 6.283185307179586 / 96
+      r = below[i * 2]
+      push(g, lean + cos(a) * r)
+      push(g, below[i * 2 + 1] + (0.055 * w if k % 2 == 0 else 0.0) * sin(i / 6.0 * 3.1416))
+      push(g, side + sin(a) * r)
+    end
+  end
+  net3d(d, g, 7, 97, false)
+  b = surface(mesh3d(d, _mixed(color, 0xFFFFFF, 0.35)), "petal")
+  b.glow = 1.5
+  b.metal = 0.5
+  add(all, b)
+  ret all
+end
+
+fn _mixed(a, b, k f64) i32
+  c = 0
+  for i in 3
+    s = 16 - i * 8
+    c = c | int((a >> s & 255) * (1 - k) + (b >> s & 255) * k) << s
+  end
+  ret c
+end
+
+# A flat band along a line, wide in the middle: leaves.
+fn _leaf(d f32[], line f64[], width f64, ax f64, az f64)
+  n = len(line) / 3
+  g = new f64[0]
+  for i in n
+    t = float(i) / (n - 1)
+    w = width * max(pow(max(sin(min(t * 0.94 + 0.06, 1.0) * 3.1416), 0.0), 0.7), 0.03)
+    for k in 5
+      s = k / 2.0 - 1
+      push(g, line[i * 3] + az * w * s)
+      push(g, line[i * 3 + 1] - abs(s) * w * 0.30)
+      push(g, line[i * 3 + 2] - ax * w * s)
+    end
+  end
+  net3d(d, g, n, 5, false)
+end
+
+fn fern(height f64, seed, color) Model
+  d = new f32[0]
+  many = 7 + int(_any(seed, 0) * 4)
+  for i in many
+    a = i * 6.2832 / many + _any(seed, i) * 0.6
+    ax = cos(a)
+    az = sin(a)
+    h = height * (0.65 + 0.35 * _any(seed, i + 20))
+    line = new f64[0]
+    x = 0.02 * height
+    y = 0.0
+    b = 1.35 - 0.3 * _any(seed, i + 30)        # it rises, bends over and rolls in
+    for k in 22
+      for v in [ax * x, y, az * x]: push(line, v)
+      t = k / 21.0
+      b -= 0.02 + 0.62 * t * t * t
+      x += cos(b) * h * 0.075 * (1 - 0.72 * t)
+      y += sin(b) * h * 0.075 * (1 - 0.72 * t)
+    end
+    _leaf(d, line, h * 0.055, ax, az)
+  end
+  m = surface(mesh3d(d, color), "petal")
+  m.metal = -9 / height
+  m.glow = 0.8
+  ret m
+end
+
+# A twig or branch: a round tube through places, x y z radius for each.
+fn _tube(d f32[], p f64[], m)
+  n = len(p) / 4
+  g = new f64[0]
+  for i in n
+    a = max(i - 1, 0) * 4
+    b = min(i + 1, n - 1) * 4
+    tx = p[b] - p[a]
+    ty = p[b + 1] - p[a + 1]
+    tz = p[b + 2] - p[a + 2]
+    k = 1 / max(sqrt(tx * tx + ty * ty + tz * tz), 0.0001)
+    tx = tx * k
+    ty = ty * k
+    tz = tz * k
+    ux = 1 - tx * tx
+    uy = -tx * ty
+    uz = -tx * tz
+    k = 1 / max(sqrt(ux * ux + uy * uy + uz * uz), 0.0001)
+    ux = ux * k
+    uy = uy * k
+    uz = uz * k
+    for q in m
+      sn = sin(q * 6.283185307179586 / (m - 1)) * p[i * 4 + 3]
+      cs = cos(q * 6.283185307179586 / (m - 1)) * p[i * 4 + 3]
+      push(g, p[i * 4] + ux * sn + (uy * tz - uz * ty) * cs)
+      push(g, p[i * 4 + 1] + uy * sn + (uz * tx - ux * tz) * cs)
+      push(g, p[i * 4 + 2] + uz * sn + (ux * ty - uy * tx) * cs)
+    end
+  end
+  net3d(d, g, n, m, true)
+end
+
+# One leaf as a folded blade: from x y z in the direction a b c, long and wide.
+fn _blade(d f32[], x f64, y f64, z f64, a f64, b f64, c f64, long_ f64, wide f64, turn_ f64)
+  k = long_ / max(sqrt(a * a + b * b + c * c), 0.001)
+  a = a * k
+  b = b * k
+  c = c * k
+  sx = c * cos(turn_)                          # across it
+  sy = long_ * sin(turn_)
+  sz = -a * cos(turn_)
+  k = wide / max(sqrt(sx * sx + sy * sy + sz * sz), 0.001)
+  sx = sx * k
+  sy = sy * k
+  sz = sz * k
+  nx = sy * c - sz * b                         # its face, a little upwards as light comes from there
+  ny = sz * a - sx * c
+  nz = sx * b - sy * a
+  k = (1.0 if ny > 0.0 else -1.0) / max(sqrt(nx * nx + ny * ny + nz * nz), 0.000001)
+  nx = nx * k * 0.8
+  ny = ny * k * 0.8 + 0.5
+  nz = nz * k * 0.8
+  p = [x, y, z, x + a * 0.45 + sx, y + b * 0.45 + sy, z + c * 0.45 + sz, x + a, y + b, z + c, x + a * 0.45 - sx, y + b * 0.45 - sy, z + c * 0.45 - sz]
+  for i in [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]
+    for v in [p[i * 3], p[i * 3 + 1], p[i * 3 + 2], nx, ny, nz]: push(d, v)
+  end
+end
+
+# A fern of the forest with all its small leaves.
+fn green_fern(height f64, seed, color) Model
+  d = new f32[0]
+  many = 8 + int(_any(seed, 0) * 5)
+  for i in many
+    a = i * 6.2832 / many + _any(seed, i) * 0.7
+    ax = cos(a)
+    az = sin(a)
+    h = height * (0.7 + 0.45 * _any(seed, i + 20))
+    x = 0.02 * height
+    y = 0.0
+    b = 1.30 - 0.45 * _any(seed, i + 30)
+    for k in 26
+      t = k / 25.0
+      b -= 0.035 + 0.10 * t
+      x += cos(b) * h * 0.046
+      y += sin(b) * h * 0.046
+      l = h * 0.20 * pow(max(sin(min(t * 0.92 + 0.10, 1.0) * 3.1416), 0.0), 0.8) + h * 0.012
+      for side in [-1.0, 1.0]
+        _blade(d, ax * x, y, az * x, -az * side + ax * 0.45, -0.18 + 0.2 * _any(seed, i * 31 + k), ax * side + az * 0.45, l, l * 0.17 + 0.004, 0.15)
+      end
+    end
+  end
+  m = surface(mesh3d(d, color), "leaves")
+  ret m
+end
+
+# An old tree of a deep forest: roots, furrowed bark, a high crown. 14 .. 24 m look right.
+fn old_tree(height f64, seed, bark_color, leaf_color) Model
+  all = group()
+  r0 = height * (0.026 + 0.012 * _any(seed, 3))
+  n = 86
+  m = 73
+  g = new f64[0]
+  toes = 5 + int(_any(seed, 5) * 3)
+  shift = _any(seed, 6) * 6
+  bx = (_any(seed, 7) - 0.5) * height * 0.10
+  bz = (_any(seed, 8) - 0.5) * height * 0.10
+  top = height * 0.86
+  for i in n
+    t = 1 - pow(1 - float(i) / (n - 1), 0.6)   # close together at the foot
+    y = -0.35 + t * (top + 0.35)
+    r = r0 * (0.12 + 0.88 * pow(1 - y / (top + 0.1) if y > 0.0 else 1.0, 0.75))
+    flare = exp(-max(y, 0.0) / (r0 * 1.7))
+    for k in m
+      a = k * 6.283185307179586 / (m - 1)
+      w = 0.5 + 0.5 * cos(a * toes + shift + sin(a * 2 + shift) * 0.8)
+      q = r * (1 + 0.20 * flare) + r0 * 2.3 * flare * flare * w * w * w
+      q = q * (0.90 + 0.16 * ridges(cos(a) * 1.6 + seed, y * 0.22, sin(a) * 1.6) + 0.10 * ridges(cos(a) * 6 + seed, y * 0.55, sin(a) * 6))
+      push(g, cos(a) * q + bx * pow(t, 1.4) + 0.25 * r0 * sin(y * 0.5 + shift))
+      push(g, y)
+      push(g, sin(a) * q + bz * pow(t, 1.4))
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, m, false)
+  leaves = new f32[0]
+  many = 9
+  for i in many
+    u = 0.40 + 0.56 * i / (many - 1.0)
+    a = i * 2.39996 + shift
+    y = top * u
+    long_ = height * (0.34 - 0.20 * (u - 0.4)) * (0.8 + 0.4 * _any(seed, i + 50))
+    r = r0 * (0.12 + 0.88 * pow(1 - u, 0.75)) * 0.55 + 0.02
+    x0 = bx * pow(u, 1.4)
+    z0 = bz * pow(u, 1.4)
+    p = new f64[0]
+    for k in 7
+      f = k / 6.0
+      wave_ = (_any(seed, i * 9 + k) - 0.5) * long_ * 0.12 * f
+      for v in [x0 + cos(a) * long_ * f - sin(a) * wave_, y + long_ * (0.42 * f - 0.10 * f * f) + wave_ * 0.5, z0 + sin(a) * long_ * f + cos(a) * wave_, r * (1 - 0.88 * f)]: push(p, v)
+    end
+    _tube(d, p, 9)
+    for q in 5                                 # clouds of leaves at its outer half
+      f = 0.42 + 0.145 * q
+      cx = x0 + cos(a) * long_ * f + (_any(seed, i * 7 + q) - 0.5) * long_ * 0.34
+      cz = z0 + sin(a) * long_ * f + (_any(seed, i * 5 + q) - 0.5) * long_ * 0.34
+      cy = y + long_ * (0.42 * f - 0.10 * f * f) + 0.35
+      s = height * 0.062 * (0.8 + 0.5 * _any(seed, i * 3 + q))
+      for k in 190
+        e = _any(k * 3 + seed, i * 11 + q) * 6.2832
+        c = _any(k * 5 + seed, i * 13 + q) * 2 - 1
+        o = sqrt(max(1 - c * c, 0.0))
+        b = 0.65 + 0.40 * _any(k * 7 + seed, i * 17 + q)
+        _blade(leaves, cx + cos(e) * o * s * b * 1.35, cy + c * s * b * 0.8, cz + sin(e) * o * s * b * 1.35, cos(e * 3), -0.55 + 0.7 * c, sin(e * 3), 0.16 + 0.12 * b, 0.055 + 0.03 * b, e * 0.4)
+      end
+    end
+  end
+  surface(add(all, mesh3d(d, bark_color)), "bark")
+  surface(add(all, mesh3d(leaves, leaf_color)), "leaves")
+  ret all
+end
+
+fn vine(length f64, seed, color) Model
+  all = group()
+  d = new f32[0]
+  for s in 3
+    line = new f64[0]
+    long_ = length * (0.6 + 0.4 * _any(seed, s))
+    ox = (_any(seed, s + 5) - 0.5) * length * 0.16
+    oz = (_any(seed, s + 9) - 0.5) * length * 0.16
+    g = new f64[0]
+    n = 24
+    for i in n
+      t = float(i) / (n - 1)
+      x = ox + (rough(t * 3, seed, s) - 0.5) * length * 0.10
+      z = oz + (rough(t * 3, seed + 4, s) - 0.5) * length * 0.10
+      for v in [x, -t * long_, z]: push(line, v)
+      r = 0.006 * length * (1.2 - t)
+      for k in 7
+        a = k * 6.2832 / 6
+        push(g, x + cos(a) * r)
+        push(g, 0 - t * long_)
+        push(g, z + sin(a) * r)
+      end
+    end
+    net3d(d, g, n, 7, false)
+    for i in 16                                # small leaves
+      q = 3 + i * (n - 4) / 16
+      a = i * 2.4 + s
+      w = 0.03 * length * (0.7 + 0.6 * _any(seed, i + s * 20))
+      leaf_ = new f64[0]
+      for k in 6
+        t = k / 5.0
+        push(leaf_, line[q * 3] + cos(a) * w * t * 1.3)
+        push(leaf_, line[q * 3 + 1] + w * (0.35 * t - 1.1 * t * t))
+        push(leaf_, line[q * 3 + 2] + sin(a) * w * t * 1.3)
+      end
+      _leaf(d, leaf_, w * 0.32, cos(a), sin(a))
+    end
+  end
+  m = surface(mesh3d(d, color), "petal")
+  m.metal = -30 / length
+  m.glow = 0.7
+  add(all, m)
+  ret all
+end
+
+fn tunnel(radius f64, depth f64, seed, color) Model
+  all = group()
+  piece = 40.0
+  y = 0.0
+  while y < depth                              # in pieces: only those in sight are drawn
+    g = new f64[0]
+    n = 73
+    m = 97
+    for i in n
+      h = y + piece * i / (n - 1)
+      cx = (rough(h * 0.025, seed, 1) - 0.5) * radius * 0.9
+      cz = (rough(h * 0.025, seed, 7) - 0.5) * radius * 0.9
+      for k in m
+        a = k * 6.283185307179586 / (m - 1)
+        c = cos(a)
+        s = sin(a)
+        r = radius * (1.20 - 0.50 * ridges(c * 1.6 + seed, h * 0.07, s * 1.6) - 0.16 * ridges(c * 4.4 + seed, h * 0.23, s * 4.4)) + 0.35 * sin(floor(h * 0.4 + rough(c * 2, h * 0.3, s * 2) * 2) * 9.7)
+        push(g, cx + c * r)
+        push(g, 0 - h)
+        push(g, cz + s * r)
+      end
+    end
+    add(all, _made(g, n, m, false, color, "rock"))
+    y += piece
+  end
+  ret all
+end
+
+fn cave_roof(radius f64, height f64, seed, color) Model
+  g = new f64[0]
+  n = 90
+  m = 221
+  for i in n
+    t = float(i) / (n - 1)
+    for k in m
+      a = k * 6.283185307179586 / (m - 1)
+      r = radius * sin(t * 1.62)
+      x = cos(a) * r
+      z = sin(a) * r
+      push(g, x)
+      push(g, height * pow(max(cos(t * 1.5708), 0.0), 0.75) - height * 0.26 * ridges(x * 0.014 + seed, 1, z * 0.014) - height * 0.05 * ridges(x * 0.06 + seed, 4, z * 0.06) - 2 * t)
+      push(g, z)
+    end
+  end
+  ret _made(g, n, m, false, color, "rock")
+end
+
+fn river(points f64[], width f64, y f64, color) Model
+  g = new f64[0]
+  n = (len(points) / 2 - 1) * 8 + 1
+  for i in n
+    at = i / 8.0
+    x = way_point3d(points, 2, at, 0)
+    z = way_point3d(points, 2, at, 1)
+    dx = way_point3d(points, 2, min(at + 0.05, (n - 1) / 8.0), 0) - way_point3d(points, 2, max(at - 0.05, 0.0), 0)
+    dz = way_point3d(points, 2, min(at + 0.05, (n - 1) / 8.0), 1) - way_point3d(points, 2, max(at - 0.05, 0.0), 1)
+    l = width / 2 / max(sqrt(dx * dx + dz * dz), 0.0001)
+    for k in 5
+      s = (k / 2.0 - 1) * l
+      push(g, x + dz * s)
+      push(g, y)
+      push(g, z - dx * s)
+    end
+  end
+  ret _made(g, n, 5, false, color, "water")
+end
+
+fn ground_of(size f64, height fn(f64, f64) f64, color) Model
+  g = new f64[0]
+  n = 201
+  for i in n
+    for k in n
+      x = _spread(float(k) / (n - 1)) * size / 2
+      z = _spread(float(i) / (n - 1)) * size / 2
+      push(g, x)
+      push(g, height(x, z))
+      push(g, z)
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, n, n, false)
+  ret land_shape(mesh3d(d, color), size, height)
+end
+
+fn _spread(t f64) f64                          # finer in the middle, where the camera is
+  t = t * 2 - 1
+  ret t * (0.35 + 0.65 * t * t)
+end

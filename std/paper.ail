@@ -1,0 +1,657 @@
+# Papers to print and PDF files: reports, invoices, lists. Pages, line breaks and page numbers come by themselves; all letters are inside the file.
+#   d = paper("Report for May")               an A4 page; the name stands at the foot of each page
+#   paper_title(d, "Sales in May")            large
+#   paper_text(d, "Some lines, as long as needed")    paper_small(d, "smaller and grey")   paper_bold(d, "Total: 5 000")
+#   paper_sides(d, "Seller: Aidar", "25.12.2026")     one at the left, the other at the right
+#   paper_table(d, ["Name", "Price: money", "Count: number"], rows)      rows str[][], printed as they are; numbers and money stand at the right
+#   paper_line(d)   paper_space(d, 20)   paper_page(d)     a line, some room, a new page
+#   save_pdf(d, "report.pdf")                 false if the file cannot be written
+#   print_paper(d)                            asks for the printer; false if nothing was printed
+use "std/text"
+use "std/png"
+
+struct Paper
+  title str
+  _marks _Mark[]
+  _pages i32
+  _y f64                    # from above, in points: 72 are an inch; the page has 595 x 842
+end
+
+struct _Mark
+  page i32
+  kind i32                  # 0 text, 1 a filled rectangle
+  x f64
+  y f64
+  w f64
+  h f64
+  size f64
+  bold bool
+  color i32
+  text str
+end
+
+struct _Font
+  data str
+  glyf i32                  # where its tables are
+  loca i32
+  hmtx i32
+  cmap i32                  # its table of format 4, or of 12 if below 0
+  units i32
+  many i32                  # letters that have their own width
+  glyphs i32
+  long_ bool
+  used bool[]
+  sign i32[]                # the letter a glyph was used for
+  ascent f64
+end
+
+const _LEFT = 45.0
+const _WIDE = 505.0
+const _END = 785.0
+const _INK = 0x19202B
+const _SOFT = 0x667083
+
+global _fonts _Font[]
+
+fn paper(title str) Paper
+  d = new Paper
+  d.title = title
+  d._marks = new _Mark[0]
+  d._pages = 1
+  d._y = 50
+  ret d
+end
+
+# --- the fonts of Windows ---
+fn _n2(s str, i) i32 = int(s[i]) << 8 | int(s[i + 1])
+fn _n4(s str, i) i32 = _n2(s, i) << 16 | _n2(s, i + 2)
+fn _s2(s str, i) i32 = _n2(s, i) << 16 >> 16
+
+fn _place(s str, name str) i32       # where a table of the font begins, 0: it has none
+  for i in _n2(s, 4): if substr(s, 12 + i * 16, 4) == name: ret _n4(s, 20 + i * 16)
+  ret 0
+end
+
+fn _load(names str[]) _Font
+  let s str = null
+  for name in names: if s == null: s = read_file("C:/Windows/Fonts/" + name)
+  if s == null
+    print("paper: the fonts of Windows are not there")
+    exit(3)
+  end
+  f = new _Font
+  f.data = s
+  f.glyf = _place(s, "glyf")
+  f.loca = _place(s, "loca")
+  f.hmtx = _place(s, "hmtx")
+  head = _place(s, "head")
+  f.units = _n2(s, head + 18)
+  f.long_ = _n2(s, head + 50) == 1
+  f.many = _n2(s, _place(s, "hhea") + 34)
+  f.ascent = _s2(s, _place(s, "hhea") + 4) / (f.units + 0.0)
+  f.glyphs = _n2(s, _place(s, "maxp") + 4)
+  f.used = new bool[f.glyphs]
+  f.sign = new i32[f.glyphs]
+  f.used[0] = true
+  c = _place(s, "cmap")
+  for i in _n2(s, c + 2)
+    at = c + _n4(s, c + 8 + i * 8)
+    if _n2(s, at) == 4 and _n2(s, c + 4 + i * 8) == 3: f.cmap = at
+  end
+  ret f
+end
+
+fn _font(bold bool) _Font
+  if _fonts == null: _fonts = [_load(["segoeui.ttf", "arial.ttf"]), _load(["segoeuib.ttf", "arialbd.ttf"])]
+  ret _fonts[int(bold)]
+end
+
+fn _glyph(f _Font, code) i32
+  s = f.data
+  n = _n2(s, f.cmap + 6)                       # twice the number of parts
+  if code > 0xFFFF: ret 0
+  low = 0
+  high = n / 2 - 1
+  while low < high                             # the first part that ends at or after it
+    m = (low + high) / 2
+    if _n2(s, f.cmap + 14 + m * 2) < code: low = m + 1
+    else: high = m
+  end
+  at = f.cmap + 14 + low * 2
+  from = _n2(s, at + n + 2)
+  if _n2(s, at) < code or from > code: ret 0
+  move = _n2(s, at + n * 2 + 2)
+  range = _n2(s, at + n * 3 + 2)
+  if range == 0: ret code + move & 0xFFFF
+  g = _n2(s, at + n * 3 + 2 + range + (code - from) * 2)
+  ret 0 if g == 0 else g + move & 0xFFFF
+end
+
+fn _width_of(f _Font, g) i32 = _n2(f.data, f.hmtx + min(g, f.many - 1) * 4)
+
+# The letters of a text as numbers.
+fn _codes(s str) i32[]
+  out = new i32[0]
+  i = 0
+  while i < len(s)
+    c = int(s[i])
+    n = 1 if c < 0x80 else 2 if c < 0xE0 else 3 if c < 0xF0 else 4
+    code = c if n == 1 else c & (0xFF >> n + 1)
+    for k in 1..n: code = code << 6 | (int(s[i + k]) & 63 if i + k < len(s) else 0)
+    push(out, code)
+    i += n
+  end
+  ret out
+end
+
+fn paper_width(s str, size f64, bold bool) f64
+  f = _font(bold)
+  n = 0
+  for c in _codes(s): n += _width_of(f, _glyph(f, c))
+  ret n * size / f.units
+end
+
+# The lines of a text in so much room.
+fn _lines(s str, room f64, size f64, bold bool) str[]
+  out = new str[0]
+  for part in split(s, "\n")
+    line = ""
+    used = 0.0
+    gap = paper_width(" ", size, bold)
+    for w in split(part, " ")
+      n = paper_width(w, size, bold)
+      while n > room and len(w) > 1            # one word longer than a line
+        k = len(w)
+        while k > 1 and (paper_width(substr(w, 0, k), size, bold) > room or k < len(w) and int(w[k]) & 0xC0 == 0x80): k -= 1
+        if line != "": push(out, line)
+        line = ""
+        used = 0
+        push(out, substr(w, 0, k))
+        w = substr(w, k, len(w) - k)
+        n = paper_width(w, size, bold)
+      end
+      if line != "" and used + gap + n > room
+        push(out, line)
+        line = w
+        used = n
+      else
+        used += n + (gap if line != "" else 0.0)
+        line = line + " " + w if line != "" else w
+      end
+    end
+    push(out, line)
+  end
+  ret out
+end
+
+# --- what stands on it ---
+fn _put(d Paper, x f64, y f64, s str, size f64, bold bool, color)
+  if s != "": push(d._marks, _Mark(d._pages, 0, x, y, 0, 0, size, bold, color, s))
+end
+
+fn _fill(d Paper, x f64, y f64, w f64, h f64, color): push(d._marks, _Mark(d._pages, 1, x, y, w, h, 0, false, color, ""))
+
+fn paper_page(d Paper)
+  d._pages += 1
+  d._y = 50
+end
+
+fn _room(d Paper, h f64): if d._y + h > _END: paper_page(d)
+
+fn _write(d Paper, s str, size f64, bold bool, color)
+  for l in _lines(s, _WIDE, size, bold)
+    _room(d, size * 1.45)
+    _put(d, _LEFT, d._y, l, size, bold, color)
+    d._y += size * 1.45
+  end
+end
+
+fn paper_title(d Paper, s str)
+  _write(d, s, 19, true, _INK)
+  d._y += 6
+end
+
+fn paper_text(d Paper, s str): _write(d, s, 10.5, false, _INK)
+
+fn paper_bold(d Paper, s str): _write(d, s, 10.5, true, _INK)
+
+fn paper_small(d Paper, s str): _write(d, s, 8.5, false, _SOFT)
+
+fn paper_sides(d Paper, left str, right str)
+  a = _lines(left, _WIDE / 2 - 10, 10.5, false)
+  b = _lines(right, _WIDE / 2 - 10, 10.5, false)
+  for i in max(len(a), len(b))
+    _room(d, 15.5)
+    if i < len(a): _put(d, _LEFT, d._y, a[i], 10.5, false, _INK)
+    if i < len(b): _put(d, _LEFT + _WIDE - paper_width(b[i], 10.5, false), d._y, b[i], 10.5, false, _INK)
+    d._y += 15.5
+  end
+end
+
+fn paper_space(d Paper, points f64): d._y += points
+
+fn paper_line(d Paper)
+  _room(d, 13)
+  _fill(d, _LEFT, d._y + 6, _WIDE, 0.7, 0xC8CED8)
+  d._y += 13
+end
+
+# 12   -4,5   1 200 ₸   $5   7%      but no days and no telephones
+fn _number_like(s str) bool
+  digits = 0
+  points = 0
+  letters = 0
+  for i, c in s
+    if c >= '0' and c <= '9': digits += 1
+    elif c == ',' or c == '.': points += 1
+    elif c == '-' and i == 0 or c == ' ' or int(c) == 0xC2 or int(c) == 0xA0: continue
+    elif int(c) & 0xC0 != 0x80: letters += 1
+  end
+  ret digits > 0 and points < 2 and letters < 2 and s[0] != '+'
+end
+
+fn paper_table(d Paper, heads str[], rows str[][])
+  names = new str[0]
+  right = new bool[0]
+  wide_ = new f64[0]
+  least = new f64[0]
+  size = 9.5 if len(heads) < 8 else 8.0
+  for h in heads
+    n = split(h, ":")
+    push(names, trim(n[0]))
+    push(right, len(n) > 1 and trim(n[1]) in ["money", "number", "price"])
+    w = paper_width(trim(n[0]), size, true)
+    push(wide_, w)
+    push(least, w)
+  end
+  # a column with nothing but numbers stands at the right, said or not
+  for i in len(names)
+    many = 0
+    for r in rows
+      if i >= len(r) or r[i] == null or r[i] == "": continue
+      many = many + 1 if _number_like(r[i]) else -1000000000
+    end
+    if many > 0: right[i] = true
+  end
+  for r in rows
+    for i in min(len(r), len(names))
+      if r[i] == null: continue
+      w = paper_width(r[i], size, false)
+      wide_[i] = max(wide_[i], w)
+      if right[i] or len(r[i]) < 14: least[i] = max(least[i], w)       # not to be broken
+    end
+  end
+  # as wide as they like, or the long ones share what the others leave
+  sum = 0.0
+  for w in wide_: sum += w + 14
+  if sum <= _WIDE
+    for i in len(wide_): wide_[i] = wide_[i] + 14 + (_WIDE - sum) * (wide_[i] + 14) / sum
+  else
+    base = 0.0
+    more = 0.0
+    for i in len(wide_)
+      least[i] = min(least[i], 200)
+      base += least[i] + 14
+      more += max(wide_[i] - least[i], 0)
+    end
+    left = max(_WIDE - base, 0)
+    for i in len(wide_): wide_[i] = (least[i] + 14 + (left * max(wide_[i] - least[i], 0) / more if more > 0 else 0.0)) * (_WIDE / base if base > _WIDE else 1.0)
+  end
+  line = size * 1.4
+  _head(d, names, right, wide_, size)
+  for r in rows
+    parts = new str[][0]
+    tall = 1
+    for i in len(names)
+      push(parts, _lines(r[i] if i < len(r) and r[i] != null else "", wide_[i] - 13, size, false))
+      tall = max(tall, len(parts[i]))
+    end
+    if d._y + tall * line + 7 > _END and tall < 40
+      paper_page(d)
+      _head(d, names, right, wide_, size)
+    end
+    x = _LEFT
+    for i, p in parts
+      for k, s in p: _put(d, x + wide_[i] - 7 - paper_width(s, size, false) if right[i] else x + 7, d._y + 3.5 + k * line, s, size, false, _INK)
+      x += wide_[i]
+    end
+    d._y += tall * line + 7
+    _fill(d, _LEFT, d._y, _WIDE, 0.5, 0xDDE2EA)
+  end
+  d._y += 8
+end
+
+fn _head(d Paper, names str[], right bool[], wide_ f64[], size f64)
+  tall = 1
+  parts = new str[][0]
+  for i, n in names
+    push(parts, _lines(n, wide_[i] - 13, size, true))
+    tall = max(tall, len(parts[i]))
+  end
+  high = tall * size * 1.4 + 8
+  _room(d, high + 20)
+  _fill(d, _LEFT, d._y, _WIDE, high, 0xEAF0F9)
+  x = _LEFT
+  for i, p in parts
+    for k, s in p: _put(d, x + wide_[i] - 7 - paper_width(s, size, true) if right[i] else x + 7, d._y + 4 + k * size * 1.4, s, size, true, _INK)
+    x += wide_[i]
+  end
+  d._y += high
+end
+
+# The marks and the foot of each page.
+fn _all(d Paper) _Mark[]
+  out = new _Mark[0]
+  for m in d._marks: push(out, m)
+  for i in d._pages
+    n = f"{i + 1} / {d._pages}"
+    push(out, _Mark(i + 1, 0, _LEFT, 806, 0, 0, 8, false, _SOFT, d.title))
+    push(out, _Mark(i + 1, 0, _LEFT + _WIDE - paper_width(n, 8, false), 806, 0, 0, 8, false, _SOFT, n))
+  end
+  ret out
+end
+
+# --- PDF ---
+fn _b2(t Text, v)
+  add_byte(t, v >> 8 & 255)
+  add_byte(t, v & 255)
+end
+
+fn _b4(t Text, v)
+  _b2(t, v >> 16)
+  _b2(t, v)
+end
+
+# Where the drawing of a glyph is in the font, and how long it is.
+fn _drawing(f _Font, g) i32[]
+  a = _n4(f.data, f.loca + g * 4) if f.long_ else _n2(f.data, f.loca + g * 2) * 2
+  b = _n4(f.data, f.loca + g * 4 + 4) if f.long_ else _n2(f.data, f.loca + g * 2 + 2) * 2
+  ret [f.glyf + a, b - a]
+end
+
+# The font with only the letters that were used.
+fn _small_font(f _Font) str
+  s = f.data
+  # letters made of others need those too
+  again = true
+  while again
+    again = false
+    for g in f.glyphs
+      if not f.used[g]: continue
+      p = _drawing(f, g)
+      if p[1] < 12 or _s2(s, p[0]) >= 0: continue
+      at = p[0] + 10
+      while true
+        flags = _n2(s, at)
+        other = _n2(s, at + 2)
+        if not f.used[other]
+          f.used[other] = true
+          again = true
+        end
+        at += 4 + (4 if flags & 1 != 0 else 2) + (2 if flags & 8 != 0 else 4 if flags & 64 != 0 else 8 if flags & 128 != 0 else 0)
+        if flags & 32 == 0: break
+      end
+    end
+  end
+  glyf = new_text()
+  loca = new_text()
+  for g in f.glyphs
+    _b4(loca, glyf.size)
+    if not f.used[g]: continue
+    p = _drawing(f, g)
+    add(glyf, substr(s, p[0], p[1]))
+    while glyf.size % 4 != 0: add_byte(glyf, 0)
+  end
+  _b4(loca, glyf.size)
+  names = new str[0]
+  parts = new str[0]
+  for name in ["cvt ", "fpgm", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "prep"]
+    at = 0
+    size = 0
+    for i in _n2(s, 4)
+      if substr(s, 12 + i * 16, 4) != name: continue
+      at = _n4(s, 20 + i * 16)
+      size = _n4(s, 24 + i * 16)
+    end
+    if at == 0: continue
+    push(names, name)
+    push(parts, text_str(glyf) if name == "glyf" else text_str(loca) if name == "loca" else substr(s, at, 50) + "\x00\x01" + substr(s, at + 52, size - 52) if name == "head" else substr(s, at, size))
+  end
+  t = new_text()
+  n = len(names)
+  _b4(t, 0x00010000)
+  _b2(t, n)
+  k = 1
+  e = 0
+  while k * 2 <= n
+    k = k * 2
+    e += 1
+  end
+  _b2(t, k * 16)
+  _b2(t, e)
+  _b2(t, n * 16 - k * 16)
+  at = 12 + n * 16
+  for i, p in parts
+    add(t, names[i])
+    sum = 0
+    for q in (len(p) + 3) / 4
+      v = 0
+      for z in 4: v = v << 8 | (int(p[q * 4 + z]) if q * 4 + z < len(p) else 0)
+      sum += v
+    end
+    _b4(t, sum)
+    _b4(t, at)
+    _b4(t, len(p))
+    at += (len(p) + 3) / 4 * 4
+  end
+  for p in parts
+    add(t, p)
+    while t.size % 4 != 0: add_byte(t, 0)
+  end
+  ret text_str(t)
+end
+
+# Packed as PDF wants it.
+fn _packed(s str) str
+  room = alloc(len(s) + len(s) / 8 + 1000)
+  n = pack(s, len(s), room)
+  a = 1
+  b = 0
+  for c in s
+    a = (a + int(c)) % 65521
+    b = (b + a) % 65521
+  end
+  t = new_text()
+  add_byte(t, 0x78)
+  add_byte(t, 0x9C)
+  add(t, str_from(room, n))
+  _b2(t, b)
+  _b2(t, a)
+  ret text_str(t)
+end
+
+fn _hex4(v) str
+  s = ""
+  for i in 4: s += substr("0123456789ABCDEF", v >> 12 - i * 4 & 15, 1)
+  ret s
+end
+
+fn _tint(c) str = f"{fixed((c >> 16 & 255) / 255.0, 3)} {fixed((c >> 8 & 255) / 255.0, 3)} {fixed((c & 255) / 255.0, 3)} rg"
+
+global _out Text
+global _starts i32[]
+
+fn _object(s str)
+  push(_starts, _out.size)
+  add(_out, f"{len(_starts)} 0 obj\n{s}\nendobj\n")
+end
+
+fn _stream(more str, data str)
+  z = _packed(data)
+  _object(f"<<{more}/Filter/FlateDecode/Length {len(z)}>>stream\n{z}\nendstream")
+end
+
+fn pdf_text(d Paper) str              # the whole file
+  _out = new_text()
+  _starts = new i32[0]
+  add(_out, "%PDF-1.5\n%\xE2\xE3\xCF\xD3\n")
+  pages = new Text[0]
+  for i in d._pages: push(pages, new_text())
+  for m in _all(d)
+    t = pages[m.page - 1]
+    add(t, _tint(m.color) + "\n")
+    if m.kind == 1
+      add(t, f"{fixed(m.x, 2)} {fixed(842 - m.y - m.h, 2)} {fixed(m.w, 2)} {fixed(m.h, 2)} re f\n")
+      continue
+    end
+    f = _font(m.bold)
+    hex = new_text()
+    for c in _codes(m.text)
+      g = _glyph(f, c)
+      f.used[g] = true
+      if g > 0: f.sign[g] = c
+      add(hex, _hex4(g))
+    end
+    add(t, f"BT /F{int(m.bold) + 1} {fixed(m.size, 2)} Tf {fixed(m.x, 2)} {fixed(842 - m.y - m.size * f.ascent, 2)} Td <{text_str(hex)}> Tj ET\n")
+  end
+  n = d._pages
+  # 1 the beginning, 2 the pages, 3..12 two fonts of five pieces each, then each page and what is on it
+  _object("<</Type/Catalog/Pages 2 0 R>>")
+  kids = ""
+  for i in n: kids += f"{13 + i * 2} 0 R "
+  _object(f"<</Type/Pages/Count {n}/Kids[{kids}]>>")
+  for b in 2
+    f = _font(b == 1)
+    at = 3 + b * 5
+    name = f"AILAIL+Letters{b + 1}"
+    _object(f"<</Type/Font/Subtype/Type0/BaseFont/{name}/Encoding/Identity-H/DescendantFonts[{at + 1} 0 R]/ToUnicode {at + 4} 0 R>>")
+    w = new_text()
+    signs = new_text()
+    many = 0
+    for g in f.glyphs
+      if not f.used[g]: continue
+      add(w, f"{g}[{int(i64(_width_of(f, g)) * 1000 / f.units)}]")
+    end
+    lines = new str[0]
+    for g in f.glyphs: if f.sign[g] > 0 and f.sign[g] < 0x10000: push(lines, f"<{_hex4(g)}><{_hex4(f.sign[g])}>\n")
+    add(signs, "/CIDInit/ProcSet findresource begin 12 dict begin begincmap/CMapName/A def/CMapType 2 def 1 begincodespacerange<0000><FFFF>endcodespacerange\n")
+    while many < len(lines)
+      part = lines[many:min(many + 100, len(lines))]
+      add(signs, str(len(part)) + " beginbfchar\n" + join(part, "") + "endbfchar\n")
+      many += 100
+    end
+    add(signs, "endcmap end end")
+    _object(f"<</Type/Font/Subtype/CIDFontType2/BaseFont/{name}/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor {at + 2} 0 R/CIDToGIDMap/Identity/W[{text_str(w)}]>>")
+    _object(f"<</Type/FontDescriptor/FontName/{name}/Flags 4/FontBBox[-600 -300 2000 1100]/ItalicAngle 0/Ascent {int(f.ascent * 1000)}/Descent -250/CapHeight 700/StemV {80 + b * 60}/FontFile2 {at + 3} 0 R>>")
+    small = _small_font(f)
+    _stream(f"/Length1 {len(small)}", small)
+    _stream("", text_str(signs))
+  end
+  for i, t in pages
+    _object(f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 3 0 R/F2 8 0 R>>>>/Contents {14 + i * 2} 0 R>>")
+    _stream("", text_str(t))
+  end
+  title = "FEFF"
+  for c in _codes(d.title): title += _hex4(c)
+  _object(f"<</Title<{title}>/Producer(AIL)>>")
+  at = _out.size
+  add(_out, f"xref\n0 {len(_starts) + 1}\n0000000000 65535 f \n")
+  for s in _starts: add(_out, replace(pad_left(str(s), 10), " ", "0") + " 00000 n \n")
+  add(_out, f"trailer<</Size {len(_starts) + 1}/Root 1 0 R/Info {len(_starts)} 0 R>>\nstartxref\n{at}\n%%EOF\n")
+  ret text_str(_out)
+end
+
+fn save_pdf(d Paper, path str) bool = write_file(path, pdf_text(d))
+
+# --- the printer ---
+extern _ask_printer "comdlg32.dll" "PrintDlgW" (ptr) i32
+extern _new_dc "gdi32.dll" "CreateDCW" (ptr, ptr, ptr, ptr) ptr
+extern _start_doc "gdi32.dll" "StartDocW" (ptr, i64[]) i32
+extern _start_page "gdi32.dll" "StartPage" (ptr) i32
+extern _end_page "gdi32.dll" "EndPage" (ptr) i32
+extern _end_doc "gdi32.dll" "EndDoc" (ptr) i32
+extern _delete_dc "gdi32.dll" "DeleteDC" (ptr) i32
+extern _device "gdi32.dll" "GetDeviceCaps" (ptr, i32) i32
+extern _new_font "gdi32.dll" "CreateFontW" (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, ptr) ptr
+extern _select "gdi32.dll" "SelectObject" (ptr, ptr) ptr
+extern _delete "gdi32.dll" "DeleteObject" (ptr) i32
+extern _text_out "gdi32.dll" "TextOutW" (ptr, i32, i32, ptr, i32) i32
+extern _text_color "gdi32.dll" "SetTextColor" (ptr, i32) i32
+extern _back_mode "gdi32.dll" "SetBkMode" (ptr, i32) i32
+extern _brush "gdi32.dll" "CreateSolidBrush" (i32) ptr
+extern _fill_rect "user32.dll" "FillRect" (ptr, i32[], ptr) i32
+
+fn print_paper(d Paper) bool
+  about = alloc(120)
+  store(about, 120)
+  store(about + 40, 0x40104)                   # give the printer, no "marked part", copies are its own matter
+  about[52] = 1
+  if _ask_printer(about) == 0: ret false
+  dc = pointer(i64(load(about + 32)) & 0xFFFFFFFF | i64(load(about + 36)) << 32)
+  ret _print(d, dc, null)
+end
+
+# Without asking: the name of the printer as Windows shows it, and a file for those that write one ("Microsoft Print to PDF"), else "".
+fn print_paper_on(d Paper, printer str, file str) bool = _print(d, _new_dc(wide("WINSPOOL"), wide(printer), null, null), file)
+
+fn _turned(c) = (c & 255) << 16 | c & 0xFF00 | c >> 16 & 255
+
+fn _print(d Paper, dc ptr, file str) bool
+  if dc == null: ret false
+  k = _device(dc, 88) / 72.0
+  left = _device(dc, 112)
+  top = _device(dc, 113)
+  let doc i64[5]
+  name = wide(d.title)
+  to = wide(file) if file != null and file != "" else null
+  doc[0] = 40
+  doc[1] = address(name)
+  doc[2] = address(to)
+  ok = _start_doc(dc, doc) > 0
+  if ok
+    _back_mode(dc, 1)
+    marks = _all(d)
+    for i in d._pages
+      _start_page(dc)
+      for m in marks
+        if m.page != i + 1: continue
+        x = int(m.x * k) - left
+        y = int(m.y * k) - top
+        if m.kind == 1
+          b = _brush(_turned(m.color))
+          _fill_rect(dc, [x, y, int((m.x + m.w) * k) - left, max(int((m.y + m.h) * k) - top, y + 1)], b)
+          _delete(b)
+          continue
+        end
+        f = _new_font(-int(m.size * k + 0.5), 0, 0, 0, 700 if m.bold else 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe UI"))
+        before = _select(dc, f)
+        _text_color(dc, _turned(m.color))
+        w = wide(m.text)
+        n = 0
+        while w[n * 2] != 0 or w[n * 2 + 1] != 0: n += 1
+        _text_out(dc, x, y, w, n)
+        _select(dc, before)
+        _delete(f)
+      end
+      _end_page(dc)
+    end
+    ok = _end_doc(dc) > 0
+  end
+  _delete_dc(dc)
+  ret ok
+end
+
+test "a file with pages"
+  d = paper("Test")
+  paper_title(d, "Есеп")
+  rows = new str[][0]
+  for i in 100: push(rows, [f"Name {i}", str(i * 100)])
+  paper_table(d, ["Name", "Price: money"], rows)
+  s = pdf_text(d)
+  assert substr(s, 0, 5) == "%PDF-"
+  assert find(s, "/Count 3") > 0
+  assert len(s) < 120000
+  assert _number_like("1 200,5 ₸") and _number_like("-4") and _number_like("7%")
+  assert not _number_like("25.12.2026") and not _number_like("+7 701") and not _number_like("Tea 5") and not _number_like("")
+  assert paper_width("MM", 10, false) > paper_width("ii", 10, false) * 2
+end

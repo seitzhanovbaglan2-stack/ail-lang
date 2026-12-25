@@ -1,0 +1,148 @@
+# movie: a longer film that uses everything: five places, birds, people, bicycles, real falls, a slow jump into the sea. Each part can be taken out. All commands: ail help movie
+# `ail movie.ail` plays it. FIRST look for mistakes: `ail movie.ail check`. One picture, of second 12: `ail movie.ail a.png 12`. The film: `ail movie.ail movie.mp4`
+use "std/3d" "std/film" "std/scenes" "std/sound" "std/bird" "std/bicycle"
+
+window3d("The ride", 1280, 720)
+film("morning")
+
+# --- 1. WHO plays. Made before the places: they can be seen in all of them ---
+bike = bicycle(0x3E8C7C)
+b = bird("pelican")
+flight = flock("pelican", 7, 0, 30, 0, 0, 8)
+
+# --- 2. WHERE. A light, a weather, then what stands there and who is only there ---
+pier = scene("morning", "none")
+world("pier")
+
+coast = scene("day", "none")
+world("coast")
+woman = person("woman")
+wear(woman, "shorts")
+red = bicycle(0xB03A30)
+
+town = scene("night", "rain")
+world("street")
+taxi = car("taxi", 0)
+taxi.lights = true
+box_ = thing("crate", -1.9, 9, 20)
+
+winter = scene("fog", "snow")
+world("winter")
+
+evening = scene("sunset", "none")
+world("pier")
+
+sounds()
+action()                                       # everything is ready
+
+# --- 3. WHAT HAPPENS: a shot, and below it what is done while it lasts. In each new place: put everybody where they belong ---
+# The pier: it finds a bicycle
+to_scene(pier)
+music("calm", 0.8)
+title("THE RIDE", 1.2, 3)
+place_bird(b, 0, -12, 0)
+place_cycle(bike, -0.9, -7, 0)
+flock_to(flight, 25, 12, -45, 0, 8)
+s = shot_of(5, "far", b.model)
+s.fade_in = 1.5
+wait(1)
+bird_go(b, -0.3, -8.5)
+
+shot_of(3, "close", b.model)
+bird_look(b, bike.x, 0.5, bike.z)
+wait(1.2)
+bird_act(b, "call")
+
+# It rides, falls and gets up again
+s = shot_of(6, "full", bike.model)
+bird_look_ahead(b)
+place_cycle(bike, 0.8, -14, 0)
+ride_bird(b, bike)
+bike.speed = 2
+wait(0.6)
+cycle_fall(bike)
+wait(2.6)
+bird_up(b)
+wait(1.3)
+bird_act(b, "shake")
+
+shot_of(3.5, "side", bike.model)
+place_cycle(bike, 0.3, -20, 0)
+ride_bird(b, bike)
+bike.speed = 4
+ring_bell(bike)
+
+# By the sea: a woman rides with it
+to_scene(coast)
+music("happy", 0.8)
+place_cycle(bike, 1.6, -30, 0)
+place_cycle(red, 0.2, -29, 0)
+ride_person(woman, red)
+bike.speed = 4.5
+red.speed = 4.5
+shot_two(4, woman.model, b.model)
+feel(woman, "happy")
+
+shot_of(3, "half", b.model)
+wait(0.5)
+bird_act(b, "call")
+
+shot_of(6, "full", woman.model)                # now she falls
+bike.speed = 7
+wait(0.6)
+feel(woman, "surprised")
+cycle_fall(red)
+wait(3)
+stand_up(woman)
+wait(1.4)
+feel(woman, "smug")
+
+# The town at night: it runs into a crate
+to_scene(town)
+music("tense", 0.6)
+bike.lit = true
+place_cycle(bike, -1.9, -14, 0)
+bike.speed = 5
+place_car(taxi, 2, 40, 180)
+drive_to(taxi, 2, -60)
+shot_of(3.2, "side", bike.model)
+
+s = shot_of(4.5, "side", bike.model)
+s.slow = 0.4                                   # slow motion
+place_cycle(bike, -1.9, 5.5, 0)
+bike.speed = 6
+
+# Snow: alone again
+to_scene(winter)
+music("sad", 0.8)
+bike.lit = false
+shot_of(4.5, "nearer", bike.model)
+place_cycle(bike, 0, -12, 0)
+bike.speed = 3
+
+# The evening: over the end of the pier into the sea, and up
+to_scene(evening)
+music("", 0)
+shot_of(2.5, "front", bike.model)
+place_cycle(bike, 0, -12, 0)
+bike.speed = 7
+
+s = shot_of(4.5, "side", bike.model)
+s.slow = 0.35
+place_cycle(bike, 0, 9.5, 0)
+bike.speed = 7
+wait(0.8)
+cycle_jump(bike, 2.4)
+
+shot_of(6, "side", b.model)
+music("hope", 1)
+place_bird(b, 0, 24, 0)
+bird_fly(b, 0, 6, 70, 7)
+
+s = shot_of(7, "away", b.model)                # with the others
+flock_to(flight, 0, 9, 40, 0, 7.5)
+fly_way(b, [3, 8, 36, 3, 9, 60, 3, 9, 900], 7.5)
+s.fade_out = 2
+t = title("THE END", film_time() + 3, 3.5)
+t.y = 0.2                                      # part of the height, from below
+run_film()
