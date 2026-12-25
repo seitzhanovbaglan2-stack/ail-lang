@@ -526,6 +526,7 @@ end
 
 # Deal with what has happened since the last call. False once the windows are closed.
 fn poll_window() bool
+  if on_web: ret true
   m = new _Msg
   while _windows > 0 and _peek(m, null, 0, 0, 1) != 0: _handle(m.window, m)
   free(m)

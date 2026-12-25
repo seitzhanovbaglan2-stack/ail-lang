@@ -8,6 +8,10 @@
   ail check prog.ail               list errors only
   ail test [prog.ail | folder]     run the tests in a program or folder (default: this folder)
 
+  ail build prog.ail -o x.html     a page for browsers with everything in it; more file names put those files in for read_file(...)
+  ail build prog.ail -o x.wasm     only the program, and beside it ail.js, which starts it in a page: ailStart(canvas, bytes, {files})
+  ail where prog.ail BYTE...       the lines of an error that a browser reports
+
   ail prog.ail --os                run a program that starts without Windows, in an imitation of a computer
   ail build prog.ail --os -o x     write x.efi, or a disk to start a computer from: x.img (USB stick), x.vhd (virtual machine);
                                    more file names put those files on the disk
@@ -131,6 +135,38 @@ def finished_file(target, data, files):
     return disk.virtual_disk(whole) if kind == '.vhd' else whole
 
 
+def build_for_browser(path, output, names, as_json, safe):
+    """A page with everything in it, also the files `names`; or the program alone, and beside it the ail.js that starts it."""
+    from ailc02 import CompileErrors, compile_path, error_dict
+    import wasm
+    try:
+        data = compile_path(path, safe=safe, web=True)
+    except CompileErrors as e:
+        if as_json:
+            show_json({'ok': False, 'errors': [error_dict(x, path) for x in e.errors]})
+        else:
+            report(e.errors, path)
+        return 1
+    result = {'ok': True, 'wasm_bytes': len(data), 'file': output}
+    try:
+        files = {}
+        for name in names:
+            with open(name, 'rb') as f:
+                files[os.path.basename(name)] = f.read()
+        if output.endswith('.html'):
+            whole = wasm.page(data, os.path.splitext(os.path.basename(path))[0], files)
+        else:
+            whole = data
+            with open(os.path.join(os.path.dirname(output), 'ail.js'), 'w', encoding='utf-8', newline='\n') as f:
+                f.write(wasm.squeezed(wasm.read('web.js')) + '\n')
+        with open(output, 'wb') as f:
+            f.write(whole)
+    except OSError as e:
+        result = {'ok': False, 'error': f"Cannot write {output}: {e.strerror}"}
+    show_json(result) if as_json else print(' '.join(f"{k}={v}" for k, v in result.items()))
+    return 0 if result['ok'] else 1
+
+
 def made_for_os(words):
     """Does the program use std/os? Then it is not one for Windows."""
     try:
@@ -143,7 +179,7 @@ def made_for_os(words):
 def main(words):
     for stream in (sys.stdout, sys.stderr):  # never crash on a character the console lacks
         stream.reconfigure(encoding=None if stream.isatty() else 'utf-8', errors='backslashreplace')      # a pipe gets every letter
-    command = words.pop(0) if words and words[0] in ('run', 'build', 'check', 'test', 'new', 'help') else 'run'
+    command = words.pop(0) if words and words[0] in ('run', 'build', 'check', 'test', 'new', 'help', 'where') else 'run'
     if command in ('new', 'help'):
         import guide
         return guide.new(words) if command == 'new' else guide.explain(words, __doc__.strip())
@@ -183,10 +219,17 @@ def main(words):
         print(__doc__.strip())
         return 0 if rest else 2
     path, arguments = rest[0], rest[1:]
+    if command == 'where':
+        from ailc02 import web_lines
+        for name, file, line in web_lines(path, [int(x, 0) for x in arguments]):
+            print(f"{file}:{line} in {name}" if file else f"in {name}, which belongs to the language")
+        return 0
     firmware = memory if without_windows and not chip else 0
     if safe is not None and set(safe) - {'files', 'net', 'run', 'windows'}:
         print("--allow takes some of files,net,run,windows", file=sys.stderr)
         return 2
+    if command == 'build' and (output or '').endswith(('.html', '.wasm')):
+        return build_for_browser(path, output, arguments, as_json, safe)
     data = cache.finished_build(path, cache.compiler_version(), cache.build_suffix(firmware, safe, chip))
     if data is None:
         from ailc02 import CompileErrors, compile_path, error_dict

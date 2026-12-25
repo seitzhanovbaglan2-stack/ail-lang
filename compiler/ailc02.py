@@ -297,7 +297,7 @@ class Compiler:
                 file.kept[d.key] = item.name, item.types, item.ret, item.generics
         elif d.kind == 'extern':
             item.types, item.ret, item.dll = d.params, d.ret, d.dll
-            item.symbol = d.name[2:] if prefix and d.name.startswith('__') else d.symbol
+            item.symbol = d.name[2:] if prefix and d.name.startswith('__') and d.dll != 'wasm' else d.symbol
             if d.dll == 'code':  # extern cycles "code" "0F 31 48 C1 E2 20 48 09 D0 C3" () i64
                 item.symbol = ''.join(d.symbol.split()).upper()
                 if not re.fullmatch('(?:[0-9A-F]{2})+', item.symbol):
@@ -589,6 +589,26 @@ def load_chip_library(board):
         ChipCompiler.library = library
 
 
+class WebCompiler(Compiler):
+    """For programs that run in a browser: see wasm.py."""
+    library = None
+
+    def generator(self, item):
+        from wasm import WebCodeGenerator
+        return WebCodeGenerator()
+
+
+def load_web_library():
+    if WebCompiler.library is None:
+        import wasm
+        library = WebCompiler()
+        library.add_file(PRELUDE, wasm.library(), prefix='lib')
+        library.compile_all()
+        if library.errors:
+            raise CompileErrors(library.errors)
+        WebCompiler.library = library
+
+
 def load_library(version):
     if Compiler.library is None:
         library = Compiler(version)
@@ -621,13 +641,16 @@ def name_main_variables(errors, top, tree, path):
     return [e for e in errors if not (e.error_id == 'E019' and e.file == path and e.message.split("'")[1] in shared)]
 
 
-def compile_program(source, path=None, version=None, functions=None, tests=None, testing=None, firmware=0, safe=None, chip=None):
+def compile_program(source, path=None, version=None, functions=None, tests=None, testing=None, firmware=0, safe=None, chip=None, web=False):
     """Return (EXE bytes, source files used). Raises CompileErrors listing every problem found.
     `functions`, if given, receives (start, end, name, file or None for the library, [(offset, line)]) for each one.
     `testing` makes an EXE that runs the tests, whose (file, line, name) go to `tests`; without any it is None.
     `firmware` makes a program that UEFI starts without Windows, with so many megabytes for its objects.
     `safe`, a collection of ABILITIES, refuses all others and everything that is not checked.
-    `chip`, the name of one of chip.BOARDS, makes a program for that instead of Windows."""
+    `chip`, the name of one of chip.BOARDS, makes a program for that instead of Windows; `web` one for a browser."""
+    if web:
+        import wasm
+        checker.ADDRESS = 4
     if chip:
         import chip as chips
         board = chips.BOARDS[chip]
@@ -635,10 +658,10 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
     collecting = gc.isenabled()
     gc.disable()  # trees are short-lived; scanning them costs a third of the time
     try:
-        kind = ChipCompiler if chip else FirmwareCompiler if firmware else Compiler
-        load_chip_library(board) if chip else load_firmware_library(firmware) if firmware else load_library(version)
+        kind = WebCompiler if web else ChipCompiler if chip else FirmwareCompiler if firmware else Compiler
+        load_web_library() if web else load_chip_library(board) if chip else load_firmware_library(firmware) if firmware else load_library(version)
         library = kind.library
-        program = kind(None if safe is not None else version)
+        program = kind(None if safe is not None or web else version)
         program.safe = safe
         program.with_lines, program.testing = functions is not None, testing
         file = program.add_file(path and os.path.abspath(path), source)
@@ -670,10 +693,11 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
         entries = {f.id: f.entry for f in library.functions + program.functions}
         if chip:
             entries.update(chips.helpers())
-        else:
+        elif not web:
             entries['lib:__moved'] = MOVED
         if program.late or testing:
-            entries[BEGIN] = chips.begin_code([f'{file.path}:=' for file in program.late]) if chip else begin_code(program.late)
+            names = [f'{file.path}:=' for file in program.late]
+            entries[BEGIN] = wasm.begin_code(names) if web else chips.begin_code(names) if chip else begin_code(program.late)
         storage = {g.id: g.storage for g in library.waiting + program.waiting if g.kind == 'global'}
         places = {}
         rank = None
@@ -681,6 +705,21 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
             own = {g.id for g in program.waiting}
             rank = lambda n: {'test:begin': 1, 'test:finish': 4}.get(n) or (
                 (2 if n in own else 0) if any(storage[n][1] + storage[n][2]) else 3 if n in own else 5)
+        if web:
+            here = wasm.known()
+            program.refuse_calls(entries, main, lambda dll, symbol: None if symbol in here or f'lib:__os_{symbol}' in entries else (
+                'E020', f"needs {symbol} of {dll}, but there is no Windows in a browser",
+                "std/window, std/net, std/db and other modules made for Windows cannot be used there; std/3d, std/film and what belongs to them can"))
+            spans = [] if functions is not None else None
+            data = wasm.link(entries, storage, main.id, BEGIN if program.late else None, spans)
+            if functions is not None:
+                items = {item.id: item for item in library.functions + program.functions}
+                for start, end, name, moved in spans:
+                    item = items.get(name)
+                    file = item.file.path if item and item.file is not library.main else None
+                    lines = item.__dict__.get('lines') or [] if item else []
+                    functions.append((start, end, item.name if item else name, file, wasm.moved_lines(lines, moved)))
+            return data, [path for f in program.files.values() if f.path for path in [f.path] + f.embedded]
         if chip:
             program.refuse_calls(entries, main, lambda dll, symbol: None if dll == 'chip' or f'lib:__os_{symbol}' in entries else (
                 'E020', f"needs {symbol} of {dll}, but there is no Windows on a chip",
@@ -728,12 +767,21 @@ def code_map(path, data, testing=None, firmware=0, safe=None):
         return []
 
 
-def compile_path(path, firmware=0, safe=None, chip=None):
+def web_lines(path, places):
+    """The functions and lines of these bytes of the program for browsers: (name, file or None for the library, line) of each."""
+    spans = []
+    compile_program(read_source(path), path, web=True, functions=spans)
+    return [(name, file, max((x for x in lines if start + x[0] <= at), default=(0, None))[1])
+            for at in places for start, end, name, file, lines in spans if start <= at < end]
+
+
+def compile_path(path, firmware=0, safe=None, chip=None, web=False):
     """Compile a file, reusing everything that has not changed."""
-    version, suffix = cache.compiler_version(), cache.build_suffix(firmware, safe, chip)
+    version, suffix = cache.compiler_version(), cache.build_suffix(firmware, safe, 'web' if web else chip)
     data = cache.finished_build(path, version, suffix)
     if data is None:
-        data, files = compile_program(read_source(path), path, None if firmware or chip else version, firmware=firmware, safe=safe, chip=chip)
+        data, files = compile_program(read_source(path), path, None if firmware or chip or web else version, firmware=firmware, safe=safe,
+                                       chip=chip, web=web)
         cache.save(path, suffix, version, (stamps(files), data))
     return data
 

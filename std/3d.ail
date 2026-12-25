@@ -414,17 +414,22 @@ fn hidden3d()
 end
 
 fn window3d(title str, width, height) ptr
-  if _hidden and _window != null               # it is there already, nobody has seen it
-    _hidden = false
-    _name_window(_window, wide(title))
-    _size_window(_window, null, 0, 0, width + 16, height + 39, 6)
-    _show_window(_window, 1)
-    ret _window
+  if on_web
+    _window = web_window(title)
+    web_events(_web_events)
+  else
+    if _hidden and _window != null               # it is there already, nobody has seen it
+      _hidden = false
+      _name_window(_window, wide(title))
+      _size_window(_window, null, 0, 0, width + 16, height + 39, 6)
+      _show_window(_window, 1)
+      ret _window
+    end
+    _window = window(title, width, height)
+    _dc = _get_dc(_window)
+    _set_format(_dc, _smooth_format(_dc), _pixel_format())
+    _current(_dc, _context(_dc))
   end
-  _window = window(title, width, height)
-  _dc = _get_dc(_window)
-  _set_format(_dc, _smooth_format(_dc), _pixel_format())
-  _current(_dc, _context(_dc))
   if _find("glCreateShader") == null
     message("3D needs a graphics driver with OpenGL 2.")
     exit(1)
@@ -464,14 +469,17 @@ fn window3d(title str, width, height) ptr
   if _scene == null: _scene = _model(null, 0)
   _full = _Mesh("", [-1, -1, 0, 0, 0, 0, 3, -1, 0, 0, 0, 0, -1, 3, 0, 0, 0, 0], 3, 0, null, null, null, null, 0, 0, 0)
   _ticks(addr(_start))
-  on_event(_events)
-  if not _hidden: _show_window(_window, 1)
+  if not on_web
+    on_event(_events)
+    if not _hidden: _show_window(_window, 1)
+  end
   ret _window
 end
 
 # The picture fills the whole screen, or is in its window again.
 global _window_was i32[]
 fn full_screen(on bool)
+  if on_web: ret
   if on == (_window_was != null): ret
   if on
     _window_was = new i32[4]
@@ -539,6 +547,18 @@ fn _events(w ptr, message, a i64, b i64) bool
     _far = max(0.2, _far * pow(0.9, float(turns) / 120))
   end
   ret false
+end
+
+fn _web_events(what, a, b)
+  if what == 1 or what == 2: _dragging = what == 1
+  elif what == 3 and _dragging
+    _side -= (a - _drag_x) * 0.4
+    _up = max(-89.0, min(89.0, _up + (b - _drag_y) * 0.3))
+  elif what == 4: _far = max(0.2, _far * pow(0.9, a / 120.0))
+  if what < 4
+    _drag_x = a
+    _drag_y = b
+  end
 end
 
 # --- models ---
@@ -1648,6 +1668,12 @@ end
 global _letter_sizes i32[] = []
 global _letter_fonts ptr[] = []
 fn _write_caption(c Caption)
+  if on_web
+    let points i32[2]
+    white = web_letters(c.text, c.size, points)
+    _keep_letters(c, white, points[0], points[1], 3, true)
+    ret
+  end
   dc = _memory_dc(null)
   let font ptr = null
   for i, size_ in _letter_sizes
@@ -1676,15 +1702,23 @@ fn _write_caption(c Caption)
   _letters(dc, 0xFFFFFF)
   _back_mode(dc, 1)
   _text_out(dc, 0, 0, w, n)
-  c._width = size[0]
-  c._height = size[1]
-  c._points = new bytes[size[0] * size[1] * 4 + 4]
-  for i in size[0] * size[1]: store(c._points + i * 4, bits[i * 4 + 1] << 24 | c.color & 0xFFFFFF)     # white letters: brightness is solidity
+  _keep_letters(c, bits, size[0], size[1], 1, false)     # white letters: brightness is solidity
+  _delete_dc(dc)
+  _delete(picture)
+end
+
+# from: 4 bytes for each point, number `solid` of them says how much of the letter is there.
+fn _keep_letters(c Caption, from ptr, width, height, solid, down bool)
+  c._width = width
+  c._height = height
+  c._points = new bytes[width * height * 4 + 4]
+  for y in height
+    row = (height - 1 - y if down else y) * width
+    for x in width: store(c._points + (y * width + x) * 4, from[(row + x) * 4 + solid] << 24 | c.color & 0xFFFFFF)
+  end
   c._drawn = c.text
   c._drawn_size = c.size
   c._drawn_color = c.color
-  _delete_dc(dc)
-  _delete(picture)
 end
 
 # --- for std/film, which draws the same models in its own way ---
@@ -1955,6 +1989,10 @@ fn _unpack_picture(p Picture3d)
   end
   let points ptr = null
   if p.file != null
+    if on_web
+      print("pictures from files cannot be shown in a browser yet")
+      exit(3)
+    end
     if _plus == null
       ask = [1, 0, 0, 0, 0, 0]
       _plus_start(addr(_plus), ask, null)
@@ -2446,7 +2484,18 @@ fn seconds() f64
   ret float(now - _start) / float(rate)
 end
 
+global _web_last = 0.0
+fn _web_picture(now f64)
+  step3d(max(min(now - _web_last, 0.1), 0.0))
+  _web_last = now
+  _draw()
+end
+
 fn run3d()
+  if on_web
+    web_loop(_web_picture)
+    ret
+  end
   last = seconds()
   while poll_window()
     now = seconds()
