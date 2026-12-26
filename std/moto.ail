@@ -1,0 +1,409 @@
+# Motorcycles and scooters, with whoever rides them. For std/3d; std/film makes them look best.
+#   use "std/3d"
+#   use "std/moto"
+#   m = moto("naked", 0xB02020)   in the scene at once, standing at 0,0 and looking to +z. Kinds: naked (a motorcycle) scooter (a moped)
+#   m.x m.z m.ry                  may be changed at any time: the wheels turn, it leans into the bend
+#   m.speed = 12                  rolls by itself, metres a second;  m.steer = 5 degrees to the left
+#   m.brake = true   m.blink = "left"  right both ""   m.lit = true    its lamps
+#   ride_moto(p, m)               the person p of std/person rides it (wear(p, "helmet"));  ride_moto(q, m) once more: sits behind, and a child in front with ride_moto_front(q, m)
+use "std/3d"
+use "std/person"
+
+struct Moto
+  model Model
+  kind str
+  x f64
+  z f64
+  ry f64
+  speed f64
+  steer f64
+  lean f64                  # degrees to the right; follows by itself
+  brake bool
+  lit bool
+  blink str
+  painted Model             # painted.color
+  long_ f64
+  riders Person[]
+  _bars Model               # all that turns with the handles
+  _wheels Model[]
+  _r f64[]                  # radius of each
+  _z f64[]
+  _lamp Model
+  _tail Model
+  _blinkers Model[]         # left ones, then right ones
+  _old_x f64
+  _old_z f64
+  _old_ry f64
+  _rolled f64
+  _rest f64
+  _time f64
+end
+
+global _motos = new Moto[0]
+
+# A body along a line in the middle: y z, half of its width, half of its height, how square it is (1 round, 0.5 nearly a box) for each place
+fn _body(to Model, s f64[], color, shine f64) Model
+  n = len(s) / 5
+  many = (n - 1) * 4 + 1
+  g = new f64[(many + 2) * 25 * 3]
+  for i in many + 2
+    at = max(min(i - 1, many - 1), 0) / 4.0
+    let v f64[5]
+    for c in 5: v[c] = way_point3d(s, 5, at, c)
+    dy = way_point3d(s, 5, min(at + 0.05, n - 1.0), 0) - way_point3d(s, 5, max(at - 0.05, 0.0), 0)
+    dz = way_point3d(s, 5, min(at + 0.05, n - 1.0), 1) - way_point3d(s, 5, max(at - 0.05, 0.0), 1)
+    l = max(sqrt(dy * dy + dz * dz), 0.00001)
+    flat = 0.0 if i == 0 or i == many + 1 else 1.0
+    for k in 25
+      a = k * 0.2617993877991494
+      c = cos(a)
+      q = sin(a)
+      c = pow(abs(c), v[4]) * (1.0 if c > 0 else -1.0) * v[2] * flat
+      q = pow(abs(q), v[4]) * (1.0 if q > 0 else -1.0) * v[3] * flat
+      o = (i * 25 + k) * 3
+      g[o] = c
+      g[o + 1] = v[0] - dz / l * q
+      g[o + 2] = v[1] + dy / l * q
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, many + 2, 25, false)
+  m = add(to, mesh3d(d, color))
+  m.shine = shine
+  ret m
+end
+
+# A round pipe through places x y z x y z ...
+fn _pipe(to Model, w f64[], r f64, color, metal f64) Model
+  n = len(w) / 3
+  each = 1 if n == 2 else 5
+  many = (n - 1) * each + 1
+  g = new f64[many * 13 * 3]
+  for i in many
+    at = i / float(each)
+    let p f64[3]
+    let t f64[3]
+    for c in 3
+      p[c] = way_point3d(w, 3, at, c)
+      t[c] = way_point3d(w, 3, min(at + 0.05, n - 1.0), c) - way_point3d(w, 3, max(at - 0.05, 0.0), c)
+    end
+    l = max(sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]), 0.000001)
+    for c in 3: t[c] = t[c] / l
+    let u f64[] = [0, t[2], -t[1]] if abs(t[0]) < 0.8 else [-t[1], t[0], 0]
+    l = max(sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]), 0.000001)
+    for c in 3: u[c] = u[c] / l
+    let v f64[] = [t[1] * u[2] - t[2] * u[1], t[2] * u[0] - t[0] * u[2], t[0] * u[1] - t[1] * u[0]]
+    for k in 13
+      a = k * 0.5235987755982988
+      for c in 3: g[(i * 13 + k) * 3 + c] = p[c] + (u[c] * cos(a) + v[c] * sin(a)) * r
+    end
+  end
+  d = new f32[0]
+  net3d(d, g, many, 13, false)
+  m = add(to, mesh3d(d, color))
+  m.metal = metal
+  m.shine = 0.75 if metal > 0.5 else 0.45
+  ret m
+end
+
+fn _both(to Model, w f64[], r f64, color, metal f64)          # at the left side and at the right one
+  _pipe(to, w, r, color, metal)
+  other = w[:]
+  for i in len(w) / 3: other[i * 3] = -w[i * 3]
+  _pipe(to, other, r, color, metal)
+end
+
+fn _bit(to Model, m Model, x f64, y f64, z f64, shine f64) Model
+  m.shine = shine
+  ret add(to, put(m, x, y, z))
+end
+
+# Over a wheel: a strip bent around the x axis at y z, from one angle to the other (0 up, 90 to the front)
+fn _guard(to Model, y f64, z f64, r f64, half f64, from f64, till f64, color)
+  g = new f64[19 * 9 * 3]
+  for i in 19
+    a = (from + (till - from) * i / 18.0) * 0.017453292519943295
+    thin = 1 - 0.35 * pow(abs(i - 9) / 9.0, 4)
+    for k in 9
+      b = (k - 4) / 4.0
+      q = r + 0.014 - 0.028 * b * b * b * b
+      o = (i * 9 + k) * 3
+      g[o] = b * half * thin
+      g[o + 1] = y + cos(a) * q
+      g[o + 2] = z + sin(a) * q
+    end
+  end
+  for side in 2
+    d = new f32[0]
+    net3d(d, g, 19, 9, side == 1)
+    add(to, mesh3d(d, color)).shine = 0.85
+  end
+end
+
+fn _wheel(m Moto, to Model, y f64, z f64, r f64, thick f64, spokes) Model
+  w = add(to, put(group(), 0, y, z))
+  s = group()
+  tyre = add(s, turn(ring(r - thick / 2, thick, 0x141414), 0, 0, 90))
+  tyre.sy = 1.18
+  tyre.shine = 0.22
+  rim = add(s, turn(ring(r - thick + 0.004, 0.022, 0x26282B), 0, 0, 90))
+  rim.sy = 3.4
+  rim.shine = 0.6
+  add(s, turn(cylinder(0.034, 0.10, 0x2C2E31), 0, 0, 90)).shine = 0.6
+  for k in spokes
+    a = k * 360.0 / spokes
+    b = a * 0.017453292519943295
+    long_ = r - thick - 0.02
+    for f in [1.0, -1.0]
+      c = b + f * 0.16
+      add(s, turn(put(soft_box(0.030, long_, 0.024, 0.008, 0.8, 0x2C2E31), 0, cos((b + c) / 2) * long_ / 2, sin((b + c) / 2) * long_ / 2), a + f * 9, 0, 0)).shine = 0.6
+    end
+  end
+  for f in [1.0, -1.0]
+    disc = add(s, turn(put(cylinder(r * 0.48, 0.005, 0xB4B8BC), f * 0.062, 0, 0), 0, 0, 90))
+    disc.metal = 1
+    disc.shine = 0.7
+    add(s, turn(put(cylinder(r * 0.27, 0.007, 0x2C2E31), f * 0.062, 0, 0), 0, 0, 90)).shine = 0.4
+  end
+  add(w, bake(s))
+  push(m._wheels, w)
+  push(m._r, r)
+  push(m._z, z)
+  ret w
+end
+
+fn _naked(m Moto, color)
+  b = group()
+  p = group()                                  # what has the color
+  f = group()                                  # what turns with the handles; its middle is at z 0.50
+  _wheel(m, m._bars, 0.300, 0.72 - 0.50, 0.300, 0.115, 5)
+  _wheel(m, m.model, 0.316, -0.72, 0.316, 0.150, 5)
+  # engine
+  _body(b, [0.40, 0.25, 0.13, 0.09, 0.6, 0.39, 0.16, 0.175, 0.125, 0.55, 0.39, -0.02, 0.18, 0.135, 0.55, 0.42, -0.18, 0.16, 0.12, 0.6, 0.44, -0.25, 0.12, 0.08, 0.7], 0x34373B, 0.6)
+  for s in [1.0, -1.0]
+    _bit(b, turn(cylinder(0.088, 0.035, 0x4A4E53), 0, 0, 90), s * 0.185, 0.385, 0.08, 0.65)
+    _bit(b, turn(cylinder(0.074, 0.032, 0x3A3D41), 0, 0, 90), s * 0.185, 0.41, -0.10, 0.6)
+    _bit(b, turn(cylinder(0.030, 0.045, 0x8A8E92), 0, 0, 90), s * 0.186, 0.385, 0.08, 0.7).metal = 0.8
+  end
+  for k in 8: _bit(b, turn(soft_box(0.35 - (0.02 if k == 7 else 0.0), 0.011, 0.20, 0.005, 1, 0x5A5E62), -14, 0, 0), 0, 0.515 + k * 0.021, 0.13 + k * 0.005, 0.5).metal = 0.6
+  _bit(b, turn(soft_box(0.30, 0.18, 0.165, 0.02, 1, 0x2A2C2F), -14, 0, 0), 0, 0.585, 0.147, 0.4)
+  _bit(b, turn(soft_box(0.33, 0.07, 0.185, 0.025, 0.9, 0x3C4044), -14, 0, 0), 0, 0.705, 0.175, 0.6)
+  _bit(b, turn(soft_box(0.30, 0.25, 0.035, 0.01, 1, 0x16181A), -10, 0, 0), 0, 0.565, 0.325, 0.25)
+  for k in 9: _bit(b, turn(box(0.27, 0.004, 0.004, 0x45494D), -10, 0, 0), 0, 0.465 + k * 0.024, 0.329 + k * 0.004, 0.5)
+  # exhaust
+  for x in [0.10, 0.035, -0.035, -0.10]: _pipe(b, [x, 0.60, 0.24, x * 1.02, 0.50, 0.375, x * 0.9, 0.33, 0.33, x * 0.6 - 0.02, 0.235, 0.18, -0.05, 0.225, 0.0], 0.0185, 0xA8A29A, 0.9)
+  _pipe(b, [-0.05, 0.225, 0.06, -0.06, 0.225, -0.15, -0.13, 0.27, -0.33, -0.185, 0.35, -0.47], 0.030, 0x9A958E, 0.9)
+  _pipe(b, [-0.186, 0.345, -0.45, -0.205, 0.50, -0.86], 0.058, 0x9EA2A6, 0.9)
+  _pipe(b, [-0.2045, 0.494, -0.845, -0.2065, 0.511, -0.89], 0.050, 0x1C1D1F, 0.3)
+  _pipe(b, [-0.1855, 0.340, -0.437, -0.188, 0.36, -0.49], 0.0605, 0x1C1D1F, 0.3)
+  # frame, swing arm, chain
+  _both(b, [0.045, 0.90, 0.385, 0.125, 0.79, 0.20, 0.165, 0.63, -0.08, 0.150, 0.42, -0.23], 0.023, 0x1E2022, 0.4)
+  _both(b, [0.140, 0.72, -0.06, 0.125, 0.765, -0.32, 0.080, 0.83, -0.66], 0.014, 0x1E2022, 0.4)
+  _both(b, [0.120, 0.42, -0.22, 0.128, 0.39, -0.42, 0.112, 0.316, -0.74], 0.027, 0x2A2C2F, 0.5)
+  _pipe(b, [0, 0.42, -0.40, 0, 0.72, -0.20], 0.030, 0xB02A20, 0.2)
+  for y in [0.36, 0.445]: _pipe(b, [0.098, y + 0.02, -0.20, 0.098, y - 0.06 + (0.085 if y > 0.4 else 0.0) * 0.3, -0.72], 0.007, 0x3A3A38, 0.6)
+  _bit(b, turn(cylinder(0.092, 0.006, 0x8E8A80), 0, 0, 90), 0.098, 0.316, -0.72, 0.5).metal = 0.8
+  # tank, seat, tail
+  _body(p, [0.905, 0.375, 0.060, 0.045, 0.8, 0.950, 0.29, 0.120, 0.085, 0.75, 0.955, 0.12, 0.168, 0.105, 0.72, 0.915, -0.04, 0.140, 0.092, 0.75, 0.850, -0.155, 0.085, 0.045, 0.8], color, 0.92)
+  _bit(b, cylinder(0.034, 0.012, 0x8C9094), 0, 1.057, 0.16, 0.8).metal = 0.9
+  for s in [1.0, -1.0]                         # what covers the radiator
+    g = _body(p, [0.86, 0.36, 0.022, 0.05, 0.7, 0.76, 0.375, 0.026, 0.075, 0.7, 0.62, 0.33, 0.024, 0.075, 0.7, 0.53, 0.27, 0.014, 0.04, 0.8], color, 0.9)
+    g.x = s * 0.160
+    g = _body(p, [0.755, -0.10, 0.014, 0.05, 0.7, 0.735, -0.22, 0.018, 0.062, 0.7, 0.785, -0.38, 0.012, 0.035, 0.8], color, 0.9)
+    g.x = s * 0.140
+  end
+  _body(b, [0.862, -0.115, 0.080, 0.028, 0.7, 0.822, -0.20, 0.115, 0.034, 0.65, 0.812, -0.36, 0.150, 0.040, 0.6, 0.845, -0.46, 0.138, 0.045, 0.6, 0.888, -0.55, 0.122, 0.040, 0.6, 0.900, -0.70, 0.092, 0.032, 0.65, 0.905, -0.78, 0.050, 0.016, 0.8], 0x17181A, 0.28)
+  _body(p, [0.775, -0.30, 0.118, 0.022, 0.7, 0.800, -0.48, 0.122, 0.034, 0.7, 0.845, -0.68, 0.098, 0.034, 0.7, 0.888, -0.86, 0.050, 0.016, 0.8], color, 0.9)
+  # behind: light, plate, blinkers
+  m._tail = add(m.model, put(soft_box(0.115, 0.034, 0.03, 0.01, 0.9, 0x7A0C0A), 0, 0.862, -0.850))
+  _pipe(b, [0, 0.82, -0.76, 0, 0.72, -0.88, 0, 0.62, -0.955], 0.012, 0x17181A, 0)
+  _bit(b, turn(box(0.20, 0.15, 0.004, 0xECECE6), 22, 0, 0), 0, 0.605, -0.968, 0.3)
+  _bit(b, turn(box(0.17, 0.020, 0.005, 0x202224), 22, 0, 0), 0, 0.583, -0.979, 0.3)
+  _bit(b, turn(box(0.10, 0.030, 0.005, 0x202224), 22, 0, 0), 0, 0.632, -0.959, 0.3)
+  _guard(b, 0.316, -0.72, 0.335, 0.075, -10, 62, 0x1C1D1F)
+  _both(b, [0.15, 0.40, -0.18, 0.27, 0.375, -0.165], 0.013, 0x2A2C2E, 0.5)
+  _both(b, [0.13, 0.56, -0.44, 0.24, 0.50, -0.45], 0.011, 0x2A2C2E, 0.5)
+  # in front
+  _both(f, [0.098, 0.300, 0.215, 0.098, 0.60, 0.082], 0.030, 0x2A2C2F, 0.4)
+  _both(f, [0.098, 0.56, 0.100, 0.098, 0.985, -0.088], 0.021, 0xB88A3C, 0.9)
+  _bit(f, turn(soft_box(0.26, 0.035, 0.075, 0.01, 1, 0x232527), 24, 0, 0), 0, 0.955, -0.075, 0.5)
+  _bit(f, turn(soft_box(0.25, 0.035, 0.070, 0.01, 1, 0x232527), 24, 0, 0), 0, 0.80, -0.005, 0.5)
+  _guard(f, 0.300, 0.22, 0.322, 0.068, -46, 38, color)
+  _pipe(f, [-0.37, 1.050, -0.215, -0.24, 1.075, -0.135, -0.10, 1.030, -0.070, 0.10, 1.030, -0.070, 0.24, 1.075, -0.135, 0.37, 1.050, -0.215], 0.0115, 0x2A2C2F, 0.6)
+  for s in [1.0, -1.0]
+    _pipe(f, [s * 0.375, 1.049, -0.218, s * 0.255, 1.072, -0.143], 0.0175, 0x121213, 0)
+    _pipe(f, [s * 0.225, 1.072, -0.100, s * 0.355, 1.045, -0.150], 0.005, 0x8A8E92, 0.8)
+    _pipe(f, [s * 0.215, 1.075, -0.125, s * 0.27, 1.16, -0.115, s * 0.315, 1.205, -0.115], 0.006, 0x1A1B1C, 0.3)
+    _bit(f, turn(soft_box(0.120, 0.072, 0.022, 0.03, 1, 0x1A1B1C), 6, 0, 0), s * 0.355, 1.215, -0.110, 0.5)
+    _bit(f, turn(soft_box(0.108, 0.060, 0.004, 0.026, 1, 0x9FB4C4), 6, 0, 0), s * 0.355, 1.214, -0.122, 0.98).metal = 1
+  end
+  g = add(f, turn(put(lathe([0, -0.085, 0.055, -0.075, 0.085, -0.045, 0.098, 0, 0.098, 0.028, 0.088, 0.030], 0x1C1D1F), 0, 0.885, 0.080), 90, 0, 0))
+  g.shine = 0.8
+  _bit(f, turn(soft_box(0.13, 0.085, 0.028, 0.012, 1, 0x141516), -42, 0, 0), 0, 1.030, 0.005, 0.7)
+  m._lamp = add(m._bars, turn(put(scale(sphere(0.088, 0xDCE4EA), 1, 0.30, 1), 0, 0.885, 0.104), 90, 0, 0))
+  _ends(m, p, b, f, [0.15, 0.805, -0.74], [0.165, 0.885, 0.045])
+end
+
+fn _scooter(m Moto, color)
+  b = group()
+  p = group()
+  f = group()
+  _wheel(m, m._bars, 0.225, 0.62 - 0.42, 0.225, 0.090, 3)
+  _wheel(m, m.model, 0.225, -0.62, 0.225, 0.100, 3)
+  # the shield before the legs, the floor, the body under the seat
+  _body(p, [0.925, 0.365, 0.075, 0.030, 0.7, 0.80, 0.405, 0.150, 0.036, 0.6, 0.62, 0.440, 0.195, 0.036, 0.6, 0.44, 0.435, 0.200, 0.034, 0.6, 0.31, 0.375, 0.180, 0.034, 0.6, 0.255, 0.26, 0.165, 0.036, 0.6], color, 0.92)
+  _body(b, [0.86, 0.330, 0.060, 0.018, 0.7, 0.72, 0.365, 0.125, 0.020, 0.6, 0.55, 0.392, 0.160, 0.020, 0.6, 0.40, 0.365, 0.160, 0.020, 0.6, 0.30, 0.28, 0.145, 0.020, 0.6], 0x2A2C2E, 0.35)
+  _body(p, [0.250, 0.32, 0.150, 0.030, 0.55, 0.240, 0.10, 0.170, 0.034, 0.55, 0.245, -0.14, 0.165, 0.036, 0.55], color, 0.9)
+  _body(b, [0.278, 0.29, 0.120, 0.008, 0.6, 0.276, 0.08, 0.145, 0.008, 0.6, 0.284, -0.09, 0.135, 0.008, 0.6], 0x1E1F21, 0.2)
+  _body(p, [0.46, -0.075, 0.105, 0.170, 0.62, 0.50, -0.16, 0.160, 0.205, 0.62, 0.53, -0.38, 0.195, 0.190, 0.65, 0.57, -0.62, 0.180, 0.150, 0.68, 0.61, -0.80, 0.130, 0.095, 0.75, 0.63, -0.90, 0.060, 0.045, 0.85], color, 0.92)
+  _body(b, [0.735, -0.075, 0.085, 0.022, 0.7, 0.755, -0.16, 0.125, 0.038, 0.62, 0.755, -0.36, 0.150, 0.044, 0.6, 0.785, -0.50, 0.142, 0.046, 0.6, 0.795, -0.68, 0.118, 0.038, 0.65, 0.790, -0.79, 0.070, 0.018, 0.8], 0x4A2E22, 0.35)
+  _pipe(b, [0.10, 0.745, -0.74, 0.11, 0.80, -0.86, 0.06, 0.815, -0.90, -0.06, 0.815, -0.90, -0.11, 0.80, -0.86, -0.10, 0.745, -0.74], 0.010, 0xC4C8CC, 0.95)
+  # engine beside the wheel, exhaust, step
+  _body(b, [0.245, -0.28, 0.05, 0.06, 0.7, 0.235, -0.45, 0.06, 0.075, 0.7, 0.225, -0.66, 0.055, 0.075, 0.7, 0.225, -0.75, 0.03, 0.04, 0.8], 0x55595D, 0.5).x = 0.115
+  _pipe(b, [-0.10, 0.17, -0.30, -0.125, 0.18, -0.45], 0.016, 0x8E8A84, 0.8)
+  _pipe(b, [-0.13, 0.19, -0.42, -0.145, 0.235, -0.80], 0.045, 0x2A2C2E, 0.5)
+  _guard(b, 0.225, -0.62, 0.255, 0.075, -100, -40, 0x1C1D1F)
+  # behind
+  m._tail = add(m.model, put(soft_box(0.115, 0.050, 0.04, 0.02, 0.9, 0x7A0C0A), 0, 0.655, -0.885))
+  _bit(b, turn(box(0.18, 0.13, 0.004, 0xECECE6), 14, 0, 0), 0, 0.48, -0.905, 0.3)
+  _bit(b, turn(box(0.15, 0.018, 0.005, 0x202224), 14, 0, 0), 0, 0.462, -0.913, 0.3)
+  _bit(b, turn(box(0.09, 0.026, 0.005, 0x202224), 14, 0, 0), 0, 0.505, -0.902, 0.3)
+  # what turns: fork, fender, handles
+  _guard(f, 0.225, 0.20, 0.252, 0.085, -78, 62, color)
+  _both(f, [0.075, 0.225, 0.20, 0.070, 0.42, 0.12], 0.020, 0x9A9EA2, 0.8)
+  _pipe(f, [0, 0.42, 0.10, 0, 0.98, -0.075], 0.030, 0x2A2C2F, 0.4)
+  _body(p, [1.005, 0.375, 0.050, 0.030, 0.8, 1.000, 0.425, 0.085, 0.052, 0.75, 0.985, 0.480, 0.082, 0.058, 0.8], color, 0.92)
+  _pipe(f, [-0.33, 1.000, -0.115, -0.16, 1.005, -0.045, 0, 1.000, -0.020, 0.16, 1.005, -0.045, 0.33, 1.000, -0.115], 0.018, 0xC4C8CC, 0.9)
+  for s in [1.0, -1.0]
+    _pipe(f, [s * 0.335, 0.999, -0.118, s * 0.225, 1.004, -0.072], 0.0195, 0x1A1B1C, 0)
+    _pipe(f, [s * 0.19, 1.005, -0.030, s * 0.31, 0.995, -0.070], 0.0045, 0xB4B8BC, 0.9)
+    _pipe(f, [s * 0.17, 1.015, -0.045, s * 0.215, 1.11, -0.045, s * 0.25, 1.155, -0.050], 0.005, 0xC4C8CC, 0.95)
+    g = _bit(f, turn(scale(cylinder(0.050, 0.016, 0xC4C8CC), 1.15, 1, 1), 96, 0, 0), s * 0.275, 1.19, -0.050, 0.8)
+    g.metal = 0.9
+    g = _bit(f, turn(scale(cylinder(0.044, 0.003, 0x9FB4C4), 1.15, 1, 1), 96, 0, 0), s * 0.275, 1.189, -0.060, 0.98)
+    g.metal = 1
+  end
+  _bit(b, turn(ring(0.066, 0.014, 0xC4C8CC), 90, 0, 0), 0, 0.985, 0.532, 0.9).metal = 0.9
+  m._lamp = add(m.model, turn(put(scale(sphere(0.062, 0xDCE4EA), 1, 0.35, 1), 0, 0.985, 0.530), 90, 0, 0))
+  _ends(m, p, b, f, [0.135, 0.635, -0.80], [0.165, 0.79, 0.035])
+end
+
+# The blinkers at their places x y z behind and in front, and everything joined into a few models
+fn _ends(m Moto, p Model, b Model, f Model, rear f64[], front f64[])
+  for s in [1.0, -1.0]
+    for k in 2
+      q = rear if k == 0 else front
+      _pipe(b if k == 0 else f, [0.04 * s, q[1], q[2] + (0.03 if k == 0 else -0.03), s * q[0], q[1], q[2]], 0.007, 0x1A1B1C, 0)
+      l = add(m.model if k == 0 else m._bars, put(soft_box(0.062, 0.030, 0.036, 0.013, 0.9, 0xC06A10), s * (q[0] + 0.02), q[1], q[2]))
+      l.shine = 0.9
+      push(m._blinkers, l)
+    end
+  end
+  m.painted = add(m.model, bake(p))
+  add(m.model, bake(b))
+  add(m._bars, bake(f))
+end
+
+fn moto(kind str, color) Moto
+  if kind != "naked" and kind != "scooter"
+    print("no motorcycle called", kind + "; there are: naked scooter")
+    exit(1)
+  end
+  m = new Moto
+  m.kind = kind
+  m.model = group()
+  m._wheels = new Model[0]
+  m._r = new f64[0]
+  m._z = new f64[0]
+  m._blinkers = new Model[0]
+  m.riders = new Person[0]
+  m.blink = ""
+  m.lit = true
+  m._bars = add(m.model, put(group(), 0, 0, 0.50 if kind == "naked" else 0.42))
+  if kind == "naked": _naked(m, color)
+  else: _scooter(m, color)
+  m.long_ = 2.05 if kind == "naked" else 1.80
+  show(m.model)
+  if len(_motos) == 0: each_frame3d(_all_motos)
+  push(_motos, m)
+  ret m
+end
+
+fn place_moto(m Moto, x f64, z f64, ry f64)
+  m.x = x
+  m.z = z
+  m.ry = ry
+  m._old_x = x
+  m._old_z = z
+  m._old_ry = ry
+  m.lean = 0
+  show_moto(m)
+end
+
+fn _seat_for(m Moto, n) f64[]
+  #                                          seat, its place, leaning, hand, foot, knees, on the ground
+  if m.kind == "naked": ret [[0.85, -0.30, 14, 0.315, 1.062, 0.32, 0.215, 0.39, -0.16, 12, 0.0], [0.925, -0.60, 10, 0.16, 1.02, -0.28, 0.20, 0.515, -0.45, 22, 0.0], [0.99, 0.02, 4, 0.22, 1.06, 0.33, 0.205, 0.55, -0.02, 34, 0.0]][n]
+  ret [[0.80, -0.32, 2, 0.285, 1.002, 0.335, 0.115, 0.290, 0.12, 14, 0.0], [0.835, -0.62, 6, 0.16, 0.95, -0.30, 0.20, 0.32, -0.30, 24, 0.0], [0.80, -0.02, 0, 0.18, 1.00, 0.34, 0.08, 0.290, 0.20, 10, 0.0]][n]
+end
+
+fn ride_moto(p Person, m Moto)
+  sit_astride(p, m.model, _seat_for(m, min(len(m.riders), 1)))
+  push(m.riders, p)
+end
+
+fn ride_moto_front(p Person, m Moto)
+  sit_astride(p, m.model, _seat_for(m, 2))
+  push(m.riders, p)
+end
+
+fn _all_motos(dt f64)
+  for m in _motos
+    if not m.model.visible: continue
+    m._time += dt
+    if m.speed != 0.0 and dt > 0.0
+      a = m.ry * 0.017453292519943295
+      m.x += sin(a) * m.speed * dt
+      m.z += cos(a) * m.speed * dt
+      m.ry += m.speed * tan(m.steer * 0.017453292519943295) / 1.4 * dt * 57.29577951308232
+    end
+    if dt > 0.0
+      a = m.ry * 0.017453292519943295
+      moved = (m.x - m._old_x) * sin(a) + (m.z - m._old_z) * cos(a)
+      if abs(moved) > 5.0: moved = 0
+      v = moved / dt
+      bent = m.ry - m._old_ry
+      while bent > 180.0: bent -= 360
+      while bent < -180.0: bent += 360
+      w = bent / dt * 0.017453292519943295
+      want = -max(min(atan2(v * w, 9.81) * 57.29577951308232, 38.0), -38.0)
+      m.lean += (want - m.lean) * (1 - exp(-dt / 0.18))
+      if m.speed == 0.0: m.steer += (max(min(atan2(w * 1.4, max(v, 1.0)) * 57.29577951308232, 30.0), -30.0) - m.steer) * (1 - exp(-dt / 0.12))
+      m._rolled += moved
+      m._rest = max(0.0, min(1.0, m._rest + (dt / 0.30 if abs(v) < 0.4 else -dt / 0.35)))
+      m._old_x = m.x
+      m._old_z = m.z
+      m._old_ry = m.ry
+    end
+    show_moto(m)
+  end
+end
+
+# Puts all parts to where they belong now
+fn show_moto(m Moto)
+  turn(put(m.model, m.x, 0, m.z), 0, m.ry, m.lean - 5 * m._rest)
+  m._bars.ry = m.steer
+  for i, w in m._wheels: w.rx = m._rolled / m._r[i] * 57.29577951308232
+  for i, p in m.riders
+    if i == 0: p._saddle[10] = m._rest
+  end
+  m._tail.color = 0xFF2015 if m.brake else 0xA01410
+  m._tail.glow = 3.5 if m.brake else 0.8 if m.lit else 0.0
+  m._lamp.glow = 2.2 if m.lit else 0.0
+  on = int(m._time * 2.8) % 2 == 0
+  for i, l in m._blinkers
+    left = i < 2
+    lit = on and (m.blink == "both" or m.blink == ("left" if left else "right"))
+    l.color = 0xFF9010 if lit else 0xC06A10
+    l.glow = 4.5 if lit else 0.0
+  end
+end

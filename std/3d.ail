@@ -49,6 +49,7 @@ struct Model
   _place f32[]              # 4x4 matrix, column after column: from the model to the world
   _was f32[]                # the same when the last picture was drawn
   who i32                   # its number, if it is somebody: see actor3d
+  no_shadow bool            # it throws none: a mark over a head, an arrow in the air
 end
 
 # A picture that lies on models. `file` is a .png or .jpg as bytes until it is first drawn.
@@ -1450,7 +1451,7 @@ fn _measure(mesh _Mesh)
 end
 
 fn _draw_all(m Model, shadow bool)
-  if not m.visible: ret
+  if not m.visible or shadow and m.no_shadow: ret
   if m._mesh != null
     if m.paint != null and m.paint.color.id == 0: _send_picture(m.paint.color)
     _bind(m._mesh)

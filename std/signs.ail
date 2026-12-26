@@ -8,8 +8,8 @@
 #   sign_paint("text:80")                  only its picture, for a model of your own: text:80 or text:10:24 white on black, for screens
 #   sign_known("3.24")                     false for signs that signs.txt does not have. The numbers are those of the road rules of Kazakhstan
 # One line of signs.txt: its number, then parts in the order of painting, 200 wide, 0 0 the middle, y downwards. $1 is what stood after the colon:
-#   warn give main stop ring no blue (shapes)  plate COLOR  name COLOR  disc COLOR x y r  bar COLOR x y x2 y2  tri COLOR x y x y x y ...  line WIDE COLOR x y x y ...
-#   all COLOR (no edge)  head COLOR x y to_x to_y wide  man COLOR x y high  car COLOR x y wide  text COLOR x y high WORD  ring3 COLOR  lanes COLOR $1
+#   warn give main stop ring no blue (shapes)  plate COLOR  name COLOR (100 x 34)  wide COLOR (100 x 50)  tall COLOR (66 x 100)  disc COLOR x y r  bar COLOR x y x2 y2  tri COLOR x y x y x y ...  line WIDE COLOR x y x y ...
+#   all COLOR (no edge)  head COLOR x y to_x to_y wide  man COLOR x y high  car COLOR x y wide  truck COLOR x y wide  bike COLOR x y wide  bus COLOR WINDOWS x y wide  text COLOR x y high WORD  ring3 COLOR  lanes COLOR $1
 use "std/3d"
 use "std/city"
 
@@ -71,6 +71,45 @@ fn _car_back(s Sheet3d, x f64, y f64, w f64, color)
   _poly(s, [x - 27 * k, y - 8 * k, x - 21 * k, y - 31 * k, x + 21 * k, y - 31 * k, x + 27 * k, y - 8 * k], 0xFFFFFF)
   _bar(s, x - 44 * k, y + 30 * k, x - 24 * k, y + 48 * k, color)
   _bar(s, x + 24 * k, y + 30 * k, x + 44 * k, y + 48 * k, color)
+end
+
+# From their side, looking to the left: x y the middle, w how long; back is the color of the windows
+fn _bus(s Sheet3d, x f64, y f64, w f64, color, back)
+  k = w / 100
+  _poly(s, [x - 50 * k, y + 16 * k, x - 50 * k, y - 4 * k, x - 45 * k, y - 22 * k, x + 47 * k, y - 22 * k, x + 50 * k, y - 18 * k, x + 50 * k, y + 16 * k], color)
+  _poly(s, [x - 46 * k, y - 3 * k, x - 42 * k, y - 17 * k, x - 33 * k, y - 17 * k, x - 33 * k, y - 3 * k], back)
+  for i in 4: _bar(s, x + (-29 + i * 19) * k, y - 17 * k, x + (-14 + i * 19) * k, y - 3 * k, back)
+  for q in [-29.0, 28.0]
+    _disc(s, x + q * k, y + 17 * k, 11 * k, back)
+    _disc(s, x + q * k, y + 17 * k, 9 * k, color)
+    _disc(s, x + q * k, y + 17 * k, 3.5 * k, back)
+  end
+end
+
+fn _truck(s Sheet3d, x f64, y f64, w f64, color)
+  k = w / 100
+  _bar(s, x - 24 * k, y - 26 * k, x + 50 * k, y + 14 * k, color)
+  _poly(s, [x - 50 * k, y + 14 * k, x - 50 * k, y - 1 * k, x - 43 * k, y - 16 * k, x - 28 * k, y - 16 * k, x - 28 * k, y + 14 * k], color)
+  for q in [-37.0, 20.0, 38.0]
+    _disc(s, x + q * k, y + 16 * k, 10.5 * k, _WHITE)
+    _disc(s, x + q * k, y + 16 * k, 8.5 * k, color)
+  end
+end
+
+fn _bike(s Sheet3d, x f64, y f64, w f64, color)
+  k = w / 100
+  for q in [-29.0, 29.0]
+    p = new f64[0]
+    for i in 25
+      push(p, x + (q + 19 * cos(i * 0.2618)) * k)
+      push(p, y + (14 + 19 * sin(i * 0.2618)) * k)
+    end
+    _stroke(s, p, 5 * k, color)
+  end
+  _stroke(s, [x + 29 * k, y + 14 * k, x + 15 * k, y - 14 * k, x - 16 * k, y - 10 * k, x + 2 * k, y + 14 * k, x + 15 * k, y - 14 * k], 5 * k, color)
+  _stroke(s, [x + 29 * k, y + 14 * k, x + 2 * k, y + 14 * k], 5 * k, color)
+  _stroke(s, [x - 29 * k, y + 14 * k, x - 15 * k, y - 22 * k, x - 24 * k, y - 26 * k], 5 * k, color)
+  _stroke(s, [x + 8 * k, y - 20 * k, x + 24 * k, y - 20 * k], 6 * k, color)
 end
 
 # Arrows of a lane: l left, s straight, r right, u back
@@ -186,7 +225,17 @@ fn _sign_picture(line str) Picture3d
     elif k == "name"
       for q in [s, m]: _bar(q, -99, -34, 99, 34, 0x101010 if q == s else _WHITE)
       _bar(s, -96, -31, 96, 31, _color_of(w[1]))
-    elif k == "disc": _disc(s, v[1], v[2], v[3], c)
+    elif k == "disc"
+      _disc(s, v[1], v[2], v[3], c)
+      if v[3] > 90: _disc(m, 0, 0, v[3], _WHITE)
+    elif k == "tall" or k == "wide"
+      x = 66.0 if k == "tall" else 99.0
+      y = 99.0 if k == "tall" else 50.0
+      for q in [s, m]: _bar(q, -x, -y, x, y, _WHITE if q == m or k == "tall" else 0x101010)
+      _bar(s, -x + 3, -y + 3, x - 3, y - 3, c)
+    elif k == "bus": _bus(s, v[2], v[3], v[4], c, _color_of(w[2]))
+    elif k == "truck": _truck(s, v[1], v[2], v[3], c)
+    elif k == "bike": _bike(s, v[1], v[2], v[3], c)
     elif k == "all"
       _bar(s, -100, -100, 100, 100, c)
       _bar(m, -100, -100, 100, 100, _WHITE)
@@ -263,10 +312,13 @@ fn sign(code str, r f64) Model
   m.glow = 0.26
   k = split(code, ".")[0]                       # its gray back
   let b Model = null
-  if k == "1" or k == "learner": b = put(triangles([-0.98 * r, -0.74 * r, 0, 0, 0.96 * r, 0, 0.98 * r, -0.74 * r, 0], 0x8A8E92), 0, 0, -0.01)
+  if k == "1" or k == "learner" or code[:3] == "2.3": b = put(triangles([-0.98 * r, -0.74 * r, 0, 0, 0.96 * r, 0, 0.98 * r, -0.74 * r, 0], 0x8A8E92), 0, 0, -0.01)
   elif code == "2.4": b = put(triangles([-0.98 * r, 0.74 * r, 0, 0.98 * r, 0.74 * r, 0, 0, -0.96 * r, 0], 0x8A8E92), 0, 0, -0.01)
   elif code == "2.1": b = turn(put(box(1.36 * r, 1.36 * r, 0.012, 0xB4B8BC), 0, 0, -0.012), 0, 0, 45)
-  elif k == "3" or k == "4": b = turn(put(cylinder(0.95 * r, 0.012, 0x8A8E92), 0, 0, -0.012), 90, 0, 0)
+  elif k == "3" or k == "4" or code == "2.5": b = turn(put(cylinder(0.95 * r, 0.012, 0x8A8E92), 0, 0, -0.012), 90, 0, 0)
+  elif code == "5.12" or code == "5.38" or code == "6.3": b = put(box(1.28 * r, 1.94 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  elif code == "5.22a": b = put(box(1.96 * r, 0.98 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  elif code[:4] == "7.13": b = put(box(1.80 * r, 1.80 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   elif k == "7" or code[:4] == "5.22": b = put(box(1.96 * r, 0.66 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   else: b = put(box(1.82 * r, 1.82 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   add(g, b)
@@ -279,10 +331,15 @@ fn sign_on_post(codes str, r f64) Model
   y = 2.2 + r
   for i in len(all)
     code = all[len(all) - 1 - i]
-    small = code[:2] == "7."
-    if i > 0: y += r * (0.38 if small else 1.0)
-    add(g, put(sign(code, r), 0, y, 0.05))
-    y += r * (0.38 if small else 1.03)
+    main_road = code[:4] == "7.13"
+    q = 0.60 if main_road else 0.38 if code[:2] == "7." else 1.0      # how much of r it is high
+    if i > 0: y += r * q
+    add(g, put(sign(code, r * 0.64 if main_road else r), 0, y, 0.05))
+    y += r * (q + 0.03)
+  end
+  if all[0][:4] == "5.22" and len(all) == 1              # a wide board stands on two
+    for f in [1.0, -1.0]: add(g, put(cylinder(0.04, y - r * 0.52, 0x9A9EA2), f * r * 0.62, (y - r * 0.52) / 2, 0)).metal = 0.6
+    ret g
   end
   add(g, put(cylinder(0.04, y, 0x9A9EA2), 0, y / 2, 0)).metal = 0.6
   ret g

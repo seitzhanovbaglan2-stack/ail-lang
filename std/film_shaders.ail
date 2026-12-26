@@ -190,7 +190,7 @@ const _MODEL_LIGHT = ("float ex=0.;if(rain.z!=0.&&abs(pattern-4.)>.5&&abs(patter
   "if(flat_>.5){vec2 G=vec2(0.);for(int l=0;l<2;l++){vec2 t=w.xz*(l==0?3.1:4.7)+float(l)*7.3,i=floor(t);float s=hash(vec3(i,float(l)+3.)),T=time*(1.3+s*.5)+s*9.,a=fract(T);vec2 c2=vec2(hash(vec3(i,floor(T))),hash(vec3(i.yx,floor(T)+5.)))*.5+.25,q2=fract(t)-c2;" +
   "float r=length(q2)+.0001,wv=sin((r-a*.42)*46.)*smoothstep(.09,.0,abs(r-a*.42))*(1.-a)*(1.-a);G+=q2/r*wv;}n=normalize(n+vec3(G.x,0.,G.y)*.34*(.35+.65*max(pool,step(8.5,pattern)*step(pattern,9.5)))*SEEN(5.)*max(pool,.25+smoothstep(.7,.95,sh)));}" +
   "else if(sh>.75&&n.y<.8){vec2 t=u*vec2(34.,26.),i=floor(t);float s=hash(vec3(i,7.));vec2 q2=fract(t)-.5-(vec2(s,fract(s*17.))-.5)*.5;h+=smoothstep(.32*s,.0,length(q2))*.0035*W*SEEN(26.);}}" +
-  "else{float k=smoothstep(.30,.62,normalize(v).y+(noise(w*3.)-.5)*.35)*ex*smoothstep(0.,.3,-rain.z*1.3-noise(w*1.7)*.3);if(gl>=1.)k=0.;float f=noise(w*60.);c=mix(c,vec3(.80,.84,.90)*(.9+.1*f),k);sh=mix(sh,.25+.55*step(.95,f)*SEEN(60.),k);me*=1.-k;h=mix(h,noise(w*5.)*.02,k);fuzz=mix(fuzz,.2,k);}}" +
+  "else{float k=smoothstep(.30,.62,normalize(v).y+(noise(w*3.)-.5)*.35)*ex*smoothstep(0.,.3,-rain.z*1.3-noise(w*1.7)*.3);if(gl>=1.)k=0.;float th=1.;if(rain.z>-.5){k*=step(shine,.8)*smoothstep(2.3,2.7,length(eye-w))*(thin>0.?.35:1.);th=.74;if(pattern>35.5&&pattern<38.5)k*=smoothstep(.43,.56,fbm(vec3(w.xz*.62,4.)))*.92;}float f=noise(w*60.);c=mix(c,vec3(.80,.84,.90)*(.9+.1*f)*th,k);sh=mix(sh,.25+.55*step(.95,f)*SEEN(60.),k);me*=1.-k;h=mix(h,noise(w*5.)*.02,k);fuzz=mix(fuzz,.2,k);}}" +
   "if(h!=0.)n=bump(n,h*1.);float r=clamp(1.-sh,.04,1.),a=r*r;vec3 f=mix(vec3(.04),c,me),d=c*(1.-me)*pow(1.-clear,3.);" +
   "vec3 y;if(hm>1.5){float l1=lit_at((shade*vec4(w+sun*.012+N0*.004,1.)).xyz,.6);y=strand(TH,n,e,sun,c)*sunny*l1;}else if(hm>.5){f*=.7;float x0=dot(N0,sun),x1=dot(n,sun),l0=0.,l1=0.;if(x0>0.)l1=lit(x0);if(x0>-.45&&x0<.35)l0=lit_at((shade*vec4(w+sun*.05+N0*.02,1.)).xyz,.7);l0=x0<.35?mix(l0,l1,smoothstep(.05,.35,x0)):l1;" +
   "vec3 wr=vec3(.36,.15,.09),nd=(mix(vec3(x1),vec3(x0),vec3(.80,.50,.30))+wr)/(1.+wr);nd=max(nd,0.);nd*=mix(vec3(1.),smoothstep(vec3(0.),wr*2.2,nd),.45);y=d*nd*sunny*l0*(.55+.45*oc)+beam(n,e,sun,vec3(0.),f,a)*sunny*l1*oc;}" +
@@ -215,7 +215,7 @@ const NATURE_PIXEL = _MODEL_HEAD + _NATURE_TOP + _MODEL_MAIN + _NATURE + _MODEL_
 const _SEEDS = ("uniform sampler2D seeds;float quick(vec3 p){vec3 i=floor(p),f=p-i;f=f*f*(3.-2.*f);vec2 g=texture2D(seeds,(i.xy+vec2(37.,239.)*i.z+f.xy+.5)/256.).yx;return mix(g.x,g.y,f.z);}" +
   "float quick4(vec3 p){float a=.5,s=0.;for(int i=0;i<4;i++){s+=a*quick(p);p=p*2.03+7.1;a*=.5;}return s/.9375;}\n#define noise quick\n#define fbm quick4\n")
 
-# What lies on the ground of a street. 36 asphalt: the color tells how wide the roads are (see std/road), 37 paving stones, 38 white paint on asphalt, 39 a lawn, 40 a kerb
+# What lies on the ground of a street. 36 asphalt: the color tells how wide the roads are (see std/road), 37 paving stones, 38 white paint on asphalt, 39 a lawn (a green color: a kept one), 40 a kerb
 const _LAND = ("float ln(float d,float w,float a){return clamp((w-abs(d))/a+.5,0.,1.)*min(1.,w*2.2/a);}" +
   "vec3 tar(vec3 o,float r1,float r3){return vec3(.092,.091,.089)*(.62+.62*r1)*(.66+.68*r3);}")
 const _LAND_LOOK = ("{vec2 g=o.xz;float a=z*.8+.003,r1=fbm(vec3(g*.23,2.)),r0=fbm(vec3(g*.045,9.)),r3=mix(.5,noise(vec3(g*61.,1.)),SEEN(61.))*.6+mix(.5,noise(vec3(g*23.,4.)),SEEN(23.))*.4;" +
@@ -231,7 +231,7 @@ const _LAND_LOOK = ("{vec2 g=o.xz;float a=z*.8+.003,r1=fbm(vec3(g*.23,2.)),r0=fb
   "c*=(.60+.34*r1+.30*r0)*(.82+.30*t)*(.86+.26*r3);c=mix(c*(.42+.3*r3),c,k);c*=1.-.35*smoothstep(.58,.75,fbm(vec3(g*.55,6.)));h=(k*.004+t*.0015+r3*.0012)*SEEN(9.);sh=.16;}" +
   "else if(pattern<38.5){float w1=fbm(vec3(g*1.3,3.))*.55+r3*.45,w2=smoothstep(.27,.47,w1+.10*r0),dirt=.62+.38*fbm(vec3(g*.7,8.));c=mix(tar(o,r1,r3)*1.3,c*dirt*(.86+.2*r3),mix(.85,w2,SEEN(5.))*.94);h=(r3*.003+w2*.001)*SEEN(23.);sh=.24;}" +
   "else if(pattern<39.5){float f=mix(.5,noise(vec3(g*vec2(41.,37.),2.)),SEEN(41.)),f2=mix(.5,noise(vec3(g*11.,5.)),SEEN(11.)),dr=smoothstep(.42,.72,fbm(vec3(g*.35,7.))+.12*(f2-.5)),ba=smoothstep(.66,.76,fbm(vec3(g*.9,3.))+.10*f2);" +
-  "vec3 gr=mix(vec3(.060,.082,.026),vec3(.155,.145,.062),dr)*(.38+.66*f+.52*f2)*(.75+.5*r0);c=mix(gr,vec3(.135,.108,.078)*(.6+.7*f),ba*.75);h=(f*.03+f2*.05)*SEEN(5.);fuzz=.35*(1.-ba);sh=.08;}" +
+  "vec3 gr=mix(vec3(.060,.082,.026),vec3(.155,.145,.062),dr)*(.38+.66*f+.52*f2)*(.75+.5*r0);if(color.g>color.r*1.5){gr=mix(vec3(.062,.098,.026),vec3(.105,.130,.042),dr*.7)*(.42+.62*f+.44*f2)*(.90+.2*r0);ba*=.10;}c=mix(gr,vec3(.135,.108,.078)*(.6+.7*f),ba*.75);h=(f*.03+f2*.05)*SEEN(5.);fuzz=.35*(1.-ba);sh=.08;}" +
   "else{vec2 J=abs(fract(abs(o.xz)+.7)-.5);float j=q.y>.6?min(J.x,J.y):abs(fract(u.x+.5)-.5);c*=(.62+.40*fbm(o*2.1))*(.82+.34*r3);c*=1.-.55*ln(j,.008,a);c*=mix(.62,1.,smoothstep(-.02,.12,o.y+.05*(r1-.5)));h=r3*.002;sh=.15;}}")
 const GROUND_PIXEL = (_MODEL_HEAD + _SEEDS + _LAND + _MODEL_MAIN + _LAND_LOOK + _MODEL_LIGHT)
 

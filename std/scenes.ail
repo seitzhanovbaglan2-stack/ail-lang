@@ -9,7 +9,7 @@
 #                             desert: a straight road from the hills at z -600;  winter: a way between firs, best with weather("snow");  hill: high grass and a fence
 #   traffic(6)                cars that drive by themselves and stop at red lights      crowd(10)   people who walk around
 #   thing("bench", x, z, 90)  one thing on the ground, looking to 90 degrees (0 looks to +z). A solid for std/physics; it gives back the model
-#      outside: house cottage building tree pine birch palm bush flowers rock fence bench lamp traffic_light bin bus_stop well haystack fountain
+#      outside: house cottage building tree pine birch palm bush flowers rock fence bench lamp traffic_light bin bus_stop shelter fuel_station playground panel_house well haystack fountain
 #               log (to sit on) tent yurt (a Kazakh felt house, 6 m wide, its door to +z) campfire crate barrel cone ball umbrella sunbed boat
 #      inside:  table chair sofa armchair bed shelf desk tv floor_lamp plant rug picture kitchen fridge
 #      crate barrel cone ball chair and bin fall over when something hits them; the other things stand fast
@@ -389,28 +389,76 @@ fn _make_tree(t _Thing, kind)                 # 0 broad, 1 birch
   _hard(t, 0.4, 3, 0.4, 0, 0, 0)
 end
 
-# Trees far away, close together along places x z x z ...: a belt that hides where the ground ends. high: metres. It is one model, light to draw.
+# Leaves of a tree seen from far: small pieces around a place, bright where they look away from the middle mx my mz
+fn _leafy(d f32[], x f64, y f64, z f64, rx f64, ry f64, many, size f64, mx f64, my f64, mz f64)
+  let p f64[9]
+  for i in many
+    u = _between(-0.6, 1)
+    a = _any() * 6.2832
+    q = sqrt(max(1 - u * u, 0.0))
+    let o f64[] = [q * sin(a), u, q * cos(a)]
+    f = _between(0.72, 1.12)
+    for k in 9: p[k] = [x, y, z][k % 3] + o[k % 3] * f * (ry if k % 3 == 1 else rx) + _between(-1, 1) * size
+    let e f64[] = [p[3] - p[0], p[4] - p[1], p[5] - p[2], p[6] - p[0], p[7] - p[1], p[8] - p[2]]
+    out = (e[1] * e[5] - e[2] * e[4]) * o[0] + (e[2] * e[3] - e[0] * e[5]) * o[1] + (e[0] * e[4] - e[1] * e[3]) * o[2] > 0
+    for k in ([0, 1, 2] if out else [0, 2, 1])
+      nx = (p[k * 3] - mx) / rx * 0.5 + o[0]
+      ny = (p[k * 3 + 1] - my) / ry * 0.4 + o[1] + 0.2
+      nz = (p[k * 3 + 2] - mz) / rx * 0.5 + o[2]
+      l = max(sqrt(nx * nx + ny * ny + nz * nz), 0.01)
+      for v in [p[k * 3], p[k * 3 + 1], p[k * 3 + 2], nx / l, ny / l, nz / l]: push(d, v)
+    end
+  end
+end
+
+# Trees far away, close together along places x z x z ...: a belt that hides where the ground ends. high: metres. It is two models, light to draw.
 fn far_trees(p f64[], high f64) Model
-  solid = new f32[0]
-  c = _Crown(new f32[0], new f32[0], new i32[0])
+  let kinds f32[][] = [new f32[0], new f32[0]]                  # with leaves, with needles
   for i in len(p) / 2 - 1
     dx = p[i * 2 + 2] - p[i * 2]
     dz = p[i * 2 + 3] - p[i * 2 + 1]
     l = sqrt(dx * dx + dz * dz)
-    n = int(l / (high * 0.42)) + 1
+    n = int(l / (high * 0.23)) + 1
+    wood = _any()                                               # here more of these, there more of those
     for k in n
       w = (k + _any()) / n
       x = p[i * 2] + dx * w - dz / l * _between(-0.6, 0.6) * high
       z = p[i * 2 + 1] + dz * w + dx / l * _between(-0.6, 0.6) * high
-      h = high * _between(0.65, 1.1)
-      _blob(solid, x, h * 0.33, z, h * 0.36, h * 0.36)
-      for q in 4: _blob(solid, x + _between(-0.24, 0.24) * h, h * (0.46 + q * 0.12), z + _between(-0.24, 0.24) * h, h * _between(0.15, 0.24), h * _between(0.13, 0.20))
-      _tuft(c, x, h * 0.55, z, h * 0.95, 22, h * 0.17, x, h * 0.2, z, h * 0.8)
+      h = high * _between(0.62, 1.1)
+      if sin(w * 9 + wood * 6) + _between(-0.8, 0.8) > 0.1
+        d = kinds[1]
+        _branch(d, [x, 0, z, h * 0.07, x, h * 0.45, z, h * 0.055, x, h * 0.85, z, h * 0.016, x, h * 1.04, z, h * 0.004])
+        wide = _between(0.16, 0.24)
+        for q in 11                                             # branches hang in rings, each one a piece with its tip outside
+          up = 0.10 + q * 0.085
+          for j in 10
+            a = (j + _any()) * 0.62832 + q
+            r = h * wide * pow(1.04 - up, 0.85) * _between(0.75, 1.15)
+            b = h * wide * (1.04 - up) * 0.55
+            y = h * (up + _between(-0.02, 0.02))
+            let v f64[] = [x + sin(a) * r, y - r * 0.22, z + cos(a) * r, x + sin(a + 0.6) * b * 0.8, y + h * 0.075, z + cos(a + 0.6) * b * 0.8, x + sin(a - 0.6) * b * 0.8, y + h * 0.075, z + cos(a - 0.6) * b * 0.8]
+            for k in 3: for f in [v[k * 3], v[k * 3 + 1], v[k * 3 + 2], sin(a) * 0.86, 0.5 if k > 0 else 0.1, cos(a) * 0.86]: push(d, f)
+          end
+        end
+      else
+        d = kinds[0]
+        slim = _between(0.75, 1.15)
+        _leafy(d, x, h * 0.24, z, h * 0.22 * slim, h * 0.26, 34, h * 0.085, x, h * 0.3, z)
+        _blob(d, x, h * 0.30, z, h * 0.15 * slim, h * 0.30)
+        for q in 6
+          up = 0.40 + q * 0.095
+          far = (0.22 - q * 0.034) * slim
+          px = x + _between(-1, 1) * far * h
+          pz = z + _between(-1, 1) * far * h
+          r = h * _between(0.12, 0.17)
+          _blob(d, px, h * up, pz, r * 0.45, r * 0.45)
+          _leafy(d, px, h * up, pz, r * 0.9, r * 0.8, 24, h * 0.075, x, h * 0.45, z)
+        end
+      end
     end
   end
   g = show(group())
-  surface(add(g, mesh3d(solid, 0x46522E)), "leaves")
-  add(g, painted3d(c.points, c.at, c.order, copy_paint(_twig_paint(0), 0x808468)))
+  for i in 2: if len(kinds[i]) > 0: surface(add(g, mesh3d(kinds[i], 0x4B5A2F if i == 0 else 0x344428)), "leaves")
   ret g
 end
 
@@ -721,6 +769,58 @@ fn _make_building(t _Thing)
   _hard(t, 13, h + 0.4, 11, 0, 0, 0)
 end
 
+# A window that shows only what it mirrors
+fn _pane(g Model, w f64, h f64, d f64, x f64, y f64, z f64, color): _box(g, w, h, d, x, y, z, color, "").shine = 0.95
+
+# A long house of concrete panels, nine floors, 38 m wide: its doors look to +z
+fn _make_panel_house(t _Thing)
+  g = t.model
+  floors = 9
+  h = floors * 2.8 + 1.3
+  _box(g, 38, h, 12, 0, 0, 0, 0xB9B4A8, "stone")
+  _box(g, 38.3, 0.9, 12.3, 0, 0, 0, 0x77736C, "stone")
+  _box(g, 38.4, 0.7, 12.4, 0, h, 0, 0x8F8B82, "stone")
+  for q in 4: _box(g, 3, 2.2, 3.6, -14 + q * 9.4, h + 0.7, -1, 0xA8A398, "stone")
+  for side in [1.0, -1.0]
+    z = 6.0 * side
+    for i in floors
+      y = 1.2 + i * 2.8
+      _box(g, 38.02, 0.045, 0.03, 0, y - 0.05, z, 0x6E6A62, "")          # the joints between the panels
+      for k in 12
+        x = -17.4 + k * 3.16
+        stairs = side > 0 and k % 6 == 3
+        balcony = k % 6 == 1 or k % 6 == 5
+        if i == 0: _box(g, 0.045, h - 1.2, 0.03, x - 1.58, 1.2, z, 0x6E6A62, "")
+        if stairs
+          if i > 0: _pane(g, 1.3, 1.2, 0.05, x, y - 0.35, z, 0x2B3238)
+          continue
+        end
+        if balcony                                       # closed ones, each family's its own way
+          c = [0x4E7F86, 0xA9A79E, 0x5B8C8A, 0x8E9A9C][(k * 5 + i * 3) % 4]
+          _box(g, 2.9, 1.05, 0.95, x, y - 0.1, z + 0.47 * side, 0x5C9094 if (k / 6 + i) % 5 != 2 else c, "")
+          _pane(g, 2.84, 1.45, 0.86, x, y + 0.95, z + 0.45 * side, 0x39444C)
+          for q in 5: _box(g, 0.06, 1.45, 0.04, x - 1.42 + q * 0.71, y + 0.95, z + 0.90 * side, 0xD9D9D4, "")
+          _box(g, 2.96, 0.10, 1.0, x, y + 2.40, z + 0.48 * side, 0xC4C0B6, "")
+          continue
+        end
+        _box(g, 1.76, 1.52, 0.05, x, y + 0.72, z, 0xDADAD5, "")
+        _pane(g, 1.58, 1.34, 0.07, x, y + 0.81, z, 0x2F3840 if (k * 7 + i * 5) % 4 != 0 else 0x6A6F70)
+        for q in 2: _box(g, 0.06, 1.34, 0.09, x - 0.26 + q * 0.55, y + 0.81, z, 0xDADAD5, "")
+        _box(g, 1.9, 0.05, 0.22, x, y + 0.68, z + 0.08 * side, 0x9EA2A4, "metal")
+        if (k * 11 + i * 7) % 9 == 0: _box(g, 0.8, 0.55, 0.32, x + 1.25, y + 0.25, z + 0.18 * side, 0xD0D0CA, "metal")
+      end
+    end
+  end
+  for k in 2                                             # the doors
+    x = -17.4 + (3 + k * 6) * 3.16
+    _box(g, 1.5, 2.3, 0.12, x, 0.15, 6.03, 0x4A3A30, "metal")
+    _box(g, 2.9, 0.16, 1.7, x, 2.75, 6.8, 0x8A867C, "stone")
+    _box(g, 2.7, 0.18, 1.6, x, 0, 6.8, 0x8A867C, "stone")
+    for f in [1.0, -1.0]: _box(g, 0.12, 2.6, 0.12, x + f * 1.3, 0.15, 7.5, 0x7A7E80, "metal")
+  end
+  _hard(t, 38, h, 12, 0, 0, 0)
+end
+
 fn _make_small(t _Thing, name str) bool
   g = t.model
   if name == "fence"
@@ -764,6 +864,97 @@ fn _make_small(t _Thing, name str) bool
     for s in 2: _box(g, 0.06, 0.45, 0.25, -1.3 + s * 1.8, 0, -0.35, 0x303338, "metal")
     _hard(t, 3.6, 2.4, 0.12, 0, 0, -0.6)
     _hard(t, 2.3, 0.5, 0.36, -0.4, 0, -0.35)
+  elif name == "shelter"                         # a bus stop of glass; who waits looks to +z
+    for f in [1.0, -1.0]
+      for q in 2: _box(g, 0.07, 2.35 - q * 0.05, 0.07, f * 1.9, 0, -0.72 + q * 1.25, 0x9EA3A6, "metal")
+      _box(g, 0.07, 0.07, 1.4, f * 1.9, 2.30, -0.1, 0x9EA3A6, "metal")
+      _box(g, 0.03, 1.55, 1.10, f * 1.9, 0.45, -0.10, 0x9FB4BA, "").clear = 0.82
+    end
+    for k in 2: _box(g, 3.8, 0.06, 0.06, 0, 0.40 + k * 1.62, -0.72, 0x9EA3A6, "metal")
+    for k in 3: _box(g, 0.05, 1.6, 0.05, -0.95 + k * 0.95, 0.42, -0.72, 0x9EA3A6, "metal")
+    for k in 4: _box(g, 0.90, 1.55, 0.02, -1.42 + k * 0.95, 0.44, -0.72, 0x9FB4BA, "").clear = 0.82
+    for k in 9                                           # the roof is bent
+      a = (k - 4) * 0.13
+      m = add(g, turn(put(box(4.0, 0.025, 0.24, 0x8FA6AE), 0, 2.36 + cos(a) * 1.6 - 1.38, -0.08 + sin(a) * 1.75), a * 57.3, 0, 0))
+      m.clear = 0.55
+      m.shine = 0.9
+    end
+    for x in [-1.9, 0.0, 1.9]: for k in 8
+      a = (k - 3.5) * 0.13
+      add(g, turn(put(box(0.05, 0.05, 0.24, 0x9EA3A6), x, 2.33 + cos(a) * 1.6 - 1.38, -0.08 + sin(a) * 1.75), a * 57.3, 0, 0)).metal = 0.5
+    end
+    _soft(g, 2.6, 0.06, 0.38, 0, 0.45, -0.42, 0x9A7248, "wood")
+    for f in [1.0, -1.0]: _box(g, 0.06, 0.45, 0.28, f * 1.0, 0, -0.42, 0x6E7375, "metal")
+    _hard(t, 3.8, 2.4, 0.12, 0, 0, -0.72)
+    _hard(t, 2.6, 0.5, 0.38, 0, 0, -0.42)
+  elif name == "fuel_station"                    # a roof over four pumps, a shop behind it, a board with prices; cars come along x, the shop is at -z
+    for f in [1.0, -1.0]
+      _box(g, 0.45, 4.9, 0.45, f * 5.2, 0.15, 0, 0xD4D8DA, "metal")
+      _box(g, 6.2, 0.16, 1.5, f * 5.2, 0, 0, 0xA9A69E, "stone")
+      for q in [1.7, -1.7]                               # a pump
+        x = f * 5.2 + q
+        _soft(g, 0.95, 1.75, 0.55, x, 0.16, 0, 0xE6E8E8, "metal")
+        _box(g, 0.97, 0.30, 0.57, x, 1.55, 0, 0x157A5A, "")
+        for s in [1.0, -1.0]
+          _pane(g, 0.62, 0.34, 0.02, x, 1.12, 0.28 * s, 0x15191C)
+          for k in 3: _box(g, 0.07, 0.34, 0.09, x - 0.25 + k * 0.25, 0.62, 0.30 * s, [0x202224, 0x157A5A, 0xC03028][k], "plastic")
+        end
+      end
+    end
+    _box(g, 19, 0.95, 9.5, 0, 5.0, 0, 0xEDEFEE, "metal")
+    _box(g, 19.1, 0.34, 9.6, 0, 5.32, 0, 0x157A5A, "metal")
+    _box(g, 18.6, 0.05, 9.1, 0, 4.97, 0, 0xF4F4F0, "")
+    for k in 8: _bulb(g, put(box(0.9, 0.05, 0.5, 0), -6.6 + k % 4 * 4.4, 4.95, 2.2 - k / 4 * 4.4))
+    _box(g, 15, 3.6, 6.5, 0, 0, -12.5, 0xDCDCD6, "stone")
+    _box(g, 15.3, 0.5, 6.8, 0, 3.6, -12.5, 0x157A5A, "metal")
+    _pane(g, 9.5, 2.3, 0.06, -1.6, 0.35, -9.24, 0x2A3439)
+    for k in 7: _box(g, 0.07, 2.3, 0.10, -6.3 + k * 1.58, 0.35, -9.22, 0xC8CCCE, "metal")
+    _pane(g, 1.7, 2.4, 0.10, 5.0, 0.05, -9.22, 0x39454B)
+    _box(g, 1.5, 6.2, 0.5, 13.0, 0, 5.4, 0x157A5A, "metal")              # the board
+    _box(g, 1.54, 0.95, 0.54, 13.0, 5.05, 5.4, 0xF2F2EE, "")
+    for k in 4
+      _box(g, 1.30, 0.62, 0.54, 13.0, 1.35 + k * 0.85, 5.4, 0x10181A, "")
+      for q in 3: _box(g, 0.13, 0.34, 0.56, 13.05 + q * 0.2, 1.49 + k * 0.85, 5.4, 0xF0E6B0, "")
+    end
+    _hard(t, 15, 3.6, 6.5, 0, 0, -12.5)
+    for f in [1.0, -1.0]: _hard(t, 5, 1.9, 0.6, f * 5.2, 0, 0)
+  elif name == "playground"                      # 16 x 12 m of sand with a slide, swings, a sandpit and benches in a low fence
+    _box(g, 16, 0.05, 12, 0, 0, 0, 0xB79A6A, "sand")
+    for f in [1.0, -1.0]
+      _box(g, 16.2, 0.22, 0.16, 0, 0, f * 6, 0xA8A49A, "stone")
+      _box(g, 0.16, 0.22, 12.2, f * 8, 0, 0, 0xA8A49A, "stone")
+      for k in 9: _box(g, 0.07, 0.75, 0.07, -8 + k * 2.0, 0.1, f * 6, 0x5E6A58, "metal")
+      for k in 7: _box(g, 0.07, 0.75, 0.07, f * 8, 0.1, -6 + k * 2.0, 0x5E6A58, "metal")
+      for y in [0.42, 0.78]
+        _box(g, 16, 0.05, 0.05, 0, y, f * 6, 0x5E6A58, "metal")
+        _box(g, 0.05, 0.05, 12, f * 8, y, 0, 0x5E6A58, "metal")
+      end
+    end
+    for k in 4: _pole(g, 0.07, 0.07, 3.0, 3.6 + k % 2 * 1.5, 0, -1.9 + k / 2 * 1.5, 0x2F6EA8, "metal")
+    _box(g, 1.6, 0.10, 1.6, 4.35, 1.45, -1.15, 0xC48A3A, "wood")
+    add(g, put(cone(1.45, 1.1, 0xC63A2C), 4.35, 3.5, -1.15)).shine = 0.4
+    for f in [1.0, -1.0]: _box(g, 1.5, 0.75, 0.05, 4.35, 1.6, -1.15 + f * 0.78, 0xE2B63A, "plastic")
+    m = add(g, turn(put(box(0.62, 0.05, 3.5, 0xC63A2C), 4.35, 0.88, 1.15), 25, 0, 0))
+    m.shine = 0.5
+    for f in [1.0, -1.0]: add(g, turn(put(box(0.05, 0.22, 3.5, 0xC63A2C), 4.35 + f * 0.33, 0.97, 1.15), 25, 0, 0)).shine = 0.5
+    for k in 6: _box(g, 0.7, 0.05, 0.10, 4.35, 0.25 + k * 0.23, -2.9 + k * 0.17, 0x2F6EA8, "metal")
+    for f in [1.0, -1.0]: add(g, turn(put(box(0.05, 0.06, 2.0, 0x2F6EA8), 4.35 + f * 0.36, 0.85, -2.5), -55, 0, 0)).shine = 0.5
+    for f in [1.0, -1.0]                                 # swings
+      for k in 2: add(g, turn(put(cylinder(0.05, 2.6, 0x3C8A54), -4.4 + f * 1.8, 1.22, -1.0 + (k * 2 - 1) * 0.5), (1 - k * 2) * 22, 0, 0)).shine = 0.5
+      _box(g, 0.45, 0.05, 0.22, -4.4 + f * 0.8, 0.55, -1.0, 0xC63A2C, "wood")
+      for k in 2: _box(g, 0.015, 1.85, 0.015, -4.4 + f * 0.8 + (k * 2 - 1) * 0.2, 0.58, -1.0, 0x55585A, "metal")
+    end
+    add(g, turn(put(cylinder(0.05, 3.7, 0x3C8A54), -4.4, 2.42, -1.0), 0, 0, 90)).shine = 0.5
+    for f in [1.0, -1.0]                                 # the sandpit
+      _box(g, 2.6, 0.28, 0.18, -0.6, 0, 2.4 + f * 1.2, 0xC48A3A, "wood")
+      _box(g, 0.18, 0.28, 2.6, -0.6 + f * 1.2, 0, 2.4, 0x2F6EA8, "wood")
+    end
+    for f in [1.0, -1.0]                                 # benches
+      _box(g, 1.8, 0.07, 0.42, -4.8 + f * 1.3 * 1.2, 0.42, 5.0, 0x9A5A34, "wood")
+      _box(g, 1.8, 0.40, 0.06, -4.8 + f * 1.3 * 1.2, 0.55, 5.25, 0x9A5A34, "wood")
+      for k in 2: _box(g, 0.08, 0.42, 0.40, -4.8 + f * 1.56 + (k * 2 - 1) * 0.75, 0, 5.0, 0x3A3D40, "metal")
+    end
+    _hard(t, 1.6, 3, 1.6, 4.35, 0, -1.15)
   elif name == "well"
     surface(add(g, put(lathe([0.62, 0, 0.62, 0.85, 0.92, 0.85, 0.95, 0], 0x8A867E), 0, 0, 0)), "stone").sy = 1
     _pole(g, 0.90, 0.90, 0.86, 0, 0, 0, 0x8A867E, "stone")
@@ -1051,7 +1242,7 @@ fn _yurt(g Model)
   _box(g, 1.32, 0.12, 0.34, 0, 1.62, 2.99, 0x7A3420, "wood")
 end
 
-const _NAMES = "house cottage building tree pine birch palm bush flowers rock fence bench lamp traffic_light bin bus_stop well haystack fountain tent yurt campfire log crate barrel cone ball umbrella sunbed boat table chair sofa armchair bed shelf desk tv floor_lamp plant rug picture kitchen fridge"
+const _NAMES = "house cottage building tree pine birch palm bush flowers rock fence bench lamp traffic_light bin bus_stop shelter fuel_station playground panel_house well haystack fountain tent yurt campfire log crate barrel cone ball umbrella sunbed boat table chair sofa armchair bed shelf desk tv floor_lamp plant rug picture kitchen fridge"
 
 fn _built(name str) _Thing
   if _things == null: _things = new _Thing[0]
@@ -1074,6 +1265,7 @@ fn _built(name str) _Thing
   elif name == "rock": _make_rock(t)
   elif name == "house" or name == "cottage": _make_house(t, name == "cottage")
   elif name == "building": _make_building(t)
+  elif name == "panel_house": _make_panel_house(t)
   elif not _make_small(t, name)
     print("no thing", name + "; there are: " + _NAMES)
     exit(1)
