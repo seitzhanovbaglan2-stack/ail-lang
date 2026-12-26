@@ -59,6 +59,9 @@ struct Car
   _lens Model[]             # head left right, tail left right, blinkers front left right back left right, brake, siren red blue
   _beam Lamp3d[]
   _further f64[]            # z of more axles, for more_cars3d()
+  _small f64                # radius of the wheels in front where they are smaller, as those of a tractor
+  _fat f64                  # how wide the wheels are, 0 as usual
+  _tread Model              # what turns with the wheels behind: the bars on tyres for fields
   _skins Model[]
   _data f32[][]
   _pivot f64[]
@@ -1247,7 +1250,7 @@ end
 global _light_ones _Light[]
 global _others fn(str) Car
 # For modules with vehicles of their own, such as std/lorry: gives a Car of parts for a kind that is not known here, or null. Its fields: model _l _w _h _r,
-# _front _rear (z of the axles that turn; _further for more), _lens (lamps in front 2, behind 2, blinkers left right left right, the third brake lamp), _painted
+# _front _rear (z of the axles that turn; _further for more; _small _fat _tread for a tractor), _lens (lamps in front 2, behind 2, blinkers left right left right, the third brake lamp), _painted
 fn more_cars3d(f fn(str) Car): _others = f
 
 fn car_size(kind str) f64[]
@@ -1316,7 +1319,18 @@ fn _light_mesh(kind str, fine f64, l _Light) Model
   d = new f32[0]
   a = new f32[0]
   _melt(c, c.model, 0, d, a, fine)
-  for k in 4: _round_wheel(d, a, x * (1.0 if k % 2 == 0 else -1.0), c._r, c._front if k < 2 else c._rear, c._r, min(0.215, c._r * 0.62) / 2, 1 if k < 2 else 2, 16 if fine > 0.4 else 9)
+  fat = c._fat if c._fat > 0.0 else min(0.215, c._r * 0.62)
+  for k in 4
+    small = k < 2 and c._small > 0.0
+    r = c._small if small else c._r
+    _round_wheel(d, a, x * (1.0 if k % 2 == 0 else -1.0), r, c._front if k < 2 else c._rear, r, fat * (0.7 if small else 1.0) / 2, 0 if small else 1 if k < 2 else 2, 16 if fine > 0.4 and c._fat == 0.0 else 26 if fine > 0.4 else 9)
+  end
+  if c._tread != null
+    _axle = 2
+    place_alone3d(c._tread)
+    _melt(c, c._tread, 0, d, a, fine)
+    _axle = 0
+  end
   if c._further != null
     for z in c._further                          # their place is in the number of the axle: see FLEET_VERTEX
       for k in 2: _round_wheel(d, a, x * (1.0 if k == 0 else -1.0), c._r, z, c._r, min(0.215, c._r * 0.62) / 2, 50 + z, 16 if fine > 0.4 else 9)
@@ -1359,6 +1373,7 @@ fn _light_mesh(kind str, fine f64, l _Light) Model
   ret painted3d(points, at, order, k)
 end
 
+global _axle = 0.0                    # which wheels the parts turn with
 # Every part of the car into one: d its corners, a for each: color, what it is * 64 + shine and metal, which axle.
 fn _melt(c Car, m Model, what, d f32[], a f32[], fine f64)
   if not m.visible: ret
@@ -1393,7 +1408,7 @@ fn _melt(c Car, m Model, what, d f32[], a f32[], fine f64)
       push(d, nz * e)
       push(a, float(m.color) if k != 9 else (0.0 if x < 0.0 else 1.0) + (0.0 if y > 0.0 else 2.0))
       push(a, flat)
-      push(a, 0)
+      push(a, _axle)
     end
   end
   for q in m.parts: _melt(c, q, what, d, a, fine)

@@ -11,6 +11,7 @@
 #   cave_roof(120, 40, 1, color)       the roof of a cave 120 m to each side and 40 m high in the middle
 #   river([x, z, x, z, ...], 6, y, color)      water 6 m wide along these places at the height y
 #   ground_of(200, height, color)   ground 200 m wide, fn height(x f64, z f64) f64 tells how high it is: people stand on it. surface(m, "hills")
+#   mountains(260, 7)               mountains all around, far away, up to 260 m high: snow lies on them above 140 m; 90: green hills. With fog(4000) or so, else nobody sees them
 #   rough(x, y, z)  0 .. 1 soft noise    ridges(x, y, z)  0 .. 1 with sharp edges: for grounds of your own
 use "std/3d"
 use "std/film"
@@ -111,6 +112,32 @@ fn cliff(width f64, height f64, seed, color) Model
     end
   end
   ret _made(g, n, m, false, color, "rock")
+end
+
+# A ring of land from 415 m to 2 km away
+fn mountains(high f64, seed) Model
+  n = 34
+  m = 361
+  g = new f64[n * m * 3]
+  for i in n
+    q = float(i) / (n - 1)
+    r = 415 + 1650 * pow(q, 1.35)
+    up = min(max((r - 430) / (900.0 if high > 140 else 250.0), 0.0), 1.0)      # hills begin nearer
+    up = up * up * (3 - 2 * up)
+    for k in m
+      a = (k % (m - 1)) * 6.283185307179586 / (m - 1)
+      x = sin(a) * r
+      z = cos(a) * r
+      h = ridges(x * 0.0011 + seed, 2.3, z * 0.0011 + seed)
+      f = ridges(x * 0.0043 + 9, seed, z * 0.0043)
+      l = rough(x * 0.0016 + 5, seed, z * 0.0016)
+      o = (i * m + k) * 3
+      g[o] = x
+      g[o + 1] = max(high * up * (0.18 + 0.85 * h * (0.45 + 0.75 * l) + 0.24 * f * up) - (3.0 if i == 0 else 0.0), -3.0)
+      g[o + 2] = z
+    end
+  end
+  ret _made(g, n, m, false, 0x41562A if high > 140 else 0x55702F, "hills")
 end
 
 fn spike(length f64, seed, color) Model

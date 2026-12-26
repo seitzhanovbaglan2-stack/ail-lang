@@ -50,3 +50,19 @@ learner warn; text 000000 0 30 72 У
 digit all 000000; text FFFFFF 0 0 190 $1
 text all 000000; text FFFFFF 0 0 60 $1
 ask plate FFFFFF; text 101010 0 6 150 ?
+1.1 warn; bar 000000 -48 4 48 13; bar 000000 -48 32 48 41; fill 000000 -44 54 -44 -8 -37 -18 -30 -8 -30 54; fill 000000 -20 54 -20 -8 -13 -18 -6 -8 -6 54; fill 000000 6 54 6 -8 13 -18 20 -8 20 54; fill 000000 30 54 30 -8 37 -18 44 -8 44 54
+1.2 warn; bar 000000 -44 14 30 36; bar 000000 -44 2 12 26; bar 000000 12 -12 42 36; bar 000000 6 -16 46 -10; bar FFFFFF 20 -5 34 6; fill 000000 -40 2 -44 -14 -26 -14 -30 2; bar 000000 -18 -5 -8 4; bar 000000 -52 30 50 40; disc 000000 -32 47 10; disc 000000 -8 47 10; disc 000000 16 47 10; disc 000000 38 47 10; disc FFFFFF -32 47 4; disc FFFFFF -8 47 4; disc FFFFFF 16 47 4; disc FFFFFF 38 47 4; disc 000000 -26 -24 8; disc 000000 -14 -33 10; disc 000000 2 -38 9
+1.4.1 tall FFFFFF; line 13 C8102E -62 -44 62 14; line 13 C8102E -62 -14 62 44; line 13 C8102E -62 16 62 74
+1.13 warn; fill 000000 -52 52 -52 18 58 52; text 000000 13 0 38 $1; text 000000 14 0 38 $1
+1.15 warn; car 000000 0 -8 40; line 9 000000 -16 14 -30 26 -12 38 -28 54; line 9 000000 14 14 0 26 18 38 2 54
+1.30 warn; fill 000000 -11 -38 11 -38 6 22 -6 22; disc 000000 0 42 10
+1.31.1 long C8102E; line 11 FFFFFF -78 -13 -62 0 -78 13; line 11 FFFFFF -28 -13 -12 0 -28 13; line 11 FFFFFF 22 -13 38 0 22 13; line 11 FFFFFF 68 -13 84 0 68 13
+1.31.2 long C8102E; line 11 FFFFFF 78 -13 62 0 78 13; line 11 FFFFFF 28 -13 12 0 28 13; line 11 FFFFFF -22 -13 -38 0 -22 13; line 11 FFFFFF -68 -13 -84 0 -68 13
+3.2 ring
+3.4 ring; truck 000000 0 2 104
+5.20.2 wide 0A7D3C; bar FFFFFF -84 -14 -78 36; head FFFFFF -81 -12 -81 -38 22; text FFFFFF 13 -20 27 $1; text FFFFFF 13 18 27 ТҮРКІСТАН
+5.35 plate 0B5FAE; bar FFFFFF -8 -46 8 46; head FFFFFF 0 -44 0 -78 38; head FFFFFF 0 44 0 78 38
+5.39 tall 0B5FAE; bar FFFFFF -50 -84 -4 -14; bar 0B5FAE -42 -76 -32 -62; bar 0B5FAE -22 -76 -12 -62; bar 0B5FAE -42 -52 -32 -38; bar 0B5FAE -22 -52 -12 -38; car FFFFFF 28 -44 44; man FFFFFF 24 32 96; man FFFFFF -28 50 58; line 13 D8202A -62 94 62 -94
+5.8.7 wide 0B5FAE; bar FFFFFF -73 -38 -61 18; head FFFFFF -67 16 -67 40 26; bar FFFFFF -34 -46 -31 46; bar FFFFFF 30 -46 33 -30; bar FFFFFF 30 -20 33 -4; bar FFFFFF 30 6 33 22; bar FFFFFF 30 32 33 46; bar FFFFFF -7 -16 5 42; head FFFFFF -1 -14 -1 -40 26; disc C8102E -1 8 19; disc FFFFFF -1 8 14.5; truck 000000 -1 8 20; bar FFFFFF 60 -16 72 42; head FFFFFF 66 -14 66 -40 26
+7.2.1 name FFFFFF; text 101010 0 0 40 $1; bar 101010 -76 -8 -70 20; head 101010 -73 -6 -73 -22 18; bar 101010 70 -8 76 20; head 101010 73 -6 73 -22 18
+back all E9ECEE; text 3A4046 0 0 90 $1; text 3A4046 1 0 90 $1

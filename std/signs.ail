@@ -8,8 +8,8 @@
 #   sign_paint("text:80")                  only its picture, for a model of your own: text:80 or text:10:24 white on black, for screens
 #   sign_known("3.24")                     false for signs that signs.txt does not have. The numbers are those of the road rules of Kazakhstan
 # One line of signs.txt: its number, then parts in the order of painting, 200 wide, 0 0 the middle, y downwards. $1 is what stood after the colon:
-#   warn give main stop ring no blue (shapes)  plate COLOR  name COLOR (100 x 34)  wide COLOR (100 x 50)  tall COLOR (66 x 100)  disc COLOR x y r  bar COLOR x y x2 y2  tri COLOR x y x y x y ...  line WIDE COLOR x y x y ...
-#   all COLOR (no edge)  head COLOR x y to_x to_y wide  man COLOR x y high  stand COLOR x y high (who waits)  car COLOR x y wide  front COLOR BACK x y wide (a car from the front)  roman COLOR x y high WORD (a number I II V with its strokes, or a letter)  truck COLOR x y wide  bike COLOR x y wide  bus COLOR WINDOWS x y wide  text COLOR x y high WORD  ring3 COLOR  lanes COLOR $1
+#   warn give main stop ring no blue (shapes)  plate COLOR  name COLOR (100 x 34)  wide COLOR (100 x 50)  long COLOR (100 x 20)  tall COLOR (66 x 100)  disc COLOR x y r  bar COLOR x y x2 y2  tri COLOR x y x y x y ...  line WIDE COLOR x y x y ...
+#   all COLOR (no edge)  head COLOR x y to_x to_y wide  man COLOR x y high  stand COLOR x y high (who waits)  car COLOR x y wide  front COLOR BACK x y wide (a car from the front)  roman COLOR x y high WORD (a number I II V with its strokes, or a letter)  truck COLOR x y wide  bike COLOR x y wide  bus COLOR WINDOWS x y wide  text COLOR x y high WORD (_ is a space)  ring3 COLOR  lanes COLOR $1
 use "std/3d"
 use "std/city"
 
@@ -163,7 +163,9 @@ fn _lanes(s Sheet3d, what str, color)
 end
 
 fn _text_on(s Sheet3d, words str, x f64, y f64, high f64, color)
-  c = new_caption3d(words, int(high * s.scale), color)
+  t = ""
+  for i, one in split(words, "_"): t = t + (" " if i > 0 else "") + one
+  c = new_caption3d(t, int(high * s.scale), color)
   w = caption_width3d(c)
   h = caption_height3d(c)
   p = caption_points3d(c)
@@ -255,6 +257,9 @@ fn _sign_picture(line str) Picture3d
       y = 99.0 if k == "tall" else 50.0
       for q in [s, m]: _bar(q, -x, -y, x, y, _WHITE if q == m or k == "tall" else 0x101010)
       _bar(s, -x + 3, -y + 3, x - 3, y - 3, c)
+    elif k == "long"                                      # 200 x 40
+      for q in [s, m]: _bar(q, -99, -21, 99, 21, _WHITE)
+      _bar(s, -96, -18, 96, 18, c)
     elif k == "bus": _bus(s, v[2], v[3], v[4], c, _color_of(w[2]))
     elif k == "truck": _truck(s, v[1], v[2], v[3], c)
     elif k == "bike": _bike(s, v[1], v[2], v[3], c)
@@ -344,12 +349,13 @@ fn sign(code str, r f64) Model
   m.glow = 0.26
   k = split(code, ".")[0]                       # its gray back
   let b Model = null
-  if k == "1" or k == "learner" or code[:3] == "2.3": b = put(triangles([-0.98 * r, -0.74 * r, 0, 0, 0.96 * r, 0, 0.98 * r, -0.74 * r, 0], 0x8A8E92), 0, 0, -0.01)
+  if k == "1" and code[:4] != "1.4." and code[:4] != "1.31" or k == "learner" or code[:3] == "2.3": b = put(triangles([-0.98 * r, -0.74 * r, 0, 0, 0.96 * r, 0, 0.98 * r, -0.74 * r, 0], 0x8A8E92), 0, 0, -0.01)
   elif code == "2.4": b = put(triangles([-0.98 * r, 0.74 * r, 0, 0.98 * r, 0.74 * r, 0, 0, -0.96 * r, 0], 0x8A8E92), 0, 0, -0.01)
   elif code == "2.1": b = turn(put(box(1.36 * r, 1.36 * r, 0.012, 0xB4B8BC), 0, 0, -0.012), 0, 0, 45)
   elif k == "3" or k == "4" or code == "2.5": b = turn(put(cylinder(0.95 * r, 0.012, 0x8A8E92), 0, 0, -0.012), 90, 0, 0)
-  elif code in ["5.12", "5.38", "6.3", "5.1", "5.3"]: b = put(box(1.28 * r, 1.94 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
-  elif code == "5.22a": b = put(box(1.96 * r, 0.98 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  elif code[:4] == "1.31": b = put(box(1.94 * r, 0.40 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  elif code in ["5.12", "5.38", "5.39", "6.3", "5.1", "5.3", "1.4.1"]: b = put(box(1.28 * r, 1.94 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  elif code == "5.22a" or code == "5.8.7" or code[:6] == "5.20.2": b = put(box(1.96 * r, 0.98 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   elif code[:4] == "7.13": b = put(box(1.80 * r, 1.80 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   elif k == "7" or code[:4] == "5.22" or code[:3] == "5.7": b = put(box(1.96 * r, 0.66 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   else: b = put(box(1.82 * r, 1.82 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
@@ -364,12 +370,12 @@ fn sign_on_post(codes str, r f64) Model
   for i in len(all)
     code = all[len(all) - 1 - i]
     main_road = code[:4] == "7.13"
-    q = 0.60 if main_road else 0.38 if code[:2] == "7." or code[:3] == "5.7" else 0.46 if code[:5] == "label" else 1.0      # how much of r it is high
+    q = 0.24 if code[:4] == "1.31" else 0.52 if code == "5.8.7" or code[:6] == "5.20.2" else 0.60 if main_road else 0.38 if code[:2] == "7." or code[:3] == "5.7" else 0.46 if code[:5] == "label" else 1.0      # how much of r it is high
     if i > 0: y += r * q
     add(g, put(sign(code, r * 0.64 if main_road else r * 0.46 if code[:5] == "label" else r), 0, y, 0.05))
     y += r * (q + 0.03)
   end
-  if all[0][:4] == "5.22" and len(all) == 1              # a wide board stands on two
+  if (all[0][:4] == "5.22" or all[0][:4] == "1.31") and len(all) == 1              # a wide board stands on two
     for f in [1.0, -1.0]: add(g, put(cylinder(0.04, y - r * 0.52, 0x9A9EA2), f * r * 0.62, (y - r * 0.52) / 2, 0)).metal = 0.6
     ret g
   end
