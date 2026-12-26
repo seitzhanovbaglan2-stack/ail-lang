@@ -23,6 +23,8 @@
 #                             hero_car() is the car it drives, or null;  hero_use() does what the key E does
 #   speedometer("km/h")       a round speedometer in the corner while the hero is in a car
 #   things_near(x, z, far)    the models of the things there
+#   far_trees([x, z, x, z, ...], 15)    a belt of trees 15 m high seen from far, one light model: it hides where the ground ends
+#   far_houses([x, z, x, z, ...])       houses at these places, seen from far
 use "std/3d"
 use "std/film"
 use "std/physics"
@@ -210,35 +212,218 @@ fn _branch(d f32[], p f64[])
   net3d(d, g, n, m, false)
 end
 
+# --- leaves: a twig is painted once, point by point, and lies on many small cards. kind: 0 broad, 1 birch, 2 bush ---
+global _twigs = new Paint3d[4]
+const _TWIG = 256
+
+fn _twig_leaf(p i32[], x f64, y f64, dx f64, dy f64, long_ f64, wide f64, light f64)
+  x0 = int(max(min(x, x + dx * long_) - wide - 1, 0.0))
+  x1 = int(min(max(x, x + dx * long_) + wide + 1, _TWIG - 1.0))
+  y0 = int(max(min(y, y + dy * long_) - wide - 1, 0.0))
+  y1 = int(min(max(y, y + dy * long_) + wide + 1, _TWIG - 1.0))
+  for v in y0..y1 + 1
+    for u in x0..x1 + 1
+      a = ((u - x) * dx + (v - y) * dy) / long_
+      if a <= 0 or a >= 1: continue
+      b = ((v - y) * dx - (u - x) * dy) / wide
+      edge = sin(3.141592653589793 * pow(a, 0.72))
+      if abs(b) > edge: continue
+      vein = abs(b) * wide
+      side = abs((a * 7 + abs(b) * 1.6) % 1 - 0.5)
+      k = light * (1.10 if b > 0 else 0.88) * (1.18 if vein < 0.9 else 1.0) * (0.93 + 0.14 * side) * (0.90 + 0.10 * a)
+      p[v * _TWIG + u] = int(max(min(k, 1.0), 0.02) * 255)
+    end
+  end
+end
+
+fn _twig_paint(kind) Paint3d
+  if _twigs[kind] != null: ret _twigs[kind]
+  dots = new i32[_TWIG * _TWIG]
+  rows = 15 if kind == 0 else 19 if kind == 1 else 15
+  long_ = 31.0 if kind == 0 else 20.0 if kind == 1 else 27.0
+  wide = 8.4 if kind == 0 else 7.4 if kind == 1 else 7.6
+  for branch in 7                                 # the middle twig comes last: it lies on top
+    far = 0.0 if branch == 6 else (branch / 2 + 1) * 0.21
+    side = 0.0 if branch == 6 else 1.0 if branch % 2 == 0 else -1.0
+    x = 128 + side * 3
+    y = 250 - far * 235
+    a = side * _between(0.75, 1.05)
+    l = 235.0 if branch == 6 else 120 - far * 60
+    n = rows if branch == 6 else rows / 2 + 1
+    for i in n * 2 + 1
+      w = min((i / 2 + 0.6) / n, 1.0)
+      bend = a - side * w * 0.35
+      px = x + sin(bend) * l * w
+      py = y - cos(bend) * l * w
+      f = 1.0 if i % 2 == 0 else -1.0
+      turn_ = bend + f * _between(0.55, 1.15) if i < n * 2 else bend
+      size = _between(0.75, 1.1) * (1.05 - 0.35 * w)
+      _twig_leaf(dots, px, py, sin(turn_), -cos(turn_), long_ * size, wide * size, _between(0.50, 0.88))
+    end
+    for i in int(l)                                # its wood
+      w = i / l
+      bend = a - side * w * 0.35
+      px = x + sin(bend) * i
+      py = y - cos(bend) * i
+      for q in (3 if branch == 6 and w < 0.6 else 2)
+        u = int(px) + q
+        v = int(py)
+        if u >= 0 and u < _TWIG and v >= 0 and v < _TWIG: dots[v * _TWIG + u] = 1000
+      end
+    end
+  end
+  points = new bytes[_TWIG * _TWIG * 4]
+  for i in _TWIG * _TWIG
+    k = dots[i]
+    r = [105, 160, 62] if k == 0 else [96, 78, 62] if k == 1000 else [k * 62 / 100, k * 92 / 100, k * 36 / 100]
+    points[i * 4] = r[2]
+    points[i * 4 + 1] = r[1]
+    points[i * 4 + 2] = r[0]
+    points[i * 4 + 3] = 0 if k == 0 else 255
+  end
+  paint = new Paint3d
+  paint.color = new Picture3d
+  paint.color.width = _TWIG
+  paint.color.height = _TWIG
+  paint.color.points = str_from(points, _TWIG * _TWIG * 4)
+  paint.cut = 0.34
+  paint.tint = 0xFFFFFF
+  paint.weave = -1
+  _twigs[kind] = paint
+  ret paint
+end
+
+struct _Crown
+  points f32[]
+  at f32[]
+  order i32[]
+end
+
+# One card with a twig: it begins at x y z and goes along t; n is where the light comes from, open_ how much of the sky it sees
+fn _card(c _Crown, x f64, y f64, z f64, tx f64, ty f64, tz f64, nx f64, ny f64, nz f64, size f64, open_ f64)
+  a = _any() * 6.2832                              # across it: any direction that is not along it
+  sx = cos(a)
+  sy = _between(-0.5, 0.5)
+  sz = sin(a)
+  d = sx * tx + sy * ty + sz * tz
+  sx = sx - tx * d
+  sy = sy - ty * d
+  sz = sz - tz * d
+  d = size * 0.5 / max(sqrt(sx * sx + sy * sy + sz * sz), 0.05)
+  first = len(c.points) / 6
+  for k in 4
+    u = 1.0 if k == 1 or k == 2 else -1.0
+    v = 1.0 if k > 1 else 0.0
+    for q in [x + sx * d * u + tx * size * v, y + sy * d * u + ty * size * v, z + sz * d * u + tz * size * v, nx, ny, nz]: push(c.points, q)
+    for q in [u * 0.5 + 0.5, 1 - v, open_]: push(c.at, q)
+  end
+  for k in [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]: push(c.order, first + k)
+end
+
+# Twigs in the space of a ball: they point away from its middle, more of them outside
+fn _tuft(c _Crown, x f64, y f64, z f64, r f64, many, size f64, mx f64, my f64, mz f64, big f64)
+  for i in many
+    u = _between(-0.75, 1)
+    a = _any() * 6.2832
+    q = sqrt(max(1 - u * u, 0.0))
+    ox = q * sin(a)
+    oy = u
+    oz = q * cos(a)
+    f = r * _between(0.0, 0.62)
+    px = x + ox * f
+    py = y + oy * f * 0.8
+    pz = z + oz * f
+    tx = ox + _between(-0.5, 0.5)
+    ty = oy * 0.7 + _between(-0.45, 0.35)
+    tz = oz + _between(-0.5, 0.5)
+    k = 1 / max(sqrt(tx * tx + ty * ty + tz * tz), 0.01)
+    nx = (px - mx) / big + ox * 0.7                # half from the whole crown, half from this tuft
+    ny = (py - my) / big + oy * 0.6 + 0.25
+    nz = (pz - mz) / big + oz * 0.7
+    l = sqrt(nx * nx + ny * ny + nz * nz)
+    out = min(sqrt((px - mx) * (px - mx) + (py - my) * (py - my) + (pz - mz) * (pz - mz)) / big, 1.0)
+    _card(c, px, py, pz, tx * k, ty * k, tz * k, nx / l, ny / l, nz / l, size * _between(0.75, 1.15), min(0.22 + 0.62 * out * out + 0.22 * max(ny / l, 0.0), 1.0))
+  end
+end
+
+fn _crown(t _Thing, c _Crown, kind, tint)
+  m = add(t.model, painted3d(c.points, c.at, c.order, copy_paint(_twig_paint(kind), tint)))
+  m.shine = 0.3
+end
+
+fn copy_paint(p Paint3d, tint) Paint3d
+  k = new Paint3d
+  k.color = p.color
+  k.cut = p.cut
+  k.weave = p.weave
+  k.tint = tint
+  ret k
+end
+
 fn _make_tree(t _Thing, kind)                 # 0 broad, 1 birch
   bark = new f32[0]
-  dark = new f32[0]
-  leaves = new f32[0]
-  h = 6.4 if kind == 0 else 7.6
-  thick = 0.20 if kind == 0 else 0.11
-  bend = _between(-0.25, 0.25)
-  _branch(bark, [0, -0.2, 0, thick * 1.7, 0, 0.12, 0, thick * 1.15, bend * 0.3, h * 0.2, 0, thick, bend, h * 0.45, 0.05, thick * 0.75, bend * 1.3, h * 0.75, 0, thick * 0.35, bend * 1.3, h * 0.9, 0, 0.02])
-  many = 7 if kind == 0 else 9
+  c = _Crown(new f32[0], new f32[0], new i32[0])
+  h = _between(7.6, 9.0) if kind == 0 else _between(8.2, 9.8)
+  thick = 0.17 if kind == 0 else 0.10
+  bend = _between(-0.3, 0.3)
+  bx = _between(-0.25, 0.25)
+  _branch(bark, [0, -0.2, 0, thick * 1.7, 0, 0.12, 0, thick * 1.15, bend * 0.3, h * 0.18, bx * 0.4, thick, bend, h * 0.42, bx, thick * 0.72, bend * 1.4, h * 0.70, bx * 0.6, thick * 0.38, bend * 1.3, h * 0.93, 0, 0.012])
+  mid = h * (0.64 if kind == 0 else 0.60)          # the crown is an egg around here
+  wide = h * (0.30 if kind == 0 else 0.19)
+  high = h * (0.36 if kind == 0 else 0.42)
+  many = 26 if kind == 0 else 34
   for i in many
-    a = i * 2.4 + _between(-0.3, 0.3)
-    up = i / (many - 1.0)
-    y0 = h * (0.30 + 0.38 * up)
-    far = (1.55 - 0.75 * up) * _between(0.85, 1.15) if kind == 0 else (0.85 - 0.45 * up) * _between(0.8, 1.2)
-    x = sin(a) * far + bend
-    z = cos(a) * far
-    y = y0 + (0.9 if kind == 0 else 0.7) + up * h * 0.12
-    _branch(bark, [bend * 0.8, y0, 0, thick * 0.42, x * 0.55, y0 + 0.40, z * 0.55, thick * 0.26, x, y, z, 0.015])
-    r = _between(1.0, 1.25) if kind == 0 else _between(0.62, 0.80)
-    _blob(dark, x, y, z, r * 0.74, r * 0.60)
-    _leaves_on(leaves, x, y, z, r * 0.84, r * 0.70, 130 if kind == 0 else 90, 0.26 if kind == 0 else 0.19)
-    _leaves_on(leaves, x, y, z, r, r * 0.84, 190 if kind == 0 else 130, 0.24 if kind == 0 else 0.17)
+    u = -0.86 + 1.80 * i / (many - 1.0)
+    a = i * 2.39996 + _between(-0.4, 0.4)
+    q = sqrt(max(1 - u * u, 0.0)) * _between(0.55, 1.0) * (1.0 if kind == 0 else 0.75 + 0.25 * (1 - u))
+    x = sin(a) * q * wide + bend
+    z = cos(a) * q * wide + bx
+    y = mid + u * high * _between(0.88, 1.0)
+    y0 = max(min(y - q * wide * (0.55 if kind == 0 else 0.75) - 0.3, h * 0.88), h * 0.22)
+    _branch(bark, [bend * 0.9, y0, bx * 0.7, thick * 0.36, bend + (x - bend) * 0.5, y0 + (y - y0) * 0.45, bx + (z - bx) * 0.5, thick * 0.20, x, y, z, 0.008])
+    _tuft(c, x, y, z, 1.05 if kind == 0 else 0.72, 21 if kind == 0 else 19, 0.86 if kind == 0 else 0.62, bend, mid - high * 0.2, bx, high * 1.15)
   end
-  _blob(dark, bend, h * 0.82, 0, 0.95 if kind == 0 else 0.55, 0.80)
-  _leaves_on(leaves, bend, h * 0.84, 0, 1.2 if kind == 0 else 0.72, 1.0, 260 if kind == 0 else 170, 0.26 if kind == 0 else 0.19)
-  surface(add(t.model, mesh3d(leaves, 0x4C7A30 if kind == 0 else 0x7A9A3C)), "leaves")
-  surface(add(t.model, mesh3d(dark, 0x54803A if kind == 0 else 0x7E9C46)), "leaves")
-  surface(add(t.model, mesh3d(bark, 0x6A5442 if kind == 0 else 0xE4E0D6)), "bark")
+  _tuft(c, bend * 1.3, h * 0.92, 0, 0.8, 15, 0.8 if kind == 0 else 0.6, bend, mid - high * 0.2, bx, high * 1.15)
+  _crown(t, c, kind, 0xA09C80 if kind == 0 else 0xB0A67E)
+  surface(add(t.model, mesh3d(bark, 0x5E5146 if kind == 0 else 0xC9C6BC)), "bark")
   _hard(t, 0.4, 3, 0.4, 0, 0, 0)
+end
+
+# Trees far away, close together along places x z x z ...: a belt that hides where the ground ends. high: metres. It is one model, light to draw.
+fn far_trees(p f64[], high f64) Model
+  solid = new f32[0]
+  c = _Crown(new f32[0], new f32[0], new i32[0])
+  for i in len(p) / 2 - 1
+    dx = p[i * 2 + 2] - p[i * 2]
+    dz = p[i * 2 + 3] - p[i * 2 + 1]
+    l = sqrt(dx * dx + dz * dz)
+    n = int(l / (high * 0.42)) + 1
+    for k in n
+      w = (k + _any()) / n
+      x = p[i * 2] + dx * w - dz / l * _between(-0.6, 0.6) * high
+      z = p[i * 2 + 1] + dz * w + dx / l * _between(-0.6, 0.6) * high
+      h = high * _between(0.65, 1.1)
+      _blob(solid, x, h * 0.33, z, h * 0.36, h * 0.36)
+      for q in 4: _blob(solid, x + _between(-0.24, 0.24) * h, h * (0.46 + q * 0.12), z + _between(-0.24, 0.24) * h, h * _between(0.15, 0.24), h * _between(0.13, 0.20))
+      _tuft(c, x, h * 0.55, z, h * 0.95, 22, h * 0.17, x, h * 0.2, z, h * 0.8)
+    end
+  end
+  g = show(group())
+  surface(add(g, mesh3d(solid, 0x46522E)), "leaves")
+  add(g, painted3d(c.points, c.at, c.order, copy_paint(_twig_paint(0), 0x808468)))
+  ret g
+end
+
+# Houses far away in one model, along places x z x z ...
+fn far_houses(p f64[]) Model
+  g = group()
+  for i in len(p) / 2
+    w = _between(11, 17)
+    h = [15.6, 25.0, 18.7, 31.2, 21.8][i % 5]
+    _box(g, w, h, _between(10, 15), p[i * 2], 0, p[i * 2 + 1], [0xA39A8A, 0x97928A, 0xA08E78, 0x8F9294][i * 7 % 4], "windows")
+    _box(g, w * 0.5, 2.4, 5, p[i * 2], h, p[i * 2 + 1], 0x8A857C, "stone")
+  end
+  ret show(bake(g))
 end
 
 fn _make_pine(t _Thing)
@@ -309,9 +494,8 @@ fn _make_palm(t _Thing)
 end
 
 fn _make_bush(t _Thing, flowers bool)
-  leaves = new f32[0]
-  dark = new f32[0]
   if flowers
+    leaves = new f32[0]
     petals = new f32[0]
     t.main = 0xE05070
     for i in 26
@@ -325,14 +509,13 @@ fn _make_bush(t _Thing, flowers bool)
     surface(add(t.model, mesh3d(leaves, 0x4C7A30)), "leaves")
     ret
   end
-  for i in 4
+  c = _Crown(new f32[0], new f32[0], new i32[0])
+  for i in 6
     a = i * 1.9
-    r = _between(0.34, 0.46)
-    _blob(dark, sin(a) * 0.36, 0.34, cos(a) * 0.32, r * 0.82, r * 0.8)
-    _leaves_on(leaves, sin(a) * 0.36, 0.36, cos(a) * 0.32, r, r, 130, 0.13)
+    r = _between(0.30, 0.42)
+    _tuft(c, sin(a) * 0.34, 0.32 + i % 2 * 0.14, cos(a) * 0.30, r, 13, 0.42, 0, 0.1, 0, 0.75)
   end
-  surface(add(t.model, mesh3d(leaves, 0x4A7030)), "leaves")
-  surface(add(t.model, mesh3d(dark, 0x5C863C)), "leaves")
+  _crown(t, c, 2, 0xA8AC84)
 end
 
 fn _make_rock(t _Thing)
@@ -489,23 +672,52 @@ fn _make_building(t _Thing)
   _houses_made += 1
   floors = [5, 8, 4, 6, 10, 5, 7][k % 7]
   h = floors * 3.3 + 1.2
-  color = [0x8A7460, 0x9A9488, 0x7A4A3A, 0x8E8A92, 0xA88C68, 0x6E7278, 0xB0A48E][k % 7]
+  color = [0xA89B86, 0x9C9B96, 0x86604E, 0xA7A29A, 0xA08E72, 0x858A8D, 0xB0A691][k % 7]
+  trim = 0xA9A59B
   _box(g, 13, h, 11, 0, 0, 0, color, "windows")
-  _box(g, 13.5, 0.45, 11.5, 0, h, 0, 0xB0AA9E, "stone")
-  _box(g, 12.7, 0.5, 10.7, 0, h + 0.1, 0, 0x3A3A3C, "stone")
-  _box(g, 13.3, 0.22, 11.3, 0, 3.55, 0, 0xB0AA9E, "stone")
-  _box(g, 2.4, 1.6, 2.2, -3.4, h + 0.4, -2, 0x77736C, "metal")
-  _pole(g, 1.1, 1.1, 1.8, 3.2, h + 0.5, 1.5, 0x6A5A4A, "wood")
+  _box(g, 13.16, 0.75, 11.16, 0, 0, 0, 0x6E6A64, "stone")
+  _box(g, 13.5, 0.30, 11.5, 0, h, 0, trim, "stone")
+  _box(g, 13.8, 0.12, 11.8, 0, h + 0.3, 0, 0x6C6A67, "metal")
+  _box(g, 12.7, 0.3, 10.7, 0, h + 0.4, 0, 0x3A3A3C, "stone")
+  _box(g, 13.3, 0.22, 11.3, 0, 3.55, 0, trim, "stone")
+  _box(g, 2.6, 2.1, 3.2, -3.4, h + 0.4, -2, 0x8A857C, "stone")
+  for q in 4: _box(g, 0.55, 1.1, 0.8, -1 + q * 1.9, h + 0.4, 2.5 - q % 2 * 5, 0x7C6A5E, "brick")
   _pole(g, 0.03, 0.02, 3.2, 1, h + 0.5, -3, 0x303030, "metal")
+  for f in [1.0, -1.0]                         # water from the roof
+    _pole(g, 0.06, 0.06, h - 0.3, f * 6.42, 0.2, 5.62, 0x8A8C8C, "metal")
+    _pole(g, 0.06, 0.06, h - 0.3, 6.62 * f, 0.2, -5.2, 0x8A8C8C, "metal")
+  end
+  for s in 2                                   # balconies one above the other
+    x = 4.35 if s == 0 else -4.35
+    if k % 3 == 2 and s == 1: continue
+    closed = (k + s) % 2 == 0
+    if closed: _box(g, 2.7, h - 4.4, 1.05, x, 3.77, 6.0, [0x9A968C, 0xA39C8E, 0x8D8F8E][k % 3], "windows")
+    for i in floors - 1
+      y = 3.72 + i * 3.1
+      if y > h - 2: continue
+      _box(g, 2.86, 0.16, 1.2, x, y, 6.05, trim, "stone")
+      if closed: continue
+      _box(g, 2.8, 0.05, 0.05, x, y + 1.08, 6.60, 0x3E4144, "metal")
+      for q in 15: _box(g, 0.022, 0.95, 0.022, x - 1.36 + q * 0.194, y + 0.14, 6.60, 0x3E4144, "metal")
+      for f in [1.0, -1.0]: _box(g, 0.05, 1.0, 1.1, x + f * 1.38, y + 0.14, 6.05, 0x6E7072, "metal")
+    end
+  end
+  for i in floors                              # coolers beside some windows
+    if _any() < 0.45 or i == 0: continue
+    x = _between(-1.8, 1.8)
+    _box(g, 0.82, 0.56, 0.32, x, 3.2 + i * 3.1, 5.70, 0xC4C4BE, "metal")
+    _box(g, 0.44, 0.44, 0.01, x - 0.12, 3.26 + i * 3.1, 5.87, 0x55585A, "metal")
+  end
   for s in 2                                   # awnings and signs of shops on the side that looks to the street
     x = 3.3 if s == 0 else -3.3
-    a = add(g, turn(put(box(4.6, 0.06, 1.35, [0xA03028, 0x2A5A40, 0x2A4070, 0xC08030][(k + s) % 4]), x, 2.85, 6.1), 20, 0, 0))
-    surface(a, "cloth")
-    for q in 6: surface(add(g, turn(put(box(0.38, 0.062, 1.352, 0xE8E2D4), x - 2.1 + q * 0.80, 2.852, 6.1), 20, 0, 0)), "cloth")
-    _box(g, 3.6, 0.5, 0.12, x, 3.05, 5.6, 0x202226, "")
-    _bulb(g, put(box(3.3, 0.06, 0.05, 0), x, 3.12, 5.68))
+    if (k + s) % 3 != 0: surface(add(g, turn(put(box(4.6, 0.05, 1.25, [0x6E3A34, 0x3E5246, 0x40506A, 0x7A6A54][(k + s) % 4]), x, 2.85, 6.1), 20, 0, 0)), "cloth")
+    _box(g, 4.2, 0.6, 0.12, x, 3.0, 5.58, [0x2A2D31, 0x5A2C28, 0x2C4A5E, 0x4C4A44][(k * 3 + s) % 4], "")
+    _bulb(g, put(box(3.3, 0.06, 0.05, 0), x, 3.02, 5.68))
   end
-  _box(g, 1.3, 2.4, 0.12, 0, 0.1, 5.52, 0x4A3426, "wood")
+  _box(g, 1.7, 2.75, 0.14, 0, 0.05, 5.52, 0x77736C, "stone")
+  _box(g, 1.3, 2.4, 0.12, 0, 0.1, 5.56, 0x3E3630, "wood")
+  _box(g, 2.6, 0.12, 1.3, 0, 2.9, 6.1, 0x6E6C68, "stone")
+  _box(g, 2.4, 0.16, 1.2, 0, 0, 6.2, 0x8C8880, "stone")
   _hard(t, 13, h + 0.4, 11, 0, 0, 0)
 end
 

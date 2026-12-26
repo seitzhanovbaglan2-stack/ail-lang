@@ -1,0 +1,1301 @@
+# Situations on the road out of a few lines of text: for tests of the road rules, for lessons, for games. Roads, lines, signs, traffic lights, trams, lorries, people.
+#   use "std/road"
+#   window3d("Road", 1280, 720)
+#   road_scene(read_file("scene.txt"))         the whole program; the text says what is there and who goes when
+#   road_times(text)                           [when the question is asked, when all ends] in seconds
+# The text, one thing on each line. The arms of a crossing are N E S W, its middle is 0 0; x goes to E, z to S, metres. Who comes "S N" comes from the south and goes north.
+#   road NS 2                    a road from north to south, 2 lanes each way; then: tram (rails in the middle)  bus (the lane at the edge is for buses: letter A)
+#   road WE 1                    a second road makes a crossing.  road E 1  only one arm: a T
+#   place city                   what stands around: city green field.   weather day: morning sunset night rain fog
+#   light NS green               lights for those who come from N and S: red redyellow yellow green off blink, or arrows: go:sr (l left s straight r right);
+#      light S go:sr +l green    a section more at its side: +l lights its arrow, -l is dark.   light S red 4 green     changes in second 4
+#   tram_light S s               the four white lamps: l s r may go there, stop
+#   sign S 2.1                   at the right side for who comes from S; more: sign S 2.4 5.8.1:ls/sr   20 m before the crossing: at 20.  over 2: hangs above lane 2
+#   arrows S ls/sr               arrows on the road before the crossing, from the left lane to the right one
+#   zebra S                      a crossing for people
+#   car cobalt C01818 S N        who drives: kind, color, from, to.  Kinds: those of light_car() of std/car, lorry tanker sweeper tipper, tram, bus. Then any of these words:
+#      at 20      metres to the stop line in second 0 (30 if not said)      speed 45   km/h
+#      lane 2     1 is the lane at the edge of the road                      to 1       its lane behind the crossing
+#      shift -36  from here on it changes to the lane of "to": metres to the line below 0
+#      after 1    waits until the first car of the text has gone            inside 6   and does it 6 m behind the stop line
+#      stop       waits at the line to the end    wait 5  until second 5    halt 12    stops 12 m behind the line (-12: before it) and stays: to unload, to park
+#      beacon     an orange lamp turns on its roof   siren  a blue one      blink left   else its blinkers follow from its way: right, both, none
+#      then 60    its speed after the question                               open     its trunk stands open: only with halt
+#      learner    the letter of a driving school on its roof
+#      me         the picture is seen by its driver, with the speed and the blinkers on a screen, and a mirror       trailer    pulls one
+#   man 5 -3 90 walk             a person (man woman boy girl old_man old_woman) at x z, looking to 90 degrees; then what it does as for act() of std/person
+#   thing bench 6 -4 20          a thing() of std/scenes at x z, looking to 20 degrees, or a parcel
+#   no 1   yes 1                 a red cross or a green tick over the first car when the answer is shown
+#   view 12 9 14 0 1 0 35        camera x y z, where it looks x y z, lens; without it from above, or by the eyes of "me"
+#   time 3 8                     the question at 3 s, the end at 8 s
+use "std/3d"
+use "std/film"
+use "std/scenes"
+use "std/car"
+use "std/lorry"
+use "std/signs"
+use "std/person"
+
+const LANE = 3.5
+const _BEND = 6.0                     # radius of the corners of the pavement
+
+struct RoadUser
+  kind str
+  from_ str
+  to str
+  lane i32
+  to_lane i32
+  at f64
+  speed f64
+  after i32
+  inside f64
+  shift f64
+  wait_ f64
+  halt f64
+  halts bool
+  then f64
+  open_ Car
+  stays bool
+  beacon i32                          # its color, 0 without
+  blink str
+  me bool
+  trailer bool
+  learner bool
+  cars Model[]                        # one, or the parts of a tram
+  lamps_ Model[]                      # on its roof
+  way f64[]                           # x z of each half metre, from 100 m before the line
+  gone f64[]                          # metres behind the line, 30 times a second
+  size f64[]
+  leaves f64                          # behind the crossing from here on
+  bend f64                            # radius of its bend, 0 straight
+  bend_from f64
+  bend_to f64
+  turns i32                           # -1 left 1 right
+end
+
+struct _Signal
+  arm str
+  lens Model[]                        # red yellow green, then the sections
+  sides str[]                         # what each section shows: "+l"
+  states str[]
+  from f64[]                          # since when
+  shape str
+end
+
+global _users = new RoadUser[0]
+global _signals = new _Signal[0]
+global _marks = new f64[0]            # all white paint on the road, joined into one model
+global _yellow = new f64[0]
+global _lanes = [0, 0]                # of the roads N-S and W-E, each way
+global _middle = [0.0, 0.0]           # how wide what is between both ways is
+global _arms = ""
+global _bus = [false, false]
+global _tram = [false, false]
+global _ask = 3.0
+global _till = 8.0
+global _verdicts = new Model[0]
+global _digits Model[]
+global _arrow_left Model
+global _arrow_right Model
+
+fn road_times(text str) f64[]
+  for line in split(text, "\n")
+    w = _words(line)
+    if len(w) == 3 and w[0] == "time": ret [float(w[1]), float(w[2])]
+  end
+  ret [3.0, 8.0]
+end
+
+fn _words(line str) str[]
+  all = new str[0]
+  for w in split(line, " "): if len(w) > 0 and w[0] > 32: push(all, w if w[len(w) - 1] > 32 else w[:len(w) - 1])
+  ret all
+end
+
+fn _dx(a str) f64 = 1.0 if a == "E" else -1.0 if a == "W" else 0.0
+fn _dz(a str) f64 = -1.0 if a == "N" else 1.0 if a == "S" else 0.0
+fn _road_of(a str) i32 = 0 if a == "N" or a == "S" else 1
+fn _half(road) f64 = 0.0 if _lanes[road] == 0 else _middle[road] / 2 + _lanes[road] * LANE
+fn _crossed() bool = _lanes[0] > 0 and _lanes[1] > 0
+
+# From the middle of the crossing to the stop line of this arm
+fn _line(arm str) f64 = _half(1 - _road_of(arm)) + _BEND - 0.5 + (4.8 if find(_zebras, arm) >= 0 else 0.0) if _crossed() else 0.0
+global _zebras = ""
+
+fn _color(w str) i32
+  n = 0
+  for c in w: n = n * 16 + (c - 48 if c < 58 else c - 55 if c < 97 else c - 87)
+  ret n
+end
+
+# --- ground ---
+fn _flat(to f64[], p f64[], y f64)                    # a flat piece with corners x z, seen from above
+  n = len(p) / 2
+  for i in n - 2
+    a = [p[0], p[1], p[i * 2 + 2], p[i * 2 + 3], p[i * 2 + 4], p[i * 2 + 5]]
+    up = (a[2] - a[0]) * (a[5] - a[1]) - (a[4] - a[0]) * (a[3] - a[1]) < 0
+    for k in ([0, 1, 2] if up else [0, 2, 1]): for v in [a[k * 2], y, a[k * 2 + 1]]: push(to, v)
+  end
+end
+
+fn _ground(p f64[], y f64, color, name str) Model
+  t = new f64[0]
+  _flat(t, p, y)
+  ret surface(show(triangles(t, color)), name)
+end
+
+# The edge of a pavement: a low wall along the places p
+fn _curb(p f64[], y f64, inside_x f64, inside_z f64)
+  t = new f64[0]
+  for i in len(p) / 2 - 1
+    ax = p[i * 2]
+    az = p[i * 2 + 1]
+    bx = p[i * 2 + 2]
+    bz = p[i * 2 + 3]
+    l = max(sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az)), 0.001)
+    nx = -(bz - az) / l * 0.16
+    nz = (bx - ax) / l * 0.16
+    if nx * (inside_x - ax) + nz * (inside_z - az) < 0
+      nx = -nx
+      nz = -nz
+    end
+    out = (bx - ax) * nz - (bz - az) * nx > 0
+    wall = [ax, 0, az, bx, 0, bz, bx, y, bz, ax, 0, az, bx, y, bz, ax, y, az] if out else [ax, 0, az, bx, y, bz, bx, 0, bz, ax, 0, az, ax, y, az, bx, y, bz]
+    for v in wall: push(t, v)
+    _flat(t, [ax, az, bx, bz, bx + nx, bz + nz, ax + nx, az + nz], y + 0.004)
+  end
+  surface(show(triangles(t, 0x8E8B84)), "kerb")
+end
+
+const _FAR = 420.0
+
+# The ground between two arms: sx sz say which quarter
+fn _quarter(sx f64, sz f64, green bool)
+  hx = _half(0)
+  hz = _half(1)
+  for layer in 2
+    e = layer * 3.0
+    if layer == 1 and not green: continue
+    r = max(_BEND - e, 0.0)
+    p = [sx * _FAR, sz * _FAR, sx * _FAR, sz * (hz + e)]
+    edge = [sx * _FAR, sz * (hz + e)]
+    for i in 9
+      a = i * 0.19634954084936207
+      x = sx * (hx + _BEND - r * sin(a)) if r > 0 else sx * (hx + e)
+      z = sz * (hz + _BEND - r * cos(a)) if r > 0 else sz * (hz + e)
+      for v in [x, z]
+        push(p, v)
+        push(edge, v)
+      end
+    end
+    for v in [sx * (hx + e), sz * _FAR]
+      push(p, v)
+      push(edge, v)
+    end
+    y = 0.15 + layer * 0.025
+    _ground(p, y, 0x918B80, "paving" if layer == 0 else "lawn")
+    if layer == 0: _curb(edge, y, sx * _FAR, sz * _FAR)
+  end
+end
+
+# The ground along a road that has no arm there. road: which one, side: -1 or 1 across it
+fn _along(road, side f64, field bool)
+  h = _half(road)
+  for layer in 2
+    e = h + layer * (3.0 if not field else 1.6)
+    y = 0.15 + layer * 0.025 if not field else 0.01 + layer * 0.03
+    a = [side * e, -_FAR, side * _FAR, -_FAR, side * _FAR, _FAR, side * e, _FAR]
+    if road == 1: a = [-_FAR, side * e, -_FAR, side * _FAR, _FAR, side * _FAR, _FAR, side * e]
+    _ground(a, y, 0x7C7060 if field else 0x918B80, ("sand" if field else "paving") if layer == 0 else "lawn")
+    if layer == 0 and not field: _curb([side * e, -_FAR, side * e, _FAR] if road == 0 else [-_FAR, side * e, _FAR, side * e], y, side * _FAR if road == 0 else 0.0, 0.0 if road == 0 else side * _FAR)
+  end
+end
+
+# --- lines: a place on an arm is told by u (metres to the right of who comes in along it, from the middle of the road) and d (metres from the middle of the crossing) ---
+fn _spot(arm str, u f64, d f64) f64[] = [_dx(arm) * d + _dz(arm) * u, _dz(arm) * d - _dx(arm) * u]
+
+fn _paint(arm str, corners f64[])
+  p = new f64[0]
+  for i in len(corners) / 2: for v in _spot(arm, corners[i * 2], corners[i * 2 + 1]): push(p, v)
+  _flat(_marks, p, 0.016)
+end
+
+fn _stripe(arm str, u f64, d f64, d2 f64, wide f64): _paint(arm, [u - wide / 2, d, u + wide / 2, d, u + wide / 2, d2, u - wide / 2, d2])
+
+fn _dashes(arm str, u f64, d f64, d2 f64, on f64, off f64, wide f64)
+  while d < d2
+    _stripe(arm, u, d, min(d + on, d2), wide)
+    d += on + off
+  end
+end
+
+fn _letter_a(arm str, u f64, d f64)                    # 1.23, read by who comes in along the arm
+  _paint(arm, [u - 1.05, d + 4.2, u - 0.72, d + 4.2, u + 0.10, d, u - 0.16, d])
+  _paint(arm, [u + 1.05, d + 4.2, u + 0.72, d + 4.2, u - 0.10, d, u + 0.16, d])
+  _paint(arm, [u - 0.62, d + 2.9, u + 0.62, d + 2.9, u + 0.50, d + 2.35, u - 0.50, d + 2.35])
+end
+
+fn _arrow(arm str, u f64, d f64, what str)              # 1.18, its tail at d + 5
+  if "s" in what
+    _paint(arm, [u - 0.09, d + 5, u + 0.09, d + 5, u + 0.09, d + 1.6, u - 0.09, d + 1.6])
+    _paint(arm, [u - 0.36, d + 1.7, u + 0.36, d + 1.7, u, d])
+  else: _paint(arm, [u - 0.09, d + 5, u + 0.09, d + 5, u + 0.09, d + 2.9, u - 0.09, d + 2.9])
+  for side in 2
+    if (["l", "r"])[side] in what
+      f = -1.0 if side == 0 else 1.0
+      _paint(arm, [u, d + 3.7, u, d + 3.2, u + f * 0.72, d + 2.2, u + f * 0.72, d + 2.7])
+      _paint(arm, [u + f * 0.62, d + 3.2, u + f * 0.62, d + 1.7, u + f * 1.3, d + 2.2])
+    end
+  end
+end
+
+fn _arm_lines(arm str, stops bool, gives_way bool)
+  road = _road_of(arm)
+  n = _lanes[road]
+  from = _line(arm) if _crossed() else -_FAR
+  if not _crossed() and (arm == "N" or arm == "W"): ret      # a road without a crossing is one arm from end to end
+  mid = _middle[road] / 2
+  whole = from + 14 if _crossed() and (stops or gives_way) else from      # before the line nobody changes lanes
+  first = from
+  for side in [1.0, -1.0]
+    for k in 1..n
+      u = side * (mid + k * LANE)
+      if side > 0 and whole > from: _stripe(arm, u, from, whole, 0.12)
+      if _bus[road] and k == n - 1
+        _dashes(arm, u, whole if side > 0 else first, _FAR, 3, 1, 0.12)
+      else: _dashes(arm, u, whole if side > 0 else first, _FAR, 2, 4, 0.12)
+    end
+    if mid > 0: _stripe(arm, side * mid, from, _FAR, 0.14)
+    if _bus[road]
+      u = side * (mid + (n - 0.5) * LANE)
+      d = from + 8 if from > -100 else -150.0
+      while d < 150
+        if side > 0: _letter_a(arm, u, d)
+        else: _letter_a(["S", "W", "N", "E"][find("NESW", arm)], -u, -d - 4.2)
+        d += 24
+      end
+    end
+  end
+  if mid == 0
+    if n > 1
+      for q in [-0.11, 0.11]: _stripe(arm, q, from, _FAR, 0.10)
+    else
+      if whole > from: _stripe(arm, 0, from, whole, 0.12)
+      _dashes(arm, 0, whole + 0.6 if whole > from else from, _FAR, 2, 4, 0.12)
+    end
+  end
+  if stops: _paint(arm, [mid + 0.15, from, mid + n * LANE - 0.15, from, mid + n * LANE - 0.15, from + 0.4, mid + 0.15, from + 0.4])
+  elif gives_way
+    i = 0.0
+    while i * 0.62 < n * LANE - 0.5
+      u = mid + 0.35 + i * 0.62
+      _paint(arm, [u - 0.23, from, u + 0.23, from, u, from + 0.72])
+      i += 1
+    end
+  end
+  if find(_zebras, arm) >= 0
+    h = _half(road)
+    u = -h + 0.45
+    while u < h - 0.2
+      _stripe(arm, u, from - 4.6, from - 0.8, 0.45)
+      u += 0.95
+    end
+  end
+end
+
+fn _rails(road)
+  bed = new f64[0]
+  iron = new f64[0]
+  for t in [-1.75, 1.75]
+    for q in [-0.76, 0.76]
+      u = t + q
+      a = [u - 0.05, -_FAR, u + 0.05, -_FAR, u + 0.05, _FAR, u - 0.05, _FAR]
+      b = [u - 0.17, -_FAR, u + 0.17, -_FAR, u + 0.17, _FAR, u - 0.17, _FAR]
+      if road == 1
+        a = [-_FAR, u - 0.05, -_FAR, u + 0.05, _FAR, u + 0.05, _FAR, u - 0.05]
+        b = [-_FAR, u - 0.17, -_FAR, u + 0.17, _FAR, u + 0.17, _FAR, u - 0.17]
+      end
+      _flat(iron, a, 0.020)
+      _flat(bed, b, 0.010)
+    end
+  end
+  m = show(triangles(iron, 0xA8ACB0))
+  m.metal = 1
+  m.shine = 0.75
+  show(triangles(bed, 0x2A2A2C))
+end
+
+# --- lights ---
+fn _lens(g Model, x f64, y f64, z f64, r f64, shape str) Model
+  let m Model = null
+  if shape == "": m = turn(put(cylinder(r, 0.03, 0x101010), x, y, z), 90, 0, 0)
+  else                                                 # an arrow on black
+    p = new f64[0]
+    for i in len(shape)
+      c = shape[i:i + 1]
+      a = 0.0 if c == "s" else 1.5707963267948966 if c == "l" else -1.5707963267948966
+      for q in [-0.12, -0.75, 0.12, -0.75, 0.12, 0.2, -0.12, -0.75, 0.12, 0.2, -0.12, 0.2, -0.45, 0.15, 0.45, 0.15, 0.0, 0.85]: push(p, q * r)
+      base = len(p) - 18
+      for k in 9
+        px = p[base + k * 2]
+        py = p[base + k * 2 + 1]
+        if c != "s" and len(shape) > 1: py += 0.25 * r
+        p[base + k * 2] = px * cos(a) - py * sin(a)
+        p[base + k * 2 + 1] = px * sin(a) + py * cos(a)
+      end
+    end
+    t = new f64[0]
+    for k in len(p) / 2: for v in [p[k * 2], p[k * 2 + 1], 0.0]: push(t, v)
+    m = put(triangles(t, 0x101010), x, y, z + 0.02)
+    add(g, turn(put(cylinder(r, 0.02, 0x0A0B0C), x, y, z), 90, 0, 0))
+  end
+  m.shine = 0.7
+  ret add(g, m)
+end
+
+fn _light(arm str, w str[])
+  s = _Signal(arm, new Model[0], new str[0], new str[0], new f64[0], "")
+  sections = new str[0]
+  t = 0.0
+  for one in w
+    if one[0] == '+' or one[0] == '-': push(sections, one)
+    elif one[0] >= '0' and one[0] <= '9': t = float(one)
+    else
+      push(s.states, one)
+      push(s.from, t)
+      if len(one) > 3 and one[:3] == "go:": s.shape = one[3:]
+    end
+  end
+  g = group()
+  add(g, put(cylinder(0.05, 2.9, 0x2A2C2F), 0, 1.45, 0)).metal = 0.4
+  add(g, put(soft_box(0.36, 1.02, 0.22, 0.05, 1, 0x141618), 0, 2.45, 0.05))
+  for k in 3: add(g, turn(put(tube(0.135, 0.145, 0.15, 0x0C0D0E), 0, 2.77 - k * 0.32, 0.17), 90, 0, 0))
+  for one in sections
+    x = 0.36 if one[1:] == "r" else -0.36
+    add(g, put(soft_box(0.34, 0.36, 0.22, 0.05, 1, 0x141618), x, 2.13, 0.05))
+  end
+  g = scale(bake(g), 1.5, 1.45, 1.5)
+  for k in 3: push(s.lens, _lens(g, 0, 2.77 - k * 0.32, 0.25 if s.shape == "" or k < 2 else 0.24, 0.125, s.shape if k == 2 else ""))
+  for one in sections
+    push(s.lens, _lens(g, 0.36 if one[1:] == "r" else -0.36, 2.13, 0.17, 0.125, one[1:]))
+    push(s.sides, one)
+  end
+  p = _spot(arm, _half(_road_of(arm)) + 0.7, _line(arm) - 0.6)
+  show(turn(put(g, p[0], 0.15, p[1]), 0, atan2(_dx(arm), _dz(arm)) * 57.29577951308232, 0))
+  push(_signals, s)
+end
+
+fn _tram_light(arm str, what str)
+  h = _half(_road_of(arm))
+  g = group()
+  add(g, put(cylinder(0.08, 5.6, 0x2A2C2F), 0, 2.8, 0)).metal = 0.4
+  reach_ = h + 0.9 - 1.2 if _middle[_road_of(arm)] == 0 else h + 0.9 - 2.6
+  for y in [5.15, 5.5]: add(g, put(box(reach_, 0.07, 0.07, 0x2A2C2F), -reach_ / 2, y, 0))
+  c = -reach_ + 0.5
+  p = [c - 0.62, 5.72, c - 0.62, 5.25, c - 0.25, 4.72, c + 0.25, 4.72, c + 0.62, 5.25, c + 0.62, 5.72]
+  t = new f64[0]
+  for i in 4: for k in [0, i + 1, i + 2]: for v in [p[k * 2], p[k * 2 + 1], 0.08]: push(t, v)
+  add(g, triangles(t, 0x101214))
+  back = new f64[0]
+  for i in 4: for k in [0, i + 2, i + 1]: for v in [p[k * 2], p[k * 2 + 1], 0.05]: push(back, v)
+  add(g, triangles(back, 0x101214))
+  for k in 4
+    on = k < 3 if what == "stop" else k == 3 or (["l", "s", "r"])[k] == what
+    m = add(g, turn(put(cylinder(0.165, 0.03, 0xF4F8FF if on else 0x26292C), c + (k - 1) * 0.40 if k < 3 else c, 5.48 if k < 3 else 4.98, 0.1), 90, 0, 0))
+    m.glow = 2.2 if on else 0.0
+  end
+  p = _spot(arm, h + 0.9, _line(arm) - 0.2)
+  show(turn(put(g, p[0], 0.15, p[1]), 0, atan2(_dx(arm), _dz(arm)) * 57.29577951308232, 0))
+end
+
+fn _signals_now(t f64)
+  dark = int(t * 2) % 2 == 1
+  for s in _signals
+    state = s.states[0]
+    for i, from in s.from: if t >= from: state = s.states[i]
+    go = state == "green" or len(state) > 3 and state[:3] == "go:"
+    for k, m in s.lens
+      let on bool = false
+      color = 0x10FF60
+      if k == 0
+        on = state == "red" or state == "redyellow"
+        color = 0xFF2412
+      elif k == 1
+        on = state == "yellow" or state == "redyellow" or state == "blink" and not dark
+        color = 0xFFA810
+      elif k == 2: on = go
+      else: on = s.sides[k - 3][0] == '+'
+      m.color = color if on else (0x380C08 if k == 0 else 0x35240A if k == 1 else 0x0A3016)
+      m.glow = 3.5 if on else 0.0
+    end
+  end
+end
+
+fn _signs(arm str, w str[])
+  codes = ""
+  at = 1.6
+  over = 0
+  i = 0
+  while i < len(w)
+    if w[i] == "at" or w[i] == "over"
+      if w[i] == "at": at = float(w[i + 1])
+      else: over = int(w[i + 1])
+      i += 1
+    else: codes = codes + (" " if codes != "" else "") + w[i]
+    i += 1
+  end
+  road = _road_of(arm)
+  ry = atan2(_dx(arm), _dz(arm)) * 57.29577951308232
+  if over > 0                                            # a bar over the road
+    h = _half(road)
+    u = _middle[road] / 2 + (_lanes[road] - over + 0.5) * LANE
+    p = _spot(arm, u, _line(arm) + at)
+    g = group()
+    add(g, put(cylinder(0.09, 6.4, 0x8E9296), h + 0.9 - u, 3.2, -0.12)).metal = 0.5
+    add(g, put(box(h + 1.5 - u, 0.12, 0.12, 0x8E9296), (h + 0.3 - u) / 2, 6.2, -0.12)).metal = 0.5
+    y = 6.0
+    for one in split(codes, " ")
+      add(g, put(sign(one, 0.6), 0, y, 0))
+      y -= 0.95
+    end
+    show(turn(put(g, p[0], 0, p[1]), 0, ry, 0))
+  else
+    p = _spot(arm, _half(road) + 0.95, _line(arm) + at)
+    show(turn(put(sign_on_post(codes, 0.52), p[0], 0.15, p[1]), 0, ry, 0))
+  end
+end
+
+# --- who drives ---
+fn _push(w f64[], x f64, z f64)
+  push(w, x)
+  push(w, z)
+end
+
+# Its way in steps of half a metre: from 100 m before the line to 200 m behind it
+fn _make_way(r RoadUser)
+  a = r.from_
+  b = r.to
+  ra = _road_of(a)
+  rb = _road_of(b)
+  tram = r.kind == "tram"
+  u = 1.75 if tram else _middle[ra] / 2 + (_lanes[ra] - r.lane + 0.5) * LANE
+  v = 1.75 if tram else _middle[rb] / 2 + (_lanes[rb] - r.to_lane + 0.5) * LANE
+  line = _line(a)
+  fine = new f64[0]                                     # finer than needed, then cut into equal steps
+  _push(fine, _spot(a, u, line + 100)[0], _spot(a, u, line + 100)[1])
+  r.leaves = line + (_line(b) if _crossed() else 0.0)
+  if _dx(a) + _dx(b) == 0 and _dz(a) + _dz(b) == 0       # straight on, perhaps into another lane
+    if u != v
+      long_ = 26.0
+      from = line - 2 if _crossed() and r.shift == 0 else line - r.shift
+      for i in 41
+        q = i / 40.0
+        k = q * q * (3 - 2 * q)
+        s = _spot(a, u + (v - u) * k, from - long_ * q)
+        _push(fine, s[0], s[1])
+      end
+      r.turns = 1 if v > u else -1
+      r.bend_from = line - from
+      r.bend_to = line - from + long_ * 0.8
+    end
+    e = _spot(a, v, -260)
+    _push(fine, e[0], e[1])
+  elif a == b                                            # back
+    d = _half(1 - ra) * 0.3
+    for i in 25
+      q = i * 0.1308996938995747
+      s = _spot(a, (u - v) / 2 + (u + v) / 2 * cos(q), d - (u + v) / 2 * sin(q))
+      _push(fine, s[0], s[1])
+    end
+    e = _spot(a, -v, 260)
+    _push(fine, e[0], e[1])
+    r.turns = -1
+    r.bend = (u + v) / 2
+    r.bend_from = line - d
+    r.bend_to = r.bend_from + r.bend * 3.14
+  else                                                   # a bend: a quarter of a circle between both straight ways
+    s = _spot(a, u, 0)                                   # where they meet
+    e = _spot(b, -v, 0)
+    px = s[0] if _dx(a) == 0 else e[0]
+    pz = e[1] if _dx(a) == 0 else s[1]
+    near = abs(px * _dx(a) + pz * _dz(a) - (_half(1 - ra) + _BEND))
+    near = min(near, abs(px * _dx(b) + pz * _dz(b) - (_half(1 - rb) + _BEND)))
+    r.turns = 1 if _dx(a) * _dz(b) - _dz(a) * _dx(b) < 0 else -1
+    rad = near
+    cx = px + (_dx(a) + _dx(b)) * rad
+    cz = pz + (_dz(a) + _dz(b)) * rad
+    for i in 25
+      q = i * 0.06544984694978735
+      _push(fine, cx - _dx(b) * rad * cos(q) - _dx(a) * rad * sin(q), cz - _dz(b) * rad * cos(q) - _dz(a) * rad * sin(q))
+    end
+    e = _spot(b, -v, 260)
+    _push(fine, e[0], e[1])
+    r.bend = rad
+    r.bend_from = line - (px * _dx(a) + pz * _dz(a) + rad)
+    r.bend_to = r.bend_from + rad * 1.5707963267948966
+  end
+  r.way = new f64[0]
+  i = 0
+  left = 0.0                                             # of the step, when the next piece begins
+  while i < len(fine) / 2 - 1
+    x = fine[i * 2]
+    z = fine[i * 2 + 1]
+    dx = fine[i * 2 + 2] - x
+    dz = fine[i * 2 + 3] - z
+    l = sqrt(dx * dx + dz * dz)
+    q = left
+    while q < l
+      _push(r.way, x + dx * q / l, z + dz * q / l)
+      q += 0.5
+    end
+    left = q - l
+    i += 1
+  end
+end
+
+fn _place(r RoadUser, s f64) f64[]
+  k = max(min((s + 100) * 2, len(r.way) / 2 - 2.001), 0.0)
+  i = int(k)
+  q = k - i
+  ret [r.way[i * 2] + (r.way[i * 2 + 2] - r.way[i * 2]) * q, r.way[i * 2 + 1] + (r.way[i * 2 + 3] - r.way[i * 2 + 1]) * q]
+end
+
+# How far the other one has to go until its way is no longer mine: the last place where both ways are near each other
+fn _clear_at(mine RoadUser, other RoadUser) f64
+  last = -1000.0
+  s = -2.0
+  while s < other.leaves + 3
+    p = _place(other, s)
+    q = mine.inside if mine.after > 0 else 0.0
+    while q < mine.leaves + 3
+      o = _place(mine, q)
+      if (p[0] - o[0]) * (p[0] - o[0]) + (p[1] - o[1]) * (p[1] - o[1]) < 7.5: last = s
+      q += 1
+    end
+    s += 0.5
+  end
+  ret last
+end
+
+# Everybody drives before the film begins, 30 steps a second, and leaves behind how far they came
+fn _drive_all()
+  steps = int(_till * 30) + 60
+  v = [r.speed for r in _users]
+  free_ = new f64[0]
+  for r in _users: push(free_, _clear_at(r, _users[r.after - 1]) if r.after > 0 else 0.0)
+  for r in _users
+    r.gone = [-r.at]
+    if r.halts and r.at < -r.halt: r.gone[0] = r.halt
+  end
+  for i in steps
+    for k, r in _users
+      s = r.gone[i]
+      heavy = r.size[0] > 6.5
+      most = r.speed if r.then == 0 or i / 30.0 < _ask else r.then
+      brake = 3.0
+      if r.bend > 0
+        slow = sqrt((1.6 if heavy else 2.6) * r.bend)
+        if s < r.bend_from: slow = sqrt(slow * slow + 2 * brake * (r.bend_from - s))
+        if s < r.bend_to: most = min(most, slow)
+      end
+      end_ = 1000.0
+      if r.stays: end_ = 0.0
+      if r.wait_ > 0 and i / 30.0 < r.wait_: end_ = r.inside
+      if r.after > 0
+        o = _users[r.after - 1]
+        if o.gone[i] - o.size[0] - 0.8 < free_[k]: end_ = r.inside
+      end
+      if r.halts: end_ = min(end_, r.halt)
+      rest = end_ - 0.4 - s
+      if rest < 900: most = min(most, sqrt(max(2 * brake * rest, 0.0)))
+      gas = 1.3 if heavy else 2.4
+      now_ = min(v[k] + gas / 30, most)
+      now_ = max(max(now_, v[k] - 6.0 / 30), 0.0) if most > 0.05 else 0.0
+      v[k] = now_
+      push(r.gone, s + now_ / 30)
+    end
+  end
+end
+
+fn _car_line(w str[]) RoadUser
+  r = new RoadUser
+  r.kind = w[1]
+  color = _color(w[2])
+  r.from_ = w[3]
+  r.to = w[4]
+  r.lane = 1
+  r.at = 30
+  r.speed = 45 / 3.6
+  r.blink = ""
+  own_to = 0
+  i = 5
+  while i < len(w)
+    k = w[i]
+    let x f64 = 0
+    if k in ["at", "speed", "lane", "to", "after", "inside", "shift", "wait", "halt", "then"]
+      i += 1
+      x = float(w[i])
+    end
+    if k == "at": r.at = x
+    elif k == "speed": r.speed = x / 3.6
+    elif k == "lane": r.lane = int(x)
+    elif k == "to": own_to = int(x)
+    elif k == "after": r.after = int(x)
+    elif k == "inside": r.inside = x
+    elif k == "shift": r.shift = x
+    elif k == "wait": r.wait_ = x
+    elif k == "halt"
+      r.halt = x
+      r.halts = true
+    elif k == "then": r.then = x / 3.6
+    elif k == "open": r.open_ = car(r.kind, color)
+    elif k == "stop": r.stays = true
+    elif k == "beacon": r.beacon = 0xFF9A10
+    elif k == "siren": r.beacon = 0x2050FF
+    elif k == "blink"
+      i += 1
+      r.blink = w[i]
+    elif k == "me": r.me = true
+    elif k == "trailer": r.trailer = true
+    elif k == "learner": r.learner = true
+    else: print("road: what is", k, "in the line of", r.kind)
+    i += 1
+  end
+  r.to_lane = own_to if own_to > 0 else r.lane if _road_of(r.from_) == _road_of(r.to) else 1
+  r.to_lane = min(r.to_lane, max(_lanes[_road_of(r.to)], 1))
+  r.cars = new Model[0]
+  r.lamps_ = new Model[0]
+  if r.kind == "tram"
+    for k in 3: push(r.cars, show(light_car("tram_middle" if k == 1 else "tram", color)))
+    r.size = [22.6, 2.5, 3.35]
+  else
+    push(r.cars, show(light_car(r.kind, color)))
+    r.size = car_size(r.kind)
+    if r.trailer: push(r.cars, show(light_car("trailer", 0x4A6A8A)))
+  end
+  if r.learner
+    for q in 2: add(r.cars[0], turn(put(sign("learner", 0.24), 0, r.size[2] + 0.17, -0.12 - q * 0.05), 0, 180.0 * q, 0))
+  end
+  if r.beacon != 0
+    n = 2 if r.size[1] > 2.3 or r.beacon != 0xFF9A10 else 1
+    for k in n
+      x = 0.0 if n == 1 else 0.85 - k * 1.7 if r.size[1] > 2.3 else 0.35 - k * 0.7
+      high = 2.78 if r.size[0] > 7 and r.kind != "bus" else r.size[2] + 0.02
+      z = r.size[0] / 2 - 1.3 if r.size[0] > 7 else -0.2
+      m = add(r.cars[0], put(cylinder(0.10, 0.17, r.beacon), x, high + 0.09, z))
+      push(r.lamps_, m)
+    end
+  end
+  ret r
+end
+
+# A model between two places of the way: its front axle at s, its rear axle behind
+fn _set(r RoadUser, m Model, s f64, front f64, rear f64, back bool)
+  a = _place(r, s)
+  b = _place(r, s - (front - rear))
+  dx = a[0] - b[0]
+  dz = a[1] - b[1]
+  l = max(sqrt(dx * dx + dz * dz), 0.001)
+  put(m, a[0] - dx / l * front, 0, a[1] - dz / l * front)
+  turn(m, 0, atan2(dx, dz) * 57.29577951308232 + (180 if back else 0), 0)
+end
+
+fn _users_now(t f64)
+  for r in _users
+    k = max(min(t * 30, len(r.gone) - 2.0), 0.0)
+    i = int(k)
+    s = r.gone[i] + (r.gone[i + 1] - r.gone[i]) * (k - i)
+    speed = (r.gone[i + 1] - r.gone[i]) * 30
+    last = (r.gone[i] - r.gone[max(i - 1, 0)]) * 30
+    if r.kind == "tram"
+      for q in 3: _set(r, r.cars[q], s - 1.8 - q * 7.6, 1.9, -1.9, q == 2)
+    else
+      c = car_lamps(r.cars[0])
+      front = max(c[7], c[8] + 0.5)
+      _set(r, r.cars[0], s - (r.size[0] / 2 - front), front, c[8], false)
+      if len(r.cars) > 1: _set(r, r.cars[1], s - r.size[0] / 2 - 2.9 + 1.7, 1.7, 0.0, false)
+    end
+    blink = int((t - _ask) * 2.8 + 100.02) % 2 == 0           # on in the picture of the question
+    turning = r.turns != 0 and s < r.bend_to and t > 0.3 and (r.bend > 0 or t > _ask + 0.2 and s > r.bend_from - 15)
+    left = r.blink == "left" or r.blink == "both" or r.blink == "" and turning and r.turns < 0
+    right = r.blink == "right" or r.blink == "both" or r.blink == "" and turning and r.turns > 0
+    brakes = speed < 0.05 or speed < last - 0.02
+    for q, m in r.cars
+      c = car_lamps(m)
+      c[0] = s / c[9]
+      ahead = _place(r, s)
+      behind_ = _place(r, s - 1)
+      further = _place(r, s + 1.5)
+      bent = atan2(further[0] - ahead[0], further[1] - ahead[1]) - atan2(ahead[0] - behind_[0], ahead[1] - behind_[1])
+      if bent > 3.14159: bent -= 6.283185
+      if bent < -3.14159: bent += 6.283185
+      c[1] = max(min(bent * 1.4, 0.5), -0.5) if r.kind != "tram" and q == 0 else 0.0
+      c[2] = 0
+      c[3] = 1.0 if brakes and (r.kind != "tram" or q == 2) else 0.0
+      other = r.kind == "tram" and q == 2                # its last part looks back
+      c[4] = 1.0 if blink and (right if other else left) else 0.0
+      c[5] = 1.0 if blink and (left if other else right) else 0.0
+    end
+    for q, m in r.lamps_
+      on = int((t - _ask) * 5 + 100.02 + q) % 2 == 0
+      m.glow = 9 if on else 0.4
+      m.color = r.beacon if on else r.beacon >> 1 & 0x7F7F7F
+    end
+    if r.open_ != null                       # the car with all its parts, held in its place
+      r.cars[0].visible = false
+      a = _place(r, s)
+      b = _place(r, s - 1)
+      place_car(r.open_, (a[0] * (2 - r.size[0]) + b[0] * r.size[0]) / 2, (a[1] * (2 - r.size[0]) + b[1] * r.size[0]) / 2, atan2(a[0] - b[0], a[1] - b[1]) * 57.29577951308232)
+      open_part(r.open_, "trunk", 78)
+      r.open_.blink = r.blink
+    end
+    if r.me and _digits != null
+      turn(_steer, 0, -car_lamps(r.cars[0])[1] * 57.3 * 9, 0)
+      q = max(i - i % 5, 0)                    # the number changes six times a second, as on a real one
+      v = int((r.gone[q + 1] - r.gone[q]) * 108 + 0.5)
+      _show_speed(v)
+      _power.sx = max(min(speed * 3.6 / 120, 1.0), 0.01)
+      for side in 2
+        on = blink and (left if side == 0 else right)
+        a = _arrow_left if side == 0 else _arrow_right
+        a.glow = 2.6 if on else 0.10
+        a.color = 0x08DC3C if on else 0x59636B
+      end
+    end
+  end
+  for m in _verdicts: m.visible = t >= _ask + 0.5
+end
+# --- inside the car ---
+global _power Model
+global _steer Model
+global _grid f64[]
+fn _at_grid(k, x f64, y f64, z f64)
+  _grid[k * 3] = x
+  _grid[k * 3 + 1] = y
+  _grid[k * 3 + 2] = z
+end
+
+fn _skin(g Model, n, m, color, shine f64) Model
+  d = new f32[0]
+  net3d(d, _grid, n, m, false)
+  p = add(g, mesh3d(d, color))
+  p.shine = shine
+  ret p
+end
+
+# A piece of a picture of std/signs, so wide and so high: its middle, the whole picture would be `all` high
+fn _glyph(code str, wide f64, high f64, all f64) Model
+  let p f32[] = [-wide / 2, -high / 2, 0, 0, 0, 1, wide / 2, -high / 2, 0, 0, 0, 1, wide / 2, high / 2, 0, 0, 0, 1, -wide / 2, high / 2, 0, 0, 0, 1]
+  u = wide / all / 2
+  v = high / all / 2
+  let at f32[] = [0.5 - u, 0.5 + v, 0, 0.5 + u, 0.5 + v, 0, 0.5 + u, 0.5 - v, 0, 0.5 - u, 0.5 - v, 0]
+  m = painted3d(p, at, [0, 1, 2, 0, 2, 3], sign_paint(code))
+  m.glow = 1.1
+  m.shine = 0.1
+  ret m
+end
+
+const _DIGIT = 0.054                  # how wide one is
+
+fn _show_speed(v)
+  n = 1 if v < 10 else 2 if v < 100 else 3
+  for k in 3                          # from the right
+    m = _digits[k]
+    m.visible = k < n
+    if k < n: m.paint = sign_paint(f"digit:{v % 10}")
+    m.x = ((n - 1) / 2.0 - k) * _DIGIT
+    v /= 10
+  end
+end
+
+fn _bell(x f64, w f64) f64 = exp(-pow(abs(x / w), 4))
+
+# A bar along places x y z x y z ..., so wide and so thick, soft at its edges
+fn _beam_along(g Model, p f64[], wide f64, thick f64, color) Model
+  n = len(p) / 3
+  _grid = new f64[n * 13 * 3]
+  for i in n
+    a = max(i - 1, 0) * 3
+    b = min(i + 1, n - 1) * 3
+    let t f64[] = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]]
+    l = sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2])
+    for k in 3: t[k] = t[k] / l
+    let u f64[] = [-t[2], 0, t[0]]                  # across, lying
+    l = max(sqrt(u[0] * u[0] + u[2] * u[2]), 0.0001)
+    u[0] = u[0] / l
+    u[2] = u[2] / l
+    let v f64[] = [u[1] * t[2] - u[2] * t[1], u[2] * t[0] - u[0] * t[2], u[0] * t[1] - u[1] * t[0]]
+    for k in 13
+      e = k * 0.5235987755982988
+      c = cos(e)
+      q = sin(e)
+      c = pow(abs(c), 0.6) * (1.0 if c > 0 else -1.0) * wide / 2
+      q = pow(abs(q), 0.6) * (1.0 if q > 0 else -1.0) * thick / 2
+      _at_grid((n - 1 - i) * 13 + k, p[i * 3] + u[0] * c + v[0] * q, p[i * 3 + 1] + u[1] * c + v[1] * q, p[i * 3 + 2] + u[2] * c + v[2] * q)
+    end
+  end
+  ret _skin(g, n, 13, color, 0.12)
+end
+
+# A flat plate with round corners that looks to +z
+fn _plate(wide f64, high f64, r f64, color) Model
+  p = new f64[0]
+  edge = new f64[0]
+  for k in 4
+    for i in 7
+      a = (k * 90 + i * 15) * 0.017453292519943295
+      push(edge, (wide / 2 - r) * (1.0 if k == 0 or k == 3 else -1.0) + cos(a) * r)
+      push(edge, (high / 2 - r) * (1.0 if k < 2 else -1.0) + sin(a) * r)
+    end
+  end
+  n = len(edge) / 2
+  for i in n
+    b = (i + 1) % n
+    for v in [0.0, 0, 0, edge[i * 2], edge[i * 2 + 1], 0, edge[b * 2], edge[b * 2 + 1], 0]: push(p, v)
+  end
+  ret triangles(p, color)
+end
+
+const _SEAT = 0.30                    # the driver's eyes: so far to the left, so high, so far from the middle of the car
+const _EYES = 1.26
+const _BACK = -0.05
+
+# What a driver sees of the own car. Nothing of its outside is left but the hood.
+fn _cockpit(r RoadUser, color)
+  me = r.cars[0]
+  for m in me.parts: m.visible = false
+  front = add(me, group())            # not seen in the mirror
+  _grid = new f64[17 * 25 * 3]        # the hood: round, lower to the front, with an edge above each wheel
+  for i in 17
+    t = 1 - i / 16.0
+    for k in 25
+      x = 0.76 - k * 1.52 / 24
+      e = x / 0.76
+      z = 1.10 + t * (1.06 - 0.24 * e * e)
+      _at_grid(i * 25 + k, x, 0.905 - 0.035 * t - 0.105 * t * t * t - 0.05 * e * e * e * e + 0.012 * _bell(abs(x) - 0.55, 0.10) * (1 - t * 0.5) - 0.006 * _bell(x, 0.30), z)
+    end
+  end
+  hood = _skin(front, 17, 25, color, 0.86)
+  hood.pattern = 20
+  _grid = new f64[13 * 49 * 3]        # the board: low and level, so that nothing hides the road
+  let z_ f64[] = [1.14, 1.05, 0.95, 0.86, 0.78, 0.73, 0.70, 0.685, 0.678, 0.676, 0.68, 0.69, 0.70]
+  let y_ f64[] = [0.915, 0.922, 0.928, 0.931, 0.932, 0.930, 0.925, 0.915, 0.902, 0.885, 0.86, 0.80, 0.70]
+  for i in 13
+    for k in 49
+      x = 0.96 - k * 1.92 / 48
+      _at_grid(i * 49 + k, x, y_[i], z_[i] - 0.16 * x * x * (1.0 if i < 5 else 0.25))
+    end
+  end
+  surface(_skin(front, 13, 49, 0x3A3C40, 0.12), "plastic").shine = 0.14
+  _grid = new f64[2 * 33 * 3]         # the slot where air comes to the windscreen
+  for i in 2
+    for k in 33
+      x = 0.62 - k * 1.24 / 32
+      _at_grid(i * 33 + k, x, 0.9265 + i * 0.0012, 1.06 - i * 0.030 - 0.16 * x * x)
+    end
+  end
+  _skin(front, 2, 33, 0x060607, 0.05)
+  # one wide screen that stands free, turned to the eyes: +x is to the right for who looks at it
+  d = add(front, turn(put(group(), _SEAT, 1.024, 0.585), 9, 180, 0))
+  add(d, put(_plate(0.728, 0.160, 0.017, 0xB4B9BE), 0.190, 0, -0.005)).metal = 0.6
+  add(d, put(_plate(0.722, 0.154, 0.014, 0x000000), 0.190, 0, -0.003)).shine = 0.1
+  add(d, put(_glyph("text:_", 0.706, 0.138, 60), 0.190, 0, -0.0012))      # black as behind the letters
+  add(d, put(box(0.69, 0.13, 0.012, 0x141517), 0.190, 0, -0.013))
+  add(front, put(box(0.24, 0.05, 0.03, 0x141517), _SEAT - 0.19, 0.94, 0.63))
+  _digits = new Model[0]
+  for k in 3: push(_digits, add(d, put(_glyph("digit:0", _DIGIT, 0.090, 0.115), 0, 0.014, 0)))
+  add(d, put(_glyph("text:km/h", 0.070, 0.021, 0.099), 0, -0.047, 0)).glow = 0.55
+  for side in 2                       # the blinkers: big arrows beside the speed
+    f = -1.0 if side == 0 else 1.0
+    p = new f64[0]
+    let q f64[] = [0.028, 0.012, -0.002, 0.012, -0.002, -0.012, 0.028, 0.012, -0.002, -0.012, 0.028, -0.012, -0.034, 0, 0, -0.029, 0, 0.029]
+    for i in 3
+      for c in ([0, 1, 2] if f < 0 else [0, 2, 1])
+        for v in [-f * q[i * 6 + c * 2] + f * 0.118, q[i * 6 + c * 2 + 1] + 0.018, 0.0]: push(p, v)
+      end
+    end
+    m = add(d, triangles(p, 0x59636B))
+    m.shine = 0.1
+    if side == 0: _arrow_left = m
+    else: _arrow_right = m
+  end
+  add(d, put(_plate(0.13, 0.0035, 0.0016, 0x2C3338), 0, -0.0655, 0)).glow = 0.4       # how much of its power it gives
+  _power = add(d, put(group(), -0.065, -0.0655, 0.0006))
+  add(_power, put(_plate(0.13, 0.0035, 0.0016, 0x2FA8FF), 0.065, 0, 0)).glow = 1.3
+  add(d, put(_glyph("text:D", 0.024, 0.028, 0.115), 0.118, -0.045, 0)).glow = 0.9
+  for i in 5: add(d, put(_plate(0.0075, 0.012, 0.002, 0xD8DEE2 if i < 4 else 0x2C3338), -0.138 + i * 0.010, -0.045, 0)).glow = 0.6
+  add(d, put(_plate(0.0012, 0.112, 0.0005, 0x30363B), 0.180, 0, 0)).glow = 0.5
+  # in the middle of the car: clock, music
+  add(d, put(_glyph("text:10:24", 0.120, 0.046, 0.165), 0.264, 0.024, 0)).glow = 0.8
+  add(d, put(_glyph("text:+21°", 0.080, 0.028, 0.115), 0.264, -0.026, 0)).glow = 0.5
+  add(d, put(_plate(0.192, 0.120, 0.010, 0x1A2026), 0.436, 0, 0)).glow = 0.35
+  add(d, put(_plate(0.060, 0.060, 0.006, 0x7A3E2C), 0.385, 0.018, 0.0006)).glow = 0.5
+  add(d, put(_plate(0.034, 0.034, 0.0169, 0xD9A441), 0.385, 0.018, 0.0012)).glow = 0.5
+  for i in 2: add(d, put(_plate(0.075 - i * 0.025, 0.006, 0.0025, 0xC9D0D5 if i == 0 else 0x67727A), 0.465 - i * 0.0125, 0.036 - i * 0.015, 0.0006)).glow = 0.6
+  for i in 2: add(d, put(_plate(0.158 - i * 0.095, 0.003, 0.0014, 0x3C454C if i == 0 else 0xE4E9EC), 0.436 - i * 0.0475, -0.034, 0.0006 + i * 0.0006)).glow = 0.6
+  # what goes across the board: a line of metal, and the slots of the air above it
+  p = new f64[0]
+  q = new f64[0]
+  for k in 25
+    x = 0.95 - k * 1.90 / 24
+    for v in [x, 0.880, 0.673 - 0.04 * x * x]: push(p, v)
+    for v in [x, 0.897, 0.674 - 0.04 * x * x]: push(q, v)
+  end
+  _beam_along(front, p, 0.006, 0.007, 0xB9BDC1).metal = 0.8
+  _beam_along(front, q, 0.005, 0.016, 0x050506)
+  # the wheel
+  tilt = add(front, turn(put(group(), _SEAT, 0.852, 0.345), -64, 0, 0))
+  _steer = add(tilt, group())
+  surface(add(_steer, ring(0.187, 0.0145, 0x2A2C2F)), "plastic").shine = 0.42
+  for a in [90.0, 270]: add(_steer, turn(put(soft_box(0.05, 0.016, 0.15, 0.3, 0.9, 0x1B1C1E), sin(a / 57.2958) * 0.10, -0.008, cos(a / 57.2958) * 0.10), 0, a, 0)).shine = 0.2
+  add(_steer, put(soft_box(0.17, 0.04, 0.11, 0.35, 0.9, 0x1E1F22), 0, -0.02, 0)).shine = 0.12
+  # posts of the windscreen, doors, wipers
+  for f in [1.0, -1.0]
+    surface(_beam_along(front, [f * 0.835, 0.86, 1.07, f * 0.815, 0.98, 0.93, f * 0.780, 1.12, 0.79, f * 0.735, 1.28, 0.645, f * 0.68, 1.44, 0.505, f * 0.63, 1.56, 0.39], 0.068, 0.05, 0x55524C), "cloth")
+    _beam_along(front, [f * 0.85, 0.90, 1.02, f * 0.87, 0.905, 0.5, f * 0.87, 0.905, 0.0, f * 0.87, 0.905, -0.8], 0.11, 0.09, 0x26272A)
+    _beam_along(front, [f * 0.40 + 0.24, 0.930, 1.150, f * 0.40, 0.936, 1.165, f * 0.40 - 0.22, 0.930, 1.150], 0.012, 0.012, 0x0A0A0B)
+  end
+  # the roof keeps the sun out; seats and the rear window are seen in the mirror
+  inside = add(me, group())
+  surface(add(inside, put(soft_box(1.36, 0.05, 2.35, 0.2, 0.96, 0x8C887F), 0, 1.60, -0.80)), "cloth")
+  for f in [1.0, -1.0]
+    surface(add(inside, put(soft_box(0.26, 0.17, 0.10, 0.4, 0.9, 0x2A2C30), f * 0.37, 1.08, -1.45)), "cloth")
+    surface(_beam_along(inside, [f * 0.72, 0.98, -2.25, f * 0.66, 1.25, -2.05, f * 0.58, 1.58, -1.80], 0.10, 0.10, 0x6E6A62), "cloth")
+  end
+  surface(add(inside, put(box(1.5, 0.05, 0.5, 0x1E1F21), 0, 0.96, -2.0)), "cloth")
+  # glass from outside only: it keeps the rain out and is not seen from within
+  for one in [[-0.95, 1.60, 0.30, -0.95, 0.92, 1.17, 0.95, 0.92, 1.17, 0.95, 1.60, 0.30], [0.60, 1.60, -2.4, 0.60, 1.60, 0.4, 1.05, 1.55, 0.4, 1.05, 1.55, -2.4], [-1.05, 1.55, -2.4, -1.05, 1.55, 0.4, -0.60, 1.60, 0.4, -0.60, 1.60, -2.4]]
+    p = new f64[0]
+    for k in [0, 1, 2, 0, 2, 3]: for c in 3: push(p, one[k * 3 + c])
+    add(me, triangles(p, 0x101418)).clear = 0.98
+  end
+  # the mirror shows the road behind: it is turned half way between the eyes and the rear window
+  let at f64[] = [0.0, 1.498, 0.50]
+  let to f64[] = [_SEAT - at[0], _EYES - at[1], _BACK - at[2]]
+  l = sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2])
+  nx = to[0] / l
+  ny = to[1] / l - 0.022
+  nz = to[2] / l - 1
+  l = sqrt(nx * nx + ny * ny + nz * nz)
+  h = add(front, turn(put(group(), at[0], at[1], at[2]), -atan2(ny, sqrt(nx * nx + nz * nz)) * 57.29577951308232, atan2(nx, nz) * 57.29577951308232, 5))
+  add(h, put(_plate(0.262, 0.074, 0.026, 0x0C0D0E), 0, 0, 0)).shine = 0.4
+  add(h, put(soft_box(0.262, 0.074, 0.03, 0.45, 0.8, 0x141517), 0, 0, -0.017)).shine = 0.3
+  mirror(add(h, put(_plate(0.250, 0.062, 0.021, 0x303438), 0, 0, 0.002)), front)
+  add(front, put(cylinder(0.011, 0.16, 0x141517), 0, 1.60, 0.52))
+end
+
+# --- far away: where a road would end in nothing stand houses or trees in the haze ---
+fn _far_away(name str)
+  if name != "city"
+    for side in [1.0, -1.0]
+      far_trees([side * 130, -260, side * 145, -80, side * 130, 60, side * 150, 260] if _lanes[0] > 0 else [-260, side * 130, -80, side * 145, 60, side * 130, 260, side * 150], 15)
+      far_trees([-150, side * 262, -12, side * 250, 40, side * 266, 150, side * 262] if _lanes[0] > 0 else [side * 262, -150, side * 250, -12, side * 266, 40, side * 262, 150], 17)
+    end
+    ret
+  end
+  p = new f64[0]
+  for road in 2
+    if _lanes[road] == 0: continue
+    h = _half(road) + 15
+    for i in 22
+      d = 118 + i / 2 * 17.0
+      u = h if i % 2 == 0 else -h
+      for f in [1.0, -1.0]
+        for v in ([u, f * d] if road == 0 else [f * d, u]): push(p, v)
+      end
+    end
+    for i in 7                                           # the street bends there: its end is a wall of houses
+      for f in [1.0, -1.0]
+        for v in ([i * 16 - 48.0, f * 318] if road == 0 else [f * 318, i * 16 - 48.0]): push(p, v)
+      end
+    end
+  end
+  far_houses(p)
+end
+
+# Poles and wires above the rails, or street lamps
+fn _poles(road)
+  g = group()
+  h = _half(road) + 0.75
+  tram = _tram[road]
+  from = _half(1 - road) + _BEND + 9 if _crossed() else -190.0
+  d = from
+  k = 0
+  while d < 190
+    for f in ([1.0, -1.0] if _crossed() else [1.0])
+      for side in ([1.0, -1.0] if tram or k % 2 == 0 else [-1.0, 1.0])
+        if not tram and side < 0: continue
+        s = side if tram or k % 2 == 0 else -side
+        x = s * h if road == 0 else d * f
+        z = d * f if road == 0 else s * h
+        add(g, put(cylinder(0.08, 7.6, 0x5A5D5F), x, 3.95, z))
+        add(g, put(cylinder(0.15, 0.7, 0x5A5D5F), x, 0.5, z))
+        ix = -s if road == 0 else 0.0
+        iz = 0.0 if road == 0 else -s
+        add(g, put(box(1.7 if road == 0 else 0.06, 0.06, 0.06 if road == 0 else 1.7, 0x5A5D5F), x + ix * 0.85, 7.72, z + iz * 0.85))
+        add(g, put(soft_box(0.62 if road == 0 else 0.24, 0.10, 0.24 if road == 0 else 0.62, 0.3, 1, 0x7C8082), x + ix * 1.9, 7.70, z + iz * 1.9))
+      end
+      if tram: add(g, put(box(h * 2 if road == 0 else 0.014, 0.014, 0.014 if road == 0 else h * 2, 0x26282A), 0 if road == 0 else d * f, 6.3, d * f if road == 0 else 0))
+    end
+    d += 31
+    k += 1
+  end
+  if tram: for t in [-1.75, 1.75]: add(g, put(box(0.016 if road == 0 else 400.0, 0.016, 400.0 if road == 0 else 0.016, 0x26282A), t if road == 0 else 0.0, 6.0, 0.0 if road == 0 else t))
+  show(bake(g)).metal = 0
+end
+
+# --- around ---
+fn _around(name str)
+  if name == "field"
+    for i in 26
+      side = 1.0 if i % 2 == 0 else -1.0
+      z = -150 + i * 12.0
+      x = side * (max(_half(0), 4.0) + 14 + i * 37 % 23)
+      if abs(z) < _half(1) + 8: continue
+      thing("pine" if i % 3 == 0 else "tree" if i % 3 == 1 else "birch", x, z, i * 40)
+    end
+    ret
+  end
+  if _crossed(): for sx in [1.0, -1.0]
+    for sz in [1.0, -1.0]
+      hx = _half(0)
+      hz = _half(1)
+      if name == "city"
+        for i in 6
+          thing("building", sx * (hx + 13.6), sz * (hz + 13.8 + i * 13.8), -90 * sx)
+          if i > 0: thing("building", sx * (hx + 13.8 + i * 13.8), sz * (hz + 13.6), 180 if sz > 0 else 0)
+        end
+      end
+      for i in 5
+        thing("tree" if i % 2 == 0 else "birch", sx * (hx + 4.6), sz * (hz + 11 + i * 12.5), i * 50 + 20 * sx)
+        thing("birch" if i % 2 == 0 else "tree", sx * (hx + 12 + i * 12.5), sz * (hz + 4.6), i * 70)
+        if name == "green"
+          thing("bush", sx * (hx + 8.5 + i * 7), sz * (hz + 9 + i * 13 % 9), i * 30)
+          thing("tree", sx * (hx + 17 + i * 9), sz * (hz + 20 + i * 31 % 17), i * 60)
+        end
+      end
+    end
+  end
+  if _crossed(): ret
+  road = 0 if _lanes[0] > 0 else 1
+  h = _half(road)
+  for i in 26
+    side = 1.0 if i % 2 == 0 else -1.0
+    q = -112 + i / 2 * 13.8
+    if name == "city"
+      if road == 0: thing("building", side * (h + 13.6), q, -90 * side)
+      else: thing("building", q, side * (h + 13.6), 180 if side > 0 else 0)
+    end
+    if road == 0: thing("tree" if i % 4 < 2 else "birch", side * (h + 4.6), q + 6, i * 40)
+    else: thing("tree" if i % 4 < 2 else "birch", q + 6, side * (h + 4.6), i * 40)
+  end
+end
+
+fn _verdict(r RoadUser, good bool)
+  g = group()
+  if good
+    for k in 2
+      m = add(g, put(box(0.24, 0.75 if k == 0 else 1.5, 0.08, 0x18C050), -0.42 if k == 0 else 0.2, 0.05 if k == 0 else 0.28, 0))
+      turn(m, 0, 0, 40 if k == 0 else -35)
+      m.glow = 0.9
+    end
+  else
+    for a in [45.0, -45.0]
+      m = add(g, turn(box(0.26, 1.9, 0.08, 0xF02030), 0, 0, a))
+      m.glow = 0.9
+    end
+  end
+  show(g)
+  g.visible = false
+  push(_verdicts, g)
+  add(r.cars[0], group())
+  _over[len(_verdicts) - 1] = r
+end
+global _over = new RoadUser[8]
+global _eye f64[]
+
+fn _step(dt f64)
+  t = film_time()
+  _signals_now(t)
+  _users_now(t)
+  if _eye == null: ret
+  for i, m in _verdicts
+    p = _over[i].cars[0]
+    put(m, p.x, _over[i].size[2] + 1.3, p.z)
+    turn(m, 0, atan2(_eye[0] - p.x, _eye[2] - p.z) * 57.29577951308232, 0)
+  end
+end
+
+fn road_scene(text str)
+  let lines str[][] = new str[][0]
+  for line in split(text, "\n")
+    w = _words(line)
+    if len(w) > 0 and w[0][0] != '#': push(lines, w)
+  end
+  place = "city"
+  light_ = "day"
+  let eye f64[] = null
+  for w in lines                                          # first what the others need to know
+    k = w[0]
+    if k == "road"
+      road = 0 if "N" in w[1] or "S" in w[1] else 1
+      _lanes[road] = int(w[2])
+      _arms = _arms + w[1]
+      for q in 3..len(w)
+        if w[q] == "tram"
+          _middle[road] = 7.2
+          _tram[road] = true
+        elif w[q] == "bus": _bus[road] = true
+        elif w[q] == "strip": _middle[road] = 3.0
+      end
+    elif k == "zebra": _zebras = _zebras + w[1]
+    elif k == "place": place = w[1]
+    elif k == "weather": light_ = w[1]
+    elif k == "time"
+      _ask = float(w[1])
+      _till = float(w[2])
+    end
+  end
+  film("day" if light_ == "rain" else light_)
+  if light_ == "rain"
+    weather("rain")
+    sun(0.55, 0.62, 0.50)
+    sky(0x6C7C8A, 0xB9C2C6)
+    fog(210 if place == "city" else 300)
+    look.sun_power = 1.7
+    look.sky_power = 1.25
+    look.color = 0.86
+  end
+  if light_ == "day"
+    if _crossed() or place != "city": sun(0.55, 0.62, 0.50)
+    else: sun(-0.50, 1.05, 0.42)                                           # over the houses into the street
+    sky(0x7C9CBC, 0xD3DADD)
+    fog(235 if place == "city" else 330)
+    look.sun_color = 0xFFEBD0
+    look.sun_power = 3.1
+    look.sky_power = 1.3
+    look.clouds = 0.5
+    look.contrast = 1.07
+    look.color = 0.90
+    look.warm = 0.12
+    look.glow = 0.7
+  end
+  mid = [0 if x == 0 else 1 if x < 5 else 2 for x in _middle]
+  _ground([-_FAR, -_FAR, _FAR, -_FAR, _FAR, _FAR, -_FAR, _FAR], 0, int(_half(0) * 10 + 0.5) << 16 | int(_half(1) * 10 + 0.5) << 8 | mid[0] + mid[1] * 4, "street")
+  if _crossed()
+    for sx in [1.0, -1.0]
+      for sz in [1.0, -1.0]: _quarter(sx, sz, true)
+    end
+    for i, one in ["N", "E", "S", "W"]                      # an arm that is not there is closed
+      if one in _arms: continue
+      h = _half(_road_of(one))
+      l = _half(1 - _road_of(one))
+      p = new f64[0]
+      for q in [-h - _BEND, l, h + _BEND, l, h + _BEND, _FAR, -h - _BEND, _FAR]: push(p, q)
+      z = new f64[0]
+      for q in 4: for v in _spot(one, p[q * 2], p[q * 2 + 1]): push(z, v)
+      _ground(z, 0.151, 0x918B80, "paving")
+      _curb([z[0], z[1], z[2], z[3]], 0.151, _dx(one) * _FAR, _dz(one) * _FAR)
+      g = new f64[0]
+      for q in [-h - _BEND, l + 3, h + _BEND, l + 3, h + _BEND, _FAR, -h - _BEND, _FAR]: push(g, q)
+      z = new f64[0]
+      for q in 4: for v in _spot(one, g[q * 2], g[q * 2 + 1]): push(z, v)
+      _ground(z, 0.176, 0x918B80, "lawn")
+    end
+  else
+    road = 0 if _lanes[0] > 0 else 1
+    for side in [1.0, -1.0]: _along(road, side, place == "field")
+  end
+  _around(place)
+  _far_away(place)
+  if place == "city": for road in 2: if _lanes[road] > 0: _poles(road)
+  stops = ""
+  gives = ""
+  for w in lines
+    if w[0] == "light": stops = stops + w[1]
+    if w[0] == "sign" and "2.4" in w: gives = gives + w[1]
+    if w[0] == "sign" and "2.5" in w: stops = stops + w[1]
+  end
+  for one in ["N", "E", "S", "W"]: if one in _arms: _arm_lines(one, one in stops, one in gives)
+  for road in 2: if _tram[road]: _rails(road)
+  for w in lines
+    k = w[0]
+    if k == "light": for i in len(w[1]): _light(w[1][i:i + 1], w[2:])
+    elif k == "tram_light": _tram_light(w[1], w[2])
+    elif k == "sign": for i in len(w[1]): _signs(w[1][i:i + 1], w[2:])
+    elif k == "arrows"
+      all = split(w[2], "/")
+      road = _road_of(w[1])
+      for i, one in all: for d in [2.5, 14.5]: _arrow(w[1], _middle[road] / 2 + (i + 0.5) * LANE, _line(w[1]) + d, one)
+    elif k == "car"
+      r = _car_line(w)
+      _make_way(r)
+      push(_users, r)
+      if r.me: _cockpit(r, _color(w[2]))
+    elif k == "no" or k == "yes": _verdict(_users[int(w[1]) - 1], k == "yes")
+    elif k == "thing" and w[1] == "parcel"
+      g = group()
+      size = 0.55 + (len(_users) + int(abs(float(w[2]) * 10))) % 4 * 0.09
+      add(g, put(soft_box(size * 1.2, size, size, 0.01, 1, 0xB98C58), 0, size / 2, 0)).shine = 0.1
+      add(g, put(box(size * 1.21, 0.004, 0.07, 0xD8C090), 0, size, 0)).shine = 0.4
+      show(turn(put(g, float(w[2]), 0.15 if abs(float(w[2])) > _half(0) else 0.0, float(w[3])), 0, float(w[4]) if len(w) > 4 else 0.0, 0))
+    elif k == "thing": thing(w[1], float(w[2]), float(w[3]), float(w[4]) if len(w) > 4 else 0.0)
+    elif k in ["man", "woman", "boy", "girl", "old_man", "old_woman"]
+      p = person(k)
+      place_person(p, float(w[1]), float(w[2]), float(w[3]))
+      p.y = 0.15 if abs(p.x) > _half(0) and (abs(p.z) > _half(1) or not _crossed()) else 0.0
+      if len(w) > 4: act(p, w[4])
+    elif k == "view": eye = [float(x) for x in w[1:]]
+    elif k not in ["road", "zebra", "place", "weather", "time"]: print("road: what is", k)
+  end
+  if len(_marks) > 0
+    surface(show(triangles(_marks, 0xDCDBD4)), "marking")
+  end
+  _drive_all()
+  look.bars = 0
+  look.blur = 0
+  look.grain = 0
+  look.edges = 0.15
+  on_frame(_step)
+  let me RoadUser = null
+  for r in _users: if r.me: me = r
+  if eye == null and me != null
+    s = shot(_till, 0, _EYES, 0, 0, _EYES - 0.25, 10)
+    _driver = s
+    _me = me
+    near3d(0.08)
+    s.lens = 20
+    s.even = true
+    _look_ahead(0)
+    each_frame3d(_look_ahead)
+  else
+    if eye == null
+      h = max(_half(0), _half(1))
+      eye = [h * 1.3 + 5, h * 2.2 + 11, h * 2 + 13, 0, 0, 1, 30]
+    end
+    s = shot(_till, eye[0], eye[1], eye[2], eye[3], eye[4], eye[5])
+    s.lens = eye[6] if len(eye) > 6 else 30.0
+    _eye = eye
+  end
+  _step(0)
+  run_film()
+end
+
+global _driver FilmShot
+global _me RoadUser
+# The camera sits behind the wheel and looks along the car
+fn _look_ahead(dt f64)
+  t = film_time()
+  _users_now(t)
+  m = _me.cars[0]
+  a = m.ry * 0.017453292519943295
+  p = _driver.points
+  sx = _SEAT
+  sz = _BACK
+  p[0] = m.x + cos(a) * sx + sin(a) * sz
+  p[1] = _EYES
+  p[2] = m.z - sin(a) * sx + cos(a) * sz
+  p[3] = p[0] + sin(a) * 10
+  p[4] = _EYES - 0.25
+  p[5] = p[2] + cos(a) * 10
+end

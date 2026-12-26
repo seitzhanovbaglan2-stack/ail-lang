@@ -1,0 +1,289 @@
+# Road signs, drawn from a few words each (signs.txt), and flat arrows on the road. No picture files.
+#   use "std/3d"
+#   use "std/signs"
+#   m = show(sign("2.1", 0.45))            the plate of sign 2.1 "main road", 0.45 m from its middle to its edge; it looks to +z. put() and turn() move it
+#   m = show(sign("3.24:70", 0.45))        what stands after the colon is written on it: a speed limit of 70
+#   m = show(sign("5.8.1:ls/sr", 0.6))     lanes: l left, s straight, r right, u back; a stroke between two lanes
+#   m = show(sign_on_post("3.24:50 7.14", 0.45))    a post of 2.2 m with these plates, one below the other
+#   sign_paint("text:80")                  only its picture, for a model of your own: text:80 or text:10:24 white on black, for screens
+#   sign_known("3.24")                     false for signs that signs.txt does not have. The numbers are those of the road rules of Kazakhstan
+# One line of signs.txt: its number, then parts in the order of painting, 200 wide, 0 0 the middle, y downwards. $1 is what stood after the colon:
+#   warn give main stop ring no blue (shapes)  plate COLOR  name COLOR  disc COLOR x y r  bar COLOR x y x2 y2  tri COLOR x y x y x y ...  line WIDE COLOR x y x y ...
+#   all COLOR (no edge)  head COLOR x y to_x to_y wide  man COLOR x y high  car COLOR x y wide  text COLOR x y high WORD  ring3 COLOR  lanes COLOR $1
+use "std/3d"
+use "std/city"
+
+const _SIZE = 256
+
+fn _color_of(w str) i32
+  n = 0
+  for c in w: n = n * 16 + (c - 48 if c < 58 else c - 55)
+  ret n
+end
+
+fn _poly(s Sheet3d, p f64[], color): sheet_fill3d(s, p, [0, len(p)], 0, 1, color, 1)
+
+fn _disc(s Sheet3d, x f64, y f64, r f64, color)
+  p = new f64[0]
+  for i in 72
+    push(p, x + r * cos(i * 0.0872665))
+    push(p, y + r * sin(i * 0.0872665))
+  end
+  _poly(s, p, color)
+end
+
+fn _corners(x f64, y f64, r f64, many, from f64) f64[]
+  p = new f64[0]
+  for i in many
+    a = (from + i * 360.0 / many) * 0.0174533
+    push(p, x + r * cos(a))
+    push(p, y + r * sin(a))
+  end
+  ret p
+end
+
+fn _bar(s Sheet3d, x f64, y f64, x2 f64, y2 f64, color): _poly(s, [x, y, x2, y, x2, y2, x, y2], color)
+
+fn _head(s Sheet3d, x f64, y f64, tx f64, ty f64, wide f64, color)
+  l = sqrt((tx - x) * (tx - x) + (ty - y) * (ty - y))
+  ux = (tx - x) / l * wide
+  uy = (ty - y) / l * wide
+  _poly(s, [tx, ty, x - uy, y + ux, x + uy, y - ux], color)
+end
+
+fn _stroke(s Sheet3d, p f64[], w f64, color): sheet_line3d(s, p, 0, len(p), w, color, 1)
+
+# Somebody who walks: x, y of the middle, height
+fn _man(s Sheet3d, x f64, y f64, h f64, color)
+  k = h / 100
+  _disc(s, x + 4 * k, y - 42 * k, 9 * k, color)
+  _stroke(s, [x + 2 * k, y - 24 * k, x - 1 * k, y + 6 * k], 17 * k, color)
+  _stroke(s, [x, y + 6 * k, x + 13 * k, y + 26 * k, x + 20 * k, y + 48 * k], 9 * k, color)
+  _stroke(s, [x - 2 * k, y + 6 * k, x - 9 * k, y + 28 * k, x - 24 * k, y + 46 * k], 9 * k, color)
+  _stroke(s, [x + 4 * k, y - 25 * k, x + 18 * k, y - 10 * k, x + 28 * k, y - 4 * k], 7 * k, color)
+  _stroke(s, [x, y - 25 * k, x - 16 * k, y - 10 * k, x - 20 * k, y + 6 * k], 7 * k, color)
+end
+
+# A car from behind
+fn _car_back(s Sheet3d, x f64, y f64, w f64, color)
+  k = w / 100
+  _poly(s, [x - 50 * k, y, x - 40 * k, y - 8 * k, x - 30 * k, y - 40 * k, x + 30 * k, y - 40 * k, x + 40 * k, y - 8 * k, x + 50 * k, y, x + 50 * k, y + 32 * k, x - 50 * k, y + 32 * k], color)
+  _poly(s, [x - 27 * k, y - 8 * k, x - 21 * k, y - 31 * k, x + 21 * k, y - 31 * k, x + 27 * k, y - 8 * k], 0xFFFFFF)
+  _bar(s, x - 44 * k, y + 30 * k, x - 24 * k, y + 48 * k, color)
+  _bar(s, x + 24 * k, y + 30 * k, x + 44 * k, y + 48 * k, color)
+end
+
+# Arrows of a lane: l left, s straight, r right, u back
+fn _lanes(s Sheet3d, what str, color)
+  all = split(what, "/")
+  n = len(all)
+  step = 168.0 / n
+  k = min(step / 84, 1.0)
+  for i, one in all
+    x = -84 + step * (i + 0.5)
+    if i > 0: for q in 5: _bar(s, x - step / 2 - 2, -76 + q * 32.0, x - step / 2 + 2, -56 + q * 32.0, color)
+    straight = "s" in one
+    if straight
+      _bar(s, x - 6 * k, -46, x + 6 * k, 78, color)
+      _head(s, x, -44, x, -80, 17 * k, color)
+    end
+    for side in 2
+      if (["l", "r"])[side] in one
+        f = -1.0 if side == 0 else 1.0
+        _stroke(s, [x, 78, x, 6, x + f * 20 * k, 6], 12 * k, color)
+        _head(s, x + f * 18 * k, 6, x + f * 40 * k, 6, 16 * k, color)
+      end
+    end
+    if "u" in one
+      _stroke(s, [x + 14 * k, 78, x + 14 * k, -20, x + 8 * k, -36, x - 8 * k, -36, x - 14 * k, -20, x - 14 * k, 10], 12 * k, color)
+      _head(s, x - 14 * k, 8, x - 14 * k, 40, 16 * k, color)
+    end
+  end
+end
+
+fn _text_on(s Sheet3d, words str, x f64, y f64, high f64, color)
+  c = new_caption3d(words, int(high * s.scale), color)
+  w = caption_width3d(c)
+  h = caption_height3d(c)
+  p = caption_points3d(c)
+  x0 = int((x - s.x) * s.scale) - w / 2
+  y0 = int((y - s.z) * s.scale) - h / 2
+  for j in h
+    for i in w
+      if x0 + i < 0 or x0 + i >= s.width or y0 + j < 0 or y0 + j >= s.height: continue
+      a = p[((h - 1 - j) * w + i) * 4 + 3]
+      if a == 0: continue
+      o = s.points + ((y0 + j) * s.width + x0 + i) * 4
+      for k in 3: o[k] = o[k] + ((color >> k * 8 & 255) - o[k]) * a / 255
+    end
+  end
+end
+
+const _RED = 0xC8102E
+const _WHITE = 0xFFFFFF
+const _BLUE = 0x0B5FAE
+
+# Its shape twice: in colors, and in white where the plate is solid
+global _pictures str[]
+global _paints Paint3d[]
+
+fn _line_of(code str, value str) str
+  for line in split(embed("signs.txt"), "\n")
+    k = find(line, " ")
+    if k > 0 and line[:k] == code
+      t = _trim_(line[k + 1:])
+      while find(t, "$1") >= 0
+        i = find(t, "$1")
+        t = t[:i] + value + t[i + 2:]
+      end
+      ret t
+    end
+  end
+  ret ""
+end
+
+fn sign_known(code str) bool = _line_of(split(code, ":")[0], "") != ""
+
+fn _sign_picture(line str) Picture3d
+  s = new_sheet3d(_SIZE, _SIZE, -100, -100, _SIZE / 200.0, 0x808080)
+  m = new_sheet3d(_SIZE, _SIZE, -100, -100, _SIZE / 200.0, 0)
+  for part in split(line, ";")
+    w = split(_trim_(part), " ")
+    v = new f64[0]
+    for i in 1..len(w)
+      if w[0] == "text" and i == len(w) - 1: break
+      push(v, float(w[i]) if w[i][0] < 58 and len(w[i]) < 5 or w[i][0] == 45 else 0.0)
+    end
+    k = w[0]
+    c = _color_of(w[1]) if len(w) > 1 and len(w[1]) == 6 else 0
+    if k == "warn"
+      for q in [s, m]
+        _poly(q, [0, -96, 98, 74, -98, 74], _RED if q == s else _WHITE)
+      end
+      _poly(s, [0, -68, 74, 60, -74, 60], _WHITE)
+    elif k == "give"
+      for q in [s, m]: _poly(q, [0, 96, 98, -74, -98, -74], _RED if q == s else _WHITE)
+      _poly(s, [0, 60, 68, -57, -68, -57], _WHITE)
+    elif k == "main"
+      for q in [s, m]: _poly(q, _corners(0, 0, 98, 4, 0), _WHITE)
+      _poly(s, _corners(0, 0, 92, 4, 0), 0x202020)
+      _poly(s, _corners(0, 0, 87, 4, 0), _WHITE)
+      _poly(s, _corners(0, 0, 60, 4, 0), 0xF2B705)
+    elif k == "stop"
+      for q in [s, m]: _poly(q, _corners(0, 0, 98, 8, 22.5), _WHITE)
+      _poly(s, _corners(0, 0, 91, 8, 22.5), _RED)
+    elif k == "ring" or k == "no" or k == "blue"
+      _disc(m, 0, 0, 96, _WHITE)
+      _disc(s, 0, 0, 96, _BLUE if k == "blue" else _RED)
+      if k != "blue": _disc(s, 0, 0, 74, _WHITE if k == "ring" else _BLUE)
+      else
+        _disc(s, 0, 0, 96, _WHITE)
+        _disc(s, 0, 0, 91, _BLUE)
+      end
+    elif k == "plate"
+      for q in [s, m]: _bar(q, -92, -92, 92, 92, _WHITE)
+      _bar(s, -87, -87, 87, 87, _color_of(w[1]))
+    elif k == "name"
+      for q in [s, m]: _bar(q, -99, -34, 99, 34, 0x101010 if q == s else _WHITE)
+      _bar(s, -96, -31, 96, 31, _color_of(w[1]))
+    elif k == "disc": _disc(s, v[1], v[2], v[3], c)
+    elif k == "all"
+      _bar(s, -100, -100, 100, 100, c)
+      _bar(m, -100, -100, 100, 100, _WHITE)
+    elif k == "bar": _bar(s, v[1], v[2], v[3], v[4], c)
+    elif k == "man": _man(s, v[1], v[2], v[3], c)
+    elif k == "car": _car_back(s, v[1], v[2], v[3], c)
+    elif k == "tri" or k == "fill": _poly(s, v[1:], c)
+    elif k == "line": _stroke(s, v[2:], v[0], _color_of(w[2]))
+    elif k == "head": _head(s, v[1], v[2], v[3], v[4], v[5], c)
+    elif k == "text": _text_on(s, w[len(w) - 1], v[1], v[2], v[3], c)
+    elif k == "lanes": _lanes(s, w[len(w) - 1], c)
+    elif k == "ring3"
+      for i in 3
+        p = new f64[0]
+        for j in 9
+          a = (i * 120 + j * 8.5) * 0.0174533
+          push(p, 48 * cos(a))
+          push(p, 48 * sin(a))
+        end
+        _stroke(s, p, 15, c)
+        a = (i * 120 + 68) * 0.0174533
+        _head(s, 48 * cos(a), 48 * sin(a), 48 * cos(a) - 32 * sin(a), 48 * sin(a) + 32 * cos(a), 21, c)
+      end
+    end
+  end
+  for i in _SIZE * _SIZE: s.points[i * 4 + 3] = m.points[i * 4]
+  p = new Picture3d
+  p.width = _SIZE
+  p.height = _SIZE
+  p.points = _str_of_points(s.points, _SIZE * _SIZE * 4)
+  ret p
+end
+
+fn _str_of_points(p ptr, n) str = str_from(p, n)
+
+fn _trim_(t str) str
+  a = 0
+  while a < len(t) and t[a] <= 32: a += 1
+  b = len(t)
+  while b > a and t[b - 1] <= 32: b -= 1
+  ret t[a:b]
+end
+
+fn sign_paint(code str) Paint3d
+  if _pictures == null
+    _pictures = new str[0]
+    _paints = new Paint3d[0]
+  end
+  let p Paint3d = null
+  for i, one in _pictures: if one == code: p = _paints[i]
+  if p == null
+    k = find(code, ":")
+    name = code[:k] if k > 0 else code
+    line = _line_of(name, code[k + 1:] if k > 0 else "")
+    if line == ""
+      print("no sign", code, "in std/signs.txt")
+      line = "plate 808080; text FFFFFF 0 0 40 " + name
+    end
+    p = new Paint3d
+    p.color = _sign_picture(line)
+    p.cut = 0.5
+    p.tint = 0xFFFFFF
+    push(_pictures, code)
+    push(_paints, p)
+  end
+  ret p
+end
+
+fn sign(code str, r f64) Model
+  g = group()
+  let points f32[] = [-r, -r, 0, 0, 0, 1, r, -r, 0, 0, 0, 1, r, r, 0, 0, 0, 1, -r, r, 0, 0, 0, 1]
+  let at f32[] = [0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0]
+  m = add(g, painted3d(points, at, [0, 1, 2, 0, 2, 3], sign_paint(code)))
+  m.glow = 0.26
+  k = split(code, ".")[0]                       # its gray back
+  let b Model = null
+  if k == "1" or k == "learner": b = put(triangles([-0.98 * r, -0.74 * r, 0, 0, 0.96 * r, 0, 0.98 * r, -0.74 * r, 0], 0x8A8E92), 0, 0, -0.01)
+  elif code == "2.4": b = put(triangles([-0.98 * r, 0.74 * r, 0, 0.98 * r, 0.74 * r, 0, 0, -0.96 * r, 0], 0x8A8E92), 0, 0, -0.01)
+  elif code == "2.1": b = turn(put(box(1.36 * r, 1.36 * r, 0.012, 0xB4B8BC), 0, 0, -0.012), 0, 0, 45)
+  elif k == "3" or k == "4": b = turn(put(cylinder(0.95 * r, 0.012, 0x8A8E92), 0, 0, -0.012), 90, 0, 0)
+  elif k == "7" or code[:4] == "5.22": b = put(box(1.96 * r, 0.66 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  else: b = put(box(1.82 * r, 1.82 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  add(g, b)
+  ret g
+end
+
+fn sign_on_post(codes str, r f64) Model
+  g = group()
+  all = split(codes, " ")
+  y = 2.2 + r
+  for i in len(all)
+    code = all[len(all) - 1 - i]
+    small = code[:2] == "7."
+    if i > 0: y += r * (0.38 if small else 1.0)
+    add(g, put(sign(code, r), 0, y, 0.05))
+    y += r * (0.38 if small else 1.03)
+  end
+  add(g, put(cylinder(0.04, y, 0x9A9EA2), 0, y / 2, 0)).metal = 0.6
+  ret g
+end

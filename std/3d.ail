@@ -70,7 +70,7 @@ struct Paint3d
   cut f64                   # holes where the picture is less solid than this: hair, leaves; 0 none
   both bool                 # seen from both sides
   tint i32                  # mixed into the color; 0xFFFFFF leaves it
-  weave f64                 # threads of cloth seen from near: how many over the whole picture; 0 none
+  weave f64                 # threads of cloth seen from near: how many over the whole picture; 0 none; -1 it is leaves: they move in the wind and the sun shines through them
   hair bool                 # ribbons of std/hair: light runs along them; with weave 1 they are a mane, without a head below them
   file Paint3d              # the same as a .glb wants it
   human bool                # all of it is skin of std/skin: its bumps also say how rough it is, its color how open a place is

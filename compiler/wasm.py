@@ -143,7 +143,8 @@ class WebCodeGenerator:
             self.leave()
             self.number(0)
         elif not void:
-            if not (fn.body and fn.body[-1].kind == 'ret'):
+            last = next((s for s in fn.body if ends([s])), None)      # what stands behind it was left out
+            if not last or last is not fn.body[-1] or last.kind != 'ret':
                 self.put(0x00)
         elif not (fn.body and ends(fn.body)):
             self.leave()

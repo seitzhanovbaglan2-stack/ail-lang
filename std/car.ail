@@ -58,6 +58,7 @@ struct Car
   _wiper Model[]
   _lens Model[]             # head left right, tail left right, blinkers front left right back left right, brake, siren red blue
   _beam Lamp3d[]
+  _further f64[]            # z of more axles, for more_cars3d()
   _skins Model[]
   _data f32[][]
   _pivot f64[]
@@ -1241,10 +1242,18 @@ struct _Light
   near Model
   far Model
   numbers f64[]                      # x of the wheels, z of the axles, their radius
+  size f64[]
 end
 global _light_ones _Light[]
+global _others fn(str) Car
+# For modules with vehicles of their own, such as std/lorry: gives a Car of parts for a kind that is not known here, or null. Its fields: model _l _w _h _r,
+# _front _rear (z of the axles that turn; _further for more), _lens (lamps in front 2, behind 2, blinkers left right left right, the third brake lamp), _painted
+fn more_cars3d(f fn(str) Car): _others = f
 
 fn car_size(kind str) f64[]
+  if _light_ones != null
+    for x in _light_ones: if x.kind == kind: ret x.size
+  end
   k = "sedan" if kind == "taxi" or kind == "police" else kind
   for i, name in _KINDS: if name == k: ret _SIZES[i][:3]
   ret _SIZES[0][:3]
@@ -1288,18 +1297,31 @@ fn car_lamps(m Model) f64[] = m.parts[0].paint.car
 fn _light_mesh(kind str, fine f64, l _Light) Model
   _shell = true
   _fine = fine
-  c = _new_car(kind, 0x808080)
+  let c Car = null
+  if _others != null
+    f = _others
+    c = f(kind)
+  end
+  if c == null
+    c = _new_car(kind, 0x808080)
+    dark = add(c.model, put(box(c._w - 0.36, 0.30, c._l - 1.0, 0x0C0D0E), 0, c._low + 0.22, 0))
+    _dark(dark)
+  end
   _fine = 1.0
   _shell = false
   x = c._w / 2 - 0.135
   l.numbers = [x, c._front, c._rear, c._r]
-  dark = add(c.model, put(box(c._w - 0.36, 0.30, c._l - 1.0, 0x0C0D0E), 0, c._low + 0.22, 0))
-  _dark(dark)
+  l.size = [c._l, c._w, c._h]
   place_alone3d(c.model)
   d = new f32[0]
   a = new f32[0]
   _melt(c, c.model, 0, d, a, fine)
   for k in 4: _round_wheel(d, a, x * (1.0 if k % 2 == 0 else -1.0), c._r, c._front if k < 2 else c._rear, c._r, min(0.215, c._r * 0.62) / 2, 1 if k < 2 else 2, 16 if fine > 0.4 else 9)
+  if c._further != null
+    for z in c._further                          # their place is in the number of the axle: see FLEET_VERTEX
+      for k in 2: _round_wheel(d, a, x * (1.0 if k == 0 else -1.0), c._r, z, c._r, min(0.215, c._r * 0.62) / 2, 50 + z, 16 if fine > 0.4 else 9)
+    end
+  end
   # equal corners are kept once
   n = len(d) / 6
   size = 1
@@ -1378,7 +1400,7 @@ fn _melt(c Car, m Model, what, d f32[], a f32[], fine f64)
 end
 
 # A wheel at x y z, h half of its width.
-fn _round_wheel(d f32[], a f32[], x f64, y f64, z f64, r f64, h f64, axle, many)
+fn _round_wheel(d f32[], a f32[], x f64, y f64, z f64, r f64, h f64, axle f64, many)
   f = 1.0 if x > 0.0 else -1.0
   outline = [0.0, h * 0.72, r * 0.62, h * 0.80, r * 0.70, h, r * 0.93, h, r, h * 0.70, r, -h * 0.9]
   for k in 5
@@ -1399,7 +1421,7 @@ fn _round_wheel(d f32[], a f32[], x f64, y f64, z f64, r f64, h f64, axle, many)
   end
 end
 
-fn _ring_corner(d f32[], a f32[], x f64, y f64, z f64, f f64, i, many, r0 f64, h0 f64, r1 f64, h1 f64, nr f64, nh f64, order i32[], axle, rim bool)
+fn _ring_corner(d f32[], a f32[], x f64, y f64, z f64, f f64, i, many, r0 f64, h0 f64, r1 f64, h1 f64, nr f64, nh f64, order i32[], axle f64, rim bool)
   for q in len(order)
     k = order[q if f > 0.0 else len(order) - 1 - q]
     g = (i + k % 2) * 6.283185307179586 / many
@@ -1413,6 +1435,6 @@ fn _ring_corner(d f32[], a f32[], x f64, y f64, z f64, f f64, i, many, r0 f64, h
     push(d, sin(g) * nr)
     push(a, 0xB4B8BE + 0.0 if rim else 0x17171A + 0.0)
     push(a, 10.0 * 64 + 22 + 1 if rim else 4.0)
-    push(a, float(axle))
+    push(a, axle)
   end
 end
