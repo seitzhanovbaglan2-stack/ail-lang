@@ -9,7 +9,7 @@
 #   sign_known("3.24")                     false for signs that signs.txt does not have. The numbers are those of the road rules of Kazakhstan
 # One line of signs.txt: its number, then parts in the order of painting, 200 wide, 0 0 the middle, y downwards. $1 is what stood after the colon:
 #   warn give main stop ring no blue (shapes)  plate COLOR  name COLOR (100 x 34)  wide COLOR (100 x 50)  tall COLOR (66 x 100)  disc COLOR x y r  bar COLOR x y x2 y2  tri COLOR x y x y x y ...  line WIDE COLOR x y x y ...
-#   all COLOR (no edge)  head COLOR x y to_x to_y wide  man COLOR x y high  car COLOR x y wide  truck COLOR x y wide  bike COLOR x y wide  bus COLOR WINDOWS x y wide  text COLOR x y high WORD  ring3 COLOR  lanes COLOR $1
+#   all COLOR (no edge)  head COLOR x y to_x to_y wide  man COLOR x y high  stand COLOR x y high (who waits)  car COLOR x y wide  front COLOR BACK x y wide (a car from the front)  roman COLOR x y high WORD (a number I II V with its strokes, or a letter)  truck COLOR x y wide  bike COLOR x y wide  bus COLOR WINDOWS x y wide  text COLOR x y high WORD  ring3 COLOR  lanes COLOR $1
 use "std/3d"
 use "std/city"
 
@@ -71,6 +71,28 @@ fn _car_back(s Sheet3d, x f64, y f64, w f64, color)
   _poly(s, [x - 27 * k, y - 8 * k, x - 21 * k, y - 31 * k, x + 21 * k, y - 31 * k, x + 27 * k, y - 8 * k], 0xFFFFFF)
   _bar(s, x - 44 * k, y + 30 * k, x - 24 * k, y + 48 * k, color)
   _bar(s, x + 24 * k, y + 30 * k, x + 44 * k, y + 48 * k, color)
+end
+
+# A car from the front; back is the color behind it, seen through its glass and in its lamps
+fn _car_front(s Sheet3d, x f64, y f64, w f64, color, back)
+  k = w / 100
+  _poly(s, [x - 50 * k, y + 4 * k, x - 46 * k, y - 4 * k, x - 36 * k, y - 34 * k, x - 32 * k, y - 38 * k, x + 32 * k, y - 38 * k, x + 36 * k, y - 34 * k, x + 46 * k, y - 4 * k, x + 50 * k, y + 4 * k, x + 50 * k, y + 32 * k, x - 50 * k, y + 32 * k], color)
+  _poly(s, [x - 38 * k, y - 5 * k, x - 29 * k, y - 31 * k, x + 29 * k, y - 31 * k, x + 38 * k, y - 5 * k], back)
+  for q in [-1.0, 1.0]
+    _disc(s, x + q * 34 * k, y + 13 * k, 10 * k, back)
+    _bar(s, x + (q * 34 - 10) * k, y + 30 * k, x + (q * 34 + 10) * k, y + 52 * k, color)
+  end
+end
+
+# Somebody who stands and waits
+fn _waits(s Sheet3d, x f64, y f64, h f64, color)
+  k = h / 100
+  _disc(s, x, y - 41 * k, 9 * k, color)
+  _stroke(s, [x, y - 24 * k, x, y + 4 * k], 20 * k, color)
+  for q in [-1.0, 1.0]
+    _stroke(s, [x + q * 13 * k, y - 25 * k, x + q * 15 * k, y + 6 * k], 7 * k, color)
+    _stroke(s, [x + q * 5.5 * k, y + 2 * k, x + q * 5.5 * k, y + 48 * k], 9 * k, color)
+  end
 end
 
 # From their side, looking to the left: x y the middle, w how long; back is the color of the windows
@@ -223,7 +245,7 @@ fn _sign_picture(line str) Picture3d
       for q in [s, m]: _bar(q, -92, -92, 92, 92, _WHITE)
       _bar(s, -87, -87, 87, 87, _color_of(w[1]))
     elif k == "name"
-      for q in [s, m]: _bar(q, -99, -34, 99, 34, 0x101010 if q == s else _WHITE)
+      for q in [s, m]: _bar(q, -99, -34, 99, 34, 0x101010 if q == s and w[1] == "FFFFFF" else _WHITE)
       _bar(s, -96, -31, 96, 31, _color_of(w[1]))
     elif k == "disc"
       _disc(s, v[1], v[2], v[3], c)
@@ -241,6 +263,16 @@ fn _sign_picture(line str) Picture3d
       _bar(m, -100, -100, 100, 100, _WHITE)
     elif k == "bar": _bar(s, v[1], v[2], v[3], v[4], c)
     elif k == "man": _man(s, v[1], v[2], v[3], c)
+    elif k == "stand": _waits(s, v[1], v[2], v[3], c)
+    elif k == "front": _car_front(s, v[2], v[3], v[4], c, _color_of(w[2]))
+    elif k == "roman"
+      word = w[len(w) - 1]
+      _text_on(s, word, v[1], v[2], v[3], c)
+      if word[0] == 'I' or word[0] == 'V'                  # the strokes above and below of a number
+        wide = 0.0
+        for l in word: wide += v[3] * (0.17 if l == 'I' else 0.34)
+        for q in [-1.0, 1.0]: _bar(s, v[1] - wide - 3, v[2] + q * v[3] * 0.37 - 5, v[1] + wide + 3, v[2] + q * v[3] * 0.37 + 5, c)
+      end
     elif k == "car": _car_back(s, v[1], v[2], v[3], c)
     elif k == "tri" or k == "fill": _poly(s, v[1:], c)
     elif k == "line": _stroke(s, v[2:], v[0], _color_of(w[2]))
@@ -316,10 +348,10 @@ fn sign(code str, r f64) Model
   elif code == "2.4": b = put(triangles([-0.98 * r, 0.74 * r, 0, 0.98 * r, 0.74 * r, 0, 0, -0.96 * r, 0], 0x8A8E92), 0, 0, -0.01)
   elif code == "2.1": b = turn(put(box(1.36 * r, 1.36 * r, 0.012, 0xB4B8BC), 0, 0, -0.012), 0, 0, 45)
   elif k == "3" or k == "4" or code == "2.5": b = turn(put(cylinder(0.95 * r, 0.012, 0x8A8E92), 0, 0, -0.012), 90, 0, 0)
-  elif code == "5.12" or code == "5.38" or code == "6.3": b = put(box(1.28 * r, 1.94 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  elif code in ["5.12", "5.38", "6.3", "5.1", "5.3"]: b = put(box(1.28 * r, 1.94 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   elif code == "5.22a": b = put(box(1.96 * r, 0.98 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   elif code[:4] == "7.13": b = put(box(1.80 * r, 1.80 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
-  elif k == "7" or code[:4] == "5.22": b = put(box(1.96 * r, 0.66 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  elif k == "7" or code[:4] == "5.22" or code[:3] == "5.7": b = put(box(1.96 * r, 0.66 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   else: b = put(box(1.82 * r, 1.82 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   add(g, b)
   ret g
@@ -332,9 +364,9 @@ fn sign_on_post(codes str, r f64) Model
   for i in len(all)
     code = all[len(all) - 1 - i]
     main_road = code[:4] == "7.13"
-    q = 0.60 if main_road else 0.38 if code[:2] == "7." else 1.0      # how much of r it is high
+    q = 0.60 if main_road else 0.38 if code[:2] == "7." or code[:3] == "5.7" else 0.46 if code[:5] == "label" else 1.0      # how much of r it is high
     if i > 0: y += r * q
-    add(g, put(sign(code, r * 0.64 if main_road else r), 0, y, 0.05))
+    add(g, put(sign(code, r * 0.64 if main_road else r * 0.46 if code[:5] == "label" else r), 0, y, 0.05))
     y += r * (q + 0.03)
   end
   if all[0][:4] == "5.22" and len(all) == 1              # a wide board stands on two

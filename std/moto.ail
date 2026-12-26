@@ -2,7 +2,7 @@
 #   use "std/3d"
 #   use "std/moto"
 #   m = moto("naked", 0xB02020)   in the scene at once, standing at 0,0 and looking to +z. Kinds: naked (a motorcycle) scooter (a moped)
-#   m.x m.z m.ry                  may be changed at any time: the wheels turn, it leans into the bend
+#   m.x m.y m.z m.ry               may be changed at any time: the wheels turn, it leans into the bend
 #   m.speed = 12                  rolls by itself, metres a second;  m.steer = 5 degrees to the left
 #   m.brake = true   m.blink = "left"  right both ""   m.lit = true    its lamps
 #   ride_moto(p, m)               the person p of std/person rides it (wear(p, "helmet"));  ride_moto(q, m) once more: sits behind, and a child in front with ride_moto_front(q, m)
@@ -13,6 +13,7 @@ struct Moto
   model Model
   kind str
   x f64
+  y f64                     # the ground under it
   z f64
   ry f64
   speed f64
@@ -390,7 +391,7 @@ end
 
 # Puts all parts to where they belong now
 fn show_moto(m Moto)
-  turn(put(m.model, m.x, 0, m.z), 0, m.ry, m.lean - 5 * m._rest)
+  turn(put(m.model, m.x, m.y, m.z), 0, m.ry, m.lean - 5 * m._rest)
   m._bars.ry = m.steer
   for i, w in m._wheels: w.rx = m._rolled / m._r[i] * 57.29577951308232
   for i, p in m.riders
