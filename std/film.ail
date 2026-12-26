@@ -34,6 +34,7 @@
 # ail film.ail check      LOOK FOR MISTAKES FIRST, it takes seconds: who is not in the picture, hidden, cut off, blurred, deep in the ground; a camera in a wall or under
 #   water; no sound; and check.jpg with small pictures of all shots. Correct them, then make the film
 # The finished program also makes files:  film.exe film.mp4 [width height]  with its sound    film.exe film.wav  only the sound, quickly    film.exe look.png 3.5  is the picture of second 3.5
+#   film.exe look.png 1 3.5 6 8  four moments beside each other in one picture, made in one run: the quickest look at a film
 #   ail film.ail look.png 3.5  does it at once
 # Without action() all shots are written first, and run_film() plays them; when(9, stops)  calls  fn stops()  at second 9. Without shots run_film() is run3d() with the look of a film
 # Fields of a shot: s.lens (18 wide, 35 usual, 85 portrait)  s.focus (sharp at this distance; 0 = where it looks)  s.follow = model: the camera
@@ -3309,6 +3310,9 @@ global _frame = 0           # pictures made, 24 for each second
 global _acting = false
 global _told = 0.0          # after action(): the second of the film where the program stands
 global _second = 0.0        # of the one picture
+global _seconds f64[]       # or of several, which come into one, and what is drawn of it
+global _together ptr
+global _taken = 0
 global _file FilmFile
 global _points ptr
 global _waves i32[]
@@ -3329,6 +3333,11 @@ fn _open_film(mode str, path str, width, height)
     if mode == "wav": _waves = new i32[0]
     elif mode == "check": _open_check()
     else: _t_out = _file_size(width, height)
+    if mode == "picture" and _seconds != null
+      n = 2 if len(_seconds) < 5 else 3
+      _t_out = _file_size(_t_out.width / n, _t_out.height / n)
+      _taken = 0
+    end
     if mode == "mp4"
       _file = _new_film(path, _t_out.width, _t_out.height)
       _points = pixels(_t_out.width * _t_out.height * 4)
@@ -3347,6 +3356,15 @@ fn _open_asked()
   elif name == "check": _open_film("check", a[2] if len(a) > 2 else "check.jpg", 0, 0)
   elif end_ == ".png" or end_ == ".bmp" or end_ == ".jpg"
     _second = float(a[2]) if len(a) > 2 else 0.0
+    if len(a) > 3
+      _seconds = [float(x) for x in a[2:]]
+      for i in len(_seconds): for k in i: if _seconds[i] < _seconds[k]                          # one after the other
+        last = _seconds[i]
+        _seconds[i] = _seconds[k]
+        _seconds[k] = last
+      end
+      _second = _seconds[0]
+    end
     _open_film("picture", name, 0, 0)
   else: _open_film("play", "", 0, 0)
 end
@@ -3368,7 +3386,9 @@ fn _run_to(until f64)
     if _mode == "picture"
       if _frame == int(_second * 24 + 0.5)
         _draw_moment()
-        break
+        if _mode == "": break
+        _frame += 1
+        continue
       end
       _aim(_time)                              # some cameras go after what they look at
       watch3d(_frame + 2 >= int(_second * 24 + 0.5))
@@ -3444,8 +3464,40 @@ fn _draw_moment()
   watch3d(true)
   step3d(0)
   _draw_frame(_t_out, 1.0 / 24)
+  if _seconds != null
+    if _add_moment(): _stop_film()
+    ret
+  end
   _save_picture(_path, _points_of(_t_out), _t_out.width, _t_out.height)
   _stop_film()
+end
+
+# One of several moments goes to its place in the picture. True: it was the last one
+fn _add_moment() bool
+  n = len(_seconds)
+  across = 2 if n < 5 else 3
+  w = _t_out.width
+  h = _t_out.height
+  wide_ = w * across
+  high = h * ((n + across - 1) / across)
+  if _together == null
+    _together = pixels(wide_ * high * 4)
+    for i in wide_ * high: store(_together + i * 4, 0x202020)
+  end
+  p = _points_of(_t_out)
+  y0 = high - (_taken / across + 1) * h
+  for y in h: _copy_memory(_together + ((y0 + y) * wide_ + _taken % across * w) * 4, p + y * w * 4, i64((w - 2) * 4))
+  free(p)
+  _taken += 1
+  if _taken < n
+    _second = max(_seconds[_taken], (_frame + 1) / 24.0)
+    ret false
+  end
+  _save_picture(_path, _together, wide_, high)
+  free(_together)
+  _together = null
+  _seconds = null
+  ret true
 end
 
 # The world lives on until _time: slower in a slow shot.
@@ -3561,8 +3613,49 @@ fn run_film()
   end
   _told = film_length()
   _run_to(max(_told, 1.0 / 24))
-  if _mode == "picture": _draw_moment()        # its second is behind the end
+  while _mode == "picture": _draw_moment()     # its second is behind the end
   if _mode != "": _finish_film()
+end
+
+# What is seen of every actor3d() in second t, for checks of a program that computes all from film_time(). Six numbers for each, in a picture of 320 x 180 points: how many it has,
+# how many it would have if nothing stood before it, its left, right, upper and lower end (0 .. 1). Nothing is drawn on the screen.
+fn seen_at(t f64) f64[]
+  _time = t
+  step3d(1.0 / 24)
+  _aim(_time)
+  place3d()
+  _s = stage3d()
+  _set_camera(320, 180, -1)
+  r = new f64[0]
+  all = actors3d()
+  for i in len(all) * 6: push(r, 0.0)
+  for pass in len(all) + 1                               # all together, then each alone
+    if pass > 0 and not all[pass - 1].model.visible: continue
+    n = _who_picture(320, 180, pass, false, false)
+    for i in 320 * 180
+      who = int(n[i * 4])
+      if who < 1 or who > len(all): continue
+      o = (who - 1) * 6
+      if pass > 0
+        r[o + 1] = r[o + 1] + 1
+        continue
+      end
+      x = (i % 320 + 0.5) / 320
+      y = 1 - (i / 320 + 0.5) / 180
+      if r[o] == 0
+        r[o + 2] = x
+        r[o + 3] = x
+        r[o + 4] = y
+        r[o + 5] = y
+      end
+      r[o] = r[o] + 1
+      r[o + 2] = min(r[o + 2], x)
+      r[o + 3] = max(r[o + 3], x)
+      r[o + 4] = min(r[o + 4], y)
+      r[o + 5] = max(r[o + 5], y)
+    end
+  end
+  ret r
 end
 
 # --- the checks ---

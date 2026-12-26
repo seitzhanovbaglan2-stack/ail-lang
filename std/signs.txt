@@ -21,6 +21,11 @@
 5.8.1 plate 0B5FAE; lanes FFFFFF $1
 5.9 plate 0B5FAE; bar FFFFFF -7 -46 7 -4; head FFFFFF 0 -44 0 -80 20; bar FFFFFF -28 4 28 70; bar 0B5FAE -21 14 21 42; disc 0B5FAE -18 56 5; disc 0B5FAE 18 56 5; bar FFFFFF -26 70 -14 80; bar FFFFFF 14 70 26 80
 7.14 name FFFFFF; bar 101010 -7 -26 7 6; head 101010 0 4 0 28 24
+2.3.1 warn; bar 000000 -9 -40 9 58; bar 000000 -38 2 38 15
+2.3.2 warn; bar 000000 -9 -40 9 58; bar 000000 9 6 38 15
+2.6 ring; line 14 000000 -26 52 -26 -20; head 000000 -26 -16 -26 -54 19; line 14 C8102E 26 -52 26 20; head C8102E 26 16 26 54 19
+2.7 plate 0B5FAE; line 15 FFFFFF 32 66 32 -26; head FFFFFF 32 -22 32 -70 24; line 13 C8102E -32 -66 -32 14; head C8102E -32 10 -32 52 20
+6.8.1 plate 0B5FAE; bar FFFFFF -13 -22 13 78; bar FFFFFF -44 -56 44 -20; bar C8102E -40 -52 40 -24
 2.3.3 warn; bar 000000 -9 -40 9 58; bar 000000 -38 6 -9 15
 3.25 disc 181818 0 0 97; disc F2F2EE 0 0 88; text 4C4C4C 0 0 122 $1; line 4 101010 -46 66 66 -46; line 4 101010 -56 56 56 -56; line 4 101010 -66 46 46 -66
 4.1.1 blue; bar FFFFFF -11 -22 11 66; head FFFFFF 0 -20 0 -72 36

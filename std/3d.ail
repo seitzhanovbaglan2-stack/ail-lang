@@ -228,6 +228,15 @@ extern _find_iiip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, ptr
 extern _find_ilpi "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i64, ptr, i32)
 extern _find_iiiiil "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, i32, i32, i64)
 extern _find_iiiii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32, i32, i32)
+extern _find_iipi "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, ptr, i32)
+extern _find_iippp "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, ptr, ptr, ptr)
+extern _find_iii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32, i32)
+extern _card_says "opengl32.dll" "glGetString" (i32) ptr
+extern _length_of "kernel32.dll" "lstrlenA" (ptr) i32
+extern _temp_folder "kernel32.dll" "GetTempPathW" (i32, ptr) i32
+extern _new_folder "kernel32.dll" "CreateDirectoryW" (ptr, ptr) i32
+extern _rename "kernel32.dll" "MoveFileExW" (ptr, ptr, i32) i32
+extern _drop_file "kernel32.dll" "DeleteFileW" (ptr) i32
 extern _find_format "opengl32.dll" "wglGetProcAddress" (str) fn(ptr, ptr, ptr, i32, ptr, ptr) i32
 
 global _use_program fn(i32)
@@ -370,13 +379,25 @@ fn _make_program(vertex str, pixel str) i32
   link = _find_i("glLinkProgram")
   state = _find_iip("glGetProgramiv")
   p = create()
+  kept = ""
+  let ok i32[1]
+  if not on_web
+    kept = _kept_at(vertex, pixel)
+    if kept != ""
+      _take_kept(p, kept)
+      state(p, 0x8B82, ok)
+      if ok[0] != 0: ret p
+      p = create()
+      hint = _find_iii("glProgramParameteri")
+      hint(p, 0x8257, 1)
+    end
+  end
   parts = [_part(0x8B31, vertex), _part(0x8B30, pixel)]
   for part in parts: attach(p, part)
   name(p, 0, "p")
   name(p, 1, "n")
   name(p, 2, "t")
   link(p)
-  let ok i32[1]
   state(p, 0x8B82, ok)
   if ok[0] == 0
     log = _find_iipp("glGetProgramInfoLog")
@@ -390,7 +411,58 @@ fn _make_program(vertex str, pixel str) i32
     end
     exit(1)
   end
+  if not on_web
+    if kept != "": _keep(p, kept)
+  end
   ret p
+end
+
+# A driver needs seconds to turn the text of big programs into what its card runs. What it made is kept in the folder for temporary files, and the next start takes it from there.
+# The name holds the text and the driver: another text or another driver never meets an old file. A driver that does not like a file says so, then it is made anew.
+fn _kept_at(vertex str, pixel str) str
+  if _find("glProgramBinary") == null or _find("glGetProgramBinary") == null or _find("glProgramParameteri") == null: ret ""
+  h = i64(1469598103934665603)
+  for text in [vertex, pixel, _card_text(0x1F00), _card_text(0x1F01), _card_text(0x1F02)]
+    for i in len(text): h = (h ^ text[i]) * 1099511628211
+    h = (h ^ 256) * 1099511628211
+  end
+  let folder bytes[1040]
+  if _temp_folder(520, folder) == 0: ret ""
+  at = from_wide(folder) + "ail-graphics"
+  _new_folder(wide(at), null)
+  ret f"{at}/{h:x}.bin"
+end
+
+fn _card_text(what) str
+  p = _card_says(what)
+  ret "" if p == null else str_from(p, _length_of(p))
+end
+
+# At its end stands which form it has, and how long it is: a file that was cut off is not used
+fn _take_kept(p, path str)
+  data = read_file(path)
+  if data == null or len(data) < 40: ret
+  n = len(data) - 24
+  words = split(data[n:], " ")
+  if len(words) < 3 or int(words[1]) != n: ret
+  give = _find_iipi("glProgramBinary")
+  give(p, int(words[0]), data, n)
+end
+
+fn _keep(p, path str)
+  state = _find_iip("glGetProgramiv")
+  let n i32[1]
+  let form i32[1]
+  state(p, 0x8741, n)
+  if n[0] < 16 or n[0] > 40000000: ret
+  data = alloc(n[0])
+  take = _find_iippp("glGetProgramBinary")
+  take(p, n[0], n, form, data)
+  end_ = f"{form[0]} {n[0]} ail"
+  while len(end_) < 24: end_ = end_ + " "
+  own = f"{path}.{time_ms()}"                   # others may start at the same moment
+  if not write_file(own, str_from(data, n[0]) + end_) or _rename(wide(own), wide(path), 1) == 0: _drop_file(wide(own))
+  free(data)
 end
 
 fn _where(program, name str) i32

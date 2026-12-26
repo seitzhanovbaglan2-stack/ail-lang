@@ -13,7 +13,7 @@
 #                                parted (a whole line between both ways)  soft (broken lines beside the rails)
 #                                shoulder 2 (asphalt behind a whole line at both edges; then yellow: that line is yellow)  through (strip, rails and lines go on past a side road)
 #   lane_light S at 30 2 stop 3 go      a frame over the road with a red cross and a green arrow down over the lanes 2 and 3, counted from the right edge: what shines
-#   way 7 asphalt x z x z ... round 30 dashes shoulder 2      a road of its own through these places, 7 m wide, without "road" (cars go by it with "by"); earth: a way of earth
+#   way 7 asphalt x z x z ... round 30 dashes shoulder 2      a road of its own through these places, 7 m wide, without "road" (cars go by it with "by"); earth: a way of earth, water: a river, the road goes over it as a bridge
 #   line x z x z ...    dashes x z x z       white paint anywhere; behind "line" or "dashes" may stand yellow
 #   road WE 1                    a second road makes a crossing.  road E 1  only one arm: a T
 #   place city                   what stands around: city green field lawn bushes yard bare; then: lamps  towers (high houses far away)
@@ -37,6 +37,7 @@
 #   zebra S                      a crossing for people.   crosswalk S   the same marked by two broken lines, as where there are lights
 #   car cobalt C01818 S N        who drives: kind, color, from, to.  Kinds: those of light_car() of std/car, lorry tanker sweeper tipper tractor, tram, bus, ambulance police, moto moped cyclist
 #                                (with riders; woman: she rides; child: a child in front). Then any of these words:
+#      asked 4    metres to the stop line WHEN THE QUESTION IS ASKED (-3: behind it; on a way of its own -12: 12 m after its first place): where it starts is found by itself
 #      at 20      metres to the stop line in second 0 (30 if not said)      speed 45   km/h
 #      lane 2     1 is the lane at the edge of the road                      to 1       its lane behind the crossing
 #      shift -36  from here on it changes to the lane of "to": metres to the line below 0
@@ -55,11 +56,21 @@
 #   path yellow red 5 15 5 -5 -10 -5 ?     an arrow on the road through places x z: its color with the question and with the answer (none: no arrow; red ends with a cross); then
 #                                ? (a white card with "?" at its end)  name II (a card with this name there, also with the answer; name II at 5 -3: at another place)  round  wide (thick, leans towards a driver from the south; wide 0.4: so many metres)  from 2 (seen from second 2 on)  with 1 (goes along with car 1)  for 1.2 (gone so long after the answer)
 #   thing bench 6 -4 20          a thing() of std/scenes at x z, looking to 20 degrees (a third number: so many times as big), or a parcel, or a triangle (what stands behind a broken car)
+#   row tree/birch 8 34 8 -70 9 both       trees, bushes, any thing() from x z to x z, one each 9 m; both: at the other side of the road too; big 1.3: so many times as big
+#   grove bush -14 -12 9 20 big 2          20 of them within 9 m around x z; what would stand on a road is left out
+#   words 2 -4 0 0.7 ONE_LINE/ANOTHER      words on a dark plate that lies on the road at x z, read by who looks from 0 degrees (S), letters 0.7 m high; seen with the answer (now: from the beginning; up: it stands; green: on a bright plate; wide 14: the plate is so wide)
+#   turntable 5.1                nothing but this sign, which turns once and then looks at us; without a road and a view
+#   wrong                        with the answer the picture gets black: one of several pictures that is not meant
 #   ask 3.5 12                   a red arrow with "?" over it shows a place 3.5 m right of the middle of the road, always 12 m before "me"
 #   no 1   yes 1                 a red cross or a green tick over the first car when the answer is shown.   no at 3 -4   yes at 3 -4   at a place x z
+#   view from SE                 the camera looks from there (N NE E SE S SW W NW) and finds by itself from how far all who drive and walk are in the picture; then: low high top, lens 35,
+#                                on 1 3 (only these cars count), wide 1.2 (a bit further away), turn 20 (so many degrees more to the left)
+#   view behind 1                over the roof of car 1, with it: follow 1.   view before 1   from the front
 #   view 12 9 14 0 1 0 35        camera x y z, where it looks x y z, lens; without it from above, or by the eyes of "me"
 #   to 5 3 2 9 0 1 0 30          the camera glides: in second 5 it is there; more such lines follow each other.   follow 1   it goes along with car 1
-#   time 3 8                     the question at 3 s, the end at 8 s
+#   time 3 8                     the question at 3 s, the end at 8 s.   time 3   the end when all have gone
+# program.exe check              says in words, without a picture: where each car is when the question is asked, what is hidden, too small or not in the picture, who hits whom
+# program.exe look.png 0 3 5 7   four moments in one picture
 use "std/3d"
 use "std/film"
 use "std/scenes"
@@ -120,6 +131,8 @@ struct RoadUser
   blink_till f64                      # 0: always
   blink2 str                          # and then this one, until then
   blink2_till f64
+  asked f64                           # so far before the line in the moment of the question,
+  wants bool                          # if that is said
 end
 
 struct _Walk
@@ -199,10 +212,20 @@ global _digits Model[]
 global _arrow_left Model
 global _arrow_right Model
 
+global _checking = false              # program.exe check
+global _plants = new f64[][0]         # x z, how big, and which name
+global _plant_names = new str[0]
+global _free_ways = new f64[][0]      # x z of each place
+global _free_wide = new f64[0]
+global _wrong = false
+global _bright = 1.0
+global _table Model                   # a sign that turns
+global _view_words str[]
+
 fn road_times(text str) f64[]
   for line in split(text, "\n")
     w = _words(line)
-    if len(w) == 3 and w[0] == "time": ret [float(w[1]), float(w[2])]
+    if len(w) > 1 and w[0] == "time": ret [float(w[1]), float(w[2]) if len(w) > 2 else float(w[1]) + 5]
   end
   ret [3.0, 8.0]
 end
@@ -1096,10 +1119,13 @@ fn _signs(arm str, w str[])
       y -= 0.95
     end
     show(turn(put(g, p[0], 0, p[1]), 0, ry, 0))
+    if _checking: actor3d(g, f"sign {arm} {codes}")
   else
     p = _spot(arm, (_half(road) + 0.95) * (-1 if left else 1), _line(arm) + at)
-    show(turn(put(sign_on_post(codes, _size_of(codes)), p[0], _height(p[0], p[1]), p[1]), 0, ry, 0))
+    m = show(turn(put(sign_on_post(codes, _size_of(codes)), p[0], _height(p[0], p[1]), p[1]), 0, ry, 0))
+    if _checking: actor3d(m, f"sign {arm} {codes}")
   end
+  if _checking: for one in split(codes, " "): if not sign_known(one): print("! no sign", one)
 end
 
 # --- who drives ---
@@ -1194,6 +1220,56 @@ fn _broken(to f64[], p f64[], on f64, off f64, half f64, y f64)
 end
 
 # way 7 asphalt x z x z ... round 30 dashes shoulder 2
+# A river with banks of earth. It ends at the edges of a road, which goes over it as a bridge with walls
+fn _river(way f64[], half f64)
+  y = 0.05 if _place_name == "field" else 0.18
+  for deep in 2
+    all = new f64[0]
+    _band(all, way, -half - (1.8 if deep == 0 else 0), half + (1.8 if deep == 0 else 0), y + deep * 0.008)
+    road = 0 if _lanes[0] > 0 else 1
+    edge = _half(road) + 0.9
+    for side in [1.0, -1.0]
+      t = _cut(all, road * 2, edge, side)
+      if len(t) == 0: continue
+      surface(show(triangles(t, 0x5F4E3A if deep == 0 else 0x1F5B52)), "sand" if deep == 0 else "water")
+      if deep == 0: continue
+      least = 1000.0                                     # the wall of the bridge, as long as the water at the edge
+      most = -1000.0
+      for k in len(t) / 3
+        if abs(t[k * 3 + road * 2] - side * edge) > 0.05: continue
+        least = min(least, t[k * 3 + 2 - road * 2])
+        most = max(most, t[k * 3 + 2 - road * 2])
+      end
+      if most <= least: continue
+      m = box(0.28 if road == 0 else most - least + 5, 0.95, most - least + 5 if road == 0 else 0.28, 0xA7A49C)
+      surface(show(put(m, side * (edge - 0.3) if road == 0 else (least + most) / 2, 0.47, (least + most) / 2 if road == 0 else side * (edge - 0.3))), "stone")
+    end
+  end
+  push(_free_ways, way)
+  push(_free_wide, half + 1.6)
+end
+
+# What of the triangles lies further than `edge` on one side: axis 0 is x, 2 is z
+fn _cut(t f64[], axis, edge f64, side f64) f64[]
+  r = new f64[0]
+  for k in len(t) / 9
+    p = new f64[0]
+    for i in 3
+      a = k * 9 + i * 3
+      b = k * 9 + (i + 1) % 3 * 3
+      da = t[a + axis] * side - edge
+      db = t[b + axis] * side - edge
+      if da >= 0: for c in 3: push(p, t[a + c])
+      if (da >= 0) != (db >= 0): for c in 3: push(p, t[a + c] + (t[b + c] - t[a + c]) * da / (da - db))
+    end
+    for i in 1..len(p) / 3 - 1
+      for c in 3: push(r, p[c])
+      for c in 6: push(r, p[i * 3 + c])
+    end
+  end
+  ret r
+end
+
 fn _free_way(w str[], layer f64)
   p = new f64[0]
   half = float(w[1]) / 2
@@ -1224,9 +1300,15 @@ fn _free_way(w str[], layer f64)
     surface(show(triangles(t, _EARTH)), "sand")
     t = new f64[0]
   end
+  if w[2] == "water"
+    _river(way, half)
+    ret
+  end
   _band(t, way, -half, half, (-0.016 if earth else -0.004) + layer)
   surface(show(triangles(t, 0x5E5042 if earth else 0xFFFF00)), "sand" if earth else "street")
   if dashes: _broken(_marks, way, 2, 4, 0.06, 0.016)
+  push(_free_ways, way)
+  push(_free_wide, half + beside)
 end
 
 # How fast it can go through the bends of its own way, and where they are
@@ -1499,11 +1581,14 @@ fn _car_line(w str[]) RoadUser
   while i < len(w)
     k = w[i]
     let x f64 = 0
-    if k in ["at", "speed", "lane", "to", "after", "inside", "shift", "wait", "halt", "then", "off", "round"]
+    if k in ["at", "asked", "speed", "lane", "to", "after", "inside", "shift", "wait", "halt", "then", "off", "round"]
       i += 1
       x = float(w[i])
     end
     if k == "at": r.at = x
+    elif k == "asked"
+      r.asked = x
+      r.wants = true
     elif k == "round": r.round_ = x
     elif k == "by"
       r.by = new f64[0]
@@ -2112,13 +2197,41 @@ fn _poles(road)
 end
 
 # --- around ---
+global _standing = new Model[0]       # houses and trees around, and how wide and high they are
+global _standing_size = new f64[][0]
+fn _stand(name str, x f64, z f64, ry f64) Model
+  m = thing(name, x, z, ry)
+  push(_standing, m)
+  let size f64[] = [8.5, 16] if name == "building" else [1.0, 1.6] if name == "bush" else [2.6, 8]
+  push(_standing_size, size)
+  ret m
+end
+
+# Nothing of it stands between the camera and what it has to show
+fn _clear_sight(e f64[], p f64[])
+  for i, m in _standing
+    r = _standing_size[i][0]
+    for k in len(p) / 3
+      dx = p[k * 3] - e[0]
+      dz = p[k * 3 + 2] - e[2]
+      l = dx * dx + dz * dz
+      q = max(min(((m.x - e[0]) * dx + (m.z - e[2]) * dz) / max(l, 0.01), 1.0), 0.0)
+      ox = m.x - e[0] - dx * q
+      oz = m.z - e[2] - dz * q
+      if ox * ox + oz * oz > r * r or e[1] + (p[k * 3 + 1] - e[1]) * min(q + r / sqrt(max(l, 1.0)), 1.0) > _standing_size[i][1]: continue
+      m.visible = false
+      break
+    end
+  end
+end
+
 fn _around(name str)
   if name == "bare": ret
   if name == "yard"                                      # between the houses of a district
-    for one in [[-23.0, -14, 90], [-23, -58, 90], [-23, 32, 90], [6, -84, 0], [47, -24, -90], [47, -66, -90], [47, 20, -90], [-32, -86, 0]]: thing("panel_house", one[0], one[1], one[2])
-    thing("playground", 17, -14, 0).y = 0.17
-    for i in 14: thing("tree" if i % 2 == 0 else "birch", [-9.5, 9.2, -10.5, 31, 10, 29, -9, 33, 12, 30, -10, 26, 9.5, 28][i], [-3.0, -30, -20, -8, 4, -31, -36, 6, -44, -48, 14, 12, 20, 24][i], i * 50)
-    for i in 8: thing("bush", -11.5 - i % 2, -30 + i * 7.0, i * 40)
+    for one in [[-23.0, -14, 90], [-23, -58, 90], [-23, 32, 90], [6, -84, 0], [47, -24, -90], [47, -66, -90], [47, 20, -90], [-32, -86, 0]]: _stand("panel_house", one[0], one[1], one[2])
+    _stand("playground", 17, -14, 0).y = 0.17
+    for i in 14: _stand("tree" if i % 2 == 0 else "birch", [-9.5, 9.2, -10.5, 31, 10, 29, -9, 33, 12, 30, -10, 26, 9.5, 28][i], [-3.0, -30, -20, -8, 4, -31, -36, 6, -44, -48, 14, 12, 20, 24][i], i * 50)
+    for i in 8: _stand("bush", -11.5 - i % 2, -30 + i * 7.0, i * 40)
     ret
   end
   if name == "bushes" or name == "lawn"                 # a row of bushes along the road, or some trees far from it
@@ -2132,9 +2245,9 @@ fn _around(name str)
       u = side * (_half(road) + (5.6 + i * 5 % 3 * 0.5 if name == "bushes" else 24 + i * 11 % 14))
       if name == "lawn" and i % 3 == 1: continue
       kind = "bush" if name == "bushes" else "birch" if i % 4 < 2 else "tree"
-      m = thing(kind, u if road == 0 else q, q if road == 0 else u, i * 50)
+      m = _stand(kind, u if road == 0 else q, q if road == 0 else u, i * 50)
       if name == "bushes": scale(m, 1.5 + i * 3 % 4 * 0.12, 1.5, 1.5 + i * 3 % 4 * 0.12)
-      if name == "bushes" and i % 4 < 2: thing("bush", (u + side * 3.2 if road == 0 else q + 3), (q + 3 if road == 0 else u + side * 3.2), i * 80)
+      if name == "bushes" and i % 4 < 2: _stand("bush", (u + side * 3.2 if road == 0 else q + 3), (q + 3 if road == 0 else u + side * 3.2), i * 80)
     end
     ret
   end
@@ -2144,7 +2257,7 @@ fn _around(name str)
       z = -150 + i * 12.0
       x = side * (max(_half(0), 4.0) + 14 + i * 37 % 23)
       if abs(z) < _half(1) + 8: continue
-      thing("pine" if i % 3 == 0 else "tree" if i % 3 == 1 else "birch", x, z, i * 40)
+      _stand("pine" if i % 3 == 0 else "tree" if i % 3 == 1 else "birch", x, z, i * 40)
     end
     ret
   end
@@ -2155,16 +2268,16 @@ fn _around(name str)
       if _named(sx, sz) in _open or _sunny and sz > 0: continue
       if name == "city"
         for i in 6
-          thing("building", sx * (hx + 13.6), sz * (hz + 13.8 + i * 13.8), -90 * sx)
-          if i > 0: thing("building", sx * (hx + 13.8 + i * 13.8), sz * (hz + 13.6), 180 if sz > 0 else 0)
+          _stand("building", sx * (hx + 13.6), sz * (hz + 13.8 + i * 13.8), -90 * sx)
+          if i > 0: _stand("building", sx * (hx + 13.8 + i * 13.8), sz * (hz + 13.6), 180 if sz > 0 else 0)
         end
       end
       for i in 5
-        thing("tree" if i % 2 == 0 else "birch", sx * (hx + 4.6), sz * (hz + 11 + i * 12.5), i * 50 + 20 * sx)
-        thing("birch" if i % 2 == 0 else "tree", sx * (hx + 12 + i * 12.5), sz * (hz + 4.6), i * 70)
+        _stand("tree" if i % 2 == 0 else "birch", sx * (hx + 4.6), sz * (hz + 11 + i * 12.5), i * 50 + 20 * sx)
+        _stand("birch" if i % 2 == 0 else "tree", sx * (hx + 12 + i * 12.5), sz * (hz + 4.6), i * 70)
         if name == "green"
-          thing("bush", sx * (hx + 8.5 + i * 7), sz * (hz + 9 + i * 13 % 9), i * 30)
-          thing("tree", sx * (hx + 17 + i * 9), sz * (hz + 20 + i * 31 % 17), i * 60)
+          _stand("bush", sx * (hx + 8.5 + i * 7), sz * (hz + 9 + i * 13 % 9), i * 30)
+          _stand("tree", sx * (hx + 17 + i * 9), sz * (hz + 20 + i * 31 % 17), i * 60)
         end
       end
     end
@@ -2177,11 +2290,11 @@ fn _around(name str)
     q = -112 + i / 2 * 13.8
     if _named(side if road == 0 else 0.0, 0.0 if road == 0 else side) in _open or _sunny and side == (-1.0 if road == 0 and name == "city" else 1.0): continue
     if name == "city"
-      if road == 0: thing("building", side * (h + 13.6), q, -90 * side)
-      else: thing("building", q, side * (h + 13.6), 180 if side > 0 else 0)
+      if road == 0: _stand("building", side * (h + 13.6), q, -90 * side)
+      else: _stand("building", q, side * (h + 13.6), 180 if side > 0 else 0)
     end
-    if road == 0: thing("tree" if i % 4 < 2 else "birch", side * (h + 4.6), q + 6, i * 40)
-    else: thing("tree" if i % 4 < 2 else "birch", q + 6, side * (h + 4.6), i * 40)
+    if road == 0: _stand("tree" if i % 4 < 2 else "birch", side * (h + 4.6), q + 6, i * 40)
+    else: _stand("tree" if i % 4 < 2 else "birch", q + 6, side * (h + 4.6), i * 40)
   end
 end
 
@@ -2373,6 +2486,8 @@ end
 fn _step(dt f64)
   t = film_time()
   _dt = dt
+  if _table != null: _table.ry = 360 * (1 - pow(1 - min(t / _ask, 1.0), 2)) + sin(max(t - _ask, 0.0) * 0.7) * 14
+  if _wrong: look.exposure = 0.0 if t >= _ask + 0.5 else _bright
   _signals_now(t)
   _users_now(t, true)
   for w in _walks: _walk_now(w, t)
@@ -2440,12 +2555,364 @@ fn _step(dt f64)
   end
 end
 
+# --- found by itself: starts, the end, the camera, trees ---
+# Who shall be somewhere when the question is asked sets out from where that comes true; a film without an end lasts until all have left the crossing
+fn _find_starts()
+  open_end = _till < 0
+  if open_end: _till = _ask + 9
+  for k in 7
+    _drive_all()
+    worst = 0.0
+    for r in _users
+      if not r.wants: continue
+      d = -r.asked - _gone_at(r, _ask)
+      r.at = min(r.at - d, 99.0)
+      worst = max(worst, abs(d))
+    end
+    if worst < 0.05: break
+  end
+  if not open_end: ret
+  end_ = _ask + (3.5 if _crossed() else 4.5)
+  if _crossed(): for r in _users
+    if r.stays or r.halts: continue
+    for i, s in r.gone: if s < r.leaves + r.size[0] + 1 and s > -60: end_ = max(end_, i / 30.0 + 0.3)
+  end
+  _till = min(end_, _till)
+end
+
+fn _gone_at(r RoadUser, t f64) f64
+  k = max(min(t * 30, len(r.gone) - 2.0), 0.0)
+  i = int(k)
+  ret r.gone[i] + (r.gone[i + 1] - r.gone[i]) * (k - i)
+end
+
+# view behind 1    view from SE high lens 35 on 1 3 wide 1.2 turn 20
+fn _view_from(w str[]) f64[]
+  if w[0] == "behind" or w[0] == "before"
+    n = int(w[1])
+    r = _users[n - 1]
+    s = _gone_at(r, 0 if _follow == n else _ask)
+    a = _place(r, s)
+    b = _place(r, s - 3)
+    dx = (a[0] - b[0]) / 3
+    dz = (a[1] - b[1]) / 3
+    far = 7.5 + r.size[0] * 0.3
+    if w[0] == "before": ret [a[0] + dx * far, 2.2, a[1] + dz * far, a[0] - dx * 5, 0.9, a[1] - dz * 5, 30.0]
+    far += r.size[0]
+    ret [a[0] - dx * far, r.size[2] + 2.2, a[1] - dz * far, a[0] + dx * 12, 0.6, a[1] + dz * 12, 30.0]
+  end
+  if w[0] != "from" or len(w) < 2
+    print("road: view from SE, view behind 1 or view with six numbers")
+    ret [14.0, 12, 16, 0, 0, 0, 30]
+  end
+  side = 0.0
+  for c in w[1]: if c == 'E' or c == 'W': side += (1.0 if c == 'E' else -1.0) * (45 if len(w[1]) > 1 else 90)
+  if 'N' in w[1]: side = 180 - side
+  up = 32.0
+  lens = 30.0
+  wide = 1.0
+  only = new i32[0]
+  i = 2
+  while i < len(w)
+    k = w[i]
+    if k == "low": up = 14
+    elif k == "high": up = 52
+    elif k == "top": up = 84
+    elif k == "on"
+      while i + 1 < len(w) and w[i + 1][0] <= '9'
+        i += 1
+        push(only, int(w[i]))
+      end
+    elif k == "lens" or k == "wide" or k == "turn"
+      i += 1
+      if k == "lens": lens = float(w[i])
+      elif k == "wide": wide = float(w[i])
+      else: side += float(w[i])
+    else: print("road: what is", k, "in the line of view")
+    i += 1
+  end
+  p = new f64[0]                                         # x y z of all that has to be in the picture
+  for k, r in _users
+    if len(only) > 0 and not (k + 1 in only): continue
+    s = _gone_at(r, _ask)
+    a = _place(r, s)
+    if len(only) == 0 and a[0] * a[0] + a[1] * a[1] > (34 * 34 if _crossed() else 60 * 60): continue
+    for t in [_ask, _ask + 0.8]
+      for back in [0.0, r.size[0]]
+        a = _place(r, _gone_at(r, t) - back)
+        for y in [0.0, r.size[2]]: for v in [a[0], y, a[1]]: push(p, v)
+      end
+    end
+  end
+  for one in _walks: for i in len(one.way) / 2: for y in [0.0, 1.8]: for v in [one.way[i * 2], y, one.way[i * 2 + 1]]: push(p, v)
+  if len(only) == 0: for v in _must_see: push(p, v)
+  if _crossed() and len(only) == 0 or len(p) == 0
+    for sx in [1.0, -1.0]: for sz in [1.0, -1.0]: for v in [sx * (_half(0) + 1.5), 0.0, sz * (_half(1) + 1.5)]: push(p, v)
+  end
+  n = len(p) / 3
+  x = 0.0
+  z = 0.0
+  for k in n
+    x += p[k * 3] / n
+    z += p[k * 3 + 2] / n
+  end
+  a = side * 0.017453292519943295
+  b = up * 0.017453292519943295
+  far = 30.0
+  let e f64[] = [0, 0, 0]
+  for turn_ in 30
+    e = [x + sin(a) * cos(b) * far, 0.6 + sin(b) * far, z + cos(a) * cos(b) * far]
+    let least f64[] = [1000, 1000]
+    let most f64[] = [-1000, -1000]
+    for k in n
+      vx = p[k * 3] - e[0]
+      vy = p[k * 3 + 1] - e[1]
+      vz = p[k * 3 + 2] - e[2]
+      deep = max(-(vx * sin(a) + vz * cos(a)) * cos(b) - vy * sin(b), 1.0)
+      let q f64[] = [(vx * cos(a) - vz * sin(a)) / deep * lens / 18, (vy * cos(b) - (vx * sin(a) + vz * cos(a)) * sin(b)) / deep * lens / 10.125]
+      for c in 2
+        least[c] = min(least[c], q[c])
+        most[c] = max(most[c], q[c])
+      end
+    end
+    need = max((most[0] - least[0]) / 1.72, (most[1] - least[1]) / 1.56)
+    right = (most[0] + least[0]) / 2 * far * 18 / lens * 0.8
+    on = (most[1] + least[1]) / 2 * far * 10.125 / lens * 0.6 / max(sin(b), 0.4)
+    x += cos(a) * right - sin(a) * on
+    z += -sin(a) * right - cos(a) * on
+    far = max(min(far * pow(max(min(need, 2.0), 0.4), 0.8), 140.0), 8.0)
+  end
+  far = far * wide
+  e = [x + sin(a) * cos(b) * far, 0.6 + sin(b) * far, z + cos(a) * cos(b) * far, x, 0.6, z, lens]
+  _clear_sight(e, p)
+  ret e
+end
+
+fn _on_road(x f64, z f64, free f64) bool
+  for arm in ["N", "E", "S", "W"]
+    if not (arm in _arms): continue
+    u = z if arm == "E" or arm == "W" else x
+    d = _dx(arm) * x + _dz(arm) * z
+    if abs(u) < _half(_road_of(arm)) + free and d > -free: ret true
+  end
+  for k, p in _free_ways
+    for i in len(p) / 2 - 1
+      ax = p[i * 2 + 2] - p[i * 2]
+      az = p[i * 2 + 3] - p[i * 2 + 1]
+      q = max(min(((x - p[i * 2]) * ax + (z - p[i * 2 + 1]) * az) / max(ax * ax + az * az, 0.0001), 1.0), 0.0)
+      dx = x - p[i * 2] - ax * q
+      dz = z - p[i * 2 + 1] - az * q
+      if sqrt(dx * dx + dz * dz) < _free_wide[k] + free: ret true
+    end
+  end
+  ret false
+end
+
+# row tree/birch 8 34 8 -70 9 both big 1.3      grove bush -14 -12 9 20 big 2
+fn _plant(w str[])
+  let v f64[] = new f64[0]
+  big = 1.0
+  both = false
+  i = 2
+  while i < len(w)
+    if w[i] == "big"
+      i += 1
+      big = float(w[i])
+    elif w[i] == "both": both = true
+    else: push(v, float(w[i]))
+    i += 1
+  end
+  if len(v) < (5 if w[0] == "row" else 4)
+    print("road:", w[0], "needs", "x z x z and each how many metres" if w[0] == "row" else "x z, how wide and how many")
+    ret
+  end
+  if w[0] == "grove"
+    for k in int(v[3])
+      far = v[2] * sqrt((k + 0.5) / v[3])
+      _plant_one(w[1], k, v[0] + sin(k * 2.39996) * far, v[1] + cos(k * 2.39996) * far, big)
+    end
+    ret
+  end
+  long_ = sqrt((v[2] - v[0]) * (v[2] - v[0]) + (v[3] - v[1]) * (v[3] - v[1]))
+  n = int(long_ / v[4]) + 1
+  for side in 2 if both else 1
+    for k in n
+      q = (k + (k * 37 % 11 - 5) * 0.03) * v[4] / max(long_, 0.1)
+      x = v[0] + (v[2] - v[0]) * q
+      z = v[1] + (v[3] - v[1]) * q
+      off = (k * 53 % 7 - 3) * 0.12
+      if abs(v[2] - v[0]) > abs(v[3] - v[1]): _plant_one(w[1], k + side, x + side * 2.3, z * (1 - side * 2) + off, big)
+      else: _plant_one(w[1], k + side, x * (1 - side * 2) + off, z + side * 2.3, big)
+    end
+  end
+end
+
+fn _plant_one(names str, k, x f64, z f64, big f64)
+  all = split(names, "/")
+  push(_plant_names, all[k % len(all)])
+  push(_plants, [x, z, big * (1 + (k * 29 % 9 - 4) * 0.035)])
+end
+
+fn _plant_all()
+  for i, p in _plants
+    if _on_road(p[0], p[1], 0.8): continue
+    m = _stand(_plant_names[i], p[0], p[1], i * 67 % 360)
+    m.y = _height(p[0], p[1])
+    scale(m, m.sx * p[2], m.sy * p[2], m.sz * p[2])
+  end
+end
+
+# words 2 -4 0 0.7 ONE_LINE/ANOTHER now
+fn _words_there(w str[])
+  now_ = "now" in w[6:]
+  up = "up" in w[6:]
+  size = float(w[4])
+  high = words_high(w[5])
+  rows = split(w[5], "/")
+  long_ = 0
+  for row in rows
+    n = 0
+    for c in row: if c & 0xC0 != 0x80: n += 1
+    long_ = max(long_, n)
+  end
+  k = size / high
+  tall = (len(rows) * 1.25 + 0.35) * high
+  green = "green" in w[6:]
+  long_m = min(long_ * 0.66 * high + high, 200.0) * k
+  m = _glyph(("green:" if green else "words:") + w[5], long_m, min(tall, 200.0) * k, 200 * k)
+  let b Model = null
+  for i in 6..len(w) - 1: if w[i] == "wide"
+    b = box(float(w[i + 1]), min(tall, 200.0) * k, 0.01, 0xA9C41E if green else 0x2B2F34)
+    b.shine = 0.05
+    b.glow = 0.30
+    b.no_shadow = true
+  end
+  m.no_shadow = true
+  m.glow = 0.55
+  g = group()
+  add(g, m)
+  if up: m.y = tall * k / 2
+  else: turn(m, -90, 0, 0)
+  if b != null
+    m.z = 0.012 if up else 0.0
+    m.y = m.y if up else 0.012
+    turn(add(g, put(b, 0, m.y if up else 0.0, 0)), m.rx, 0, 0)
+  end
+  x = float(w[1])
+  z = float(w[2])
+  on_strip = _strip[0] and abs(x) < _middle[0] / 2 or _strip[1] and abs(z) < _middle[1] / 2
+  show(turn(put(g, x, (0.24 if on_strip else 0.035) + _height(x, z), z), 0, float(w[3]), 0))
+  if not now_: push(_later, g)
+  e = float(w[3]) * 0.017453292519943295
+  half = max(long_m, b.sx if b != null else 0.0) / 2
+  for side in [1.0, -1.0]: for v in [g.x + cos(e) * half * side, tall * k if up else 0.0, g.z - sin(e) * half * side]: push(_must_see, v)
+end
+global _must_see = new f64[0]         # x y z of words that have to be in the picture
+
+# --- the check in words ---
+fn _name_for_check(m Model, name str)
+  for a in actors3d()
+    if a.model != m: continue
+    a.name = name
+    ret
+  end
+  actor3d(m, name)
+end
+
+# Round spots along its way that it covers at second t: x z of each
+fn _spots(r RoadUser, t f64) f64[]
+  p = new f64[0]
+  s = _gone_at(r, t)
+  half = r.size[1] / 2
+  q = half
+  while q < r.size[0] - half + 0.01
+    a = _place(r, s - q)
+    _push(p, a[0], a[1])
+    q += max(min(1.2, (r.size[0] - half * 2) / 2), 0.4)
+  end
+  if len(p) == 0: _push(p, _place(r, s - half)[0], _place(r, s - half)[1])
+  ret p
+end
+
+fn _touch(p f64[], q f64[], near f64) bool
+  for i in len(p) / 2: for k in len(q) / 2
+    if (p[i * 2] - q[k * 2]) * (p[i * 2] - q[k * 2]) + (p[i * 2 + 1] - q[k * 2 + 1]) * (p[i * 2 + 1] - q[k * 2 + 1]) < near * near: ret true
+  end
+  ret false
+end
+
+fn _say_all()
+  print(f"question at {_ask:.1f} s, end at {_till:.1f} s" + (f", view {join([f"{x:.1f}" for x in _eye], " ")}" if _view_words != null else ""))
+  for k, r in _users: if r.open_ == null: _name_for_check(r.cars[0], f"{k + 1} {r.kind}")
+  seen = seen_at(_ask)
+  all = actors3d()
+  place3d()
+  let from f64[] = _eye if _eye != null else _driver.points
+  for k, r in _users
+    s = _gone_at(r, _ask)
+    v = (_gone_at(r, _ask + 0.1) - _gone_at(r, _ask)) * 36
+    t = f"{k + 1} {r.kind} {r.from_}-{r.to}: {abs(s):.1f} m {"behind" if s > 0 else "before"} {"the start of its way" if r.by != null else "the line" if _crossed() else "0 0"}, {v:.0f} km/h"
+    if r.me: t = t + ", the camera"
+    for i, a in all: if a.model == r.cars[0] and not r.me: t = t + _seen_words(seen, i, true)
+    print(t)
+    if r.wants and abs(s + r.asked) > 0.6: print(f"! {k + 1} cannot be {r.asked:.1f} m before the line then: it stops, waits or comes from more than 99 m away")
+    if _crossed() and not r.stays and not r.halts and r.by == null and s < r.leaves and _gone_at(r, _till) > 3 and _gone_at(r, _till) < r.leaves and r.turns != 0: print(f"! {k + 1} is still in the crossing at the end: a later end, or time {_ask:.1f} alone")
+    if r.lane > max(_lanes[_road_of(r.from_)], 1) and r.by == null: print(f"! {k + 1} has no lane {r.lane}")
+  end
+  for i, a in all
+    if a.name[:5] != "sign " and a.name[:5] != "post ": continue
+    m = a.model
+    e = m.ry * 0.017453292519943295
+    if sin(e) * (from[0] - m.x) + cos(e) * (from[2] - m.z) <= 0: continue           # its back
+    t = _seen_words(seen, i, false)
+    if "!" in t: print(a.name + t)
+  end
+  for i, r in _users
+    for k in i
+      o = _users[k]
+      for j in len(_pairs) / 2: if _pairs[j * 2] + _pairs[j * 2 + 1] == i + k + 2: continue
+      t = 0.0
+      while t < _till
+        if _touch(_spots(r, t), _spots(o, t), (r.size[1] + o.size[1]) * 0.45)
+          print(f"! {k + 1} and {i + 1} hit each other at {t:.1f} s: after, wait, or another place")
+          break
+        end
+        t += 0.1
+      end
+    end
+  end
+  for w in _walks
+    t = 0.0
+    while t < _till
+      _walk_now(w, t)
+      hit = 0
+      for k, r in _users: if hit == 0 and _touch(_spots(r, t), [w.who.x, w.who.z], r.size[1] / 2 + 0.2): hit = k + 1
+      if hit > 0
+        print(f"! {hit} runs into the {w.who._actor.name} at {t:.1f} s")
+        break
+      end
+      t += 0.1
+    end
+  end
+end
+
+fn _seen_words(seen f64[], i, car_ bool) str
+  o = i * 6
+  if seen[o] < 1: ret ", ! hidden" if seen[o + 1] > 0 else ", ! not in the picture" if car_ else ""
+  high = (seen[o + 5] - seen[o + 4]) * 100
+  t = f", at {(seen[o + 2] + seen[o + 3]) * 50:.0f}% {(seen[o + 4] + seen[o + 5]) * 50:.0f}%, {high:.0f}% high"
+  if seen[o] < seen[o + 1] * 0.45: t = t + f", ! {100 - seen[o] * 100 / seen[o + 1]:.0f}% of it is hidden"
+  elif high < (1.4 if car_ else 6): t = t + ", ! too small" + ("" if car_ else ": close, or a longer lens")
+  ret t
+end
+
 fn road_scene(text str)
   let lines str[][] = new str[][0]
   for line in split(text, "\n")
     w = _words(line)
     if len(w) > 0 and w[0][0] != '#': push(lines, w)
   end
+  _checking = not on_web and len(args()) > 1 and args()[1] == "check"
   place = "city"
   lamps = false
   towers = false
@@ -2517,6 +2984,7 @@ fn road_scene(text str)
       _thick = "wood" in w
       far = "mountains" if "mountains" in w else "hills" if "hills" in w else ""
       _sunny = "sunny" in w
+    elif k == "turntable": place = "bare"
     elif k == "open": _open = w[1:]
     elif k == "paved": _paved = w[1:]
     elif k == "bare": _bare = w[1]
@@ -2525,7 +2993,7 @@ fn road_scene(text str)
       deep = "dusk" in w or "deep" in w
     elif k == "time"
       _ask = float(w[1])
-      _till = float(w[2])
+      _till = float(w[2]) if len(w) > 2 else -1.0
     end
   end
   _place_name = place
@@ -2687,14 +3155,29 @@ fn road_scene(text str)
       m = thing(w[1], float(w[2]), float(w[3]), float(w[4]) if len(w) > 4 else 0.0)
       if len(w) > 5: scale(m, m.sx * float(w[5]), m.sy * float(w[5]), m.sz * float(w[5]))
     elif k in ["man", "woman", "boy", "girl", "old_man", "old_woman"]: _person_line(w)
-    elif k == "view": eye = [float(x) for x in w[1:]]
+    elif k == "view"
+      if w[1][0] <= '9': eye = [float(x) for x in w[1:]]
+      else: _view_words = w[1:]
+    elif k == "row" or k == "grove": _plant(w)
+    elif k == "words": _words_there(w)
+    elif k == "wrong": _wrong = true
+    elif k == "turntable"
+      _table = show(put(sign(w[1], 1.0), 0, 60, 0))        # high in the air before a light wall
+      m = show(put(box(60, 40, 0.1, 0xE9E3D8), 0, 60, -7))
+      m.glow = 0.12
+      m.shine = 0
+      _table.no_shadow = true
+      look.sun_power *= 0.62
+      look.sky_power *= 0.72
+      eye = [0.0, 60.1, 3.5, 0, 60, 0, 28]
     elif k == "follow": _follow = int(w[1])
     elif k == "to": push(_stops, [float(x) for x in w[1:]])
     elif k == "path": _path(w)
     elif k == "post"                                      # a sign at any place
       x = float(w[1])
       z = float(w[2])
-      show(turn(put(sign_on_post(join(w[4:], " "), _size_of(w[4])), x, _height(x, z), z), 0, float(w[3]), 0))
+      m = show(turn(put(sign_on_post(join(w[4:], " "), _size_of(w[4])), x, _height(x, z), z), 0, float(w[3]), 0))
+      if _checking: actor3d(m, "post " + join(w[4:], " "))
     elif k == "island": _island([float(x) for x in w[1:]], 1.6, 0.17, _LAWN, "lawn")
     elif k == "apron": _island([float(x) for x in w[1:]], 3.0, 0.062, 0xFFFF00, "street")
     elif k == "pavement": _island([float(x) for x in w[1:]], 1.2, 0.15, 0x918B80, "paving")
@@ -2711,11 +3194,14 @@ fn road_scene(text str)
     surface(show(triangles(_marks, 0xDCDBD4)), "marking")
   end
   if len(_yellow) > 0: surface(show(triangles(_yellow, 0xD9B81E)), "marking")
-  _drive_all()
+  _plant_all()
+  _find_starts()
+  if _view_words != null: eye = _view_from(_view_words)
   look.bars = 0
   look.blur = 0
   look.grain = 0
   look.edges = 0.15
+  _bright = look.exposure
   on_frame(_step)
   let me RoadUser = null
   for r in _users: if r.me: me = r
@@ -2742,6 +3228,12 @@ fn road_scene(text str)
       for one in _stops: push(all, one)
       _stops = all
       s.even = true
+    end
+  end
+  if not on_web
+    if _checking
+      _say_all()
+      exit(0)
     end
   end
   _step(0)

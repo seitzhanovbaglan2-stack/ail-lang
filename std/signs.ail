@@ -205,6 +205,17 @@ fn _line_of(code str, value str) str
   ret ""
 end
 
+# How high the letters of sign_paint("words:ONE_LINE/ANOTHER") are, if the picture is 200 high: as big as the longest line lets them be
+fn words_high(text str) f64
+  long_ = 1
+  for row in split(text, "/")
+    n = 0
+    for c in row: if c & 0xC0 != 0x80: n += 1
+    long_ = max(long_, n)
+  end
+  ret min(60.0, 290.0 / long_)
+end
+
 fn sign_known(code str) bool = _line_of(split(code, ":")[0], "") != ""
 
 fn _sign_picture(line str) Picture3d
@@ -327,6 +338,12 @@ fn sign_paint(code str) Paint3d
     k = find(code, ":")
     name = code[:k] if k > 0 else code
     line = _line_of(name, code[k + 1:] if k > 0 else "")
+    if name == "words" or name == "green"                               # some lines of text on a dark plate
+      rows = split(code[k + 1:], "/")
+      high = words_high(code[k + 1:])
+      line = "all 2B2F34" if name == "words" else "all A9C41E"
+      for q, row in rows: line = line + f"; text {"FFFFFF" if name == "words" else "15181B"} 0 {(q - (len(rows) - 1) / 2.0) * high * 1.25:.1f} {high:.1f} {row}"
+    end
     if line == ""
       print("no sign", code, "in std/signs.txt")
       line = "plate 808080; text FFFFFF 0 0 40 " + name
