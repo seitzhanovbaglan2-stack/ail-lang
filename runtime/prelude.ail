@@ -1347,5 +1347,6 @@ fn web_loop(f fn(f64)): f(0)
 fn web_events(f fn(i32, i32, i32)): f(0, 0, 0)
 fn web_length(seconds f64)
 end
+fn web_ready() bool = true
 fn web_window(title str) ptr = null
 fn web_letters(text str, high, size i32[]) ptr = null

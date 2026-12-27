@@ -17,6 +17,7 @@ extern _texture_of "opengl32.dll" "glTexImage2D" (i32, i32, i32, i32, i32, i32, 
 extern _texture_as "opengl32.dll" "glTexParameteri" (i32, i32, i32)
 extern _texture_by "opengl32.dll" "glTexParameterf" (i32, i32, f32)
 extern _gl_i "opengl32.dll" "wglGetProcAddress" (str) fn(i32)
+extern _send_off "opengl32.dll" "glFlush" ()
 extern _gl_ii "opengl32.dll" "wglGetProcAddress" (str) fn(i32, i32)
 extern _gl_ip "opengl32.dll" "wglGetProcAddress" (str) fn(i32, ptr)
 extern _gl_ifff "opengl32.dll" "wglGetProcAddress" (str) fn(i32, f32, f32, f32)
@@ -43,9 +44,9 @@ end
 
 const _PLAIN = ("#version 120\n" +
   "float hash(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}" +
-  "float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);vec2 o=vec2(0.,1.);" +
-  "return mix(mix(mix(hash(i),hash(i+o.yxx),f.x),mix(hash(i+o.xyx),hash(i+o.yyx),f.x),f.y)," +
-  "mix(mix(hash(i+o.xxy),hash(i+o.yxy),f.x),mix(hash(i+o.xyy),hash(i+o.yyy),f.x),f.y),f.z);}" +
+  "float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);vec3 a=fract(i*.1031),b=fract((i+1.)*.1031);" +
+  "vec4 y=vec4(a.y,b.y,a.y,b.y),z=vec4(a.z,a.z,b.z,b.z),k=y*(y+31.32),d=a.x*(z+31.32)+k+z*(a.x+31.32),e=b.x*(z+31.32)+k+z*(b.x+31.32)," +
+  "g=mix(fract((a.x+d+(y+d))*(z+d)),fract((b.x+e+(y+e))*(z+e)),f.x);vec2 h=mix(g.xz,g.yw,f.y);return mix(h.x,h.y,f.z);}" +
   "float fbm(vec3 p){float a=.5,s=0.;for(int i=0;i<4;i++){s+=a*noise(p);p=p*2.03+7.1;a*=.5;}return s/.9375;}")
 const _NOISE = (_PLAIN +
   "vec3 cells(vec3 p){vec3 i=floor(p),f=fract(p);float a=9.,b=9.,w=0.;for(int x=-1;x<2;x++)for(int y=-1;y<2;y++)for(int z=-1;z<2;z++){vec3 g=vec3(x,y,z),j=i+g;float t=hash(j+17.);" +
@@ -67,7 +68,7 @@ const _SKIN = (_NOISE + "varying vec3 P,M,g;uniform vec3 tone,lips,brows,hair,wh
   "if(part>3.5&&part<4.5){" +                                                                                       # lashes: thin hairs, close together at the root, thinner to the tip
   "vec2 q=vec2((g.x-.57)/.13,0.);float up=step(.93,1.-g.y),t=up>.5?(1.-g.y-.935)/.05:(1.-g.y-.878)/.05;t=clamp(t,0.,1.);float a=0.,few=1.-.30*aged;for(int k=0;k<3;k++){float F=(up>.5?19.:11.)+float(k)*5.,x=q.x*F+t*t*(.8-1.6*q.x)*(up>.5?1.1:.5)+float(k)*.37,i=floor(x),h=hash(vec3(i,float(k),up+3.)),L=((up>.5?.56:.20)+.36*h)*(1.-.18*man)*few;" +
   "float d=abs(fract(x)-.5+(h-.5)*.5*t),w=(up>.5?.105:.060)*(1.-t/L*.8);a=max(a,S(w+.09,w*.4,d)*S(L+.03,L-.10,t)*(up>.5?1.:.62));}" +
-  "gl_FragData[0]=vec4(mix(brows*.35,vec3(.03,.025,.02),.7),a*.5*S(-.01,.02,t)*S(0.,.06,q.x)*S(1.,.95,q.x));gl_FragData[1]=vec4(0.,1.,1.,.6);return;}" +
+  "vec4 C=vec4(mix(brows*.35,vec3(.03,.025,.02),.7),a*.5*S(-.01,.02,t)*S(0.,.06,q.x)*S(1.,.95,q.x)),D=vec4(0.,1.,1.,.6);gl_FragColor=more.y<.5?C:D;return;}" +
   "if(part>4.5&&part<5.5){float a=atan(P.x,max(P.z-.86,.001))/1.5708,up=step(5.535,P.y),n=a*8.2,i=floor(n),f=abs(fract(n)-.5);float gum=up>.5?S(5.615,5.64,P.y+.012*cos(6.283*n)):S(5.43,5.40,P.y-.010*cos(6.283*n));" +   # teeth
   "vec3 e=vec3(.86,.82,.72)*(1.-.12*aged)*vec3(1.,1.-.03*aged,1.-.14*aged);e*=.90+.10*hash(vec3(i,up,2.));float gap=S(.40,.5,f)*S(.0,.3,a+1.);e*=1.-.62*gap*gap;e=mix(e,vec3(.62,.32,.30),gum);" +
   "e*=1.-.55*S(.45,1.,a);H=-.006*gap*gap;c=e;R=.22;open=1.;}" +
@@ -125,7 +126,7 @@ const _SKIN = (_NOISE + "varying vec3 P,M,g;uniform vec3 tone,lips,brows,hair,wh
   "c*=1.-.16*rimn;H-=rimn*.0025;if(nail>0.){float t=S(.66,.80,nb);c=mix(c,mix(mix(tone,vec3(1.),.30)*vec3(.95,.76,.72),vec3(.84,.79,.71),t*.8),nail);H=H*(1.-nail)+nail*.0035;R=mix(R,.30,nail);}}" +
   "if(part>8.5&&M.x>1.5){c=mix(c,vec3(.86,.70,.62)*tone*1.2,.8);R=.3;}" +
   "float dk=S(.0,.55,open);c*=mix(vec3(.62,.50,.48),vec3(1.),dk);A=mix(.5,1.,dk);}" +
-  "gl_FragData[0]=vec4(clamp(c,0.,1.),.5+.5*clamp(A,0.,1.));gl_FragData[1]=vec4(H,max(length(dFdx(P)),1e-5),max(length(dFdy(P)),1e-5),clamp(R,.06,1.));}")
+  "vec4 C=vec4(clamp(c,0.,1.),.5+.5*clamp(A,0.,1.)),D=vec4(H,max(length(dFdx(P)),1e-5),max(length(dFdy(P)),1e-5),clamp(R,.06,1.));gl_FragColor=more.y<.5?C:D;}")
 
 # Fills the space between the parts with what lies nearest, and makes slopes out of heights.
 const _LAST_VERTEX = "#version 120\nattribute vec3 p;varying vec2 u;void main(){u=p.xy*.5+.5;gl_Position=vec4(p.xy,0.,1.);}"
@@ -208,7 +209,6 @@ fn paint_skin3d(s SkinLook3d, color Picture3d, bumps Picture3d)
   attach = _gl_iiiii("glFramebufferTexture2D")
   frames = _gl_ip("glGenFramebuffers")
   no_frames = _gl_ip("glDeleteFramebuffers")
-  buffers = _gl_ip("glDrawBuffers")
   use_program = _gl_i("glUseProgram")
   unit = _gl_i("glActiveTexture")
   set_i = _gl_ii("glUniform1i")
@@ -220,15 +220,8 @@ fn paint_skin3d(s SkinLook3d, color Picture3d, bumps Picture3d)
   unit(0x84C0)
   first = _empty_texture(size, size, 0x8058, false)
   second = _empty_texture(size, size, 0x881A, false)
-  attach(0x8D40, 0x8CE0, 0x0DE1, first, 0)
-  attach(0x8D40, 0x8CE1, 0x0DE1, second, 0)
-  let both i32[2]
-  both[0] = 0x8CE0
-  both[1] = 0x8CE1
-  buffers(2, both)
   _view(0, 0, size, size)
   _wipe_color(0, 0, 0, 0)
-  _wipe(0x4000)
   p = _program
   use_program(p)
   _color(p, "tone", s.tone)
@@ -237,7 +230,6 @@ fn paint_skin3d(s SkinLook3d, color Picture3d, bumps Picture3d)
   _color(p, "hair", s.hair)
   _numbers(p, "who", s.man, s.aged, s.child)
   _numbers(p, "how", s.rosy, s.stubble, s.roots)
-  _numbers(p, "more", s.brow, 0, 0)
   _numbers(p, "kind", s.number, s.freckles, s.made_up)
   let j f32[] = new f32[60]
   a = (h.places + h.joints_a) * 3
@@ -251,13 +243,17 @@ fn paint_skin3d(s SkinLook3d, color Picture3d, bumps Picture3d)
   l = sqrt(k[0] * k[0] + k[1] * k[1] + k[2] * k[2])
   _numbers(p, "palm", k[0] / l, k[1] / l, k[2] / l)
   bind3d(_flat)
-  draw3d(_flat)
+  for which, to in [first, second]             # one after the other: a browser would make the program anew for two at once
+    attach(0x8D40, 0x8CE0, 0x0DE1, to, 0)
+    _wipe(0x4000)
+    _numbers(p, "more", s.brow, which, 0)
+    draw3d(_flat)
+    _send_off()                                # Windows starts a graphics card anew that works at one order for two seconds: many people are many orders
+  end
 
   use_program(_last)
   set_i(where(_last, "a"), 0)
   set_i(where(_last, "b"), 1)
-  buffers(1, both)
-  attach(0x8D40, 0x8CE1, 0x0DE1, 0, 0)
   for step_, to in [color, bumps]
     if to.id == 0: to.id = _empty_texture(size, size, 0x8058, true)
     attach(0x8D40, 0x8CE0, 0x0DE1, to.id, 0)
@@ -498,8 +494,18 @@ fn ask_skin3d(s SkinLook3d, paint Paint3d, size)
     k.width = size
     k.height = size
     k.make = _now
+    k.can = _can
   end
   push(_wishes, _Wish(s, paint))
+end
+
+# Asked by std/film together with its own programs, not before: a browser that was just opened needs a moment to find the programs it kept,
+# and one that is asked for earlier is made anew at every visit.
+fn _can() bool
+  if _program != 0: ret true
+  soon3d(_FLAT_VERTEX, _SKIN)
+  soon3d(_LAST_VERTEX, _LAST)
+  ret is_there3d(_FLAT_VERTEX, _SKIN) and is_there3d(_LAST_VERTEX, _LAST)
 end
 
 fn _now(p Picture3d)

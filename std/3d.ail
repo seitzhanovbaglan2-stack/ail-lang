@@ -60,6 +60,7 @@ struct Picture3d
   width i32
   height i32
   make fn(Picture3d)        # paints it when it is first needed: gives it an id
+  can fn() bool             # in a browser: begins the programs that `make` needs, if nobody did; are they there? null: nobody knows
 end
 
 struct Paint3d
@@ -1894,7 +1895,39 @@ fn under3d(x f64, z f64) str
   ret name
 end
 
-fn program3d(vertex str, pixel str) i32 = _make_program(vertex, pixel)
+fn program3d(vertex str, pixel str) i32
+  for s in _soon
+    if s.id == 0 or s.pixel != pixel or s.vertex != vertex: continue
+    id = s.id
+    s.id = 0
+    ret id
+  end
+  ret _make_program(vertex, pixel)
+end
+
+# For std/film in a browser, which makes several programs at the same time: this one is begun now, and program3d() of the same texts will get it.
+struct _Soon
+  vertex str
+  pixel str
+  id i32
+end
+global _soon = new _Soon[0]
+fn soon3d(vertex str, pixel str)
+  for s in _soon: if s.pixel == pixel and s.vertex == vertex: ret
+  push(_soon, _Soon(vertex, pixel, _make_program(vertex, pixel)))
+end
+
+# Is one that was begun with soon3d() ready, so that using it does not make the page wait?
+fn is_there3d(vertex str, pixel str) bool
+  let done i32[1]
+  for s in _soon
+    if s.id == 0 or s.pixel != pixel or s.vertex != vertex: continue
+    state = _find_iip("glGetProgramiv")
+    state(s.id, 0x91B1, done)
+    ret done[0] != 0
+  end
+  ret true
+end
 
 global _actors Actor3d[]
 fn actor3d(m Model, name str) Actor3d
@@ -1958,6 +1991,8 @@ fn bind3d(m Model) i32
   _bind(m._mesh)
   ret m._mesh.links if m._mesh.links > 0 else m._mesh.count
 end
+
+fn has_places3d(m Model) bool = m._mesh != null and m._mesh.links > 0      # do its corners have places on a picture?
 
 fn _pictures(m Model)       # before its corners: making one may draw something else
   if m.paint == null: ret

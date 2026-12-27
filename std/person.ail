@@ -33,6 +33,7 @@
 #   ride_person(p, bike)         rides a bicycle of std/bicycle; person_off(p) gets down.  When the bicycle falls the person is thrown off: then stand_up(p)
 #   save_person(p, "aidar.glb", "stand walk run wave")    a file for other programs and games: 51 bones, the shapes of the face, these movements of act()
 # With std/physics:  collapse(p, vx, vy, vz)  falls like a real body, with this speed; stand_up(p)  gets up where it lies, p.fallen tells     steer(p, vx, vz) every frame for games: walks into nothing solid; leap(p, 5)
+#   run_over(p, vx, vy, vz)      the same after a blow at the legs, as from a car: it turns over in the air
 use "std/3d"
 use "std/physics"
 use "std/bicycle"
@@ -1244,7 +1245,9 @@ fn _skin_now(p Person) SkinLook3d
   ret s
 end
 
-global _face_picture = 2048                    # points of the picture of a skin; less for crowds
+global _face_picture = 2048                    # points of the picture of a skin
+# Before the first person: 1024 is painted four times as fast, and enough for people who are never seen from near.
+fn skin_points3d(n): _face_picture = n
 fn _paint_again(p Person)
   a = _skin_now(p)
   b = p._painted
@@ -2623,7 +2626,19 @@ fn _find_pose(p Person)
   if p._act != "rest" or p._act_mix < 1.0
     a = q[:]                                   # with the old one, with the new one, and in between
     if p._act_old != "rest" and p._act_mix < 1.0: _act_pose(p, p._act_old, p._act_time + 0.6, a)
-    if p._act != "rest": _act_pose(p, p._act, p._act_time, q)
+    if p._act != "rest"
+      let had f64[] = [q[64], q[65], q[66], q[68], q[69], q[70]]
+      _act_pose(p, p._act, p._act_time, q)
+      if p._base == "sit" or p._base == "drive" or p._base == "crouch"           # places of hands are those of who stands: lower here
+        for s in 2
+          o = 64 + s * 4
+          if q[o] > 0 and (q[o] != had[s * 3] or q[o + 1] != had[s * 3 + 1] or q[o + 2] != had[s * 3 + 2])
+            q[o + 2] += q[1]
+            q[o + 3] += q[2]
+          end
+        end
+      end
+    end
     if p._act_mix < 1.0: _mix_pose(q, a, _smooth(0, 1, p._act_mix))
   end
   for i in _POSE: p._pose[i] = q[i] + p._more[i]
@@ -3045,6 +3060,17 @@ fn collapse(p Person, vx f64, vy f64, vz f64)
     end
   end
   one_team(p._rag)                             # parts of the same body do not push each other
+end
+
+# A car ran into p from behind or from the side: the bumper takes the legs along, the head stays behind, so the body turns over in the air.
+fn run_over(p Person, vx f64, vy f64, vz f64)
+  if p.fallen: ret
+  collapse(p, vx, vy, vz)
+  for b in p._rag
+    k = 1.35 - 0.62 * (b.y - p.y) / (1.7 * p.size)
+    b.vx = vx * k
+    b.vz = vz * k
+  end
 end
 
 # How far an elbow or a knee is bent now.

@@ -59,6 +59,9 @@
 #   under a roof it stays dry.  look.wet and look.snow (0 .. 1) without rain or snow.  wind(x, z) of std/3d moves grass, leaves, rain, smoke, cloth
 # f = fire(x, y, z, size)   smoke(x, y, z, size)   sparks(x, y, z, size)   dust_cloud(x, y, z, size, vx, vz, color)   then f.x f.y f.z f.visible f.holder;  mist(0.01, 2) thickness, height
 # burst("splash", x, y, z, vx, vy, vz, 80, 0.1)   80 bits of 0.1 m fly off with that speed; also dust smoke sparks. std/physics makes them by itself
+# light_pool(x, y, z, to_x, to_z, half, reach, color, power)   what a lamp of a car throws on the ground, cheap, up to 24 of them at once: it looks to
+#   to_x to_z (of length 1); half 0.6: two lamps, each so far from the middle; half -1: one that shines to its side (a brake lamp); -2: all around.
+#   Make them again for each picture after no_light_pools(). light_pool_ends(far, beside, wide): something keeps the last one back
 # mood("night") changes the light later.  look.FIELD changes one thing: exposure contrast color warm glow blur grain edges bars (2.39; 0 none)
 #   rim (light on whom a shot is about, at night; 0 none)  beams corners clouds stars sun_color sun_power sun_size sky_power  samples (pictures per frame of a saved film)  quality (0.4 .. 1: how many of the points are drawn at most; the speed of the computer decides; 2 always most of them)
 # All that a film can do on one page, with moments to copy:  ail help movie.   A long film to start from:  ail new movie
@@ -254,7 +257,6 @@ global _g_frame fn(i32, i32)
 global _g_two fn(i32, ptr)
 
 global _now = 0             # the program in use
-global _p_model = 0
 global _p_painted = 0
 global _at2 i32[] = new i32[0]
 global _painted_ones = new Model[0]
@@ -274,7 +276,6 @@ global _p_edges = 0
 global _p_who = 0
 global _p_gather = 0
 global _p_moves = 0
-global _at i32[]            # where the numbers of a model go
 global _cover Model         # one triangle over the whole picture
 global _specks Model        # corners of rain, smoke and so on
 global _drops Model         # and of splashes: 12 of them for each drop
@@ -385,7 +386,6 @@ fn film(name str)
   _g_frame = _gl_ii("glBindFramebuffer")
   _g_two = _gl_ip("glDrawBuffers")
   if not on_web: keep_programs3d(_take_kept, _keep)
-  _p_model = program3d(MODEL_VERTEX, MODEL_PIXEL)
   _p_shadow = program3d(SHADOW_VERTEX, SHADOW_PIXEL)
   _p_sky = program3d(COVER_VERTEX, SKY_PIXEL)
   _p_air = program3d(COVER_VERTEX, AIR_PIXEL)
@@ -400,10 +400,6 @@ fn film(name str)
   _p_final = program3d(COVER_VERTEX, FINAL_PIXEL)
   _p_edges = program3d(COVER_VERTEX, EDGES_PIXEL)
   _p_who = program3d(WHO_VERTEX, WHO_PIXEL)
-  _at = new i32[0]
-  for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: push(_at, _g_find(_p_model, n))
-  _p_painted = program3d(MODEL_VERTEX, PAINTED_PIXEL)
-  for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "pics", "pics2"]: push(_at2, _g_find(_p_painted, n))
   _cover = triangles([-1, -1, 0, 3, -1, 0, -1, 3, 0], 0)
   _t_shadow = _target(_SHADOW, _SHADOW, 0x81A6)
   _t_lamps = _target(_SHADOW, _SHADOW, 0x81A6)
@@ -738,6 +734,75 @@ fn lamp(x f64, y f64, z f64, color, power f64) FilmLamp
   if _lamps == null: _lamps = new FilmLamp[0]
   push(_lamps, l)
   ret l
+end
+
+# Light of cars on the ground: see POOL_PIXEL. They live for one picture.
+global _pools = 0
+global _pool_at = new f32[96]
+global _pool_ray = new f32[96]
+global _pool_light = new f32[96]
+global _pool_dark = new f32[96]
+global _pools_wanted = false           # a scene has cars: its program is made at the start
+global _p_pools = 0
+fn no_light_pools()
+  _pools = 0
+  _pools_wanted = true
+end
+fn light_pool(x f64, y f64, z f64, to_x f64, to_z f64, half f64, reach f64, color, power f64) bool      # false: nobody would see it
+  if _pools >= 24 or power <= 0.0 or _eye == null or _ahead == null: ret false
+  dx = x - _eye[0]
+  dz = z - _eye[2]
+  if dx * dx + dz * dz > (110 + reach) * (110 + reach) or dx * _ahead[0] + dz * _ahead[2] < 0.0 - reach: ret false
+  i = _pools * 4
+  _pool_at[i] = x
+  _pool_at[i + 1] = y
+  _pool_at[i + 2] = z
+  _pool_at[i + 3] = reach
+  _pool_ray[i] = to_x
+  _pool_ray[i + 1] = to_z
+  _pool_ray[i + 2] = half
+  _pool_ray[i + 3] = 0
+  for k in 3: _pool_light[i + k] = pow((color >> 16 - k * 8 & 255) / 255.0, 2.2) * power
+  _pool_light[i + 3] = 0
+  _pool_dark[i] = 0
+  _pools += 1
+  ret true
+end
+# The light of the two lamps in front made just now ends `far` metres away at something that is so far beside its middle and so wide
+fn light_pool_ends(far f64, beside f64, wide f64)
+  if _pools == 0: ret
+  i = _pools * 4 - 4
+  if _pool_ray[i + 2] < 0: ret
+  _pool_dark[i] = max(far, 0.1)
+  _pool_dark[i + 1] = beside
+  _pool_dark[i + 2] = wide / 2
+end
+fn _part_of(color, k, power f64) f64 = pow((color >> 16 - k * 8 & 255) / 255.0, 2.2) * power
+fn _draw_pools()
+  if _pools == 0: ret
+  if _p_pools == 0: _p_pools = program3d(COVER_VERTEX, POOL_PIXEL)
+  _into(_t_mixed)
+  _color_mask(1, 1, 1, 0)
+  _enable(0x0BE2)
+  _blend(1, 1)
+  _program(_p_pools)
+  _camera_of()
+  _v("eye", _eye[0], _eye[1], _eye[2])
+  _t("picture", 0, _t_scene.picture)
+  _t("depth", 1, _depth)
+  _t("normals", 2, _normals)
+  _f("pools", float(_pools))
+  let day f64[] = [0, 0, 0]
+  for k in 3: day[k] = max(_part_of(look.sun_color, k, look.sun_power) * max(_s.sun_y, 0.0) + (_part_of(_s.sky_top, k, look.sky_power) + _part_of(_s.sky_low, k, look.sky_power)) * 0.5, 0.01)
+  k = (1 + 0.9 * min(look.wet, 1.0)) / (1 + 0.6 * min(day[1] / 1.5, 1.0))   # by day a little more than there is, else nobody would see it; wet ground shows the sky
+  _v("dim", day[0] * k, day[1] * k, day[2] * k)
+  _g_4fv(_g_find(_now, "pool_at"), _pools, _pool_at)
+  _g_4fv(_g_find(_now, "pool_ray"), _pools, _pool_ray)
+  _g_4fv(_g_find(_now, "pool_light"), _pools, _pool_light)
+  _g_4fv(_g_find(_now, "pool_dark"), _pools, _pool_dark)
+  _fill()
+  _disable(0x0BE2)
+  _color_mask(1, 1, 1, 1)
 end
 
 # Light on faces from beside the camera: the lamp itself is not seen.
@@ -2285,6 +2350,39 @@ fn _axis(m Model) f64
   ret 3.0 if z > x else 1.0
 end
 
+# Which of the five programs has a pattern, from 0 to 26. Each is made when its first surface is seen.
+global _GROUPS = [0, 0, 0, 0, 4, 0, 0, 4, 4, 4, 4, 1, 2, 4, 0, 4, 4, 3, 3, 3, 0, 3, 3, 3, 4, 3, 3]
+global _group_programs = new i32[5]
+global _group_places = new i32[40]
+global _group_drawing = new i32[5]              # the last drawing for which it knows light and camera
+global _group = -1                              # the one at work
+global _drawing = 0
+
+fn _group_of(m Model) i32
+  if m.pattern == 11 and not has_places3d(m): ret 0      # plain cloth is there too: only clothes that people wear have folds
+  ret _GROUPS[max(0, min(m.pattern, 26))]
+end
+
+fn _use_group(g)
+  _group = g
+  if _group_programs[g] == 0
+    p = program3d(MODEL_VERTEX, _light_text(group_pixel(g), _light_has))
+    for i, n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: _group_places[g * 8 + i] = _g_find(p, n)
+    _group_programs[g] = p
+  end
+  _program(_group_programs[g])
+  if _group_drawing[g] == _drawing: ret
+  _group_drawing[g] = _drawing
+  _model_numbers()
+end
+
+fn _all_models(clear bool)
+  _drawing += 1
+  _group = -1
+  _models(_s.root, clear)
+  _draw_painted()
+end
+
 fn _models(m Model, clear bool)
   if not m.visible: ret
   if m.paint != null
@@ -2298,31 +2396,35 @@ fn _models(m Model, clear bool)
   elif m._mesh != null and m.pattern > 26
     if (m.clear > 0.0) == clear and _seen(m, _planes)
       if m.pattern > 35: push(_land_ones, m)
+      elif m.pattern == 28: push(_hill_ones, m)
       else: push(_nature_ones, m)
     end
   elif m._mesh != null and (m.clear > 0.0) == clear and _seen(m, _planes)
+    g = _group_of(m)
+    if g != _group: _use_group(g)
+    at = g * 8
     bind3d(m)
-    _g_matrix(_at[0], 1, 0, place_of3d(m))
+    _g_matrix(_group_places[at], 1, 0, place_of3d(m))
     c = m.color
-    _g_3f(_at[1], (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
-    _g_1f(_at[2], m.shine)
-    _g_1f(_at[3], m.metal)
-    _g_1f(_at[4], m.glow)
-    _g_1f(_at[5], m.clear)
-    _g_1f(_at[6], m.pattern)
-    if m.pattern == 24: _g_1f(_at[3], 0)
+    _g_3f(_group_places[at + 1], (c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0)
+    _g_1f(_group_places[at + 2], m.shine)
+    _g_1f(_group_places[at + 3], m.metal)
+    _g_1f(_group_places[at + 4], m.glow)
+    _g_1f(_group_places[at + 5], m.clear)
+    _g_1f(_group_places[at + 6], m.pattern)
+    if m.pattern == 24: _g_1f(_group_places[at + 3], 0)
     if m.pattern == 22 or m.pattern == 23    # feathers and thin skin are seen from both sides
       _disable(0x0B44)
       draw3d(m)
       _enable(0x0B44)
     elif m.pattern == 15                       # blades of grass too
-      _g_1f(_at[3], 0)
-      _g_1f(_at[7], 1 / max(m.metal, 0.001))
+      _g_1f(_group_places[at + 3], 0)
+      _g_1f(_group_places[at + 7], 1 / max(m.metal, 0.001))
       _disable(0x0B44)
       draw3d(m)
       _enable(0x0B44)
     else
-      _g_1f(_at[7], _axis(m))
+      _g_1f(_group_places[at + 7], _axis(m))
       draw3d(m)
     end
   end
@@ -2330,21 +2432,26 @@ fn _models(m Model, clear bool)
 end
 
 global _nature_ones = new Model[0]
+global _hill_ones = new Model[0]
 global _land_ones = new Model[0]
 global _p_nature = 0
+global _p_hills = 0
 global _p_land = 0
 global _at3 = new i32[0]
+global _at9 = new i32[0]
 global _at8 = new i32[0]
 # The same for rock, crystals and other surfaces of nature, and for the ground of a street: their program is made when the first of them is seen.
 fn _draw_nature()
-  if len(_nature_ones) > 0 and _p_nature == 0: _p_nature = _special(NATURE_PIXEL, _at3)
-  if len(_land_ones) > 0 and _p_land == 0: _p_land = _special(GROUND_PIXEL, _at8)
+  if len(_nature_ones) > 0 and _p_nature == 0: _p_nature = _special(nature_pixel(false), _at3)
+  if len(_hill_ones) > 0 and _p_hills == 0: _p_hills = _special(nature_pixel(true), _at9)
+  if len(_land_ones) > 0 and _p_land == 0: _p_land = _special(ground_pixel(), _at8)
   _draw_special(_nature_ones, _p_nature, _at3)
+  _draw_special(_hill_ones, _p_hills, _at9)
   _draw_special(_land_ones, _p_land, _at8)
 end
 
 fn _special(pixel str, at i32[]) i32
-  p = program3d(MODEL_VERTEX, pixel)
+  p = program3d(MODEL_VERTEX, _light_text(pixel, _light_has))
   for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: push(at, _g_find(p, n))
   ret p
 end
@@ -2487,7 +2594,7 @@ fn lamp_clock3d(t f64): _lamp_clock = t          # for std/town: the clock of it
 fn _draw_town()
   if len(_town_ones) == 0: ret
   if _p_town == 0
-    _p_town = program3d(TOWN_VERTEX, TOWN_PIXEL)
+    _p_town = program3d(TOWN_VERTEX, _light_text(town_pixel(), _light_has))
     for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: push(_at6, _g_find(_p_town, n))
   end
   _program(_p_town)
@@ -2514,7 +2621,7 @@ global _at4 = new i32[0]
 fn _draw_coats()
   if len(_coated_ones) == 0: ret
   if _p_coat == 0
-    _p_coat = program3d(MODEL_VERTEX, COAT_PIXEL)
+    _p_coat = program3d(MODEL_VERTEX, _light_text(coat_pixel(), _light_has))
     for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis"]: push(_at4, _g_find(_p_coat, n))
     for i in 8: push(_at4, _g_find(_p_coat, f"coat[{i}]"))
   end
@@ -2542,7 +2649,7 @@ global _at5 = new i32[0]
 fn _draw_furs()
   if len(_furry_ones) == 0: ret
   if _p_fur == 0
-    _p_fur = program3d(FUR_VERTEX, FUR_PIXEL)
+    _p_fur = program3d(FUR_VERTEX, _light_text(fur_pixel(), _light_has))
     for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis", "level", "grain"]: push(_at5, _g_find(_p_fur, n))
     for i in 20: push(_at5, _g_find(_p_fur, f"coat[{i}]"))
   end
@@ -2584,7 +2691,7 @@ global _at7 = new i32[0]
 fn _draw_fleet()
   if len(_fleet_ones) == 0: ret
   if _p_fleet == 0
-    _p_fleet = program3d(FLEET_VERTEX, FLEET_PIXEL)
+    _p_fleet = program3d(FLEET_VERTEX, _light_text(fleet_pixel(), _light_has))
     for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "axis", "wheels", "axles", "lamps_on", "plate"]: push(_at7, _g_find(_p_fleet, n))
   end
   _program(_p_fleet)
@@ -2615,6 +2722,10 @@ fn _draw_painted()
   _draw_coats()
   _draw_furs()
   if len(_painted_ones) == 0: ret
+  if _p_painted == 0
+    _p_painted = program3d(MODEL_VERTEX, _light_text(painted_pixel(), _light_has))
+    for n in ["place", "color", "shine", "metal", "glow", "clear", "pattern", "pics", "pics2"]: push(_at2, _g_find(_p_painted, n))
+  end
   _program(_p_painted)
   _model_numbers()
   for i, name in ["skin", "skin_bumps", "skin_rough", "skin_shines"]: _g_1i(_g_find(_now, name), 3 + i)
@@ -2967,10 +3078,7 @@ fn _draw_things(to FilmTarget, main_ bool)
   _disable(0x8037)
   _into(to)
   _color_mask(1, 1, 1, 1)
-  _program(_p_model)
-  _model_numbers()
-  _models(_s.root, false)
-  _draw_painted()
+  _all_models(false)
   if main_: _show_mirrors()
   _program(_p_sky)
   _f("disk", look.sun_size)
@@ -3123,15 +3231,13 @@ fn _draw_light(width, height, sample)
   _v("lens", sharp, look.blur * _calm * 0.012 / _lens * _whole_high * min(2.4 / _lens / max(sharp, 0.1), 2.5), _whole_high * 0.022)
   _fill()
 
+  _draw_pools()
   _into(_t_front)                              # what can be seen through
   _color_mask(1, 1, 1, 0)
   _enable(0x0BE2)
   _blend(1, 0x303)
-  _program(_p_model)
-  _model_numbers()
   _depth_mask(0)
-  _models(_s.root, true)
-  _draw_painted()
+  _all_models(true)
   _depth_mask(1)
   _draw_clouds()
   _disable(0x0BE2)
@@ -3272,12 +3378,103 @@ fn _choose_part(now f64)
   elif each < 0.0173: _part = max(min(_part * 1.07, _part_most), _part)
 end
 
+# In a browser: all programs that this scene needs are begun at once, for it can make several at the same time; nothing is drawn before they are there.
+# Weather and lamps are most of the work, so the programs of a scene without them are without them too. When it gets some later,
+# others are begun, and they take over when they are ready.
+global _light_has = 3                           # what the programs know: 1 lamps, 2 weather. On Windows always both
+global _light_next = -1
+global _light_there = false
+fn _programs_there(width, height) bool
+  need = max(_light_next, 0)
+  others = lamps3d()
+  if _lamps != null and len(_lamps) > 0 or others != null and len(others) > 0: need = need | 1
+  if look.wet > 0.0 or look.snow > 0.0: need = need | 2
+  if need != _light_next
+    _light_next = need
+    _begun = new bool[13]
+    place3d()
+    _s = stage3d()
+    _set_camera(width, height, -1)
+    if _on_view != null
+      look_from = _on_view
+      look_from(_eye[0], _eye[1], _eye[2])
+    end
+    _begin_programs(_s.root)
+    if len(_mirrors) > 0: soon3d(MIRROR_VERTEX, MIRROR_PIXEL)
+    soon3d(MOVES_VERTEX, MOVES_PIXEL)
+    soon3d(COVER_VERTEX, GATHER_PIXEL)
+    if _pools_wanted: soon3d(COVER_VERTEX, POOL_PIXEL)
+  end
+  if _light_there and _light_has == _light_next: ret true
+  if not web_ready()
+    if not _light_there: _paint_ahead(_s.root)
+    ret _light_there
+  end
+  _light_has = _light_next
+  _light_there = true
+  for i in len(_group_programs): _group_programs[i] = 0
+  _p_painted = 0
+  _p_nature = 0
+  _p_hills = 0
+  _p_land = 0
+  _p_town = 0
+  _p_coat = 0
+  _p_fur = 0
+  _p_fleet = 0
+  for all in [_at2, _at3, _at4, _at5, _at6, _at7, _at8, _at9]: while len(all) > 0: pop(all)
+  ret true
+end
+
+# Pictures of what is seen, skin above all, are painted while the programs are still being made: one at a time, so that the page lives on.
+fn _paint_ahead(m Model) bool
+  if not m.visible: ret false
+  k = m.paint
+  if k != null and _seen(m, _planes)
+    for p in [k.color, k.bumps]
+      if p == null or p.id != 0 or p.make == null or p.can == null: continue
+      can = p.can
+      if not can(): continue
+      p.make(p)
+      ret true
+    end
+  end
+  for part in m.parts: if _paint_ahead(part): ret true
+  ret false
+end
+
+fn _light_text(pixel str, has) str
+  if has == 3: ret pixel
+  first = "#version 120\n"
+  ret first + ("" if has % 2 == 1 else "#define NO_LAMPS\n") + ("" if has > 1 else "#define NO_WEATHER\n") + pixel[len(first):]
+end
+
+fn _begin_programs(m Model)
+  k = m.paint
+  if k != null
+    if k.town: _begin(5)
+    elif k.car != null: _begin(6)
+    elif k.coat != null: _begin(7 if len(k.coat) > 30 else 8)
+    else: _begin(9)
+  elif m._mesh != null: _begin(12 if m.pattern > 35 else 11 if m.pattern == 28 else 10 if m.pattern > 26 else _group_of(m))
+  for part in m.parts: _begin_programs(part)
+end
+
+global _begun bool[]
+fn _begin(n)
+  if _begun[n]: ret
+  _begun[n] = true
+  pixel = group_pixel(n) if n < 5 else town_pixel() if n == 5 else fleet_pixel() if n == 6 else fur_pixel() if n == 7 else coat_pixel() if n == 8 else painted_pixel() if n == 9 else nature_pixel(n == 11) if n < 12 else ground_pixel()
+  soon3d(TOWN_VERTEX if n == 5 else FLEET_VERTEX if n == 6 else FUR_VERTEX if n == 7 else MODEL_VERTEX, _light_text(pixel, _light_next))
+  if n == 5: soon3d(TOWN_DEPTH_VERTEX, TOWN_DEPTH_PIXEL)
+end
+
 fn _paint(width, height)
   now = seconds()
   _paint_high = height
   if _shots == null: _time = now
-  _choose_part(now)
   _aim(_time)
+  if on_web and not _programs_there(width, height): ret
+  _choose_part(now)
   q = 1.0 if _saving else max(0.4, min(1.0, look.quality)) * _part
   _gather = not _saving
   _many = 0.35 if _gather else 1.0

@@ -372,7 +372,7 @@ fn sign(code str, r f64) Model
   elif k == "3" or k == "4" or code == "2.5": b = turn(put(cylinder(0.95 * r, 0.012, 0x8A8E92), 0, 0, -0.012), 90, 0, 0)
   elif code[:4] == "1.31": b = put(box(1.94 * r, 0.40 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   elif code in ["5.12", "5.38", "5.39", "6.3", "5.1", "5.3", "1.4.1"]: b = put(box(1.28 * r, 1.94 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
-  elif code == "5.22a" or code == "5.8.7" or code[:6] == "5.20.2": b = put(box(1.96 * r, 0.98 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
+  elif code in ["5.22a", "5.33", "5.8.7", "6.16"] or code[:6] == "5.20.2": b = put(box(1.96 * r, 0.98 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   elif code[:4] == "7.13": b = put(box(1.80 * r, 1.80 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   elif k == "7" or code[:4] == "5.22" or code[:3] == "5.7": b = put(box(1.96 * r, 0.66 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
   else: b = put(box(1.82 * r, 1.82 * r, 0.012, 0x8A8E92), 0, 0, -0.012)
@@ -387,7 +387,7 @@ fn sign_on_post(codes str, r f64) Model
   for i in len(all)
     code = all[len(all) - 1 - i]
     main_road = code[:4] == "7.13"
-    q = 0.24 if code[:4] == "1.31" else 0.52 if code == "5.8.7" or code[:6] == "5.20.2" else 0.60 if main_road else 0.38 if code[:2] == "7." or code[:3] == "5.7" else 0.46 if code[:5] == "label" else 1.0      # how much of r it is high
+    q = 0.24 if code[:4] == "1.31" else 0.52 if code in ["5.33", "5.8.7", "6.16"] or code[:6] == "5.20.2" else 0.60 if main_road else 0.38 if code[:2] == "7." or code[:3] == "5.7" else 0.46 if code[:5] == "label" else 1.0      # how much of r it is high
     if i > 0: y += r * q
     add(g, put(sign(code, r * 0.64 if main_road else r * 0.46 if code[:5] == "label" else r), 0, y, 0.05))
     y += r * (q + 0.03)

@@ -6,6 +6,7 @@
 2.4 give
 2.5 stop; text FFFFFF 0 0 62 STOP
 3.1 disc C8102E 0 0 96; bar FFFFFF -66 -15 66 15
+3.19 ring; line 13 000000 25 56 25 -14 23 -27 15 -38 5 -43 -5 -43 -15 -38 -23 -27 -25 -14 -25 16; head 000000 -25 14 -25 52 24; line 15 E02020 -60 -60 60 60
 3.20 ring; car E02020 -32 2 50; car 000000 32 2 50
 3.24 ring; text 000000 0 0 96 $1
 3.27 no; line 16 E02020 -58 -58 58 58; line 16 E02020 58 -58 -58 58
@@ -27,7 +28,7 @@
 2.7 plate 0B5FAE; line 15 FFFFFF 32 66 32 -26; head FFFFFF 32 -22 32 -70 24; line 13 C8102E -32 -66 -32 14; head C8102E -32 10 -32 52 20
 6.8.1 plate 0B5FAE; bar FFFFFF -13 -22 13 78; bar FFFFFF -44 -56 44 -20; bar C8102E -40 -52 40 -24
 2.3.3 warn; bar 000000 -9 -40 9 58; bar 000000 -38 6 -9 15
-3.25 disc 181818 0 0 97; disc F2F2EE 0 0 88; text 4C4C4C 0 0 122 $1; line 4 101010 -46 66 66 -46; line 4 101010 -56 56 56 -56; line 4 101010 -66 46 46 -66
+3.25 disc 181818 0 0 97; disc F2F2EE 0 0 88; text 4A4A4A 0 0 132 $1; line 7 000000 -70 49 49 -70; line 7 000000 -64 57 57 -64; line 7 000000 -57 64 64 -57; line 7 000000 -49 70 70 -49
 4.1.1 blue; bar FFFFFF -11 -22 11 66; head FFFFFF 0 -20 0 -72 36
 4.1.4 blue; bar FFFFFF -34 -22 -14 66; head FFFFFF -24 -20 -24 -68 32; line 18 FFFFFF -24 28 24 28; head FFFFFF 20 28 66 28 32
 4.1.5 blue; bar FFFFFF 14 -22 34 66; head FFFFFF 24 -20 24 -68 32; line 18 FFFFFF 24 28 -24 28; head FFFFFF -20 28 -66 28 32
@@ -46,6 +47,7 @@
 5.3 tall 0B5FAE; front FFFFFF 0B5FAE 0 0 96
 5.18.1 plate 0B5FAE; text FFFFFF 0 0 96 $1
 5.7.1 name 0B5FAE; bar FFFFFF -78 -8 50 8; head FFFFFF 48 0 84 0 24
+5.7.2 name 0B5FAE; bar FFFFFF -50 -8 78 8; head FFFFFF -48 0 -84 0 24
 label plate FFFFFF; roman 101010 0 0 150 $1
 badge all FFFFFF; text B80C16 -3 -2 90 $1; text B80C16 3 -2 90 $1; text B80C16 -3 2 90 $1; text B80C16 3 2 90 $1
 badge2 all FFFFFF; text 143E8C -2 -1 56 $1; text 143E8C 2 -1 56 $1; text 143E8C 0 1 56 $1
@@ -66,8 +68,10 @@ ask plate FFFFFF; text 101010 0 6 150 ?
 3.2 ring
 3.4 ring; truck 000000 0 2 104
 5.20.2 wide 0A7D3C; bar FFFFFF -84 -14 -78 36; head FFFFFF -81 -12 -81 -38 22; text FFFFFF 13 -20 27 $1; text FFFFFF 13 18 27 ТҮРКІСТАН
+5.33 wide FFFFFF; text 101010 0 -21 48 ТОҚТА; text 101010 0 22 48 СТОП
 5.35 plate 0B5FAE; bar FFFFFF -8 -46 8 46; head FFFFFF 0 -44 0 -78 38; head FFFFFF 0 44 0 78 38
 5.39 tall 0B5FAE; bar FFFFFF -50 -84 -4 -14; bar 0B5FAE -42 -76 -32 -62; bar 0B5FAE -22 -76 -12 -62; bar 0B5FAE -42 -52 -32 -38; bar 0B5FAE -22 -52 -12 -38; car FFFFFF 28 -44 44; man FFFFFF 24 32 96; man FFFFFF -28 50 58; line 13 D8202A -62 94 62 -94
 5.8.7 wide 0B5FAE; bar FFFFFF -73 -38 -61 18; head FFFFFF -67 16 -67 40 26; bar FFFFFF -34 -46 -31 46; bar FFFFFF 30 -46 33 -30; bar FFFFFF 30 -20 33 -4; bar FFFFFF 30 6 33 22; bar FFFFFF 30 32 33 46; bar FFFFFF -7 -16 5 42; head FFFFFF -1 -14 -1 -40 26; disc C8102E -1 8 19; disc FFFFFF -1 8 14.5; truck 000000 -1 8 20; bar FFFFFF 60 -16 72 42; head FFFFFF 66 -14 66 -40 26
 7.2.1 name FFFFFF; text 101010 0 0 40 $1; bar 101010 -76 -8 -70 20; head 101010 -73 -6 -73 -22 18; bar 101010 70 -8 76 20; head 101010 73 -6 73 -22 18
 back all E9ECEE; text 3A4046 0 0 90 $1; text 3A4046 1 0 90 $1
+6.16 wide FFFFFF; text 7A1420 0 -20 38 ТОҚТА; text 7A1420 0 22 38 СТОП
