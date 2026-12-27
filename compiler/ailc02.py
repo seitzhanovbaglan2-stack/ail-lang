@@ -932,7 +932,7 @@ HARMLESS = {'GetStdHandle', 'SHCreateMemStream', 'WriteFile', 'ReadFile', 'ExitP
             'GetCommandLineW', 'GetTickCount', 'GetTickCount64', 'Sleep', 'GetLastError', 'GetLocalTime', 'GetSystemTimeAsFileTime',
             'FileTimeToSystemTime', 'SystemTimeToFileTime', 'FileTimeToLocalFileTime', 'LocalFree', 'GlobalFree', 'GetCurrentThreadId',
             'QueryPerformanceCounter', 'QueryPerformanceFrequency', 'AttachConsole', 'CreateActCtxW', 'ActivateActCtx', 'LoadLibraryW', 'GetSystemDirectoryW', 'GetConsoleMode', 'SetConsoleMode',
-            'waveOutOpen', 'waveOutPrepareHeader', 'waveOutWrite', 'waveOutReset'}
+            'waveOutOpen', 'waveOutPrepareHeader', 'waveOutWrite', 'waveOutReset', 'Shell_NotifyIconW'}     # the last one: an icon beside the clock (std/tray)
 HARMLESS_DLLS = {'msvcrt.dll', 'user32.dll', 'gdi32.dll', 'opengl32.dll', 'bcrypt.dll', 'comdlg32.dll', 'dwmapi.dll', 'gdiplus.dll'}
 OF_DLL = {'winhttp.dll': 'net', 'ws2_32.dll': 'net', 'httpapi.dll': 'net', 'winsqlite3.dll': 'files', 'shell32.dll': 'run'}
 OF_SYMBOL = {'CreateProcessW': 'run', 'GdipCreateBitmapFromFile': 'files', 'GdipLoadImageFromFile': 'files', 'GdipSaveImageToFile': 'files'}

@@ -422,6 +422,13 @@ extern _name_window "user32.dll" "SetWindowTextW" (ptr, ptr) i32
 extern _window_place "user32.dll" "GetWindowRect" (ptr, ptr) i32
 extern _size_window "user32.dll" "SetWindowPos" (ptr, ptr, i32, i32, i32, i32, i32) i32
 global _hidden = false
+# For modules: when ask() says so, the window stays off the screen: what the program makes goes into a file, and somebody may be working at the computer.
+global _unseen fn() bool
+fn unseen3d(ask fn() bool) bool
+  _unseen = ask
+  ret true
+end
+
 # For modules: the graphics card also without a window, to paint pictures that go into a file.
 fn hidden3d()
   if _window != null: ret
@@ -487,7 +494,7 @@ fn window3d(title str, width, height) ptr
   _ticks(addr(_start))
   if not on_web
     on_event(_events)
-    if not _hidden: _show_window(_window, 1)
+    if not _hidden and not (_unseen != null and _unseen()): _show_window(_window, 1)
   end
   ret _window
 end

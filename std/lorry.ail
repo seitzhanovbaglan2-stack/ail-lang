@@ -5,6 +5,7 @@
 #      lorry (a box with two axles)  tanker (three axles)  sweeper (cleans streets)  tipper  trailer (of a car: hangs 2.9 m behind its middle)
 #      box_trailer (of a lorry: a box on two axles, hangs 5.3 m behind the end of the lorry)
 #      army (a lorry with a roof of canvas, the color is that of all of it)
+#      firetruck (red, two rows of seats, shutters at its sides, a ladder on the roof; in a road situation with lamps and 101)
 #      tractor (of a farm, a glass cabin and big wheels behind)
 #      tram (its first part, looks to +z)  tram_middle: a tram is tram, tram_middle and another tram turned around, 7.6 m from middle to middle
 #   car_lamps(m)                         as for cars: wheels, lamps, brake, blinkers
@@ -211,6 +212,55 @@ fn _make(kind str) Car
         turn(b, -28, 0, 0)
       end
     end
+    ret c
+  elif kind == "firetruck"
+    c = _new(8.4, 2.45, 3.1, 0.50, 2.75, -2.15)
+    z = c._l / 2
+    _painted(c, soft_box(2.40, 1.12, 3.20, 0.09, 1.0, 0x808080), 0, 1.18, z - 1.72)      # the cabin: two rows
+    _painted(c, soft_box(2.38, 1.16, 3.10, 0.12, 0.95, 0x808080), 0, 2.16, z - 1.78)
+    turn(_glass(c, soft_box(2.06, 0.80, 0.04, 0.02, 0.97, _GLASS), 0, 2.12, z - 0.225), -3.5, 0, 0)
+    _part(c, box(2.10, 0.05, 0.03, _DARK), 0, 1.68, z - 0.13, 0.3)
+    _part(c, soft_box(1.26, 0.50, 0.05, 0.03, 1, 0xB8BCC0), 0, 1.34, z - 0.10, 0.8)
+    for k in 5: _part(c, box(1.14, 0.045, 0.03, _DARK), 0, 1.16 + k * 0.09, z - 0.07, 0.4)
+    _part(c, soft_box(2.46, 0.36, 0.40, 0.05, 1, 0xEDEEEC), 0, 0.64, z - 0.20, 0.6)
+    _part(c, box(2.35, 2.10, 0.10, _DARK), 0, 1.72, z - 3.36, 0.2)
+    for s in [1.0, -1.0]
+      for k in 2: _glass(c, soft_box(0.05, 0.66, 0.92, 0.02, 0.96, _GLASS), s * 1.162, 2.14, z - 0.92 - k * 1.42)
+      for k in 3: _part(c, box(0.012, 0.98, 0.022, _DARK), s * 1.203, 1.20, z - (0.44 if k == 0 else 1.62 + (k - 1) * 1.36), 0.2)
+      for k in 2: _part(c, box(0.02, 0.05, 0.17, _STEEL), s * 1.205, 1.52, z - 1.46 - k * 1.36, 0.6)
+      _part(c, box(0.10, 0.40, 0.18, 0xE4E6E8), s * 1.38, 2.08, z - 0.30, 0.5)
+      _part(c, box(0.20, 0.04, 0.04, _DARK), s * 1.25, 2.30, z - 0.30, 0.3)
+      _part(c, soft_box(0.34, 0.72, 1.30, 0.08, 1, _DARK), s * 1.045, 0.72, z - 1.45, 0.2)
+      _part(c, box(0.32, 0.08, 1.00, _STEEL), s * 1.05, 0.52, z - 2.68, 0.5)
+      _part(c, box(0.012, 0.15, 3.12, 0xF4F4F0), s * 1.206, 1.02, z - 1.72, 0.5)            # a white band and a yellow one
+      _part(c, box(0.012, 0.05, 3.12, 0xF0C020), s * 1.206, 0.90, z - 1.72, 0.5)
+      _part(c, box(0.012, 0.15, 4.26, 0xF4F4F0), s * 1.231, 1.24, -2.0, 0.5)
+      _part(c, box(0.012, 0.05, 4.26, 0xF0C020), s * 1.231, 1.12, -2.0, 0.5)
+      for k in 3                                   # shutters, behind them the tools
+        _part(c, soft_box(0.03, 1.42, 1.22, 0.01, 1, 0xB4B9BD), s * 1.222, 2.14, -0.58 - k * 1.42, 0.7)
+        for q in 6: _part(c, box(0.012, 0.022, 1.18, 0x72777C), s * 1.238, 1.56 + q * 0.22, -0.58 - k * 1.42, 0.4)
+      end
+      _part(c, soft_box(0.32, 0.36, 1.34, 0.06, 1, _DARK), s * 1.07, 0.84, -2.15, 0.2)
+      for k in 2: _painted(c, soft_box(0.34, 0.44, 0.98, 0.04, 1, 0x808080), s * 1.05, 0.72, -0.72 - k * 2.86)
+      for k in 4                                   # where the hoses go on
+        d = 0.09 if k < 2 else 0.12
+        _part(c, turn(cylinder(d, 0.06, 0x202326 if k < 2 else 0xC8A028), 0, 0, 90), s * 1.225, 2.30 if k < 2 else 1.46, 0.40 + k % 2 * 0.28, 0.6)
+      end
+      _part(c, box(0.02, 0.32, 0.50, 0x3A3E42), s * 1.212, 1.92, 0.53, 0.4)
+      _part(c, box(0.30, 0.14, 0.02, 0xF4F4F0), s * 0.62, 1.10, -4.19, 0.5)
+    end
+    _frame(c, 3.0)
+    _part(c, soft_box(2.42, 1.96, 0.74, 0.03, 1, 0x9A9EA2), 0, 1.90, 0.54, 0.65)
+    _painted(c, soft_box(2.45, 2.10, 4.35, 0.05, 1, 0x808080), 0, 1.98, -2.0)
+    _part(c, soft_box(1.50, 1.50, 0.03, 0.01, 1, 0xB4B9BD), 0, 2.08, -4.18, 0.7)
+    for q in 6: _part(c, box(1.46, 0.022, 0.012, 0x72777C), 0, 1.50 + q * 0.22, -4.20, 0.4)
+    _painted(c, soft_box(0.72, 0.24, 3.70, 0.04, 1, 0x808080), -0.74, 3.13, -2.0)
+    for s in [0.30, 1.0]: _part(c, box(0.06, 0.10, 4.90, 0xCDD1D5), s, 3.18, -1.70, 0.7)                  # the ladder
+    for k in 13: _part(c, box(0.66, 0.05, 0.05, 0xCDD1D5), 0.65, 3.18, -4.02 + k * 0.38, 0.6)
+    _part(c, cylinder(0.13, 0.30, 0x3A3E42), -0.1, 3.02, 0.55, 0.4)
+    _part(c, turn(cylinder(0.07, 1.10, 0xC01818), 72, 0, 0), -0.1, 3.26, 0.80, 0.6)
+    _part(c, box(2.35, 0.14, 0.12, _DARK), 0, 0.62, -4.14, 0.3)
+    _lamps(c, 0.86, z - 0.07, 1.30, -4.20, 0.88)
     ret c
   elif kind == "tractor"
     c = _new(4.4, 2.03, 2.78, 0.84, 1.42, -0.98)

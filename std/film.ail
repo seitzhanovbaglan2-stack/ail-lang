@@ -34,6 +34,7 @@
 # ail film.ail check      LOOK FOR MISTAKES FIRST, it takes seconds: who is not in the picture, hidden, cut off, blurred, deep in the ground; a camera in a wall or under
 #   water; no sound; and check.jpg with small pictures of all shots. Correct them, then make the film
 # The finished program also makes files:  film.exe film.mp4 [width height]  with its sound    film.exe film.wav  only the sound, quickly    film.exe look.png 3.5  is the picture of second 3.5
+#   No window comes up then: a ring beside the clock (std/tray) says how far it is, a click on it how long it still takes, and the cross there stops it
 #   film.exe look.png 1 3.5 6 8  four moments beside each other in one picture, made in one run: the quickest look at a film
 #   ail film.ail look.png 3.5  does it at once
 # Without action() all shots are written first, and run_film() plays them; when(9, stops)  calls  fn stops()  at second 9. Without shots run_film() is run3d() with the look of a film
@@ -69,6 +70,7 @@
 use "std/3d"
 use "std/window"
 use "std/film_shaders"
+use "std/tray"
 
 struct FilmLook
   exposure f64              # brightness of the picture
@@ -2766,7 +2768,7 @@ global _shadow_planes f64[]
 global _bright = false      # also what shines by itself
 global _glass_too = false   # glass stops rain, not light
 fn _shadows(m Model)
-  if not m.visible: ret
+  if not m.visible or m.no_shadow and not _bright: ret
   if _bright and m.paint != null and m.paint.car != null: ret      # they are drawn once, at their turn
   if _bright and m.paint != null and m.paint.town
     if _seen(m, _shadow_planes): push(_town_ones, m)
@@ -3589,6 +3591,7 @@ fn _open_film(mode str, path str, width, height)
   _behind = 0
   if mode != "play"
     poll_window()
+    if mode != "picture": tray(path)             # it may take minutes
     _saving = mode != "wav"
     sound_mode3d(2 if mode == "picture" else 1)
     quick3d(mode == "check")
@@ -3607,6 +3610,13 @@ fn _open_film(mode str, path str, width, height)
   end
   step3d(0)
 end
+
+# Only a film that is watched needs a window. One that goes into a file or is looked through leaves the screen alone.
+fn _for_a_file() bool
+  a = args()
+  ret len(a) > 1 and (a[1] == "check" or a[1][-4:] in [".mp4", ".wav", ".png", ".bmp", ".jpg"])
+end
+global _no_window = unseen3d(_for_a_file)
 
 # What the words behind the name of the program ask for.
 fn _open_asked()
@@ -3666,6 +3676,7 @@ fn _run_to(until f64)
       watch3d(_mode == "check" and _frame % _CHECK_EACH >= _CHECK_EACH - 2)
       _next_moment(_frame)
       _frame += 1
+      if not _told_by_the_clock(): _stop_film()
     end
   end
 end
@@ -3719,7 +3730,15 @@ fn _film_picture()
     print(text)
     _new_title(stage3d().window, wide(text))
   end
-  if not poll_window(): _stop_film()
+  if not poll_window() or not _told_by_the_clock(): _stop_film()
+end
+
+# How far it is, for the ring beside the clock. False: somebody wants it to stop
+fn _told_by_the_clock() bool
+  s = _frame / 24
+  if _acting: ret tray_at(-1, f"{s / 60}:{s % 60:02}")      # how long it becomes is not known yet
+  all = max(film_length(), 1.0 / 24)
+  ret tray_at(_frame / 24.0 / all, f"{s / 60}:{s % 60:02} / {int(all) / 60}:{int(all) % 60:02}")
 end
 
 fn _draw_moment()
@@ -3787,6 +3806,7 @@ end
 fn _finish_film()
   mode = _mode
   _mode = ""
+  tray_end()
   if mode == "mp4"
     _close_film(_file)
     free(_points)

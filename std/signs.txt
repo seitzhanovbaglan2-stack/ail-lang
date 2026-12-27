@@ -32,6 +32,7 @@
 4.1.1 blue; bar FFFFFF -11 -22 11 66; head FFFFFF 0 -20 0 -72 36
 4.1.4 blue; bar FFFFFF -34 -22 -14 66; head FFFFFF -24 -20 -24 -68 32; line 18 FFFFFF -24 28 24 28; head FFFFFF 20 28 66 28 32
 4.1.5 blue; bar FFFFFF 14 -22 34 66; head FFFFFF 24 -20 24 -68 32; line 18 FFFFFF 24 28 -24 28; head FFFFFF -20 28 -66 28 32
+4.1.6 blue; bar FFFFFF -10 -18 10 66; line 20 FFFFFF -34 -16 34 -16; head FFFFFF -26 -16 -70 -16 34; head FFFFFF 26 -16 70 -16 34
 4.5 blue; bike FFFFFF 0 4 140
 5.10.1 plate 0B5FAE; bar FFFFFF -5 -86 1 86; bar FFFFFF 40 -40 54 70; head FFFFFF 47 -38 47 -80 24; bar FFFFFF -70 -74 -20 -6; bar 0B5FAE -64 -66 -26 -36; disc 0B5FAE -60 -20 5; disc 0B5FAE -30 -20 5; bar FFFFFF -66 -6 -56 4; bar FFFFFF -34 -6 -24 4; bar FFFFFF -52 14 -38 46; head FFFFFF -45 44 -45 80 24
 5.10.3 plate 0B5FAE; bar FFFFFF -40 -54 78 -40; head FFFFFF -36 -47 -80 -47 24; bar FFFFFF -87 -8 87 0; bus FFFFFF 0B5FAE -40 36 88; bar FFFFFF 14 32 50 46; head FFFFFF 48 39 82 39 22
@@ -42,6 +43,8 @@
 7.4.1 name FFFFFF; truck 101010 0 0 100
 7.13a plate FFFFFF; line 9 101010 0 0 80 0; line 9 101010 0 0 0 80; line 30 101010 -86 0 -12 0 -4 -4 0 -12 0 -86
 7.13b plate FFFFFF; line 9 101010 0 0 80 0; line 9 101010 0 0 0 -80; line 30 101010 0 86 0 12 -4 4 -12 0 -86 0
+7.13c plate FFFFFF; line 9 101010 0 0 -80 0; line 9 101010 0 0 0 80; line 30 101010 86 0 12 0 4 -4 0 -12 0 -86
+7.13d plate FFFFFF; line 9 101010 0 0 -80 0; line 9 101010 0 0 0 -80; line 30 101010 0 86 0 12 4 4 12 0 86 0
 1.22 warn; bike 000000 0 26 92
 3.3 ring; front 000000 FFFFFF 0 -2 104
 5.3 tall 0B5FAE; front FFFFFF 0B5FAE 0 0 96
@@ -50,6 +53,7 @@
 5.7.2 name 0B5FAE; bar FFFFFF -50 -8 78 8; head FFFFFF -48 0 -84 0 24
 label plate FFFFFF; roman 101010 0 0 150 $1
 badge all FFFFFF; text B80C16 -3 -2 90 $1; text B80C16 3 -2 90 $1; text B80C16 -3 2 90 $1; text B80C16 3 2 90 $1
+badge3 all E8DE1E; text B80C16 -3 -2 90 $1; text B80C16 3 -2 90 $1; text B80C16 -3 2 90 $1; text B80C16 3 2 90 $1
 badge2 all FFFFFF; text 143E8C -2 -1 56 $1; text 143E8C 2 -1 56 $1; text 143E8C 0 1 56 $1
 walker all 000000; man 10FF60 0 0 176
 stander all 000000; stand FF3018 0 0 176
