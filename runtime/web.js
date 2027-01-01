@@ -319,7 +319,8 @@ async function ailStart(canvas, bytes, options = {}) {
   };
 
   const size = () => {
-    const scale = Math.min(window.devicePixelRatio || 1, options.sharp || 2);
+    const detail = player.paused && player.time > 0 ? options.pauseScale || 1 : 1;
+    const scale = Math.min(Math.max(window.devicePixelRatio || 1, detail), options.sharp || 2);
     let w = Math.max(canvas.clientWidth * scale, 16), h = Math.max(canvas.clientHeight * scale, 16);
     const most = options.points || 1280 * 720, k = Math.min(1, Math.sqrt(most / (w * h)));
     w = Math.round(w * k / 2) * 2;

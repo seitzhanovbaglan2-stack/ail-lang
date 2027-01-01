@@ -216,7 +216,7 @@ fn words_high(text str) f64
   ret min(60.0, 290.0 / long_)
 end
 
-fn sign_known(code str) bool = _line_of(split(code, ":")[0], "") != ""
+fn sign_known(code str) bool = code == "1.3.1" or _line_of(split(code, ":")[0], "") != ""
 
 fn _sign_picture(line str) Picture3d
   s = new_sheet3d(_SIZE, _SIZE, -100, -100, _SIZE / 200.0, 0x808080)
@@ -360,6 +360,14 @@ end
 
 fn sign(code str, r f64) Model
   g = group()
+  if code == "1.3.1"                         # single track: two boards across one another
+    for side in [-1.0, 1.0]
+      b = add(g, turn(put(group(), 0, 0, 0.018 * side), 0, 0, 30 * side))
+      add(b, box(2 * r, 0.235 * r, 0.018, 0xB91F27))
+      add(b, put(box(1.89 * r, 0.14 * r, 0.008, 0xF7F7F3), 0, 0, 0.013)).glow = 0.16
+    end
+    ret g
+  end
   let points f32[] = [-r, -r, 0, 0, 0, 1, r, -r, 0, 0, 0, 1, r, r, 0, 0, 0, 1, -r, r, 0, 0, 0, 1]
   let at f32[] = [0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0]
   m = add(g, painted3d(points, at, [0, 1, 2, 0, 2, 3], sign_paint(code)))

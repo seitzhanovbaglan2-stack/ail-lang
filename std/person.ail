@@ -5,7 +5,7 @@
 #   place_person(p, x, z, 90)    where, and the way it looks in degrees: 0 to +z, 90 to +x.  p.x p.y p.z p.ry may also be changed at any time
 #   ready_person(p)             for games: makes now what is seen of it from near, else the first time somebody comes close
 #   act(p, "walk")               what the whole body does until the next one: stand walk run sit lie crouch dance drive sad_walk
-#   act(p, "wave")               what the arms do on top of that: talk phone think cross hips hands_up carry pray
+#   act(p, "wave")               what the arms do on top of that: talk phone think cross hips hands_up carry pray arm_out arm_up
 #   act(p, "rest")               stops that.  Four seconds, then over: wave point (at what it looks at) clap cheer salute.  Once, then over: nod no bow jump punch kick throw pick shrug
 #   go(p, x, z)                  walks there and stops; p.there is true when it has come. run_to(p, x, z)   walk_path(p, [x, z, x, z], true) round and round
 #      p.speed = 1.35 metres a second, and p.run_speed = 3.6 of run_to: 15 is faster than a deer
@@ -1671,7 +1671,7 @@ global _ACTS str[]
 fn _names_of_acts()
   if _BASES == null
     _BASES = ["stand", "walk", "run", "sit", "lie", "crouch", "dance", "drive", "sad_walk", "fall", "flail"]
-    _ACTS = ["rest", "wave", "talk", "point", "clap", "phone", "think", "cross", "hips", "cheer", "hands_up", "carry", "salute", "pray", "nod", "no", "bow", "jump", "punch", "kick", "throw", "pick", "shrug"]
+    _ACTS = ["rest", "wave", "talk", "point", "clap", "phone", "think", "cross", "hips", "cheer", "hands_up", "carry", "salute", "pray", "nod", "no", "bow", "jump", "punch", "kick", "throw", "pick", "shrug", "arm_out", "arm_up"]
   end
 end
 
@@ -2510,6 +2510,11 @@ fn _act_pose(p Person, name str, t f64, q f64[])
     end
     q[1] += 0.035 * abs(k) - 0.03
     q[15] -= 8
+  elif name == "arm_out" or name == "arm_up"     # the left one, as drivers and riders show where they go
+    if name == "arm_out": _arm(q, 0, 4, 90, 0, 4, 0, 0)
+    else: _arm(q, 0, 12, 88, -86, 88, 0, 0)
+    _curl(q, 0, 0, 3)
+    q[64] = 0
   elif name == "hands_up"
     for s in 2
       _arm(q, s, 12, 88, -86, 88, 0, 0)

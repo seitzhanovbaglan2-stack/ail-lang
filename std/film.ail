@@ -71,6 +71,7 @@ use "std/3d"
 use "std/window"
 use "std/film_shaders"
 use "std/tray"
+use "std/text"
 
 struct FilmLook
   exposure f64              # brightness of the picture
@@ -769,6 +770,10 @@ fn light_pool(x f64, y f64, z f64, to_x f64, to_z f64, half f64, reach f64, colo
   _pool_dark[i] = 0
   _pools += 1
   ret true
+end
+# The light_pool() made just now is a high lamp: a wet road shows it as a long streak, so bright
+fn light_pool_streak(power f64)
+  if _pools > 0: _pool_ray[_pools * 4 - 1] = power
 end
 # The light of the two lamps in front made just now ends `far` metres away at something that is so far beside its middle and so wide
 fn light_pool_ends(far f64, beside f64, wide f64)
@@ -3383,14 +3388,15 @@ end
 # In a browser: all programs that this scene needs are begun at once, for it can make several at the same time; nothing is drawn before they are there.
 # Weather and lamps are most of the work, so the programs of a scene without them are without them too. When it gets some later,
 # others are begun, and they take over when they are ready.
-global _light_has = 3                           # what the programs know: 1 lamps, 2 weather. On Windows always both
+global _light_has = 7                           # what the programs know: 1 lamps, 2 rain, 4 snow. On Windows always all
 global _light_next = -1
 global _light_there = false
 fn _programs_there(width, height) bool
   need = max(_light_next, 0)
   others = lamps3d()
   if _lamps != null and len(_lamps) > 0 or others != null and len(others) > 0: need = need | 1
-  if look.wet > 0.0 or look.snow > 0.0: need = need | 2
+  if look.wet > 0.0: need = need | 2
+  elif look.snow > 0.0: need = need | 4
   if need != _light_next
     _light_next = need
     _begun = new bool[13]
@@ -3401,6 +3407,7 @@ fn _programs_there(width, height) bool
       look_from = _on_view
       look_from(_eye[0], _eye[1], _eye[2])
     end
+    _begin_paint(_s.root)
     _begin_programs(_s.root)
     if len(_mirrors) > 0: soon3d(MIRROR_VERTEX, MIRROR_PIXEL)
     soon3d(MOVES_VERTEX, MOVES_PIXEL)
@@ -3445,9 +3452,28 @@ fn _paint_ahead(m Model) bool
 end
 
 fn _light_text(pixel str, has) str
-  if has == 3: ret pixel
+  if has == 7: ret pixel
   first = "#version 120\n"
-  ret first + ("" if has % 2 == 1 else "#define NO_LAMPS\n") + ("" if has > 1 else "#define NO_WEATHER\n") + pixel[len(first):]
+  no = "" if has % 2 == 1 else "#define NO_LAMPS\n"
+  if has < 2: no += "#define NO_WEATHER\n"
+  if has & 2 == 0: no += "#define NO_RAIN\n"
+  if has & 4 == 0: no += "#define NO_SNOW\n"
+  # How many times it goes round is not said outright (it is 4 all the same): written out four times, noise is most of what a browser compiles.
+  ret first + no + replace(pixel[len(first):], "i<4;i++){s+=a*", "i<4+int(min(many,0.));i++){s+=a*")
+end
+
+# The programs that paint skin are begun first: they take as long as all the others beside them.
+fn _begin_paint(m Model)
+  if not m.visible: ret
+  k = m.paint
+  if k != null and _seen(m, _planes)
+    for p in [k.color, k.bumps]
+      if p == null or p.id != 0 or p.make == null or p.can == null: continue
+      can = p.can
+      can()
+    end
+  end
+  for part in m.parts: _begin_paint(part)
 end
 
 fn _begin_programs(m Model)
@@ -3868,7 +3894,13 @@ fn _web_play(until f64)
   place3d()
   let area i32[4]
   _client(null, area)
-  _paint(area[2], area[3])
+  # On a still frame every letter matters. Keep the moving picture's resolution for when play resumes.
+  if dt == 0.0 and now > 0.0
+    moving = _part
+    _part = 1.0
+    _paint(area[2], area[3])
+    _part = moving
+  else: _paint(area[2], area[3])
 end
 
 fn run_film()

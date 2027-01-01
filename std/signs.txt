@@ -19,6 +19,9 @@
 5.22 name FFFFFF; text 101010 0 0 36 $1
 3.7 ring; bar 000000 -62 -34 -28 4; bar 000000 -66 4 -4 16; bar 000000 6 -12 64 10; line 5 000000 -6 12 8 8; disc 000000 -48 20 11; disc 000000 -14 20 11; disc 000000 18 20 11; disc 000000 52 20 11; disc FFFFFF -48 20 4; disc FFFFFF -14 20 4; disc FFFFFF 18 20 4; disc FFFFFF 52 20 4
 4.7 blue; text FFFFFF 0 0 92 $1
+5.5 plate 0B5FAE; bar FFFFFF -16 -20 16 77; head FFFFFF 0 -17 0 -77 47
+5.6 plate 0B5FAE; bar FFFFFF -16 -20 16 77; head FFFFFF 0 -17 0 -77 47; line 16 CE1935 -87 87 87 -87
+5.8.6 plate 0B5FAE; bar FFFFFF 42 -42 55 75; head FFFFFF 49 -40 49 -76 21; line 13 FFFFFF -51 75 -51 -5 -14 -42; head FFFFFF -17 -39 10 -66 20; bar FFFFFF -4 63 0 78; bar FFFFFF -4 36 0 51; bar FFFFFF -4 9 0 24; bar FFFFFF -4 -18 0 -3
 5.8.1 plate 0B5FAE; lanes FFFFFF $1
 5.9 plate 0B5FAE; bar FFFFFF -7 -46 7 -4; head FFFFFF 0 -44 0 -80 20; bar FFFFFF -28 4 28 70; bar 0B5FAE -21 14 21 42; disc 0B5FAE -18 56 5; disc 0B5FAE 18 56 5; bar FFFFFF -26 70 -14 80; bar FFFFFF 14 70 26 80
 7.14 name FFFFFF; bar 101010 -7 -26 7 6; head 101010 0 4 0 28 24
@@ -28,6 +31,7 @@
 2.7 plate 0B5FAE; line 15 FFFFFF 32 66 32 -26; head FFFFFF 32 -22 32 -70 24; line 13 C8102E -32 -66 -32 14; head C8102E -32 10 -32 52 20
 6.8.1 plate 0B5FAE; bar FFFFFF -13 -22 13 78; bar FFFFFF -44 -56 44 -20; bar C8102E -40 -52 40 -24
 2.3.3 warn; bar 000000 -9 -40 9 58; bar 000000 -38 6 -9 15
+3.21 disc 181818 0 0 97; disc F2F2EE 0 0 88; car 7C7C7C -32 2 50; car 7C7C7C 32 2 50; line 7 000000 -70 49 49 -70; line 7 000000 -64 57 57 -64; line 7 000000 -57 64 64 -57; line 7 000000 -49 70 70 -49
 3.25 disc 181818 0 0 97; disc F2F2EE 0 0 88; text 4A4A4A 0 0 132 $1; line 7 000000 -70 49 49 -70; line 7 000000 -64 57 57 -64; line 7 000000 -57 64 64 -57; line 7 000000 -49 70 70 -49
 4.1.1 blue; bar FFFFFF -11 -22 11 66; head FFFFFF 0 -20 0 -72 36
 4.1.4 blue; bar FFFFFF -34 -22 -14 66; head FFFFFF -24 -20 -24 -68 32; line 18 FFFFFF -24 28 24 28; head FFFFFF 20 28 66 28 32
@@ -79,3 +83,7 @@ ask plate FFFFFF; text 101010 0 6 150 ?
 7.2.1 name FFFFFF; text 101010 0 0 40 $1; bar 101010 -76 -8 -70 20; head 101010 -73 -6 -73 -22 18; bar 101010 70 -8 76 20; head 101010 73 -6 73 -22 18
 back all E9ECEE; text 3A4046 0 0 90 $1; text 3A4046 1 0 90 $1
 6.16 wide FFFFFF; text 7A1420 0 -20 38 ТОҚТА; text 7A1420 0 22 38 СТОП
+
+3.18.1 ring; line 14 101010 -20 58 -20 -28 -16 -32 32 -32; head 101010 22 -32 61 -32 23; line 15 E02020 -61 -61 61 61
+1.23 warn; man 000000 -10 6 60; line 7 000000 -14 14 26 46; bar 000000 14 48 46 62; bar 000000 22 38 38 50
+4.2.3 blue; line 18 FFFFFF 0 -56 0 -20 -34 14; line 18 FFFFFF 0 -20 34 14; head FFFFFF -32 12 -54 36 32; head FFFFFF 32 12 54 36 32

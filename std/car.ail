@@ -645,6 +645,15 @@ fn _build(c Car, color, form, which)
   push(c._plate, add(m, put(_plate_of(c), 0, _end_y(c, 0, low, true), _end_z(c, 0, low, true) + 0.012 + up)))
   tail = gate if c._gate else m
   push(c._plate, add(tail, turn(put(_plate_of(c), 0, _end_y(c, 0, back, false) - (gate.y if c._gate else 0.0), _end_z(c, 0, back, false) - 0.012 - (gate.z if c._gate else 0.0)), 0, 180, 0)))
+  if _shell and _fine > 0.4 and c._h < 1.9
+    # The boot handle, the dark return of its lip, and two unlit reflectors.
+    lip = min(0.86, back + 0.155)
+    _dark(_end_piece(c, m, false, -0.35, 0.35, lip - 0.035, lip, 0.014, 2, 9, 0x272528, 0, 0, 0))
+    _chrome(_end_piece(c, m, false, -0.36, 0.36, lip, lip + 0.032, 0.016, 2, 9, 0xBCC0C2, 0, 0, 0))
+    for f in [-1.0, 1.0]
+      _end_piece(c, m, false, 0.7 * f - 0.085, 0.7 * f + 0.085, 0.24, 0.29, 0.012, 2, 5, 0x711311, 0, 0, 0).shine = 0.8
+    end
+  end
   # below
   _dark(add(m, put(box(c._w - 0.50, 0.12, c._l - 0.7, 0x141516), 0, c._low + 0.04, 0)))
   p = add(m, turn(put(cylinder(0.032, 0.18, 0x8A8C90), c._w * 0.28, c._low + 0.03, -half + 0.12), 90, 0, 0))
@@ -1271,12 +1280,23 @@ struct _Light
   far Model
   numbers f64[]                      # x of the wheels, z of the axles, their radius
   size f64[]
+  seat f64[]                         # of the driver: height, floor, place
 end
 global _light_ones _Light[]
 global _others fn(str) Car
 # For modules with vehicles of their own, such as std/lorry: gives a Car of parts for a kind that is not known here, or null. Its fields: model _l _w _h _r,
 # _front _rear (z of the axles that turn; _further for more; _small _fat _tread for a tractor), _lens (lamps in front 2, behind 2, blinkers left right left right, the third brake lamp), _painted
 fn more_cars3d(f fn(str) Car): _others = f
+
+# A driver in a light car, close to the door: behind its dark glass nothing is seen of who sits there but an arm out of the window
+fn sit_in_light(p Person, m Model, kind str)
+  for l in _light_ones
+    if l.kind != kind: continue
+    board(p, m, 0.56, l.seat[1], l.seat[2], 0)
+    p.seat = (l.seat[0] + 0.02 - l.seat[1]) / p.size
+    act(p, "drive")
+  end
+end
 
 fn car_size(kind str) f64[]
   if _light_ones != null
@@ -1340,6 +1360,7 @@ fn _light_mesh(kind str, fine f64, l _Light) Model
   x = c._w / 2 - 0.135
   l.numbers = [x, c._front, c._rear, c._r]
   l.size = [c._l, c._w, c._h]
+  l.seat = [_seat_y(c), c._low + 0.05, _seat_z(c)]
   place_alone3d(c.model)
   d = new f32[0]
   a = new f32[0]
@@ -1348,7 +1369,7 @@ fn _light_mesh(kind str, fine f64, l _Light) Model
   for k in 4
     small = k < 2 and c._small > 0.0
     r = c._small if small else c._r
-    _round_wheel(d, a, x * (1.0 if k % 2 == 0 else -1.0), r, c._front if k < 2 else c._rear, r, fat * (0.7 if small else 1.0) / 2, 0 if small else 1 if k < 2 else 2, 16 if fine > 0.4 and c._fat == 0.0 else 26 if fine > 0.4 else 9)
+    _round_wheel(d, a, x * (1.0 if k % 2 == 0 else -1.0), r, c._front if k < 2 else c._rear, r, fat * (0.7 if small else 1.0) / 2, 0 if small else 1 if k < 2 else 2, 24 if fine > 0.4 and c._fat == 0.0 else 26 if fine > 0.4 else 9)
   end
   if c._tread != null
     _axle = 2
@@ -1415,6 +1436,24 @@ fn _melt(c Car, m Model, what, d f32[], a f32[], fine f64)
     for p in c._painted: if p == m: k = 1
     t = place_of3d(m)
     n = len(s) / 6
+    # The lamp shader supplies its own colour. Use the two lower bytes for lens
+    # coordinates, from the centre of the vehicle outwards and from bottom to top.
+    lens = (k == 3 or k == 4) and c._look != null
+    lx = 100.0
+    ly = 100.0
+    hx = 0.0
+    hy = -100.0
+    if lens
+      for i in n
+        xx = abs(s[i * 6])
+        yy = s[i * 6 + 1]
+        lx = min(lx, xx)
+        hx = max(hx, xx)
+        ly = min(ly, yy)
+        hy = max(hy, yy)
+      end
+      lens = hx - lx > 0.03 and hy - ly > 0.03
+    end
     flat = k * 64.0 + floor(min(m.shine, 1.0) * 15 + 0.5) * 2 + (1.0 if m.metal > 0.5 else 0.0)
     for i in n
       o = i * 6
@@ -1431,7 +1470,13 @@ fn _melt(c Car, m Model, what, d f32[], a f32[], fine f64)
       push(d, nx * e)
       push(d, ny * e)
       push(d, nz * e)
-      push(a, float(m.color) if k != 9 else (0.0 if x < 0.0 else 1.0) + (0.0 if y > 0.0 else 2.0))
+      if lens
+        push(a, floor((abs(x) - lx) * 255.0 / (hx - lx) + 0.5) * 256.0 + floor((y - ly) * 255.0 / (hy - ly) + 0.5))
+      elif k == 9
+        push(a, (0.0 if x < 0.0 else 1.0) + (0.0 if y > 0.0 else 2.0))
+      else
+        push(a, float(m.color))
+      end
       push(a, flat)
       push(a, _axle)
     end
