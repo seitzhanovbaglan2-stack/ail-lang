@@ -25,6 +25,11 @@ fn files()
   renaming = -1
   let menu_at = -1
   reload = true
+  cut = false                                    # held_path is to go away from there
+  let all_ Found[] = null                        # what is in the folder; `list` is what is shown of it
+  only = new_edit("", true)                      # a part of the names to show
+  let sought = ""
+  order = 0                                      # 0 name, 1 date, 2 size; + 10: backwards
   while u.wait()
     s = u.s
     if reload
@@ -38,6 +43,8 @@ fn files()
         end
       end
       reload = false
+      all_ = list
+      if list != null: list = _in_order(all_, lower(sought), order)
       if chosen >= (len(list) if list != null else 0): chosen = -1
       if u.field != address_: address_.set_value(place if place != "" else "Бұл компьютер")
       w.rename(path_name(place) if path_name(place) != "" else place if place != "" else "Бұл компьютер")
@@ -49,7 +56,14 @@ fn files()
     if u.icon_button(10, 8, 32, "folder_up") or u.key != null and u.key.code == 8 and u.field == null
       if place != "": go = "" if len(place) <= 3 else path_folder(place)
     end
-    typed = u.line_edit(address_, 52, 9, w.width - 64 - 8, 30)          # this Enter is not for the chosen file
+    if u.line_edit(only, w.width - 178, 9, 166, 30, "Осы бумадан іздеу"): u.field = null
+    if only.value() != sought and place != ""
+      sought = only.value()
+      chosen = -1
+      top_ = 0
+      if all_ != null: list = _in_order(all_, lower(sought), order)
+    end
+    typed = u.line_edit(address_, 52, 9, w.width - 64 - 8 - 176, 30)          # this Enter is not for the chosen file
     if typed
       go = address_.value()
       u.field = null
@@ -98,6 +112,22 @@ fn files()
       s.text(left + name_wide + 10, 56, SMALL, "Өзгертілген", look.faint)
       s.text_in(left + wide_ - 90, 54, 80, 18, SMALL, "Көлемі", look.faint, 2)
       s.fill(192, 74, w.width - 192, 1, look.line)
+      heads = [left + 34 + text_wide(SMALL, "Аты"), left + name_wide + 10 + text_wide(SMALL, "Өзгертілген"), left + wide_ - 8]
+      for i in 3                                 # a click on a title puts them in this order, a second one the other way round
+        hx = [left, left + name_wide + 4, left + wide_ - 90][i]
+        hw = [name_wide, 166, 84][i]
+        u.area(hx, 52, hw, 21, false)
+        if order % 10 == i
+          cx = heads[i] + 8
+          k = 3 if order >= 10 else -3
+          s.shape([(cx - 4) * 16, (64 - k) * 16, cx * 16, (64 + k) * 16, (cx + 4) * 16, (64 - k) * 16], look.faint)
+        end
+        if u.hit(hx, 52, hw, 21)
+          order = order + 10 if order == i else i
+          list = _in_order(all_, lower(sought), order)
+          chosen = -1
+        end
+      end
       rows = (w.height - 78 - 26) / 28
       if u.key != null and u.field == null and not typed
         k = u.key.code
@@ -108,6 +138,7 @@ fn files()
         elif k == 113 and chosen >= 0: action = "rename"
         elif k == 116: reload = true
         elif u.key.control and k == 'C' and chosen >= 0: action = "copy"
+        elif u.key.control and k == 'X' and chosen >= 0: action = "cut"
         elif u.key.control and k == 'V': action = "paste"
         if chosen < top_: top_ = max(chosen, 0)
         if chosen >= top_ + rows: top_ = chosen - rows + 1
@@ -139,10 +170,10 @@ fn files()
         s.text(left + name_wide + 10, y + 5, NORMAL, f.when, look.faint)
         if not f.folder: s.text_in(left + wide_ - 90, y, 80, 27, NORMAL, size_text(f.size), look.faint, 2)
       end
-      if len(list) == 0: s.text_in(192, 120, w.width - 192, 30, NORMAL, "Бұл бума бос", look.faint, 1)
+      if len(list) == 0: s.text_in(192, 120, w.width - 192, 30, NORMAL, "Бұл бума бос" if sought == "" else "Мұндай файл жоқ", look.faint, 1)
       if u.twice and chosen >= 0 and u.x > 192 and u.y > 76: action = "open"
       if u.right and u.x > 192
-        if chosen >= 0: open_menu(w, u.x, u.y, ["Ашу", "-", "Көшіру\tCtrl+C", off + "Атын өзгерту\tF2", off + "Жою\tDel"], 1)
+        if chosen >= 0: open_menu(w, u.x, u.y, ["Ашу", "-", "Көшіру\tCtrl+C", off + "Қиып алу\tCtrl+X", off + "Атын өзгерту\tF2", off + "Жою\tDel"], 1)
         else: open_menu(w, u.x, u.y, ["Жаңарту\tF5", "~Қою\tCtrl+V" if held_path == "" or off != "" else "Қою\tCtrl+V", "-", off + "Жаңа бума", off + "Жаңа мәтін файлы"], 2)
       end
       s.fill(191, w.height - 25, w.width - 191, 25, look.back)
@@ -150,10 +181,10 @@ fn files()
       s.text(left + 8, w.height - 20, SMALL, f"{len(list)} нысан" + (f",  таңдалды: {list[chosen].name}" if chosen >= 0 else ""), look.faint)
     end
     if u.command >= 0
-      if u.menu == 1: action = ["open", "", "copy", "rename", "delete"][u.command]
+      if u.menu == 1: action = ["open", "", "copy", "cut", "rename", "delete"][u.command]
       else: action = ["reload", "paste", "", "folder", "text"][u.command]
     end
-    if off != "" and (action == "paste" or action == "rename" or action == "delete" or action == "folder" or action == "text")
+    if off != "" and (action == "paste" or action == "cut" or action == "rename" or action == "delete" or action == "folder" or action == "text")
       toast("Бұл диск тек оқылады", "Windows дискісіндегі файлды C: дискісіне көшіріп алып өзгертіңіз", icon("disk", 24))
       action = ""
     end
@@ -163,10 +194,21 @@ fn files()
         if list[chosen].folder: go = path
         else: open_path(path)
       case "reload": reload = true
-      case "copy": held_path = path_in(place, list[chosen].name)
+      case "copy", "cut":
+        held_path = path_in(place, list[chosen].name)
+        cut = action == "cut"
       case "paste":
         if held_path != ""
-          _copy_path(held_path, _free(place, path_name(held_path)))
+          if not cut: _copy_path(held_path, _free(place, path_name(held_path)))
+          elif lower(path_folder(held_path)) != lower(place)
+            # what was moved goes away from its old place only if all of it came here
+            if starts(lower(place) + "\\", lower(held_path) + "\\"): toast("Буманы өзінің ішіне көшіруге болмайды", path_name(held_path), icon("warning", 24))
+            elif _copy_path(held_path, _free(place, path_name(held_path)))
+              if not delete_path(held_path): toast("Ескі орнынан жойылмады", held_path, icon("warning", 24))
+              held_path = ""
+              cut = false
+            end
+          end
           reload = true
         end
       case "rename":
@@ -194,6 +236,8 @@ fn files()
       chosen = -1
       renaming = -1
       top_ = 0
+      sought = ""
+      only.set_value("")
       reload = true
     end
     u.done()
@@ -212,16 +256,61 @@ fn _free(folder str, name str) str
   ret free_name(folder, name, "")
 end
 
-fn _copy_path(from str, to str)
+fn _in_order(all_ Found[], part str, order) Found[]
+  out = [f for f in all_ if part == "" or find(lower(f.name), part) >= 0]
+  if order == 0: ret out                         # they come by name
+  kind = order % 10
+  n = len(out)
+  step = 1                                       # folders stay before files
+  while step < n                                 # pairs, then fours, then eights... become one row
+    next = new Found[0]
+    for at in range(0, n, step * 2)
+      i = at
+      j = min(at + step, n)
+      mid = j
+      end_ = min(at + step * 2, n)
+      while i < mid or j < end_
+        first = j >= end_
+        if i < mid and j < end_
+          a = out[i]
+          b = out[j]
+          d = 0
+          if a.folder != b.folder: d = -1 if a.folder else 1
+          else
+            if kind == 1: d = -1 if a.when < b.when else 1 if b.when < a.when else 0
+            elif kind == 2: d = -1 if a.size < b.size else 1 if b.size < a.size else 0
+            else: d = -1 if lower(a.name) < lower(b.name) else 1
+            if order >= 10: d = -d
+          end
+          first = d <= 0
+        end
+        if first
+          push(next, out[i])
+          i += 1
+        else
+          push(next, out[j])
+          j += 1
+        end
+      end
+    end
+    out = next
+    step *= 2
+  end
+  ret out
+end
+
+fn _copy_path(from str, to str) bool             # true: all of it came
   list = list_folder(from)
   if list != null
-    if starts(lower(to) + "\\", lower(from) + "\\"): ret                 # a folder into itself
-    make_folder(to)
-    for f in list: _copy_path(path_in(from, f.name), path_in(to, f.name))
-    ret
+    if starts(lower(to) + "\\", lower(from) + "\\"): ret false                 # a folder into itself
+    good = make_folder(to)
+    for f in list: if not _copy_path(path_in(from, f.name), path_in(to, f.name)): good = false
+    ret good
   end
   data = read_all(from)
-  if data == null or not write_all(to, data): toast("Көшіру мүмкін болмады", path_name(from), icon("warning", 24))
+  if data != null and write_all(to, data): ret true
+  toast("Көшіру мүмкін болмады", path_name(from), icon("warning", 24))
+  ret false
 end
 
 fn open_folder(path str): start_with("Файлдар", files, path)
@@ -324,8 +413,8 @@ fn _save_notes(e Edit, path str) str
 end
 
 # A window to choose a file; "" if it was closed.
-fn choose_file(title str, saving bool, name str) str
-  place = "C:\\Documents"
+fn choose_file(title str, saving bool, name str, folder str = "C:\\Documents") str
+  place = folder
   if file_info(place) == null: make_folder(place)
   w = open_window(title, icon("folder", 48), 560, 400)
   w.bare = true
@@ -537,7 +626,8 @@ fn options()
   names = ["Безендіру", "Тіл және пернетақта", "Жүйе туралы"]
   pictures = ["picture", "notepad", "computer"]
   let samples = new Picture[0]
-  for i in 4: push(samples, wallpaper(i, 128, 80))
+  kinds = [5, 0, 1, 2, 3]
+  for i in kinds: push(samples, wallpaper(i, 88, 58))
   while u.wait()
     s = u.s
     s.text(24, 20, TITLE, "Параметрлер", look.text)
@@ -573,17 +663,18 @@ fn options()
           again = true
         end
       end
-      _card(s, x, 212, wide_, 140)
+      _card(s, x, 212, wide_, 124)
       s.text(x + 18, 224, NORMAL, "Тұсқағаз", look.text)
-      now = int(settings.get("wallpaper", "1"))
-      for i in 4
-        px = x + 18 + i * 134
-        if px + 128 > x + wide_: break
-        s.copy(samples[i], 0, 0, 122, 80, px, 250)
-        if i == now: s.ring(px - 3, 247, 128, 86, 5, look.accent, 2)
-        s.text_in(px, 332, 122, 18, SMALL, ["Күндізгі дала", "Кешкі дала", "Түнгі дала", "Көк гүл"][i], look.faint, 1)
-        if u.hit(px, 250, 122, 80)
-          keep_setting("wallpaper", str(i))
+      now = int(settings.get("wallpaper", "5"))
+      for i, kind in kinds
+        px = x + 18 + i * 97
+        if px + 90 > x + wide_: break
+        s.copy(samples[i], 0, 0, 88, 58, px, 250)
+        if kind == now: s.ring(px - 3, 247, 94, 64, 5, look.accent, 2)
+        s.text_in(px - 4, 311, 96, 18, SMALL, ["Қара", "Күндізгі дала", "Кешкі дала", "Түнгі дала", "Көк гүл"][i], look.faint, 1)
+        u.area(px, 250, 88, 58)
+        if u.hit(px, 250, 88, 58)
+          keep_setting("wallpaper", str(kind))
           again = true
         end
       end
@@ -598,7 +689,25 @@ fn options()
           again = true
         end
       end
-      s.text(x + 4, 232, NORMAL, "Тілді ауыстыру: Alt + Shift немесе Win + Бос орын", look.faint)
+      s.text(x + 4, 228, NORMAL, "Тілді ауыстыру: Alt + Shift немесе Win + Бос орын", look.faint)
+      _card(s, x, 260, wide_, 82)
+      s.text(x + 18, 272, NORMAL, "Тінтуірдің жылдамдығы", look.text)
+      s.text(x + 18, 308, SMALL, "баяу", look.faint)
+      for i in 7
+        px = x + 64 + i * 42
+        u.area(px, 300, 38, 28)
+        if i + 1 < 7: s.fill(px + 19, 313, 42, 2, look.line)
+        s.disc(px + 9 if i + 1 == mouse_speed else px + 13, 304 if i + 1 == mouse_speed else 308, 20 if i + 1 == mouse_speed else 12, look.accent if i + 1 == mouse_speed else look.faint)
+        if u.hit(px, 300, 38, 28)
+          set_mouse_speed(i + 1)
+          keep_setting("mouse", str(i + 1))
+        end
+      end
+      s.text(x + 364, 308, SMALL, "жылдам", look.faint)
+      _card(s, x, 352, wide_, 58)
+      s.text(x + 18, 364, NORMAL, "Экран пернетақтасы", look.text)
+      s.text(x + 18, 383, SMALL, "Тақтадағы тілдің сол жағындағы белгіше де ашады", look.faint)
+      if u.button(x + wide_ - 130, 365, 114, 32, "Ашу / жабу") and on_keyboard != null: on_keyboard()
     else
       _card(s, x, 62, wide_, 280)
       s.put(icon("start", 48), x + 20, 80)
@@ -629,7 +738,7 @@ fn _mouse_text() str
 end
 
 const SYSTEM_NAME = "Шаңырақ"
-const VERSION = "1.0"
+const VERSION = "1.1"
 
 fn _card(s Picture, x, y, wide_, high)
   s.round(x, y, wide_, high, 6, look.card)
@@ -716,37 +825,6 @@ fn close_windows_of(t Task)
 end
 
 # --- pictures ---
-fn pictures()
-  path = _what()
-  if path == "": path = choose_file("Суретті ашу", false, "")
-  if path == "": ret
-  data = read_all(path)
-  p = read_picture(data) if data != null else null
-  if p == null
-    ask("Суреттер", f"\"{path_name(path)}\" суретін оқу мүмкін болмады.", ["Жарайды"], "error")
-    ret
-  end
-  w = open_window(path_name(path), icon("picture", 48), min(max(p.width + 40, 360), 900), min(max(p.height + 40, 280), 600))
-  w.program = "Суреттер"
-  u = new_ui(w)
-  while u.wait()
-    s = u.s
-    s.fill(0, 0, w.width, w.height, 0x1E1E1E if look.dark else 0xE9ECF0)
-    a = p.width
-    b = p.height
-    if a > w.width - 20
-      b = b * (w.width - 20) / a
-      a = w.width - 20
-    end
-    if b > w.height - 20
-      a = a * (w.height - 20) / b
-      b = w.height - 20
-    end
-    s.put_sized(p, (w.width - a) / 2, (w.height - b) / 2, max(a, 1), max(b, 1))
-    u.done()
-  end
-end
-
 # --- a game ---
 fn snake_game()
   w = open_window("Жылан", icon("snake", 48), 480, 420)
@@ -835,15 +913,12 @@ fn start_apps()
   add_app("Терминал", "terminal", terminal)
   add_app("Параметрлер", "settings", options)
   add_app("Тапсырмалар", "tasks", task_list)
-  add_app("Суреттер", "picture", pictures)
   add_app("Жылан", "snake", snake_game)
   openers.set("folder", open_folder)
   for end_ in ["txt", "md", "ail", "ini", "log", "json", "xml", "c", "py", "java", "sh", "nsh", "csv"]: openers.set(end_, p => _open_notes(p))
-  for end_ in ["png", "bmp"]: openers.set(end_, p => _open_picture(p))
 end
 
 fn _open_notes(path str): start_with("Блокнот", notes, path)
-fn _open_picture(path str): start_with("Суреттер", pictures, path)
 
 # --- terminal ---
 global run_place = ""                            # the folder the terminal is in

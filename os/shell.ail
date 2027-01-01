@@ -67,7 +67,9 @@ end
 
 fn use_look()                                    # after the settings changed
   set_look(settings.get("dark", "0") == "1", int(settings.get("accent", str(0x0067C0))))
-  p = wallpaper(int(settings.get("wallpaper", "1")), desk_width, desk_height)
+  kind = int(settings.get("wallpaper", "5"))
+  p = on_own_wallpaper() if kind == 4 and on_own_wallpaper != null else null
+  if p == null: p = wallpaper(kind if kind >= 0 and kind < 4 else 5, desk_width, desk_height)
   _bar = new_picture(desk_width, BAR_HIGH)
   _bar.copy(p, 0, desk_height - BAR_HIGH, desk_width, BAR_HIGH, 0, 0)
   _bar.soften(14)
@@ -77,6 +79,9 @@ fn use_look()                                    # after the settings changed
   find_icons()
 end
 
+global on_own_wallpaper fn() Picture
+global on_clock fn()
+global on_keyboard fn()
 global _clean Picture                            # the wallpaper without icons
 
 # --- programs ---
@@ -188,16 +193,19 @@ fn _draw_bar(s Picture)
   s.text_in(desk_width - 96, y + 6, 78, 18, NORMAL, time_now(), look.text, 2)
   s.text_in(desk_width - 96, y + 24, 78, 18, NORMAL, f"{pad_zeros(str(c.day), 2)}.{pad_zeros(str(c.month), 2)}.{c.year}", look.text, 2)
   s.text_in(desk_width - 142, y + 4, 42, 40, NORMAL, layouts[layout].name, look.text, 1)
+  if _bar_hot == 1003: s.round(desk_width - 184, y + 4, 40, 40, 5, light, if_(look.dark, 18, 110))
+  s.put(icon("keyboard", 22), desk_width - 175, y + 13)
   s.fill(desk_width - 5, y + 14, 1, 20, look.faint)
 end
 
 fn if_(a bool, b, c) i32 = b if a else c
 
-fn _bar_at(x, y) i32                             # 0 start, 1.. a program, 1000 clock, 1001 language, 1002 the end, -1 nothing
+fn _bar_at(x, y) i32                             # 0 start, 1.. a program, 1000 clock, 1001 language, 1002 the end, 1003 keyboard, -1 nothing
   if y < desk_height - BAR_HIGH: ret -1
   if x >= desk_width - 8: ret 1002
   if x >= desk_width - 96: ret 1000
   if x >= desk_width - 142: ret 1001
+  if x >= desk_width - 186: ret 1003
   i = (x - _bar_start()) / 44
   if x < _bar_start() or i > len(_items): ret -1
   ret i
@@ -243,7 +251,7 @@ fn close_start()
 end
 
 # The programs of the system, in the order of start_apps, are also found with letters of the other keyboard.
-const _ENGLISH = ["files explorer", "notepad", "calculator", "terminal cmd", "settings", "task manager", "pictures photos", "snake"]
+const _ENGLISH = ["files explorer", "notepad", "calculator", "terminal cmd", "settings", "task manager", "snake", "pictures photos", "paint draw", "clock calendar timer", "mines minesweeper", "on-screen keyboard"]
 
 fn _found_apps() App[]
   if _query == "": ret apps
@@ -428,7 +436,7 @@ fn file_picture(name str, folder bool, size) Picture
     case "ipa": ret icon("ios", size)
     case "elf", "run": ret icon("linux", size)
     case "txt", "md", "ail", "ini", "log", "json", "xml", "c", "py", "java", "sh": ret icon("notepad", size)
-    case "png", "bmp", "ppm": ret icon("picture", size)
+    case "png", "bmp", "jpg", "jpeg", "gif", "ppm": ret icon("picture", size)
     case "wav", "mp3": ret icon("music", size)
   end
   ret icon("file", size)
@@ -497,6 +505,8 @@ fn _desk_mouse(kind, x, y, button) bool
       if at == 0: toggle_start()
       elif at == 1001: next_layout()
       elif at == 1002: show_desktop()
+      elif at == 1000 and on_clock != null: on_clock()
+      elif at == 1003 and on_keyboard != null: on_keyboard()
       elif at > 0 and at <= len(_items) and button == 1: _bar_click(_items[at - 1])
       elif at > 0 and at <= len(_items) and button == 2: _bar_menu(_items[at - 1], x)
     end
@@ -531,7 +541,8 @@ fn _desk_chosen(n)
       write_all(free_name(DESKTOP, "Жаңа мәтін", ".txt"), "")
       find_icons()
     case 5:
-      keep_setting("wallpaper", str((int(settings.get("wallpaper", "1")) + 1) % 4))
+      now = int(settings.get("wallpaper", "5"))
+      keep_setting("wallpaper", str(now + 1 if now < 3 else 5 if now == 3 else 0))
       use_look()
     case 6: start_app(app_named("Параметрлер"))
   end

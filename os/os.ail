@@ -1,6 +1,6 @@
 # Shangyraq, an operating system written in AIL: a desktop like that of Windows, and programs made for Windows, Android, Linux and iOS.
 # Try it and build it with os/make/build.py; README.md tells how it works.
-use "std/os" "std/map" "cpu" "gfx" "icons" "input" "mice" "disk" "desk" "shell" "apps" "open" "win"
+use "std/os" "std/map" "cpu" "gfx" "icons" "input" "mice" "disk" "desk" "shell" "apps" "extra" "open" "win"
 
 fn _order(what str)
   if what == "off": shutdown()
@@ -109,6 +109,7 @@ on_key_mouse = _key_mouse_changed
 on_system_fault = _broken
 on_task_fault = _message
 start_apps()
+start_extra()
 start_openers()
 find_apps()
 use_look()

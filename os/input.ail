@@ -218,6 +218,16 @@ fn letter_code(s str, at) i32                    # the number of its letter `at`
   ret c
 end
 
+fn key_of_letter(at) i32                         # what Windows calls the key of letter `at`
+  if at < 24 and at >= 22 or at == 10 or at == 11: ret [189, 187, 219, 221][at - 10 if at < 12 else at - 20]
+  if at < 10: ret int("1234567890"[at])
+  if at < 22: ret int("QWERTYUIOP"[at - 12])
+  if at < 33: ret int("ASDFGHJKL"[at - 24])
+  if at < 36: ret [186, 222, 220][at - 33]
+  if at < 43: ret int("ZXCVBNM"[at - 36])
+  ret [188, 190, 191][at - 43]
+end
+
 fn _long(c) i32 = 1 if c < 0xC0 else 2 if c < 0xE0 else 3 if c < 0xF0 else 4
 
 fn _code(scan, extended bool) i32                # the number that Windows gives a key
@@ -343,29 +353,41 @@ fn _mouse_byte(byte, on_mouse fn(i32, i32, i32, i32))
   first = _packet[0]
   dx = _packet[1] - (256 if first & 16 != 0 else 0)
   dy = _packet[2] - (256 if first & 32 != 0 else 0)
-  if abs(dx) + abs(dy) > 12                      # faster when moved fast
-    dx = dx * 3 / 2
-    dy = dy * 3 / 2
-  end
   wheel = 0
   if _packet_size == 4
     wheel = _packet[3] & 15
     if wheel > 7: wheel -= 16
   end
   if dx != 0 or dy != 0: mice_moved = true
-  _moved(mouse_x + dx, mouse_y - dy, first & 7, -wheel, on_mouse)
+  _pushed(dx, -dy, first & 7, -wheel, on_mouse)
 end
 
 global _on_mouse fn(i32, i32, i32, i32)
 global _on_key fn(Key)
 global _shown_once = false
 
+global mouse_speed = 4                           # 1..7
+global _speed = 100                              # percent
+global _rest_x = 0
+global _rest_y = 0
+
+fn set_mouse_speed(n)
+  mouse_speed = min(max(n, 1), 7)
+  _speed = [40, 60, 80, 100, 140, 190, 260][mouse_speed - 1]
+end
+
+fn _pushed(x, y, buttons, wheel, on_mouse fn(i32, i32, i32, i32))      # a movement; what is less than a point counts the next time
+  k = _speed * 3 / 2 if abs(x) + abs(y) > 12 else _speed              # faster when moved fast
+  a = _rest_x + x * k
+  b = _rest_y + y * k
+  _rest_x = a % 100
+  _rest_y = b % 100
+  _moved(mouse_x + a / 100, mouse_y + b / 100, buttons, wheel, on_mouse)
+end
+
 fn _mouse_told(x, y, buttons, wheel, still bool)
   if still: _moved(int(i64(x) * _wide / 65535), int(i64(y) * _high / 65535), buttons, wheel, _on_mouse)
-  else
-    fast = abs(x) + abs(y) > 12
-    _moved(mouse_x + (x * 3 / 2 if fast else x), mouse_y + (y * 3 / 2 if fast else y), buttons, wheel, _on_mouse)
-  end
+  else: _pushed(x, y, buttons, wheel, _on_mouse)
 end
 
 # --- the mouse by keys: Win + M, or F12 as long as no mouse has moved ---
@@ -540,13 +562,15 @@ fn _firmware_keys(on_key fn(Key))
       end
       if letter >= 32
         us = layouts[2]
-        for at in 45                             # the same key in the layout of now
+        for at in 46                             # the same key in the layout of now
           if letter_code(us.plain, at) == letter
             letter = letter_code(layouts[layout].plain, at)
+            code = key_of_letter(at)             # not the number of the letter: that of "." is the key Delete
             break
           end
           if letter_code(us.shifted, at) == letter
             letter = letter_code(layouts[layout].shifted, at)
+            code = key_of_letter(at)
             break
           end
         end

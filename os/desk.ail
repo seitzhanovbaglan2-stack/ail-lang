@@ -74,6 +74,7 @@ struct Window
   hand i32                                       # the pointer over it; -1: as set_hand said
   front Window                                   # one that has to stay before it: a question of its program
   quiet bool                                     # an `above` one that takes no keys and stays when something else is pressed
+  stays bool                                     # the keyboard on the screen: over everything, and a press on it closes no menu
 end
 
 struct Look
@@ -561,7 +562,7 @@ fn new_mailbox() Mailbox = Mailbox(new Event[0], current)
 
 fn new_window(title str, picture Picture, width, height, frame, box Mailbox) Window
   _numbers += 4
-  w = Window(_numbers, title, picture, 0, 0, width, height, new_picture(width, height), box, frame, false, false, false, false, 0, 0, 0, 0, 200, 120, false, false, false, "", false, 0, null, -1, null, false)
+  w = Window(_numbers, title, picture, 0, 0, width, height, new_picture(width, height), box, frame, false, false, false, false, 0, 0, 0, 0, 200, 120, false, false, false, "", false, 0, null, -1, null, false, false)
   w.face.fill(0, 0, width, height, look.back)
   ret w
 end
@@ -586,7 +587,9 @@ end
 fn show_window(w Window)
   if w.shown: ret
   w.shown = true
-  push(windows, w)
+  n = len(windows)
+  while n > 0 and not w.stays and windows[n - 1].stays: n -= 1
+  windows = windows[:n] + [w] + windows[n:]
   if not w.above: focus_on(w)
   _touch_window(w)
   _windows_changed()
@@ -875,7 +878,9 @@ end
 
 fn _pressed(x, y, button)
   w = window_at(x, y)
+  on_board = w != null and w.stays
   for m in windows                               # a click elsewhere closes menus
+    if on_board: break
     if m.above and m != w and m.number != 0 and not m.quiet: send(m, Event(BLUR, m, 0, 0, 0, null, 0, 0))
   end
   if _over_toast(x, y): ret
@@ -1000,6 +1005,8 @@ fn _stretch(x, y)
   elif _edges & 8 != 0: height = max(height + dy, w.least_height)
   _set_place(w, left, top, width, height)
 end
+
+fn press_key(k Key): _key(k)                     # as if it had come from the keyboard
 
 fn _key(k Key)
   if on_desk_key != null

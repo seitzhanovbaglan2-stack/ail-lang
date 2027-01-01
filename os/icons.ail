@@ -223,6 +223,27 @@ fn _draw_icon(p _Pen, name str)
     case "power"
       hoop(p, 24, 25, 14, 4, 0xFFFFFF, 125, 415)
       line(p, 24, 8, 24, 22, 4, 0xFFFFFF)
+    case "clock"
+      _tile(p, 0x33435C, 0x1B2638)
+      ball(p, 8, 8, 32, 0xFFFFFF)
+      line(p, 24, 24, 24, 14, 3, 0x1B2638)
+      line(p, 24, 24, 31, 28, 3, 0x1B2638)
+      ball(p, 22, 22, 4, 0xE5484D)
+    case "mine"
+      _tile(p, 0x9FB4CC, 0x6B829E)
+      for i in 4
+        angle = float(i) * 0.7853981
+        x = int(cos(angle) * 15.0)
+        y = int(sin(angle) * 15.0)
+        line(p, 24 - x, 24 - y, 24 + x, 24 + y, 3, 0x1B1B1B)
+      end
+      ball(p, 13, 13, 22, 0x1B1B1B)
+      ball(p, 18, 17, 6, 0xFFFFFF)
+    case "keyboard"
+      box(p, 3, 11, 42, 27, 5, 0x5B6B7E)
+      box(p, 5, 13, 38, 23, 3, 0xF4F7FA)
+      for i in 12: box(p, 8 + i % 6 * 6, 16 + i / 6 * 6, 4, 4, 1, 0x5B6B7E)
+      box(p, 14, 29, 20, 4, 1, 0x5B6B7E)
     case "search"
       hoop(p, 20, 20, 11, 4, 0x808A96)
       line(p, 29, 29, 39, 39, 5, 0x808A96)
@@ -262,8 +283,9 @@ fn _yurt(s Picture, x, y, w, night bool, scale)
   s.fill(x - w / 12, y - h * 4 / 5, w / 6, h * 4 / 5, 0xFFC765 if night else 0x8A3A2A)
 end
 
-fn wallpaper(kind, width, height) Picture        # 0 day, 1 sunset, 2 night, 3 plain blue
+fn wallpaper(kind, width, height) Picture        # 0 day, 1 sunset, 2 night, 3 plain blue, 5 black (4 is the user's own)
   s = new_picture(width, height)
+  if kind == 5: ret s                            # it is all zeros
   tops = [0x2F86D6, 0x2B2F6B, 0x070B1E, 0x0B2A5C]
   lows = [0xCFEAFB, 0xF6A36B, 0x24386B, 0x2A78C8]
   horizon = height * 68 / 100

@@ -1,0 +1,714 @@
+# Reads photos: .jpg, both plain ones and those that come in several passes (progressive); also turned as the camera was held.
+#   p = read_jpeg(bytes)         a Picture, or null if it is broken or of a rare kind; with more than 16 million points it comes smaller
+# A picture is cut into squares of 8 x 8 points. Each is kept as 64 waves, and most of them are zero: first the codes are read, then the waves
+# are added up, then the two color planes, which are mostly kept in half the size, are made as large as the light one.
+use "cpu" "gfx"
+
+struct _Plane                                    # light, blue, red
+  name i32
+  h i32                                          # how many squares across and down in a group
+  v i32
+  table i32
+  wide i32                                       # squares in a row, and rows
+  high i32
+  across i32                                     # those that hold a part of the picture
+  down i32
+  width i32                                      # points that count
+  height i32
+  points ptr
+  waves ptr                                      # for the kind with several passes: 64 x 2 bytes for a square
+  last i32
+  dc i32
+  ac i32
+end
+
+struct _Codes
+  fast i32[]                                     # by the next 9 bits: length << 8 | letter, 0: a longer one
+  most i32[]                                     # the largest code of each length, -1: none
+  offset i32[]
+  letters i32[]
+end
+
+struct _Photo
+  d ptr
+  size i32
+  at i32
+  hold i64
+  many i32
+  planes _Plane[]
+  tables i32[][]
+  dc _Codes[]
+  ac _Codes[]
+  several bool
+  width i32
+  height i32
+  most_h i32
+  most_v i32
+  every i32                                      # groups between two marks where it begins anew
+  rest_ i32                                      # how many squares have nothing more in this pass
+  adobe i32
+  turned i32
+  square i32[]
+  work i32[]
+  side i32                                       # points that a square becomes: 8; 4 or 2 for huge photos, which saves memory
+  small ptr
+end
+
+fn _order_of_waves() i32[] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+  35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+global _ways i32[]
+
+fn _word(p ptr, at) i32 = p[at] << 8 | p[at + 1]
+
+fn read_jpeg(data str) Picture
+  let d ptr = data
+  n = len(data)
+  if n < 20: ret null
+  _ways = _order_of_waves()
+  g = new _Photo
+  g.d = d
+  g.size = n
+  g.planes = new _Plane[0]
+  g.tables = new i32[][4]
+  g.dc = new _Codes[4]
+  g.ac = new _Codes[4]
+  g.adobe = -1
+  g.turned = 1
+  g.square = new i32[64]
+  g.work = new i32[64]
+  g.side = 8
+  g.small = pixels(64)
+  at = 2
+  seen = false
+  while at + 4 <= n
+    if d[at] != 0xFF                             # something between: look for the next mark
+      at += 1
+      continue
+    end
+    kind = int(d[at + 1])
+    if kind == 0xFF
+      at += 1
+      continue
+    end
+    if kind == 0 or kind == 1 or kind >= 0xD0 and kind <= 0xD8
+      at += 2
+      continue
+    end
+    if kind == 0xD9: break
+    long_ = _word(d, at + 2)
+    from = at + 4
+    to = at + 2 + long_
+    if long_ < 2 or to > n: break
+    at = to
+    switch kind
+      case 0xC0, 0xC1, 0xC2:
+        if len(g.planes) > 0: break
+        g.several = kind == 0xC2
+        if not _plan(g, from, to): ret null
+      case 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF: ret null
+      case 0xC4: if not _read_codes(g, from, to): ret null
+      case 0xDB: _read_tables(g, from, to)
+      case 0xDD: if to - from >= 2: g.every = _word(d, from)
+      case 0xE1: _look_how_held(g, from, to)
+      case 0xEE: if to - from >= 12 and data[from:from + 5] == "Adobe": g.adobe = d[from + 11]
+      case 0xDA
+        if len(g.planes) == 0: ret null
+        g.at = to
+        if not _pass(g, from, to): ret null
+        seen = true
+        at = g.at
+    end
+  end
+  if not seen: ret null
+  if g.several: _add_all(g)
+  ret _turn(_colors(g), g.turned)
+end
+
+fn _plan(g _Photo, from, to) bool                # sizes
+  d = g.d
+  if to - from < 6: ret false
+  if d[from] != 8: ret false
+  g.height = _word(d, from + 1)
+  g.width = _word(d, from + 3)
+  n = int(d[from + 5])
+  if n != 1 and n != 3 and n != 4 or to - from < 6 + n * 3: ret false
+  if g.width == 0 or g.height == 0 or i64(g.width) * g.height > 250000000: ret false
+  all_ = g.width * g.height
+  if g.several and all_ > 40000000: ret false
+  g.side = 8 if all_ <= 16000000 else 4 if all_ <= 64000000 else 2
+  for i in n
+    p = new _Plane
+    p.name = d[from + 6 + i * 3]
+    p.h = d[from + 7 + i * 3] >> 4
+    p.v = d[from + 7 + i * 3] & 15
+    p.table = d[from + 8 + i * 3] & 3
+    if p.h < 1 or p.h > 4 or p.v < 1 or p.v > 4: ret false
+    if n == 1
+      p.h = 1
+      p.v = 1
+    end
+    g.most_h = max(g.most_h, p.h)
+    g.most_v = max(g.most_v, p.v)
+    push(g.planes, p)
+  end
+  groups = (g.width + 8 * g.most_h - 1) / (8 * g.most_h)
+  rows = (g.height + 8 * g.most_v - 1) / (8 * g.most_v)
+  g.width = (g.width * g.side + 7) / 8
+  g.height = (g.height * g.side + 7) / 8
+  for p in g.planes
+    p.wide = groups * p.h
+    p.high = rows * p.v
+    p.width = (g.width * p.h + g.most_h - 1) / g.most_h
+    p.height = (g.height * p.v + g.most_v - 1) / g.most_v
+    p.across = (p.width + g.side - 1) / g.side
+    p.down = (p.height + g.side - 1) / g.side
+    p.points = pixels(p.wide * p.high * g.side * g.side)
+    if g.several
+      p.waves = pixels(p.wide * p.high * 128)
+      clear_bytes(p.waves, i64(p.wide * p.high * 128))
+    else: fill_gray(p.points, p.wide * p.high * g.side * g.side)
+  end
+  ret true
+end
+
+fn fill_gray(p ptr, n)                           # what a broken file leaves out
+  for i in n / 4: store(p + i * 4, 0x80808080)
+end
+
+fn _read_tables(g _Photo, from, to)
+  at = from
+  while at < to
+    kind = int(g.d[at])
+    at += 1
+    wide_ = kind >> 4 != 0
+    if at + (128 if wide_ else 64) > to: ret
+    t = new i32[64]
+    for i in 64
+      t[_ways[i]] = _word(g.d, at) if wide_ else int(g.d[at])
+      at += 2 if wide_ else 1
+    end
+    g.tables[kind & 3] = t
+  end
+end
+
+fn _read_codes(g _Photo, from, to) bool
+  at = from
+  while at + 17 <= to
+    kind = int(g.d[at])
+    n = 0
+    for i in 16: n += g.d[at + 1 + i]
+    if at + 17 + n > to or n > 256: ret false
+    c = _Codes(new i32[512], new i32[18], new i32[18], new i32[n])
+    for i in n: c.letters[i] = g.d[at + 17 + i]
+    code = 0
+    k = 0
+    for l in 1..17
+      many_ = int(g.d[at + l])
+      c.offset[l] = k - code
+      if code + many_ > 1 << l: ret false
+      for i in many_
+        if l <= 9
+          for j in 1 << 9 - l: c.fast[code << 9 - l | j] = l << 8 | c.letters[k]
+        end
+        code += 1
+        k += 1
+      end
+      c.most[l] = code - 1 if many_ > 0 else -1
+      code = code << 1
+    end
+    if kind >> 4 == 0: g.dc[kind & 3] = c
+    else: g.ac[kind & 3] = c
+    at += 17 + n
+  end
+  ret true
+end
+
+fn _look_how_held(g _Photo, from, to)            # the camera wrote it: 1 upright, 3 upside down, 6 and 8 on its side
+  d = g.d
+  if to - from < 20: ret
+  if d[from] != 'E' or d[from + 1] != 'x' or d[from + 2] != 'i' or d[from + 3] != 'f': ret
+  base = from + 6
+  small = d[base] == 'I'
+  at = base + _four_of(d, base + 4, small)
+  if at < base or at + 2 > to: ret
+  n = _two_of(d, at, small)
+  for i in n
+    e = at + 2 + i * 12
+    if e + 12 > to: ret
+    if _two_of(d, e, small) == 0x112
+      v = _two_of(d, e + 8, small)
+      if v >= 1 and v <= 8: g.turned = v
+      ret
+    end
+  end
+end
+
+fn _two_of(d ptr, at, small bool) i32 = d[at] | d[at + 1] << 8 if small else d[at] << 8 | d[at + 1]
+fn _four_of(d ptr, at, small bool) i32
+  a = _two_of(d, at, small)
+  b = _two_of(d, at + 2, small)
+  ret (b << 16 | a if small else a << 16 | b) & 0xFFFFFF
+end
+
+# --- bits ---
+fn _fill(g _Photo)
+  while g.many <= 48
+    b = 0
+    if g.at < g.size
+      b = int(g.d[g.at])
+      if b == 0xFF
+        if g.at + 1 < g.size and g.d[g.at + 1] == 0: g.at += 2
+        else: b = 0                              # a mark: nothing more comes before it
+      else: g.at += 1
+    end
+    g.hold = g.hold << 8 | i64(b)
+    g.many += 8
+  end
+end
+
+fn _take(g _Photo, n) i32
+  if n == 0: ret 0
+  if g.many < n: _fill(g)
+  g.many -= n
+  ret int(g.hold >> g.many) & (1 << n) - 1
+end
+
+fn _signed(g _Photo, n) i32                      # a number of n bits; those that begin with 0 are below zero
+  if n == 0: ret 0
+  v = _take(g, n)
+  ret v if v >> n - 1 != 0 else v - (1 << n) + 1
+end
+
+fn _letter_of(g _Photo, c _Codes) i32
+  if g.many < 16: _fill(g)
+  e = c.fast[int(g.hold >> g.many - 9) & 511]
+  if e != 0
+    g.many -= e >> 8
+    ret e & 255
+  end
+  for l in 10..17
+    code = int(g.hold >> g.many - l) & (1 << l) - 1
+    if c.most[l] >= 0 and code <= c.most[l]
+      g.many -= l
+      i = code + c.offset[l]
+      ret c.letters[i] if i >= 0 and i < len(c.letters) else 0
+    end
+  end
+  g.many -= 16
+  ret 0
+end
+
+# --- one pass over the picture ---
+fn _pass(g _Photo, from, to) bool
+  d = g.d
+  n = int(d[from])
+  if n < 1 or n > 4 or to - from < 4 + n * 2: ret false
+  list = new _Plane[0]
+  for i in n
+    for p in g.planes
+      if p.name == d[from + 1 + i * 2] and len(list) == i
+        p.dc = d[from + 2 + i * 2] >> 4 & 3
+        p.ac = d[from + 2 + i * 2] & 3
+        push(list, p)
+      end
+    end
+  end
+  if len(list) != n: ret false
+  first = int(d[from + 1 + n * 2])
+  last = min(int(d[from + 2 + n * 2]), 63)
+  high = d[from + 3 + n * 2] >> 4
+  low = d[from + 3 + n * 2] & 15
+  if not g.several
+    first = 0
+    last = 63
+    high = 0
+    low = 0
+  end
+  if first > last or first > 0 and n > 1 or low > 13: ret false
+  for p in list
+    if first == 0 and high == 0 and g.dc[p.dc] == null: ret false
+    if last > 0 and (first > 0 or not g.several) and g.ac[p.ac] == null: ret false
+  end
+  g.many = 0
+  g.hold = 0
+  g.rest_ = 0
+  for p in list: p.last = 0
+  one = list[0]
+  across = one.across if n == 1 else one.wide / one.h
+  rows = one.down if n == 1 else one.high / one.v
+  let left = g.every
+  for y in rows
+    for x in across
+      if g.every > 0 and left == 0
+        _next_mark(g)
+        for p in list: p.last = 0
+        left = g.every
+      end
+      left -= 1
+      if n == 1: _square(g, one, x, y, first, last, high, low)
+      else
+        for p in list
+          for j in p.v
+            for i in p.h: _square(g, p, x * p.h + i, y * p.v + j, first, last, high, low)
+          end
+        end
+      end
+    end
+    breathe()
+    if g.at >= g.size and g.many <= 0: break
+  end
+  # on to the next mark, over what was not read
+  while g.at + 1 < g.size
+    if d[g.at] == 0xFF and d[g.at + 1] != 0 and d[g.at + 1] != 0xFF and (d[g.at + 1] < 0xD0 or d[g.at + 1] > 0xD7): break
+    g.at += 1
+  end
+  ret true
+end
+
+fn _next_mark(g _Photo)
+  g.many = 0
+  g.hold = 0
+  g.rest_ = 0
+  at = g.at
+  while at + 1 < g.size
+    if g.d[at] == 0xFF and g.d[at + 1] != 0 and g.d[at + 1] != 0xFF
+      if g.d[at + 1] >= 0xD0 and g.d[at + 1] <= 0xD7: g.at = at + 2
+      ret                                        # another mark: the pass is over, only zeros come
+    end
+    at += 1
+  end
+end
+
+fn _square(g _Photo, p _Plane, x, y, first, last, high, low)
+  if g.several
+    _square_part(g, p, p.waves + (y * p.wide + x) * 128, first, last, high, low)
+    ret
+  end
+  q = g.square
+  for i in 64: q[i] = 0
+  t = g.tables[p.table]
+  if t == null: ret
+  p.last += _signed(g, _letter_of(g, g.dc[p.dc]) & 15)
+  q[0] = p.last * t[0]
+  c = g.ac[p.ac]
+  k = 1
+  flat = true
+  while k < 64
+    s = _letter_of(g, c)
+    n = s & 15
+    if n == 0
+      if s != 0xF0: break
+      k += 16
+      continue
+    end
+    k += s >> 4
+    if k > 63: break
+    w = _ways[k]
+    q[w] = _signed(g, n) * t[w]
+    flat = false
+    k += 1
+  end
+  _draw_square(g, p, x, y, flat)
+end
+
+fn _wave(p ptr, i) i32 = (p[i * 2] | p[i * 2 + 1] << 8 ^ 0x8000) - 0x8000
+
+fn _keep(p ptr, i, v)
+  p[i * 2] = v
+  p[i * 2 + 1] = v >> 8
+end
+
+fn _square_part(g _Photo, p _Plane, w ptr, first, last, high, low)
+  if first == 0
+    if high == 0
+      p.last += _signed(g, _letter_of(g, g.dc[p.dc]) & 15)
+      _keep(w, 0, p.last << low)
+    elif _take(g, 1) != 0: _keep(w, 0, _wave(w, 0) | 1 << low)
+    ret
+  end
+  c = g.ac[p.ac]
+  if high == 0
+    if g.rest_ > 0
+      g.rest_ -= 1
+      ret
+    end
+    k = first
+    while k <= last
+      s = _letter_of(g, c)
+      n = s & 15
+      r = s >> 4
+      if n == 0
+        if r < 15
+          g.rest_ = (1 << r) - 1 + _take(g, r)
+          break
+        end
+        k += 16
+        continue
+      end
+      k += r
+      if k > 63: break
+      _keep(w, _ways[k], _signed(g, n) << low)
+      k += 1
+    end
+    ret
+  end
+  # one more bit for the waves that are there already, and new ones between them
+  k = first
+  if g.rest_ == 0
+    while k <= last
+      s = _letter_of(g, c)
+      r = s >> 4
+      v = 0
+      if s & 15 == 0
+        if r < 15
+          g.rest_ = (1 << r) + _take(g, r)
+          break
+        end
+      else: v = 1 << low if _take(g, 1) != 0 else -(1 << low)
+      while k <= last
+        i = _ways[k]
+        if _wave(w, i) != 0: _sharpen(g, w, i, low)
+        elif r == 0
+          if v != 0: _keep(w, i, v)
+          k += 1
+          break
+        else: r -= 1
+        k += 1
+      end
+    end
+  end
+  if g.rest_ > 0
+    while k <= last
+      i = _ways[k]
+      if _wave(w, i) != 0: _sharpen(g, w, i, low)
+      k += 1
+    end
+    g.rest_ -= 1
+  end
+end
+
+fn _sharpen(g _Photo, w ptr, i, low)
+  if _take(g, 1) == 0: ret
+  v = _wave(w, i)
+  if (abs(v) >> low) & 1 == 0: _keep(w, i, v + (1 << low if v > 0 else -(1 << low)))
+end
+
+fn _add_all(g _Photo)
+  q = g.square
+  for p in g.planes
+    t = g.tables[p.table]
+    if t == null: continue
+    for y in p.high
+      for x in p.wide
+        w = p.waves + (y * p.wide + x) * 128
+        flat = true
+        for i in 64
+          v = _wave(w, i)
+          if v != 0 and i > 0: flat = false
+          q[i] = v * t[i]
+        end
+        _draw_square(g, p, x, y, flat)
+      end
+      breathe()
+    end
+    p.waves = null
+  end
+end
+
+fn _draw_square(g _Photo, p _Plane, x, y, flat bool)
+  n = g.side
+  to = p.points + (y * p.wide * n + x) * n
+  if n == 8
+    _add_up(g.square, g.work, to, p.wide * 8, flat)
+    ret
+  end
+  _add_up(g.square, g.work, g.small, 8, flat)
+  k = 8 / n
+  for v in n
+    for u in n
+      whole = 0
+      for j in k: for i in k: whole += g.small[(v * k + j) * 8 + u * k + i]
+      to[v * p.wide * n + u] = whole / (k * k)
+    end
+  end
+end
+
+fn _byte(v) i32 = 0 if v < 0 else 255 if v > 255 else v
+
+# 64 waves become 64 points: first all columns, then all rows, with whole numbers (the way of Loeffler, Ligtenberg and Moschytz).
+fn _add_up(q i32[], w i32[], to ptr, line, flat bool)
+  if flat
+    v = _byte((q[0] * 4 + 16 >> 5) + 128)
+    v = v | v << 8
+    v = v | v << 16
+    for y in 8
+      store(to + y * line, v)
+      store(to + y * line + 4, v)
+    end
+    ret
+  end
+  for turn in 2
+    rows = turn == 1
+    for i in 8
+      o = i * 8 if rows else i
+      s = 1 if rows else 8
+      a = w if rows else q
+      a0 = a[o]
+      a1 = a[o + s]
+      a2 = a[o + s * 2]
+      a3 = a[o + s * 3]
+      a4 = a[o + s * 4]
+      a5 = a[o + s * 5]
+      a6 = a[o + s * 6]
+      a7 = a[o + s * 7]
+      z = (a2 + a6) * 4433
+      t2 = z - a6 * 15137
+      t3 = z + a2 * 6270
+      t0 = (a0 + a4) << 13
+      t1 = (a0 - a4) << 13
+      e0 = t0 + t3
+      e3 = t0 - t3
+      e1 = t1 + t2
+      e2 = t1 - t2
+      z1 = a7 + a1
+      z2 = a5 + a3
+      z3 = a7 + a3
+      z4 = a5 + a1
+      z5 = (z3 + z4) * 9633
+      z1 = z1 * -7373
+      z2 = z2 * -20995
+      z3 = z3 * -16069 + z5
+      z4 = z4 * -3196 + z5
+      o0 = a7 * 2446 + z1 + z3
+      o1 = a5 * 16819 + z2 + z4
+      o2 = a3 * 25172 + z2 + z3
+      o3 = a1 * 12299 + z1 + z4
+      if rows
+        p = to + i * line
+        r = 131072 + (128 << 18)
+        p[0] = _byte(e0 + o3 + r >> 18)
+        p[7] = _byte(e0 - o3 + r >> 18)
+        p[1] = _byte(e1 + o2 + r >> 18)
+        p[6] = _byte(e1 - o2 + r >> 18)
+        p[2] = _byte(e2 + o1 + r >> 18)
+        p[5] = _byte(e2 - o1 + r >> 18)
+        p[3] = _byte(e3 + o0 + r >> 18)
+        p[4] = _byte(e3 - o0 + r >> 18)
+      else
+        w[i] = e0 + o3 + 1024 >> 11
+        w[i + 56] = e0 - o3 + 1024 >> 11
+        w[i + 8] = e1 + o2 + 1024 >> 11
+        w[i + 48] = e1 - o2 + 1024 >> 11
+        w[i + 16] = e2 + o1 + 1024 >> 11
+        w[i + 40] = e2 - o1 + 1024 >> 11
+        w[i + 24] = e3 + o0 + 1024 >> 11
+        w[i + 32] = e3 - o0 + 1024 >> 11
+      end
+    end
+  end
+end
+
+# --- colors ---
+fn _spread(g _Photo, p _Plane, y, to ptr)        # row y of the picture out of a plane, as wide as the picture
+  n = g.width
+  if p.h == g.most_h and p.v == g.most_v
+    copy_bytes(to, p.points + y * p.wide * g.side, i64(n))
+    ret
+  end
+  half_x = p.h * 2 == g.most_h
+  half_y = p.v * 2 == g.most_v
+  if (half_x or p.h == g.most_h) and (half_y or p.v == g.most_v)       # smoothly: three parts of the nearer point, one of the other
+    near = p.points + (y / 2 if half_y else y) * p.wide * g.side
+    far = near
+    if half_y
+      o = y / 2 + (1 if y & 1 != 0 else -1)
+      far = p.points + min(max(o, 0), p.height - 1) * p.wide * g.side
+    end
+    if not half_x
+      for x in n: to[x] = near[x] * 3 + far[x] + 2 >> 2
+      ret
+    end
+    last = p.width - 1
+    for x in n
+      i = x >> 1
+      k = i + 1 if x & 1 != 0 else i - 1
+      if k < 0: k = 0
+      if k > last: k = last
+      to[x] = (near[i] * 3 + far[i]) * 3 + near[k] * 3 + far[k] + (7 if x & 1 != 0 else 8) >> 4
+    end
+    ret
+  end
+  row = p.points + y * p.v / g.most_v * p.wide * g.side
+  for x in n: to[x] = row[x * p.h / g.most_h]
+end
+
+fn _colors(g _Photo) Picture
+  out = new_picture(g.width, g.height, true)
+  n = len(g.planes)
+  rows = [pixels(g.width + 8) for i in 4]
+  mixed = n >= 3                                 # light and two colors, not red, green, blue
+  if n == 3 and g.adobe == 0: mixed = false
+  if n == 3 and g.adobe < 0 and g.planes[0].name == 'R' and g.planes[1].name == 'G': mixed = false
+  if n == 4: mixed = g.adobe == 2
+  a = rows[0]
+  b = rows[1]
+  c = rows[2]
+  k = rows[3]
+  let to ptr = out.points
+  for y in g.height
+    for i, p in g.planes: _spread(g, p, y, rows[i])
+    line = to + y * g.width * 4
+    for x in g.width
+      r = int(a[x])
+      e = r
+      f = r
+      if mixed
+        u = b[x] - 128
+        v = c[x] - 128
+        e = _byte(r + (-22554 * u - 46802 * v + 32768 >> 16))
+        f = _byte(r + (116130 * u + 32768 >> 16))
+        r = _byte(r + (91881 * v + 32768 >> 16))
+      elif n >= 3
+        e = int(b[x])
+        f = int(c[x])
+      end
+      if n == 4                                  # for printing: how much of each ink, turned over by Adobe
+        q = int(k[x])
+        if g.adobe < 0
+          q = 255 - q
+          r = 255 - r
+          e = 255 - e
+          f = 255 - f
+        end
+        r = r * q / 255
+        e = e * q / 255
+        f = f * q / 255
+      end
+      store(line + x * 4, -16777216 | r << 16 | e << 8 | f)
+    end
+    if y & 15 == 0: breathe()
+  end
+  ret out
+end
+
+fn _turn(p Picture, how) Picture
+  if how < 2: ret p
+  side = how >= 5
+  w = p.height if side else p.width
+  h = p.width if side else p.height
+  out = new_picture(w, h, true)
+  xs = p.points
+  to = out.points
+  for y in h
+    for x in w
+      u = y if side else x
+      v = x if side else y
+      if how == 2 or how == 3 or how == 7 or how == 8: u = p.width - 1 - u
+      if how == 3 or how == 4 or how == 6 or how == 7: v = p.height - 1 - v
+      to[y * w + x] = xs[v * p.width + u]
+    end
+    if y & 15 == 0: breathe()
+  end
+  ret out
+end

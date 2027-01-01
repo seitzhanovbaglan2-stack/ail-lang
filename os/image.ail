@@ -1,6 +1,6 @@
-# Reads pictures: .png (every kind, also those of iPhone programs), .bmp, .ico inside of programs.
+# Reads pictures: .png (every kind, also those of iPhone programs), .bmp, .ico inside of programs, .jpg (jpeg.ail), .gif (its first picture).
 #   p = read_picture(bytes)      a Picture with `clear` = true, or null
-use "std/png" "cpu" "gfx"
+use "std/png" "cpu" "gfx" "jpeg"
 
 fn _four(p ptr, at) i32 = p[at] << 24 | p[at + 1] << 16 | p[at + 2] << 8 | p[at + 3]
 
@@ -9,6 +9,123 @@ fn read_picture(data str) Picture
   let p ptr = data
   if p[0] == 0x89 and p[1] == 'P': ret _read_png(data)
   if p[0] == 'B' and p[1] == 'M': ret read_bitmap(p + 14, load(p + 10) - 14, len(data) - 14, false)
+  if p[0] == 0xFF and p[1] == 0xD8: ret read_jpeg(data)
+  if p[0] == 'G' and p[1] == 'I' and p[2] == 'F': ret _read_gif(data)
+  ret null
+end
+
+fn _read_gif(data str) Picture                   # the first one, if it moves
+  let d ptr = data
+  n = len(data)
+  width = get16(d + 6)
+  height = get16(d + 8)
+  if width < 1 or height < 1 or width > 8000 or height > 8000 or width * height > 24000000: ret null
+  at = 13
+  colors = at
+  if d[10] & 128 != 0: at += 3 << (d[10] & 7) + 1
+  key = -1
+  while at + 10 < n
+    if d[at] == 0x21
+      if d[at + 1] == 0xF9 and d[at + 3] & 1 != 0: key = d[at + 6]
+      at += 2
+      while at < n
+        long_ = int(d[at])
+        at += long_ + 1
+        if long_ == 0: break
+      end
+      continue
+    end
+    if d[at] != 0x2C: ret null
+    left = get16(d + at + 1)
+    top = get16(d + at + 3)
+    w = get16(d + at + 5)
+    h = get16(d + at + 7)
+    how = d[at + 9]
+    at += 10
+    if how & 128 != 0
+      colors = at
+      at += 3 << (how & 7) + 1
+    end
+    if at >= n or w < 1 or h < 1 or w * h > 24000000: ret null
+    out = new_picture(width, height, true)
+    # codes stand for rows of points: each is an earlier one and one point more
+    start = int(d[at])
+    at += 1
+    if start < 1 or start > 8: ret null
+    clean = 1 << start
+    before = new i32[4097]
+    last = new i32[4097]
+    first = new i32[4097]
+    long = new i32[4097]
+    for i in clean
+      last[i] = i
+      first[i] = i
+      long[i] = 1
+      before[i] = -1
+    end
+    next = clean + 2
+    size = start + 1
+    old = -1
+    hold = 0
+    many = 0
+    left_ = 0                                    # in this piece of the file
+    k = 0
+    while k < w * h
+      while many < size
+        if left_ == 0
+          if at >= n: ret out
+          left_ = d[at]
+          at += 1
+          if left_ == 0: ret out
+        end
+        if at >= n: ret out
+        hold = hold | d[at] << many
+        many += 8
+        at += 1
+        left_ -= 1
+      end
+      code = hold & (1 << size) - 1
+      hold = hold >> size
+      many -= size
+      if code == clean
+        next = clean + 2
+        size = start + 1
+        old = -1
+        continue
+      end
+      if code == clean + 1 or code > next or code == next and old < 0: ret out
+      if old >= 0 and next < 4096
+        before[next] = old
+        first[next] = first[old]
+        last[next] = first[code] if code < next else first[old]
+        long[next] = long[old] + 1
+        next += 1
+        if next == 1 << size and size < 12: size += 1
+      elif code >= next: ret out
+      old = code
+      c = code
+      for i in range(long[code] - 1, -1, -1)
+        o = k + i
+        if o < w * h
+          y = o / w
+          if how & 64 != 0                       # every eighth row first, then those between
+            a = (h + 7) / 8
+            b = a + (h + 3) / 8
+            e = b + (h + 1) / 4
+            y = y * 8 if y < a else (y - a) * 8 + 4 if y < b else (y - b) * 4 + 2 if y < e else (y - e) * 2 + 1
+          end
+          x = o % w + left
+          y += top
+          v = last[c]
+          q = colors + v * 3
+          if v != key and x < width and y < height and q + 2 < n: out.points[y * width + x] = -16777216 | d[q] << 16 | d[q + 1] << 8 | d[q + 2]
+        end
+        c = before[c]
+      end
+      k += long[code]
+    end
+    ret out
+  end
   ret null
 end
 
@@ -52,7 +169,7 @@ fn _read_png(data str) Picture
     end
     at += n + 4
   end
-  if width <= 0 or height <= 0 or width > 8000 or height > 8000 or total < 3: ret null
+  if width <= 0 or height <= 0 or width > 8000 or height > 8000 or width * height > 24000000 or total < 3: ret null
   packed = pixels(total + 16)
   k = 0
   for i in range(0, len(parts), 2)
