@@ -1,0 +1,319 @@
+# Runs programs for iOS: opens an .ipa, puts its program (ARM64) into a memory of its own and lets it run in a window like a telephone.
+#   open_ios(path)   the processor is in arm.ail, the file in macho.ail, Objective-C in objc.ail, Foundation in found.ail, UIKit in uikit.ail and the ui... files
+use "std/text" "std/map" "std/zip" "std/json" "cpu" "gfx" "icons" "disk" "desk" "input" "image" "plist" "arm" "macho" "objc" "found" "foundmore" "iosc" "uibase" "uikit" "uiparts" "uimore"
+
+const PHONE_WIDE = 375                           # points, as an iPhone 8 has them
+const PHONE_HIGH = 667
+const ROOM = 0x20000000                          # 512 MB; pages are taken when they are used
+
+struct Ipa
+  data str
+  folder str                                     # "Payload/Name.app/"
+  names str[]                                    # inside of the folder
+  info Json
+end
+struct IApp
+  pack Ipa
+  k Phone
+  window Window
+  path str
+  name str
+  over bool
+  away bool                                      # not seen: it draws nothing
+end
+
+fn _ipa_ptr(a IApp) ptr = a
+fn _app_of(k Phone) IApp
+  let a IApp = view(k.host)
+  ret a
+end
+
+# --- the file ---
+fn open_ipa(data str) Ipa                        # null: it is none
+  names = zip_names(data)
+  if names == null: ret null
+  folder = ""
+  for n in names
+    if not starts(n, "Payload/") or not ends(n, ".app/Info.plist"): continue
+    if count_of(n, '/') != 2: continue
+    folder = n[:len(n) - 10]
+  end
+  if folder == "": ret null
+  p = new Ipa
+  p.data = data
+  p.folder = folder
+  p.names = [n[len(folder):] for n in names if starts(n, folder) and not ends(n, "/")]
+  s = unzip(data, folder + "Info.plist")
+  p.info = read_plist(s) if s != null else null
+  if p.info == null: ret null
+  ret p
+end
+fn count_of(s str, c) i32
+  n = 0
+  for x in s: if x == c: n += 1
+  ret n
+end
+fn _word_of(p Ipa, key str) str
+  j = json_get(p.info, key)
+  if j == null: ret ""
+  ret j.text if j.text != null else ""
+end
+fn name_of_ipa(p Ipa) str
+  for l in ["kk", "ru", "en"]                    # as the person calls it
+    n = l + ".lproj/InfoPlist.strings"
+    if len([x for x in p.names if x == n]) == 0: continue
+    s = unzip(p.data, p.folder + n)
+    j = (read_plist(s) if starts(s, "bplist") or starts(s, "<?xml") else read_strings(s)) if s != null else null
+    if j == null: continue
+    x = json_get(j, "CFBundleDisplayName")
+    if x != null: if x.text != null and x.text != "": ret x.text
+  end
+  for n in ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"]: if _word_of(p, n) != "": ret _word_of(p, n)
+  ret p.folder[8:len(p.folder) - 5]
+end
+fn _icon_names(p Ipa) str[]                      # how the files of the icon begin
+  l = new str[0]
+  for key in ["CFBundleIcons", "CFBundleIcons~ipad"]
+    j = json_get(p.info, key)
+    if j != null: j = json_get(j, "CFBundlePrimaryIcon")
+    if j != null: j = json_get(j, "CFBundleIconFiles")
+    if j != null: if j.items != null: for x in j.items: push(l, x.text)
+  end
+  j = json_get(p.info, "CFBundleIconFiles")
+  if j != null: if j.items != null: for x in j.items: push(l, x.text)
+  if _word_of(p, "CFBundleIconFile") != "": push(l, _word_of(p, "CFBundleIconFile"))
+  push(l, "AppIcon")
+  push(l, "Icon")
+  ret l
+end
+fn picture_of_ipa(p Ipa, size) Picture
+  best = null
+  for n in _icon_names(p)
+    w = ends(n, ".png")
+    for f in p.names
+      if not (f == n if w else starts(f, n) and ends(f, ".png")): continue
+      s = unzip(p.data, p.folder + f)
+      x = read_picture(s) if s != null else null
+      if x == null: continue
+      if best == null or abs(x.width - size * 2) < abs(best.width - size * 2): best = x
+    end
+    if best != null: break
+  end
+  if best == null: ret icon("ios", size)
+  q = new_picture(size, size, true)
+  q.put_sized(best, 0, 0, size, size)
+  _round_corners(q, float(size) * 0.225)
+  ret q
+end
+fn _round_corners(p Picture, r f64)              # icons are square in the file
+  n = int(r) + 1
+  for y in n: for x in n
+    dx = r - float(x) - 0.5
+    dy = r - float(y) - 0.5
+    if dx <= 0.0 or dy <= 0.0: continue
+    d = r - sqrt(dx * dx + dy * dy) + 0.5
+    if d >= 1.0: continue
+    a = int(max(d, 0.0) * 255.0)
+    for i in 4
+      at = (y if i < 2 else p.height - 1 - y) * p.width + (x if i & 1 == 0 else p.width - 1 - x)
+      c = p.points[at]
+      p.points[at] = (c >> 24 & 255) * a / 255 << 24 | c & 0xFFFFFF
+    end
+  end
+end
+
+# --- the files of the phone: a folder on this disk ---
+fn _names_in(path str) str[]
+  l = list_folder(path)
+  if l == null: ret null
+  ret [x.name + "\\" if x.folder else x.name for x in l]
+end
+fn _about_path(path str) i64[]
+  f = file_info(path)
+  if f == null: ret null
+  t = f.when
+  let ms i64 = 0
+  if len(t) >= 16: ms = ms_of_pieces([int(t[:4]), int(t[5:7]), int(t[8:10]), int(t[11:13]), int(t[14:16]), 0, 0], 0) - ZONE_
+  ret [i64(1 if f.folder else 0), f.size, ms]
+end
+const ZONE_ = 18000000
+fn _make_all(path str) bool                      # with the folders above it
+  if file_info(path) != null: ret true
+  up = path_folder(path)
+  if up != path and len(up) > 3: _make_all(up)
+  ret make_folder(path)
+end
+fn _write_there(path str, s str) bool = write_all(path, s)
+fn _from_ipa(k Phone, name str) str
+  a = _app_of(k)
+  ret unzip(a.pack.data, a.pack.folder + name)
+end
+fn _wait_for(k Phone, ms)
+  if ms > 0: wait_ms(ms)
+  else: breathe()
+end
+fn _idle_arm(t Arm): breathe()
+
+# --- running ---
+fn open_ios(path str)
+  t = new_task(path_name(path), _run_ios)
+  t.kind = path
+end
+fn _refuse(name str, why str): ask(name, why, ["Жарайды"], "error")
+fn _why_not(why str) str                         # what open_macho() says, for the person
+  if find(why, "encrypted") >= 0: ret "Бұл бағдарлама App Store-дан алынған және Apple кілтімен құлыпталған. Ондай файлды тек Apple құрылғысы аша алады. Құлыпсыз .ipa керек."
+  if find(why, "32 bit") >= 0: ret "Бұл бағдарлама ескі 32 биттік телефондарға ғана жасалған."
+  if find(why, "ARM64") >= 0: ret "Бұл бағдарлама iPhone процессорына (ARM64) емес, басқасына жасалған."
+  ret "Бұл файлдың ішінде жұмыс істейтін бағдарлама жоқ."
+end
+fn _run_ios()
+  path = current.kind
+  data = read_all(path)
+  p = open_ipa(data) if data != null else null
+  if p == null
+    _refuse(path_name(path), "Бұл файл бүлінген немесе iOS бағдарламасы емес.")
+    ret
+  end
+  name = name_of_ipa(p)
+  file = _word_of(p, "CFBundleExecutable")
+  if file == "": file = p.folder[8:len(p.folder) - 5]
+  s = unzip(data, p.folder + file)
+  m = open_macho(s) if s != null else null
+  if m == null
+    _refuse(name, _why_not(""))
+    ret
+  end
+  if m.why != ""
+    log("ios: " + name + ": " + m.why)
+    _refuse(name, _why_not(m.why))
+    ret
+  end
+  for l in m.libraries
+    if find(l, "libswiftCore") >= 0
+      _refuse(name, "Бұл бағдарлама Swift тілінде жазылған. Оған Apple-дің Swift кітапханасы керек, ол бұл жүйеде жоқ. Objective-C тілінде жазылған бағдарламалар ашылады.")
+      ret
+    end
+  end
+  a = new IApp
+  a.pack = p
+  a.path = path
+  a.name = name
+  current.space = new_space()
+  switch_space()
+  base = new_memory(current.space, i64(ROOM))
+  k = new_phone(base, i64(ROOM))
+  a.k = k
+  k.host = _ipa_ptr(a)
+  k.arm.idle = _idle_arm
+  id_ = _word_of(p, "CFBundleIdentifier")
+  k.home = "C:\\iOS\\" + (id_ if id_ != "" else file)
+  for f in ["Documents", "Library\\Preferences", "Library\\Caches", "Library\\Application Support", "tmp"]: _make_all(k.home + "\\" + f)
+  k.bundle = p.folder[8:len(p.folder) - 1]
+  k.files = new Map<str, str>
+  for n in p.names: k.files.set(n, null)
+  k.files.set(file, s)
+  h = min(PHONE_HIGH, desk_height - BAR_HIGH - 64)
+  a.window = open_window(name, picture_of_ipa(p, 48), PHONE_WIDE, h, PHONE_BARE)
+  a.window.program = path
+  a.window.face.fill(0, 0, PHONE_WIDE, h, 0x000000 if look.dark else 0xFFFFFF)
+  show(a.window)
+  new_ui_app(k, float(PHONE_WIDE), float(h), look.dark)
+  load_program(k, m)
+  if len(m.missing) > 0: log("ios: " + name + " asks for what is not here: " + join(m.missing[:min(len(m.missing), 40)], " "))
+  pool_begin(k)
+  run_first(k)
+  if k.thrown == 0 and k.arm.bad == 0: call_at(k, m.entry, [i64(1), _arguments(k)])
+  if not _fell(a)
+    if ui(k).app == 0 and not k.over: _refuse(name, "Бұл бағдарламаның терезесі жоқ, ол бірден аяқталды." + _last_words(k))
+    end_app(k)
+    _fell(a)
+  end
+  save_settings(k)
+  close_window(a.window)
+end
+fn _arguments(k Phone) i64                       # argv
+  t = fixed_text(k, bundle_path(k) + "/" + _word_of(_app_of(k).pack, "CFBundleExecutable"))
+  r = fixed_room(k, 16)
+  put_id(k, r, t)
+  ret r
+end
+fn _last_words(k Phone) str
+  if len(k.words) == 0: ret ""
+  ret "\n\n" + join(k.words[max(len(k.words) - 6, 0):], "\n")
+end
+fn _fell(a IApp) bool                            # tells the person that the program stopped by itself
+  k = a.k
+  if k.thrown == 0 and k.arm.bad == 0: ret false
+  why = ""
+  if k.thrown != 0
+    why = describe(k, k.thrown)
+    log("ios: thrown " + why)
+  else
+    why = k.arm.why + " " + hex64(k.arm.bad)
+    log("ios: " + why + " at " + hex64(k.arm.bad_at - k.m.slide))
+    why = "Бағдарлама жадтың бөтен жеріне жүгінді (" + why + ")."
+  end
+  if k.crash != "": why = k.crash
+  k.thrown = 0
+  k.arm.bad = 0
+  a.over = true
+  ask(a.name + " тоқтап қалды", why, ["Жабу"], "error")
+  ret true
+end
+
+# --- its life: called by UIApplicationMain, comes back when the program is over ---
+fn _live(k Phone)
+  a = _app_of(k)
+  u = ui(k)
+  if len(u.windows) == 0
+    board = info_text(k, "UIMainStoryboardFile")
+    if board != "" or len([x for x in a.pack.names if find(x, ".storyboardc/") >= 0]) > 0: _refuse(a.name, "Бұл бағдарламаның бірінші беті storyboard файлында сақталған. Бұл жүйе ондай беттерді әлі оқи алмайды, тек кодпен құрылған беттерді көрсетеді.")
+    else: _refuse(a.name, "Бағдарлама іске қосылды, бірақ терезе ашпады." + _last_words(k))
+    ret
+  end
+  while not a.over and not k.over
+    if k.thrown != 0 or k.arm.bad != 0: ret
+    while len(a.window.box.events) > 0
+      _event(a, take_event(a.window.box))
+      if a.over or k.over or k.thrown != 0 or k.arm.bad != 0: ret
+    end
+    ms = ui_round(k)
+    if a.over or k.over or k.thrown != 0 or k.arm.bad != 0: ret
+    if not u.drawn and not a.window.small
+      ui_draw(k, a.window.face)
+      show(a.window)
+      if k.thrown != 0 or k.arm.bad != 0: ret
+    end
+    if len(a.window.box.events) > 0: continue
+    if ms > 0: wait_awake(min(ms, 1000))
+    else: pause()
+  end
+end
+fn _event(a IApp, e Event)
+  k = a.k
+  switch e.kind
+    case CLOSE: a.over = true
+    case DOWN, DOUBLE: if e.button != 2: ui_touch(k, 0, float(e.x), float(e.y))
+    case MOVE: ui_touch(k, 1, float(e.x), float(e.y))
+    case UP: if e.button != 2: ui_touch(k, 2, float(e.x), float(e.y))
+    case WHEEL: ui_wheel(k, float(e.x), float(e.y), float(e.button) * 60.0)
+    case KEY: ui_key(k, e.key)
+    case FOCUS, BLUR
+      if a.away == (e.kind == BLUR): ret
+      a.away = e.kind == BLUR
+      pool_begin(k)
+      app_note(k, "WillResignActive" if a.away else "DidBecomeActive")
+      pool_end(k)
+    case SIZE: ui(k).drawn = false
+  end
+end
+
+fn start_ios()
+  start_objc()
+  start_found()
+  start_foundmore()
+  start_iosc()
+  start_uikit()
+  outside = Outside(read_all, _write_there, _names_in, _about_path, _make_all, delete_path, _from_ipa, _wait_for, system_ms)
+  ui_loop = _live
+end

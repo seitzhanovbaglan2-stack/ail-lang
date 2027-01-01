@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+  <TableLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:stretchColumns="1" android:padding="8dp">
+    <TableRow><TextView android:text="Аты" android:padding="4dp" /><EditText android:id="@+id/a" android:text="Абай" /></TableRow>
+    <TableRow><TextView android:text="Құпиясөз" android:padding="4dp" /><EditText android:id="@+id/b" android:text="secret" android:inputType="textPassword" /></TableRow>
+  </TableLayout>
+  <HorizontalScrollView android:layout_width="match_parent" android:layout_height="60dp"><LinearLayout android:id="@+id/side" android:layout_width="wrap_content" android:layout_height="match_parent" /></HorizontalScrollView>
+  <GridView android:id="@+id/grid" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:numColumns="3" android:verticalSpacing="6dp" android:horizontalSpacing="6dp" />
+  <RatingBar android:id="@+id/stars" android:layout_width="wrap_content" android:layout_height="wrap_content" android:numStars="5" android:rating="3.5" />
+  <FrameLayout android:layout_width="match_parent" android:layout_height="90dp" android:background="#22FFFFFF">
+    <ImageView android:id="@+id/pic" android:layout_width="64dp" android:layout_height="64dp" android:layout_gravity="center" android:src="@android:drawable/ic_dialog_info" />
+    <ProgressBar android:layout_width="40dp" android:layout_height="40dp" android:layout_gravity="right|center_vertical" />
+    <ToggleButton android:id="@+id/tog" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="left|bottom" android:textOn="Қосулы" android:textOff="Өшірулі" />
+  </FrameLayout>
+  <Button android:id="@+id/pop" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Мәзір" />
+</LinearLayout>

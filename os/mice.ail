@@ -1,0 +1,651 @@
+# Mice that are not at the old PS/2 port. There are three ways to them, and not every computer has one that works:
+#   a  a protocol of AMI, whose firmware is in most computers; the usual one beside it is often broken
+#   p  the usual pointer of the firmware, t the same for tablets
+#   u  our own driver for USB mice, on top of the USB services of the firmware (which keeps the disk and the keyboard there)
+# Until a mouse has moved, its ways are tried one after the other. With the firmware of AMI our driver heard nothing (ASRock H81M-VG4),
+# but its own pointer began to speak after the mouse had been taken from the firmware and given back. So there this comes at once, and then
+# the mouse stays with the firmware, which starts it again in different forms if it says nothing.
+#   start_mice()
+#   poll_mice(f)        f(x, y, buttons, wheel, absolute): a movement, or a place from 0 to 65535
+#   mice_text()         what was found, for the settings and C:\System\devices.txt
+use "std/text" "cpu"
+
+struct _Usb                                      # EFI_USB_IO_PROTOCOL
+  control fn(_Usb, ptr, i32, i32, ptr, i64, ptr) i64
+  bulk ptr
+  listen fn(_Usb, i32, i32, i64, i64, ptr, ptr) i64
+  once ptr
+  stream ptr
+  stream_later ptr
+  device fn(_Usb, ptr) i64
+  config fn(_Usb, ptr) i64
+  interface fn(_Usb, ptr) i64
+  endpoint fn(_Usb, i32, ptr) i64
+end
+
+struct _Pointer                                  # EFI_SIMPLE_POINTER_PROTOCOL and EFI_ABSOLUTE_POINTER_PROTOCOL
+  reset ptr
+  state fn(_Pointer, ptr) i64
+  wait ptr
+  mode ptr
+end
+
+struct _Ami                                      # AMI_EFIPOINTER_PROTOCOL
+  reset ptr
+  position fn(_Ami, ptr)
+  buttons fn(_Ami, ptr)
+end
+
+struct Part                                      # a number in what a mouse sends
+  at i32                                         # its first bit
+  size i32
+  low i32
+  high i32
+  report i32
+  still bool                                     # a place, not a movement
+end
+
+struct Form                                      # what a mouse sends
+  x Part
+  y Part
+  wheel Part
+  buttons Part[]                                 # left, right, middle
+  numbered bool                                  # the first byte tells which report it is
+end
+
+struct Mouse
+  handle ptr
+  usb bool
+  name str
+  ways str
+  way i32
+  since i64
+  turns i32
+  found bool                                     # it moved: this way works
+  heard i32                                      # how often on this way; once may be a mistake
+  same bool                                      # another one tells the same
+  last i64                                       # when it said something
+  buttons i32
+  always bool                                    # AMI tells of the buttons as long as they are down
+  told i32
+  rest_x i32
+  rest_y i32
+  small i32                                      # how many movements were too small for the unit
+  raw bool                                       # so the unit is wrong
+  seen_place bool                                # a tablet: rest_x, rest_y are its last place
+  short_ bool                                    # it sends the short form that every mouse knows
+  form Form
+  box ptr                                        # see usb_came in make/cpu.s
+  seen i32
+  troubles i32
+  number i32                                     # of the interface
+  endpoint i32
+  size i32
+  pace i32
+  note str
+  trace str                                      # the first things it said
+  traced i32
+end
+
+global mice Mouse[]
+global mice_moved = false
+global mice_changed = false                      # there is something new to tell
+global _next_look i64
+global ami = false                               # the firmware of American Megatrends
+global usb_keyboard = false
+global _boxes ptr[]
+global _others ptr[]                             # what is at USB and is no mouse
+
+const _USB_LOW = 0x44CF0CD22B2F68D6
+const _USB_HIGH = 0x755B1B0BA2BB8B8E
+const _AMI_LOW = 0x43BFEAB515A10CE7
+const _AMI_HIGH = 0x7763692E43744290
+const _POINTER_LOW = 0x11D50B7531878C87
+const _POINTER_HIGH = 0x4DC13F2790004F9A
+const _TABLET_LOW = 0x4AE9C6558D59D32B
+const _TABLET_HIGH = 0x432A990459F2159B
+const _BRIDGE_LOW = 0x4CA568B84CF5B200           # EFI_PCI_IO_PROTOCOL
+const _BRIDGE_HIGH = 0x9A02503F3EB2EC9E
+const _BOX = 18448                               # bytes: 16, and 256 places of 72
+
+# --- finding them ---
+fn start_mice()
+  mice = new Mouse[0]
+  _boxes = new ptr[0]
+  _others = new ptr[0]
+  ami = starts(from_wide(pointer(get64(firmware() + 24))), "American Megatrends")
+  # A firmware in a hurry starts only what it needs itself. Everything at the USB controllers shall be awake.
+  for h in handles_of(_BRIDGE_LOW, _BRIDGE_HIGH)
+    p = protocol_of(h, _BRIDGE_LOW, _BRIDGE_HIGH)
+    if p == null: continue
+    let read fn(ptr, i32, i32, i64, ptr) i64 = view(pointer(get64(p + 48)))
+    let class bytes[8]
+    if read(p, 2, 8, 1, class) == 0 and class[3] == 12 and class[2] == 3: boot().connect(h, null, null, 1)
+  end
+  _look_for_mice()
+end
+
+fn _look_for_mice()
+  _next_look = clock_ms() + 1500
+  own = pointer(get64(firmware() + 40))          # what the firmware made out of all its pointers
+  mice = [m for m in mice if _is_there(m)]
+  there = handles_of(_USB_LOW, _USB_HIGH)
+  _others = [h for h in _others if h in there]
+  for h in there
+    if _is_known(h) or h in _others: continue
+    if not _look_at_usb(h): push(_others, h)
+  end
+  for g in 3
+    for h in handles_of([_AMI_LOW, _POINTER_LOW, _TABLET_LOW][g], [_AMI_HIGH, _POINTER_HIGH, _TABLET_HIGH][g])
+      if h != own and not _is_known(h): _add_mouse(h, false, "UEFI", "")
+    end
+  end
+  if len(mice) == 0 and _firmware_ways(own) != "": _add_mouse(own, false, "UEFI", "")
+end
+
+fn _is_known(h ptr) bool
+  for m in mice: if m.handle == h: ret true
+  ret false
+end
+
+fn _is_there(m Mouse) bool
+  if m.usb: there = protocol_of(m.handle, _USB_LOW, _USB_HIGH) != null
+  else: there = _firmware_ways(m.handle) != ""
+  if not there: mice_changed = true
+  ret there
+end
+
+fn _firmware_ways(h ptr) str
+  s = ""
+  if protocol_of(h, _AMI_LOW, _AMI_HIGH) != null: s += "a"
+  if protocol_of(h, _POINTER_LOW, _POINTER_HIGH) != null: s += "p"
+  if protocol_of(h, _TABLET_LOW, _TABLET_HIGH) != null: s += "t"
+  ret s
+end
+
+fn _add_mouse(h ptr, usb bool, name str, note str) Mouse
+  m = new Mouse
+  m.handle = h
+  m.usb = usb
+  m.name = name
+  m.note = note
+  m.since = clock_ms()
+  w = _firmware_ways(h)
+  if usb: w = "au" + w[1:] if starts(w, "a") else w + "u"
+  m.trace = ""
+  m.ways = w
+  push(mice, m)
+  mice_changed = true
+  ret m
+end
+
+# --- our own driver ---
+fn _usb_of(m Mouse) _Usb
+  p = protocol_of(m.handle, _USB_LOW, _USB_HIGH)
+  if p == null: ret null
+  let u _Usb = view(p)
+  ret u
+end
+
+fn _ask_usb(u _Usb, kind, what, value_, index, data ptr, size) bool
+  let r bytes[8]
+  let state bytes[8]
+  r[0] = kind
+  r[1] = what
+  put16(r + 2, value_)
+  put16(r + 4, index)
+  put16(r + 6, size)
+  way = 2 if size == 0 else 0 if kind & 0x80 != 0 else 1
+  ret u.control(u, r, way, 1000, data, i64(size), state) == 0
+end
+
+fn _look_at_usb(h ptr) bool                      # is it a mouse?
+  p = protocol_of(h, _USB_LOW, _USB_HIGH)
+  if p == null: ret false
+  let u _Usb = view(p)
+  let d bytes[24]
+  if u.interface(u, d) != 0: ret false
+  number = d[2]
+  ends_ = d[4]
+  if d[5] == 3 and d[6] == 1 and d[7] == 1: usb_keyboard = true
+  if d[5] != 3 or d[7] == 1: ret false                 # not for hands, or a keyboard
+  usual = d[6] == 1 and d[7] == 2
+  form = _form_of(u, number)
+  if form == null and not usual: ret false
+  end_ = 0
+  size = 0
+  pace = 10
+  for i in ends_
+    let e bytes[16]
+    if u.endpoint(u, i, e) == 0 and e[2] & 0x80 != 0 and e[3] & 3 == 3 and end_ == 0
+      end_ = e[2]
+      size = get16(e + 4) & 0x7FF
+      pace = e[6]
+    end
+  end
+  if end_ == 0: ret false
+  let about bytes[24]
+  u.device(u, about)
+  m = _add_mouse(h, true, "USB " + _hex4(get16(about + 8)) + ":" + _hex4(get16(about + 10)), "")
+  m.number = number
+  m.endpoint = end_
+  m.size = min(max(size, 3), 64)
+  m.pace = min(max(pace, 1), 8)
+  m.form = form
+  m.note = ("usual " if usual else "") + (_form_text(form) if form != null else "no description")
+  if form == null
+    m.form = Form(Part(8, 8, -127, 127, 0, false), Part(16, 8, -127, 127, 0, false), Part(24, 8, -127, 127, 0, false),
+                  [Part(0, 1, 0, 1, 0, true), Part(1, 1, 0, 1, 0, true), Part(2, 1, 0, 1, 0, true)], false)
+  end
+  m.short_ = form == null
+  if m.ways == "u": _open_usb(m)
+  ret true
+end
+
+fn _hex4(n) str
+  s = ""
+  for i in 4: s += "0123456789ABCDEF"[n >> (12 - i * 4) & 15:][:1]
+  ret s
+end
+
+fn _open_usb(m Mouse) bool
+  u = _usb_of(m)
+  if u == null: ret false
+  _ask_usb(u, 0x21, 11, 0 if m.short_ else 1, m.number, null, 0)       # the short form, or the one it describes
+  _ask_usb(u, 0x21, 10, 0, m.number, null, 0)                       # speak only when something changes
+  if m.box == null
+    m.box = pixels(_BOX)
+    push(_boxes, m.box)                          # the firmware may write there even after the mouse was pulled out
+  end
+  m.seen = load(m.box)
+  m.troubles = load(m.box + 8)
+  m.buttons = 0
+  r = u.listen(u, m.endpoint, 1, i64(m.pace), i64(m.size), usb_callback(), m.box)
+  if r != 0: m.note += " listen " + hex64(r)
+  ret r == 0
+end
+
+fn _close_usb(m Mouse)
+  u = _usb_of(m)
+  if u != null and m.box != null: u.listen(u, m.endpoint, 0, 0, 0, null, null)
+end
+
+# --- what a mouse sends: it describes that itself ---
+fn _form_of(u _Usb, number) Form
+  let head bytes[16]
+  if not _ask_usb(u, 0x80, 6, 0x200, 0, head, 9): ret null
+  n = get16(head + 2)
+  if n < 9 or n > 4096: ret null
+  all = alloc(n + 8)
+  if not _ask_usb(u, 0x80, 6, 0x200, 0, all, n): ret null
+  at = 0
+  here = false
+  size = 0
+  while at + 2 <= n
+    if all[at] < 2: break
+    if all[at + 1] == 4: here = all[at + 2] == number
+    if all[at + 1] == 0x21 and here and size == 0: size = get16(all + at + 7)
+    at += all[at]
+  end
+  if size == 0 or size > 4096: ret null
+  text = alloc(size + 8)
+  if not _ask_usb(u, 0x81, 6, 0x2200, number, text, size): ret null
+  ret read_form(text, size)
+end
+
+# The words of the description: one byte tells kind and length, then comes a number. Null if it is not about a mouse.
+fn read_form(d ptr, n) Form
+  f = Form(null, null, null, new Part[0], false)
+  buttons = new Part[3]
+  places = new i32[256]                          # how many bits each report has so far
+  page = 0
+  low = 0
+  high = 0
+  size = 0
+  count = 0
+  report = 0
+  kept = new i32[0]
+  uses = new i32[0]
+  first = 0
+  deep = 0
+  mouse_deep = 0                                 # where the part about a mouse began
+  at = 0
+  while at < n
+    b = d[at]
+    at += 1
+    if b == 0xFE
+      at += 2 + d[at]
+      continue
+    end
+    long = [0, 1, 2, 4][b & 3]
+    if at + long > n: break
+    v = 0
+    for i in long: v = v | d[at + i] << i * 8
+    s = v
+    if long == 1 and v > 127: s = v - 256
+    if long == 2 and v > 32767: s = v - 65536
+    at += long
+    what = b >> 4
+    switch b >> 2 & 3
+      case 1
+        switch what
+          case 0: page = v
+          case 1: low = s
+          case 2: high = s if low < 0 else v
+          case 7: size = v
+          case 8
+            report = v & 255
+            f.numbered = true
+          case 9: count = v
+          case 10
+            for x in [page, low, high, size, count, report]: push(kept, x)
+          case 11
+            if len(kept) >= 6
+              report = pop(kept)
+              count = pop(kept)
+              size = pop(kept)
+              high = pop(kept)
+              low = pop(kept)
+              page = pop(kept)
+            end
+        end
+      case 2
+        use_ = v if long == 4 else page << 16 | v
+        if what == 0: push(uses, use_)
+        if what == 1: first = use_
+        if what == 2
+          for k in min(max(use_ - first + 1, 0), 256): push(uses, first + k)
+        end
+      case 0
+        if what == 10
+          deep += 1
+          if v == 1 and len(uses) > 0 and mouse_deep == 0
+            if uses[0] == 0x10001 or uses[0] == 0x10002: mouse_deep = deep
+          end
+        elif what == 12
+          if deep == mouse_deep: mouse_deep = 0
+          deep -= 1
+        elif what == 8
+          if mouse_deep != 0 and v & 1 == 0 and v & 2 != 0 and len(uses) > 0
+            for k in min(count, 256)
+              use_ = uses[min(k, len(uses) - 1)]
+              p = Part(places[report] + k * size, size, low, high, report, v & 4 == 0)
+              if use_ == 0x10030 and f.x == null: f.x = p
+              elif use_ == 0x10031 and f.y == null: f.y = p
+              elif use_ == 0x10038 and f.wheel == null: f.wheel = p
+              elif use_ >= 0x90001 and use_ <= 0x90003
+                if buttons[use_ - 0x90001] == null: buttons[use_ - 0x90001] = p
+              end
+            end
+          end
+          places[report] += size * count
+        end
+        uses = new i32[0]
+        first = 0
+    end
+  end
+  if f.x == null or f.y == null: ret null
+  f.buttons = buttons
+  ret f
+end
+
+fn _part_text(p Part) str = "-" if p == null else f"{p.report}:{p.at}+{p.size}" + ("=" if p.still else "")
+fn _form_text(f Form) str = f"x {_part_text(f.x)} y {_part_text(f.y)} wheel {_part_text(f.wheel)} left {_part_text(f.buttons[0])}"
+
+fn part_of(p Part, d ptr, n) i32                 # the number in the data; 0 if it is not there
+  if p == null: ret 0
+  if p.at + p.size > n * 8 or p.size > 32: ret 0
+  v = 0
+  for i in p.size
+    bit = p.at + i
+    if d[bit >> 3] >> (bit & 7) & 1 != 0: v = v | 1 << i
+  end
+  if p.low < 0 and p.size < 32
+    if v >> (p.size - 1) & 1 != 0: v = v - (1 << p.size)
+  end
+  ret v
+end
+
+# --- listening ---
+fn _spoke(m Mouse, x, y, buttons, wheel, still bool, f fn(i32, i32, i32, i32, bool))
+  now = clock_ms()
+  m.last = now
+  m.told += 1
+  m.buttons = buttons
+  if x != 0 or y != 0 or still: m.heard += 1
+  if m.traced < 40
+    m.traced += 1
+    m.trace += f" {m.turns}:{x},{y},{wheel},{buttons}"
+  end
+  if not m.found and m.heard >= (10 if ami else 3)
+    m.found = true
+    mice_changed = true
+  end
+  if m.usb and m.way < len(m.ways)
+    for o in mice                                # the firmware tells of the same mouse elsewhere
+      if o != m and not o.usb and not o.same and o.last != 0 and now - o.last < 60 and m.ways[m.way] == 'u'
+        o.same = true
+        mice_changed = true
+      end
+    end
+  end
+  if m.same: ret
+  mice_moved = true
+  all = 0
+  for o in mice: if not o.same: all = all | o.buttons
+  f(x, y, all, wheel, still)
+end
+
+fn _slowly(m Mouse, x, y, unit) i32[]            # as 8 steps for a millimeter; what is left counts the next time
+  a = m.rest_x + x * 8
+  b = m.rest_y + y * 8
+  m.rest_x = a % unit
+  m.rest_y = b % unit
+  ret [a / unit, b / unit]
+end
+
+fn _hear(m Mouse, f fn(i32, i32, i32, i32, bool))
+  if m.way >= len(m.ways): ret
+  switch m.ways[m.way]
+    case 'a'
+      p = protocol_of(m.handle, _AMI_LOW, _AMI_HIGH)
+      if p == null: ret
+      let a _Ami = view(p)
+      let s bytes[16]
+      let b bytes[8]
+      a.position(a, s)
+      a.buttons(a, b)
+      now = m.buttons
+      if b[0] == 1
+        now = (1 if b[1] != 0 else 0) | (4 if b[2] != 0 else 0) | (2 if b[3] != 0 else 0)
+        if now != 0 and now == m.buttons: m.always = true
+      elif m.always: now = 0
+      moved = s[2] == 1 and s[0] == 0
+      if moved or now != m.buttons
+        x = load(s + 4) if moved else 0
+        y = load(s + 8) if moved else 0
+        z = load(s + 12) if moved else 0
+        if x != 0 or y != 0 or z != 0 or now != m.buttons: _spoke(m, x, y, now, min(max(-z, -3), 3), false, f)
+      end
+    case 'p'
+      p = protocol_of(m.handle, _POINTER_LOW, _POINTER_HIGH)
+      if p == null: ret
+      let a _Pointer = view(p)
+      let s bytes[32]
+      if a.state(a, s) != 0                      # some look at the mouse only when they are asked for their event
+        if a.wait == null: ret
+        if boot().check_event(a.wait) != 0: ret
+        if a.state(a, s) != 0: ret
+      end
+      x = load(s)
+      y = load(s + 4)
+      z = load(s + 8)
+      now = (1 if s[12] != 0 else 0) | (2 if s[13] != 0 else 0)
+      if x == 0 and y == 0 and z == 0 and now == m.buttons: ret
+      unit = min(max(int(get64(a.mode)), 1), 1000000)
+      if m.raw: unit = 8
+      elif unit >= 64 and (x != 0 or y != 0)     # many a firmware says 1024 steps and means the steps of the mouse
+        m.small = m.small + 1 if abs(x) + abs(y) < unit / 32 else -1000
+        if m.small > 25: m.raw = true
+      end
+      d = _slowly(m, x, y, unit)
+      _spoke(m, d[0], d[1], now, min(max(-z, -3), 3), false, f)
+    case 't'
+      p = protocol_of(m.handle, _TABLET_LOW, _TABLET_HIGH)
+      if p == null: ret
+      let a _Pointer = view(p)
+      let s bytes[32]
+      if a.state(a, s) != 0: ret
+      left = get64(a.mode)
+      top = get64(a.mode + 8)
+      wide_ = max(get64(a.mode + 24) - left, i64(1))
+      high = max(get64(a.mode + 32) - top, i64(1))
+      x = int((get64(s) - left) * 65535 / wide_)
+      y = int((get64(s + 8) - top) * 65535 / high)
+      now = load(s + 24) & 3
+      if m.seen_place and (x != m.rest_x or y != m.rest_y or now != m.buttons): _spoke(m, x, y, now, 0, true, f)
+      m.seen_place = true
+      m.rest_x = x
+      m.rest_y = y
+    case 'u'
+      if m.box == null: ret
+      n = load(m.box)
+      if n - m.seen > 250: m.seen = n - 250
+      while m.seen != n
+        p = m.box + 16 + (m.seen & 255) * 72
+        m.seen += 1
+        _read_report(m, p + 8, load(p), f)
+      end
+      if load(m.box + 8) != m.troubles
+        u = _usb_of(m)
+        if u != null
+          m.note += " trouble " + str(load(m.box + 4)) if m.troubles < 5 else ""
+          u.listen(u, m.endpoint, 0, 0, 0, null, null)
+          _ask_usb(u, 2, 1, 0, m.endpoint, null, 0)                 # it may speak again
+          u.listen(u, m.endpoint, 1, i64(m.pace), i64(m.size), usb_callback(), m.box)
+        end
+        m.troubles = load(m.box + 8)
+      end
+  end
+end
+
+fn _read_report(m Mouse, d ptr, n, f fn(i32, i32, i32, i32, bool))
+  form = m.form
+  from = d
+  size = n
+  report = 0
+  if form.numbered
+    if n < 1: ret
+    report = d[0]
+    from = d + 1
+    size = n - 1
+  end
+  buttons = m.buttons
+  any_ = false
+  for i, p in form.buttons
+    if p == null: continue
+    if p.report != report: continue
+    any_ = true
+    bit = [1, 2, 4][i]
+    buttons = buttons | bit if part_of(p, from, size) != 0 else buttons & ~bit
+  end
+  x = 0
+  y = 0
+  wheel = 0
+  if form.wheel != null
+    if form.wheel.report == report
+      any_ = true
+      wheel = -part_of(form.wheel, from, size)
+    end
+  end
+  if form.x.report == report
+    x = part_of(form.x, from, size)
+    y = part_of(form.y, from, size)
+    if form.x.still
+      x = int(i64(x - form.x.low) * 65535 / max(form.x.high - form.x.low, 1))
+      y = int(i64(y - form.y.low) * 65535 / max(form.y.high - form.y.low, 1))
+      _spoke(m, x, y, buttons, wheel, true, f)
+      ret
+    end
+  elif not any_: ret
+  if x != 0 or y != 0 or wheel != 0 or buttons != m.buttons: _spoke(m, x, y, buttons, wheel, false, f)
+end
+
+fn poll_mice(f fn(i32, i32, i32, i32, bool))
+  if mice == null: ret
+  now = clock_ms()
+  if now > _next_look: _look_for_mice()
+  for m in mice
+    if not m.same: _hear(m, f)
+    if m.found or m.heard > 0 and now - m.last < 4000: continue                # it speaks: wait if it goes on
+    if ami and m.usb and m.ways != "u"
+      if m.turns < len(m.ways)
+        if now - m.since > 1500: _other_way(m)
+      elif now - m.since > 8000 * (1 + min(m.turns / 4, 7)): _start_again(m)
+    elif len(m.ways) > 1 and now - m.since > 2500 * (1 + min(m.turns / len(m.ways), 7)): _other_way(m)
+  end
+end
+
+# The firmware shall begin with this mouse anew: with the short form of its messages, with the long one, as it is.
+fn _start_again(m Mouse)
+  m.turns += 1
+  m.way = (m.way + 1) % len(m.ways)
+  if m.ways[m.way] == 'u': m.way = (m.way + 1) % len(m.ways)
+  boot().disconnect(m.handle, null, null)
+  u = _usb_of(m)
+  if u != null and m.turns % 3 != 0
+    _ask_usb(u, 0x21, 11, 0 if m.turns % 3 == 1 else 1, m.number, null, 0)
+    _ask_usb(u, 0x21, 10, 0, m.number, null, 0)
+  end
+  r = boot().connect(m.handle, null, null, 1)
+  m.note += f" again {hex64(r)}"
+  m.heard = 0
+  m.since = clock_ms()
+  if m.turns <= 6: mice_changed = true
+end
+
+fn _other_way(m Mouse)
+  if m.ways[m.way] == 'u'
+    _close_usb(m)
+    boot().connect(m.handle, null, null, 1)      # the firmware may have it back
+  end
+  m.way = (m.way + 1) % len(m.ways)
+  m.turns += 1
+  if m.ways[m.way] == 'u'
+    boot().disconnect(m.handle, null, null)
+    _open_usb(m)
+  end
+  m.heard = 0
+  m.since = clock_ms()
+  if m.turns <= 2 * len(m.ways): mice_changed = true
+end
+
+fn mice_said() i32                               # all together
+  n = 0
+  for m in mice: n += m.told
+  ret n
+end
+
+# Is a mouse and a keyboard at USB? Then nobody is at the old port, and some firmwares imitate it for just these two.
+fn all_at_usb() bool
+  for m in mice: if m.usb and usb_keyboard: ret true
+  ret false
+end
+
+fn mice_text() str
+  out = ""
+  for m in mice
+    now = "-" if m.way >= len(m.ways) else m.ways[m.way:][:1]
+    out += f"mouse {m.name}: ways {m.ways}, now {now}, turns {m.turns}, moved {m.found}, told {m.told}" + (", same as another" if m.same else "")
+    p = protocol_of(m.handle, _POINTER_LOW, _POINTER_HIGH)
+    if p != null
+      let a _Pointer = view(p)
+      out += f", unit {get64(a.mode)}"
+    end
+    if m.usb: out += f", interface {m.number}, endpoint {m.endpoint}, size {m.size}, pace {m.pace}"
+    if m.box != null: out += f", came {load(m.box)}, troubles {load(m.box + 8)}"
+    out += f", {m.note}\n"
+    if m.trace != "": out += "  said" + m.trace + "\n"
+  end
+  ret out
+end

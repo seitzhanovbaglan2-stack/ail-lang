@@ -1,0 +1,2248 @@
+# Foundation for the programs of iOS, the first part: NSObject, texts, numbers, lists, tables. The rest stands in foundmore.ail.
+use "std/text" "std/map" "std/math" "std/json" "cpu" "gfx" "arm" "macho" "objc" "plist" "winc" "real" "regex" "foundmore"
+
+const NOT_FOUND = 0x7FFFFFFFFFFFFFFF
+
+fn span_back(k Phone, from i64, count i64) i64       # NSRange comes back in two registers
+  set_x(k.arm, 1, count)
+  ret from
+end
+fn new_list(k Phone, l i64[], name = "NSArray") Obj         # holds what is in it
+  o = make(k, name)
+  o.list = l
+  for x in l: hold(k, x)
+  ret o
+end
+fn list_id(k Phone, l i64[]) i64 = give(k, new_list(k, l))
+fn items(k Phone, a i64) i64[]
+  o = obj_of(k, a)
+  if o == null: ret new i64[0]
+  if o.list != null: ret o.list
+  if o.table != null: ret o.table.keys if is_kind(o.cls, "NSSet") else o.table.values
+  ret new i64[0]
+end
+
+# --- NSObject ---
+fn _object(k Phone, o Obj, s str) i64
+  me = px(k, 0)
+  switch s
+    case "init", "self", "retain", "awakeFromNib", "autorelease", "retainWeakReference"
+      if s == "retain": hold(k, me)
+      if s == "autorelease": later(k, me)
+      ret me
+    case "release"
+      drop(k, me)
+      ret 0
+    case "retainCount": ret load(pointer(me - 8)) if is_piece(k, me) else 1
+    case "dealloc"
+      if o != null: end_obj(k, o)
+      ret 0
+    case "class": ret class_of(k, me).at
+    case "superclass"
+      c = class_of(k, me)
+      ret c.parent.at if c.parent != null else 0
+    case "copy": ret send(k, me, "copyWithZone:", [i64(0)])
+    case "mutableCopy": ret send(k, me, "mutableCopyWithZone:", [i64(0)])
+    case "copyWithZone:", "mutableCopyWithZone:":
+      if class_of(k, me).system: ret hold(k, me)
+      raise(k, "NSInvalidArgumentException", f"-[{class_of(k, me).name} copyWithZone:]: unrecognized selector sent to instance")
+      ret 0
+    case "isKindOfClass:": ret yes(is_sub(class_of(k, me), class_at(k, arg(k, 0))))
+    case "isMemberOfClass:": ret yes(class_of(k, me) == class_at(k, arg(k, 0)))
+    case "isProxy": ret 0
+    case "respondsToSelector:": ret yes(answers(k, me, c_text(k, arg(k, 0))))
+    case "conformsToProtocol:": ret yes(_conforms(class_of(k, me), c_text(k, get_id(k, arg(k, 0) + 8))))
+    case "isEqual:": ret yes(me == arg(k, 0))
+    case "hash": ret me >> 4
+    case "description", "debugDescription": ret string(k, f"<{class_of(k, me).name}: 0x{digits_of(me, 16, false)}>")
+    case "performSelector:": ret send(k, me, c_text(k, arg(k, 0)))
+    case "performSelector:withObject:": ret send(k, me, c_text(k, arg(k, 0)), [arg(k, 1)])
+    case "performSelector:withObject:withObject:": ret send(k, me, c_text(k, arg(k, 0)), [arg(k, 1), arg(k, 2)])
+    case "performSelector:withObject:afterDelay:", "performSelector:withObject:afterDelay:inModes:"
+      post_send(k, i64(pd(k, 0) * 1000.0), me, c_text(k, arg(k, 0)), arg(k, 1))
+      ret 0
+    case "performSelectorOnMainThread:withObject:waitUntilDone:", "performSelectorOnMainThread:withObject:waitUntilDone:modes:"
+      if arg(k, 2) & 255 != 0: ret send(k, me, c_text(k, arg(k, 0)), [arg(k, 1)])
+      post_send(k, 0, me, c_text(k, arg(k, 0)), arg(k, 1))
+      ret 0
+    case "performSelectorInBackground:withObject:"
+      post_send(k, 0, me, c_text(k, arg(k, 0)), arg(k, 1))
+      ret 0
+    case "methodForSelector:"
+      f = method_of(k, class_of(k, me), c_text(k, arg(k, 0)))
+      ret f
+    case "doesNotRecognizeSelector:"
+      raise(k, "NSInvalidArgumentException", f"-[{class_of(k, me).name} {c_text(k, arg(k, 0))}]: unrecognized selector sent to instance")
+      ret 0
+    case "valueForKey:": ret value_for(k, me, sarg(k, 0))
+    case "valueForKeyPath:":
+      v = me
+      for p in split(sarg(k, 0), "."): v = send(k, v, "valueForKey:", [string(k, p)])
+      ret v
+    case "setValue:forKey:"
+      set_value_for(k, me, sarg(k, 1), arg(k, 0))
+      ret 0
+    case "setValue:forKeyPath:"
+      p = split(sarg(k, 1), ".")
+      v = me
+      for q in p[:len(p) - 1]: v = send(k, v, "valueForKey:", [string(k, q)])
+      send(k, v, "setValue:forKey:", [arg(k, 0), string(k, p[len(p) - 1])])
+      ret 0
+    case "setValuesForKeysWithDictionary:"
+      q = oarg(k, 0)
+      if q != null: if q.table != null: for i, x in q.table.keys: send(k, me, "setValue:forKey:", [q.table.values[i], x])
+      ret 0
+    case "dictionaryWithValuesForKeys:"
+      d = new_table(k)
+      for x in items(k, arg(k, 0)): table_put(k, d, x, send(k, me, "valueForKey:", [x]))
+      ret give(k, d)
+    case "addObserver:forKeyPath:options:context:"
+      _watch(k, me, arg(k, 0), sarg(k, 1), iarg(k, 2), arg(k, 3))
+      ret 0
+    case "removeObserver:forKeyPath:", "removeObserver:forKeyPath:context:"
+      w = kept(o, "watchers")
+      who = arg(k, 0)
+      path = sarg(k, 1)
+      if w != 0
+        l = obj_of(k, w)
+        l.list = [x for x in l.list if not (obj_of(k, x).n == who and obj_of(k, x).s == path)]
+      end
+      ret 0
+    case "willChangeValueForKey:", "observeValueForKeyPath:ofObject:change:context:", "finalize": ret 0
+    case "didChangeValueForKey:"
+      _tell_watchers(k, me, sarg(k, 0), 0)
+      ret 0
+    case "accessibilityLabel", "accessibilityIdentifier", "accessibilityHint", "accessibilityValue": ret kept(o, s)
+    case "zone": ret 0
+  end
+  ret miss(k)
+end
+fn _object_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "alloc", "allocWithZone:": ret new_obj(k, c).at
+    case "new"
+      v = send(k, c.at, "alloc")
+      ret send(k, v, "init")
+    case "class", "self", "retain", "autorelease", "copy", "mutableCopy": ret c.at
+    case "load", "initialize", "release", "accessInstanceVariablesDirectly", "resolveInstanceMethod:", "resolveClassMethod:": ret 0
+    case "superclass": ret c.parent.at if c.parent != null else 0
+    case "description", "debugDescription": ret string(k, c.name)
+    case "hash": ret c.at >> 4
+    case "isEqual:": ret yes(c.at == arg(k, 0))
+    case "isSubclassOfClass:": ret yes(is_sub(c, class_at(k, arg(k, 0))))
+    case "isKindOfClass:", "isMemberOfClass:": ret yes(class_at(k, arg(k, 0)) != null and class_at(k, arg(k, 0)).name == "NSObject")
+    case "conformsToProtocol:": ret yes(_conforms(c, c_text(k, get_id(k, arg(k, 0) + 8))))
+    case "instancesRespondToSelector:", "respondsToSelector:"
+      name = c_text(k, arg(k, 0))
+      if s == "respondsToSelector:": ret yes(has(k, c.at, name) or c.system)
+      ret yes(method_of(k, c, name) != 0 or c.system)
+    case "instanceMethodForSelector:": ret method_of(k, c, c_text(k, arg(k, 0)))
+    case "performSelector:": ret send(k, c.at, c_text(k, arg(k, 0)))
+    case "performSelector:withObject:": ret send(k, c.at, c_text(k, arg(k, 0)), [arg(k, 1)])
+    case "performSelector:withObject:afterDelay:"
+      post_send(k, i64(pd(k, 0) * 1000.0), c.at, c_text(k, arg(k, 0)), arg(k, 1))
+      ret 0
+    case "cancelPreviousPerformRequestsWithTarget:"
+      for p in k.posts: if p.target == arg(k, 0) and p.sel != "" and p.timer == null: end_post(k, p)
+      ret 0
+    case "cancelPreviousPerformRequestsWithTarget:selector:object:"
+      name = c_text(k, arg(k, 1))
+      for p in k.posts: if p.target == arg(k, 0) and p.sel == name and p.what == arg(k, 2) and p.timer == null: end_post(k, p)
+      ret 0
+  end
+  ret miss(k)
+end
+# Does it know this message? For classes of the system everything that ios_names knows, the list of what is written in these files.
+fn answers(k Phone, o i64, name str) bool
+  if has(k, o, name): ret true
+  c = class_of(k, o)
+  if class_at(k, o) != null: ret true
+  if not _maybe_known(c): ret name in _OF_OBJECT
+  ret name in known_names
+end
+global known_names Map<str, bool>
+const _OF_OBJECT = ["init", "description", "isEqual:", "hash", "class", "copy", "respondsToSelector:", "performSelector:", "self", "retain", "release", "valueForKey:"]
+fn _maybe_known(c_ OClass) bool
+  c = c_
+  while c != null and not c.system: c = c.parent
+  ret c != null and c.name != "NSObject"
+end
+fn _conforms(c_ OClass, name str) bool
+  c = c_
+  while c != null
+    if name in c.faces: ret true
+    if c.system and c.name != "NSObject"
+      if name == "NSCopying" and (is_kind(c, "NSString") or is_kind(c, "NSNumber") or is_kind(c, "NSArray") or is_kind(c, "NSDictionary")): ret true
+    end
+    c = c.parent
+  end
+  ret name == "NSObject"
+end
+
+fn boxed(k Phone, type_ str, v i64) i64          # a number of the program as NSNumber; its real part lies in k.rd
+  switch type_[:1]
+    case "@", "#": ret v
+    case "f"
+      let b i64[1]
+      b[0] = real_bits(k.rd[0])
+      ret number_real(k, _single(pointer(address(addr(b)))), 'f')
+    case "d": ret number_real(k, k.rd[0], 'd')
+    case "B", "c": ret number_id(k, v & 255, 'B')
+    case "i", "I", "s", "S", "C": ret number_id(k, int(v), 'i')
+    case "q", "Q", "l", "L": ret number_id(k, v, 'q')
+    case "{"
+      o = make(k, "NSValue")
+      o.s = type_
+      if find(type_, "NSRange") > 0: o.raw = [k.rx, k.ry]
+      else: o.f = [k.rd[0], k.rd[1], k.rd[2], k.rd[3]]
+      ret give(k, o)
+  end
+  ret number_id(k, v, 'q')
+end
+fn _single(p ptr) f64
+  let a RegS = view(p)
+  ret a.v
+end
+fn _type_of_method(c_ OClass, name str) str
+  c = c_
+  while c != null and not c.system
+    if c.types != null: if name in c.types: ret c.types[name]
+    c = c.parent
+  end
+  ret "@"
+end
+global scalars Map<str, str>                     # what the system answers with a number: its type
+fn _know_scalars()
+  if scalars != null: ret
+  scalars = new Map<str, str>
+  name_scalars("length q,count q,integerValue q,longLongValue q,intValue i,doubleValue d,floatValue f,boolValue B,hash q,firstIndex q,lastIndex q,row q,section q,item q,code q,timeIntervalSinceReferenceDate d,timeIntervalSince1970 d,timeIntervalSinceNow d,secondsFromGMT q,isFinished B,isCancelled B")
+end
+fn name_scalars(s str)
+  _know_scalars()
+  for x in split(s, ",")
+    p = split(x, " ")
+    scalars.set(p[0], p[1])
+  end
+end
+fn value_for(k Phone, me i64, key_ str) i64
+  c = class_of(k, me)
+  big = upper(key_[:1]) + key_[1:]
+  for n in [key_, "is" + big, "get" + big]
+    if method_of(k, c, n) != 0
+      v = send(k, me, n)
+      ret boxed(k, _type_of_method(c, n), v)
+    end
+  end
+  d = c
+  while d != null and not d.system
+    for n in ["_" + key_, "_is" + big, key_]
+      if n in d.fields
+        a = me + load(at(k.arm, d.fields[n]))
+        type_ = d.types["." + n]
+        v = get_id(k, a)
+        k.rd[0] = bits_real(v)
+        ret boxed(k, type_, v if type_[0] != 'i' and type_[0] != 'I' else load(at(k.arm, a)))
+      end
+    end
+    d = d.parent
+  end
+  if _maybe_known(c)
+    _know_scalars()
+    v = send(k, me, key_)
+    ret boxed(k, scalars.get(key_, "@"), v)
+  end
+  raise(k, "NSUnknownKeyException", f"[<{c.name}> valueForUndefinedKey:]: this class is not key value coding-compliant for the key {key_}.")
+  ret 0
+end
+fn _set_boxed(k Phone, type_ str, v i64) i64     # the number inside of an NSNumber as this type; k.rd[0] for those with a point
+  q = obj_of(k, v)
+  switch type_[:1]
+    case "@", "#": ret v
+    case "f", "d"
+      k.rd[0] = real_of(q)
+      ret 0
+    case "{"
+      if q != null: if q.f != null: for i, x in q.f: if i < 4: k.rd[i] = x
+      ret 0
+  end
+  ret whole_of(q)
+end
+fn set_value_for(k Phone, me i64, key_ str, v i64)
+  c = class_of(k, me)
+  name = "set" + upper(key_[:1]) + key_[1:] + ":"
+  if method_of(k, c, name) != 0
+    t = _type_of_method(c, name)                 # v24@0:8q16
+    n = len(t) - 1
+    while n > 0 and t[n] >= '0' and t[n] <= '9': n -= 1
+    while n > 0 and t[n - 1] != ':' and not (t[n - 1] >= '0' and t[n - 1] <= '9'): n -= 1
+    x = _set_boxed(k, t[n:], v)
+    let r f64[] = [k.rd[0], k.rd[1], k.rd[2], k.rd[3]]
+    if t[n] == 'f'
+      let b i64[1]
+      let q RegS = view(addr(b))
+      q.v = r[0]
+      r = [bits_real(b[0])]
+    end
+    send(k, me, name, [x], r)
+    ret
+  end
+  d = c
+  while d != null and not d.system
+    for n in ["_" + key_, key_]
+      if n in d.fields
+        a = me + load(at(k.arm, d.fields[n]))
+        type_ = d.types["." + n]
+        x = _set_boxed(k, type_, v)
+        switch type_[:1]
+          case "@"
+            hold(k, v)
+            drop(k, get_id(k, a))
+            put_id(k, a, v)
+          case "d": put_id(k, a, real_bits(k.rd[0]))
+          case "f"
+            let q RegS = view(at(k.arm, a))
+            q.v = k.rd[0]
+          case "q", "Q", "l", "L": put_id(k, a, x)
+          case "i", "I": store(at(k.arm, a), int(x))
+          else: at(k.arm, a)[0] = int(x)
+        end
+        ret
+      end
+    end
+    d = d.parent
+  end
+  if _maybe_known(c): send(k, me, name, [v])
+  else: raise(k, "NSUnknownKeyException", f"[<{c.name}> setValue:forUndefinedKey:]: this class is not key value coding-compliant for the key {key_}.")
+end
+
+# --- watching properties (KVO): the method that sets is replaced by one that tells the watchers ---
+fn _watch(k Phone, me i64, who i64, path str, options, context i64)
+  o = obj_of(k, me)
+  if o == null: ret
+  w = kept(o, "watchers")
+  if w == 0
+    q = new_list(k, new i64[0], "NSMutableArray")
+    keep(k, o, "watchers", q.at)
+    w = q.at
+    drop(k, w)
+  end
+  x = make(k, "NSObject")
+  x.n = who
+  x.s = path
+  x.kind = options
+  x.raw = [context]
+  push(obj_of(k, w).list, x.at)
+  c = o.cls
+  name = "set" + upper(path[:1]) + path[1:] + ":"
+  f = method_of(k, c, name)
+  if f != 0 and f < k.arm.gate
+    d = c
+    while d.methods.get(name, 0) == 0: d = d.parent
+    a = add_stub(k.arm, name, _watched)
+    if _was == null: _was = new Map<i64, i64>
+    _was.set(a, f)
+    d.methods.set(name, a)
+    clear_bytes(k.table, TABLE * 24)
+  end
+  if options & 4 != 0: _tell_watchers(k, me, path, 0)
+end
+global _was Map<i64, i64>
+fn _watched(t Arm)
+  k = phone_of(t)
+  let q Op = view(t.pc)
+  name = t.names[q.x]
+  f = _was[t.gate + q.x * 4]
+  key_ = lower(name[3:4]) + name[4:len(name) - 1]
+  me = x_of(t, 0)
+  old = i64(0)
+  if kept(obj_of(k, me), "watchers") != 0: old = hold(k, value_for(k, me, key_))
+  call_at(k, f, [me, x_of(t, 1), x_of(t, 2), x_of(t, 3)], [d_of(t, 0), d_of(t, 1), d_of(t, 2), d_of(t, 3)])
+  _tell_watchers(k, me, key_, old)
+  drop(k, old)
+end
+fn _tell_watchers(k Phone, me i64, path str, old i64)
+  w = kept(obj_of(k, me), "watchers")
+  if w == 0: ret
+  hold(k, me)
+  for x in obj_of(k, w).list[:]
+    q = obj_of(k, x)
+    if q == null: continue
+    if q.s != path: continue
+    d = new_table(k)
+    table_put(k, d, fixed_string(k, "kind"), number_id(k, 1, 'q'))
+    if q.kind & 1 != 0: table_put(k, d, fixed_string(k, "new"), value_for(k, me, path))
+    if q.kind & 2 != 0 and old != 0: table_put(k, d, fixed_string(k, "old"), old)
+    send(k, q.n, "observeValueForKeyPath:ofObject:change:context:", [string(k, path), me, give(k, d), q.raw[0]])
+  end
+  drop(k, me)
+end
+
+# --- numbers ---
+fn number_id(k Phone, v i64, kind) i64
+  o = make(k, "NSNumber")
+  o.n = v
+  o.x = float(v)
+  o.kind = kind
+  ret give(k, o)
+end
+fn number_real(k Phone, v f64, kind) i64
+  o = make(k, "NSNumber")
+  o.x = v
+  o.n = i64(v) if abs(v) < 9.0e18 else 0
+  o.kind = kind
+  ret give(k, o)
+end
+fn real_of(o Obj) f64
+  if o == null: ret 0.0
+  if is_kind(o.cls, "NSString"): ret real_in(o.s)
+  if is_kind(o.cls, "NSDate"): ret o.x
+  ret o.x if o.kind == 'd' or o.kind == 'f' else float(o.n)
+end
+fn whole_of(o Obj) i64
+  if o == null: ret 0
+  if is_kind(o.cls, "NSString"): ret whole_in(o.s)
+  ret o.n
+end
+fn whole_in(s str) i64                           # what a text begins with
+  i = 0
+  while i < len(s) and (s[i] == ' ' or s[i] >= 9 and s[i] <= 13): i += 1
+  minus = i < len(s) and s[i] == '-'
+  if i < len(s) and (s[i] == '-' or s[i] == '+'): i += 1
+  v = i64(0)
+  while i < len(s) and s[i] >= '0' and s[i] <= '9'
+    if v > 922337203685477579: ret LOWEST if minus else 0x7FFFFFFFFFFFFFFF
+    v = v * 10 + s[i] - '0'
+    i += 1
+  end
+  ret -v if minus else v
+end
+fn real_in(s str) f64
+  r = _place_of_real(s, 0)
+  ret real_from_text(s[r[0]:r[1]]) if r[1] > r[0] else 0.0
+end
+fn _place_of_real(s str, from) i32[]
+  i = from
+  while i < len(s) and (s[i] == ' ' or s[i] >= 9 and s[i] <= 13): i += 1
+  a = i
+  if i < len(s) and (s[i] == '-' or s[i] == '+'): i += 1
+  d = 0
+  while i < len(s) and s[i] >= '0' and s[i] <= '9'
+    i += 1
+    d += 1
+  end
+  if i < len(s) and s[i] == '.'
+    i += 1
+    while i < len(s) and s[i] >= '0' and s[i] <= '9'
+      i += 1
+      d += 1
+    end
+  end
+  if d == 0: ret [from, from]
+  if i < len(s) and (s[i] == 'e' or s[i] == 'E')
+    j = i + 1
+    if j < len(s) and (s[j] == '-' or s[j] == '+'): j += 1
+    if j < len(s) and s[j] >= '0' and s[j] <= '9'
+      while j < len(s) and s[j] >= '0' and s[j] <= '9': j += 1
+      i = j
+    end
+  end
+  ret [a, i]
+end
+fn number_words(o Obj) str
+  switch o.kind
+    case 'B', 'q', 'i', 'c', 's', 'C', 'S', 'I': ret str(o.n)
+    case 'Q': ret digits_of(o.n, 10, false)
+    case 'f': ret _shortest(o.x, true)
+  end
+  ret _shortest(o.x, false)
+end
+fn _shortest(x f64, single bool) str
+  if not single or x == floor(x) or x - x != 0.0: ret shortest_text(x)
+  r = shortest_of(abs(x), true)
+  s = "0." + times("0", -r.point) + r.s if r.point <= 0 else r.s + times("0", r.point - len(r.s)) if r.point >= len(r.s) else r.s[:r.point] + "." + r.s[r.point:]
+  if r.point < -3 or r.point > 9: ret shortest_text(x)
+  ret "-" + s if x < 0.0 else s
+end
+fn _number(k Phone, o Obj, s str) i64
+  switch s
+    case "intValue", "integerValue", "longValue", "longLongValue", "unsignedIntegerValue", "unsignedIntValue", "unsignedLongValue", "unsignedLongLongValue", "charValue", "shortValue", "unsignedCharValue", "unsignedShortValue"
+      ret int(o.n) if s == "intValue" else o.n & 0xFFFFFFFF if s == "unsignedIntValue" else o.n
+    case "boolValue": ret yes(o.n != 0 or o.x != 0.0)
+    case "doubleValue": ret real(k, real_of(o))
+    case "floatValue"
+      set_s(k.arm, 0, real_of(o))
+      ret 0
+    case "stringValue", "description", "descriptionWithLocale:": ret string(k, number_words(o))
+    case "isEqual:", "isEqualToNumber:"
+      q = oarg(k, 0)
+      if not isa(q, "NSNumber"): ret 0
+      ret yes(real_of(o) == real_of(q))
+    case "compare:"
+      a = real_of(o)
+      b = real_of(oarg(k, 0))
+      ret -1 if a < b else 1 if a > b else 0
+    case "hash": ret o.n
+    case "objCType": ret fixed_text(k, letter_text(o.kind))
+    case "copyWithZone:": ret hold(k, o.at)
+    case "initWithBool:", "initWithInt:", "initWithInteger:", "initWithLong:", "initWithLongLong:", "initWithUnsignedInteger:", "initWithUnsignedInt:", "initWithChar:"
+      o.n = arg(k, 0) & 255 if s == "initWithBool:" else i64(iarg(k, 0)) if s == "initWithInt:" else arg(k, 0)
+      o.x = float(o.n)
+      o.kind = 'B' if s == "initWithBool:" else 'q'
+      ret o.at
+    case "initWithDouble:", "initWithFloat:"
+      o.x = pd(k, 0) if s == "initWithDouble:" else s_of(k.arm, 0)
+      o.n = i64(o.x)
+      o.kind = 'd' if s == "initWithDouble:" else 'f'
+      ret o.at
+    # NSDecimalNumber
+    case "decimalNumberByAdding:": ret _decimal(k, real_of(o) + real_of(oarg(k, 0)))
+    case "decimalNumberBySubtracting:": ret _decimal(k, real_of(o) - real_of(oarg(k, 0)))
+    case "decimalNumberByMultiplyingBy:": ret _decimal(k, real_of(o) * real_of(oarg(k, 0)))
+    case "decimalNumberByDividingBy:": ret _decimal(k, real_of(o) / real_of(oarg(k, 0)))
+    case "initWithString:"
+      o.x = real_in(sarg(k, 0))
+      o.kind = 'd'
+      ret o.at
+  end
+  ret miss(k)
+end
+fn _decimal(k Phone, v f64) i64                  # 15 digits are kept: enough for money
+  o = make(k, "NSDecimalNumber")
+  o.x = real_from_text(number_text(abs(v), 'e', 14, false)) * (-1.0 if v < 0.0 else 1.0)
+  o.n = i64(o.x)
+  o.kind = 'd'
+  ret give(k, o)
+end
+fn _number_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "numberWithInt:", "numberWithShort:": ret number_id(k, iarg(k, 0), 'i')
+    case "numberWithInteger:", "numberWithLong:", "numberWithLongLong:": ret number_id(k, arg(k, 0), 'q')
+    case "numberWithUnsignedInteger:", "numberWithUnsignedLong:", "numberWithUnsignedLongLong:": ret number_id(k, arg(k, 0), 'Q')
+    case "numberWithUnsignedInt:": ret number_id(k, arg(k, 0) & 0xFFFFFFFF, 'q')
+    case "numberWithChar:", "numberWithUnsignedChar:", "numberWithUnsignedShort:": ret number_id(k, arg(k, 0) & 65535, 'i')
+    case "numberWithBool:": ret number_id(k, yes(arg(k, 0) & 255 != 0), 'B')
+    case "numberWithDouble:": ret number_real(k, pd(k, 0), 'd')
+    case "numberWithFloat:": ret number_real(k, s_of(k.arm, 0), 'f')
+    case "decimalNumberWithString:": ret _decimal(k, real_in(sarg(k, 0)))
+    case "decimalNumberWithDecimal:": ret _decimal(k, 0.0)
+    case "zero": ret _decimal(k, 0.0)
+    case "one": ret _decimal(k, 1.0)
+  end
+  ret miss(k)
+end
+
+fn value_id(k Phone, type_ str, f f64[]) i64
+  o = make(k, "NSValue")
+  o.s = type_
+  o.f = f
+  ret give(k, o)
+end
+fn _value(k Phone, o Obj, s str) i64
+  switch s
+    case "CGRectValue", "UIEdgeInsetsValue", "CGPointValue", "CGSizeValue", "UIOffsetValue"
+      if o.f != null: for i, x in o.f: set_d(k.arm, i, x)
+      ret 0
+    case "rangeValue": ret span_back(k, o.raw[0], o.raw[1])
+    case "pointerValue", "nonretainedObjectValue": ret o.raw[0]
+    case "CGAffineTransformValue", "CATransform3DValue"
+      to = px(k, 8)
+      for i, x in o.f: put_id(k, to + i * 8, real_bits(x))
+      ret 0
+    case "isEqual:", "isEqualToValue:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      ret yes(o.s == q.s and str(o.f) == str(q.f) and str(o.raw) == str(q.raw))
+    case "description"
+      if o.f != null: ret string(k, "NSRect: {{" + ", ".join([shortest_text(x) for x in o.f]) + "}}" if len(o.f) == 4 else "NSPoint: {" + ", ".join([shortest_text(x) for x in o.f]) + "}")
+      ret string(k, f"NSRange: {{{o.raw[0]}, {o.raw[1]}}}" if len(o.raw) == 2 else str(o.raw[0]))
+    case "getValue:"
+      if o.f != null: for i, x in o.f: put_id(k, arg(k, 0) + i * 8, real_bits(x))
+      if o.raw != null: for i, x in o.raw: put_id(k, arg(k, 0) + i * 8, x)
+      ret 0
+    case "objCType": ret fixed_text(k, o.s)
+  end
+  ret miss(k)
+end
+fn _value_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "valueWithCGRect:": ret value_id(k, "{CGRect=}", [pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3)])
+    case "valueWithUIEdgeInsets:": ret value_id(k, "{UIEdgeInsets=}", [pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3)])
+    case "valueWithCGPoint:": ret value_id(k, "{CGPoint=}", [pd(k, 0), pd(k, 1)])
+    case "valueWithCGSize:": ret value_id(k, "{CGSize=}", [pd(k, 0), pd(k, 1)])
+    case "valueWithCGAffineTransform:": ret value_id(k, "{CGAffineTransform=}", [bits_real(get_id(k, arg(k, 0) + i * 8)) for i in 6])
+    case "valueWithCATransform3D:": ret value_id(k, "{CATransform3D=}", [bits_real(get_id(k, arg(k, 0) + i * 8)) for i in 16])
+    case "valueWithRange:", "valueWithPointer:", "valueWithNonretainedObject:"
+      o = make(k, "NSValue")
+      o.raw = [arg(k, 0), arg(k, 1)] if s == "valueWithRange:" else [arg(k, 0)]
+      o.s = "{_NSRange=QQ}" if s == "valueWithRange:" else "^v"
+      ret give(k, o)
+    case "valueWithBytes:objCType:", "value:withObjCType:"
+      o = make(k, "NSValue")
+      o.s = c_text(k, arg(k, 1))
+      n = count_text(o.s, "d") if find(o.s, "{") >= 0 else 1
+      if n > 0: o.f = [bits_real(get_id(k, arg(k, 0) + i * 8)) for i in min(n, 16)]
+      ret give(k, o)
+  end
+  ret miss(k)
+end
+
+# --- texts: kept as UTF-8, counted by the program in pieces of 16 bits ---
+fn units(o Obj) i32
+  if o.n < 0
+    n = 0
+    for b in o.s
+      if b & 0xC0 != 0x80: n += 1
+      if b >= 0xF0: n += 1
+    end
+    o.n = n
+  end
+  ret int(o.n)
+end
+fn units_of_text(s str) i32
+  n = 0
+  for b in s
+    if b & 0xC0 != 0x80: n += 1
+    if b >= 0xF0: n += 1
+  end
+  ret n
+end
+fn byte_place(s str, unit) i32                   # where the unit-th begins
+  i = 0
+  n = 0
+  while i < len(s) and n < unit
+    n += 2 if s[i] >= 0xF0 else 1
+    i += 1
+    while i < len(s) and s[i] & 0xC0 == 0x80: i += 1
+  end
+  ret i
+end
+fn piece(o Obj, from, to) str
+  if units(o) == len(o.s): ret o.s[max(from, 0):min(to, len(o.s))]
+  a = byte_place(o.s, from)
+  ret o.s[a:a + byte_place(o.s[a:], to - from)]
+end
+fn unit_at(o Obj, i) i32
+  if units(o) == len(o.s): ret o.s[i]
+  a = byte_place(o.s, i)
+  c = letter_from(o.s, a)
+  if c < 0x10000: ret c
+  ret 0xD800 + (c - 0x10000 >> 10) if units_of_text(o.s[:a]) == i else 0xDC00 + (c - 0x10000 & 1023)
+end
+fn _same_case(s str) str = lower(s)
+fn find_in(s str, part str, from, to, options) i32          # bytes; -1. options: 1 no difference of A and a, 4 from the end, 8 only at the beginning
+  a = lower(s) if options & 1 != 0 else s
+  b = lower(part) if options & 1 != 0 else part
+  if len(b) == 0 or from + len(b) > to: ret -1
+  if options & 8 != 0
+    if options & 4 != 0: ret to - len(b) if starts_at(a, b, to - len(b)) else -1
+    ret from if starts_at(a, b, from) else -1
+  end
+  if options & 4 != 0
+    i = to - len(b)
+    while i >= from
+      if a[i] == b[0]: if starts_at(a, b, i): ret i
+      i -= 1
+    end
+    ret -1
+  end
+  i = find_from(a, b, from)
+  ret i if i >= 0 and i + len(b) <= to else -1
+end
+fn _compare_text(a str, b str, options) i32
+  x = lower(a) if options & 1 != 0 else a
+  y = lower(b) if options & 1 != 0 else b
+  if options & 64 != 0                           # numbers by their value
+    i = 0
+    j = 0
+    while i < len(x) and j < len(y)
+      if x[i] >= '0' and x[i] <= '9' and y[j] >= '0' and y[j] <= '9'
+        p = i
+        q = j
+        while p < len(x) and x[p] >= '0' and x[p] <= '9': p += 1
+        while q < len(y) and y[q] >= '0' and y[q] <= '9': q += 1
+        v = whole_in(x[i:p])
+        w = whole_in(y[j:q])
+        if v != w: ret -1 if v < w else 1
+        i = p
+        j = q
+      else
+        if x[i] != y[j]: ret -1 if x[i] < y[j] else 1
+        i += 1
+        j += 1
+      end
+    end
+    ret -1 if j < len(y) else 1 if i < len(x) else 0
+  end
+  ret compare(x, y)
+end
+fn path_last(s str) str
+  t = s
+  while len(t) > 1 and ends(t, "/"): t = t[:len(t) - 1]
+  i = find_last(t, "/")
+  ret t[i + 1:] if i >= 0 and len(t) > 1 else t
+end
+fn path_above(s str) str
+  t = s
+  while len(t) > 1 and ends(t, "/"): t = t[:len(t) - 1]
+  i = find_last(t, "/")
+  ret "" if i < 0 else "/" if i == 0 else t[:i]
+end
+fn end_of_path(s str) str
+  n = path_last(s)
+  i = find_last(n, ".")
+  ret n[i + 1:] if i > 0 else ""
+end
+fn path_plus(a str, b str) str = b if a == "" else a + b[(1 if starts(b, "/") else 0):] if ends(a, "/") else a + ("" if starts(b, "/") else "/") + b
+
+fn data_id(k Phone, s str) i64
+  o = make(k, "NSData")
+  o.s = s
+  ret give(k, o)
+end
+fn _coded(s str, code i64) str                   # a text in another encoding: 4 UTF-8, 1 ASCII, 5 Latin-1, 10 and others UTF-16
+  if code == 10 or code == 0x90000100 or code == 0x94000100
+    out = new_text()
+    if code == 10
+      out.add_byte(255)
+      out.add_byte(254)
+    end
+    i = 0
+    while i < len(s)
+      c = letter_from(s, i)
+      i += letter_long()
+      l = [c] if c < 0x10000 else [0xD800 + (c - 0x10000 >> 10), 0xDC00 + (c - 0x10000 & 1023)]
+      for u in l
+        out.add_byte(u >> 8 if code == 0x90000100 else u & 255)
+        out.add_byte(u & 255 if code == 0x90000100 else u >> 8)
+      end
+    end
+    ret out.text_str()
+  end
+  if code == 5
+    out = new_text()
+    i = 0
+    while i < len(s)
+      out.add_byte(letter_from(s, i) & 255)
+      i += letter_long()
+    end
+    ret out.text_str()
+  end
+  ret s
+end
+fn _from_code(s str, code i64) str
+  if code == 10 or code == 0x90000100 or code == 0x94000100
+    from = 2 if len(s) > 1 and (s[0] == 255 and s[1] == 254 or s[0] == 254 and s[1] == 255) else 0
+    turned = code == 0x90000100 or len(s) > 1 and s[0] == 254 and s[1] == 255
+    n = (len(s) - from) / 2
+    p = pixels(n * 2 + 2)
+    for i in n * 2: p[i ^ 1 if turned else i] = s[from + i]
+    ret wide_letters(p, n)
+  end
+  if code == 5 or code == 12
+    out = new_text()
+    for b in s: out.add(letter_text(b))
+    ret out.text_str()
+  end
+  if code == 4: if not good_utf8(s): ret null
+  ret s
+end
+fn good_utf8(s str) bool
+  i = 0
+  while i < len(s)
+    b = s[i]
+    n = 0 if b < 128 else 1 if b >= 0xC2 and b < 0xE0 else 2 if b >= 0xE0 and b < 0xF0 else 3 if b >= 0xF0 and b < 0xF5 else -1
+    if n < 0 or i + n >= len(s) + 0 and n > 0: ret false
+    for j in n: if s[i + 1 + j] & 0xC0 != 0x80: ret false
+    i += n + 1
+  end
+  ret true
+end
+
+fn _string(k Phone, o Obj, s str) i64
+  me = o.s
+  switch s
+    case "length": ret units(o)
+    case "characterAtIndex:"
+      if arg(k, 0) < 0 or arg(k, 0) >= units(o)
+        raise(k, "NSRangeException", "-[__NSCFString characterAtIndex:]: Range or index out of bounds")
+        ret 0
+      end
+      ret unit_at(o, iarg(k, 0))
+    case "init": ret o.at
+    case "initWithString:"
+      o.s = sarg(k, 0)
+      o.n = -1
+      ret o.at
+    case "initWithFormat:", "initWithFormat:locale:"
+      o.s = formatted(k, sarg(k, 0), px(k, 31))
+      o.n = -1
+      ret o.at
+    case "initWithFormat:arguments:"
+      o.s = formatted(k, sarg(k, 0), arg(k, 1))
+      o.n = -1
+      ret o.at
+    case "initWithUTF8String:", "initWithCString:encoding:"
+      o.s = c_text(k, arg(k, 0))
+      o.n = -1
+      ret o.at
+    case "initWithBytes:length:encoding:"
+      o.s = _from_code(bytes_at(k, arg(k, 0), iarg(k, 1)), arg(k, 2))
+      o.n = -1
+      ret o.at if o.s != null else 0
+    case "initWithData:encoding:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      o.s = _from_code(q.s, arg(k, 1))
+      o.n = -1
+      ret o.at if o.s != null else 0
+    case "initWithCharacters:length:"
+      o.s = wide_letters(at(k.arm, arg(k, 0)), iarg(k, 1)) if iarg(k, 1) > 0 else ""
+      o.n = -1
+      ret o.at
+    case "initWithContentsOfFile:encoding:error:", "initWithContentsOfFile:usedEncoding:error:", "initWithContentsOfURL:encoding:error:"
+      d = file_text(k, sarg(k, 0) if find(s, "URL") < 0 else path_of_url(k, arg(k, 0)))
+      if d == null
+        file_error(k, arg(k, 2), 260)
+        ret 0
+      end
+      o.s = d
+      o.n = -1
+      ret o.at
+    case "initWithCapacity:": ret o.at
+    case "isEqualToString:", "isEqual:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      ret yes(is_kind(q.cls, "NSString") and q.s == me)
+    case "hash":
+      h = i64(5381)
+      for b in me: h = h * 33 + b & 0x7FFFFFFFFFFFFFF
+      ret h
+    case "compare:": ret compare(me, sarg(k, 0))
+    case "caseInsensitiveCompare:", "localizedCaseInsensitiveCompare:": ret _compare_text(me, sarg(k, 0), 1)
+    case "localizedCompare:": ret _compare_text(me, sarg(k, 0), 1) if lower(me) != lower(sarg(k, 0)) else compare(sarg(k, 0), me)
+    case "localizedStandardCompare:": ret _compare_text(me, sarg(k, 0), 65)
+    case "compare:options:", "compare:options:range:", "compare:options:range:locale:": ret _compare_text(me, sarg(k, 0), iarg(k, 1))
+    case "hasPrefix:": ret yes(starts(me, sarg(k, 0)) and sarg(k, 0) != "")
+    case "hasSuffix:": ret yes(ends(me, sarg(k, 0)) and sarg(k, 0) != "")
+    case "containsString:": ret yes(find(me, sarg(k, 0)) >= 0)
+    case "localizedCaseInsensitiveContainsString:", "localizedStandardContainsString:": ret yes(find(lower(me), lower(sarg(k, 0))) >= 0)
+    case "rangeOfString:", "rangeOfString:options:", "rangeOfString:options:range:", "rangeOfString:options:range:locale:"
+      options = iarg(k, 1) if s != "rangeOfString:" else 0
+      from = 0
+      to = len(me)
+      if len(s) > 25
+        from = byte_place(me, iarg(k, 2))
+        to = byte_place(me, iarg(k, 2) + iarg(k, 3))
+      end
+      if options & 1024 != 0
+        m = look(regex(sarg(k, 0), options & 1), me, from)
+        if m == null: ret span_back(k, NOT_FOUND, 0)
+        ret span_back(k, units_of_text(me[:m[0]]), units_of_text(me[m[0]:m[1]]))
+      end
+      i = find_in(me, sarg(k, 0), from, to, options)
+      if i < 0: ret span_back(k, NOT_FOUND, 0)
+      ret span_back(k, units_of_text(me[:i]), units_of_text(sarg(k, 0)))
+    case "rangeOfCharacterFromSet:", "rangeOfCharacterFromSet:options:", "rangeOfCharacterFromSet:options:range:"
+      q = oarg(k, 0)
+      i = 0
+      n = 0
+      found = -1
+      long_ = 1
+      last = s != "rangeOfCharacterFromSet:" and iarg(k, 1) & 4 != 0
+      while i < len(me)
+        c = letter_from(me, i)
+        i += letter_long()
+        if in_set(q, c)
+          found = n
+          long_ = 2 if c > 65535 else 1
+          if not last: break
+        end
+        n += 2 if c > 65535 else 1
+      end
+      ret span_back(k, NOT_FOUND, 0) if found < 0 else span_back(k, found, long_)
+    case "rangeOfComposedCharacterSequenceAtIndex:"
+      c = unit_at(o, iarg(k, 0))
+      if c >= 0xDC00 and c < 0xE000: ret span_back(k, arg(k, 0) - 1, 2)
+      ret span_back(k, arg(k, 0), 2 if c >= 0xD800 and c < 0xDC00 else 1)
+    case "substringFromIndex:", "substringToIndex:", "substringWithRange:"
+      from = 0 if s == "substringToIndex:" else iarg(k, 0)
+      to = units(o) if s == "substringFromIndex:" else iarg(k, 0) if s == "substringToIndex:" else iarg(k, 0) + iarg(k, 1)
+      if from < 0 or to > units(o) or from > to
+        raise(k, "NSRangeException", f"-[__NSCFString {s}]: Range or index out of bounds; string length {units(o)}")
+        ret 0
+      end
+      ret string(k, piece(o, from, to))
+    case "stringByAppendingString:": ret string(k, me + sarg(k, 0))
+    case "stringByAppendingFormat:": ret string(k, me + formatted(k, sarg(k, 0), px(k, 31)))
+    case "stringByPaddingToLength:withString:startingAtIndex:"
+      n = iarg(k, 0)
+      if n <= units(o): ret string(k, piece(o, 0, n))
+      q = sarg(k, 1)
+      if q == "": ret o.at
+      r = q[byte_place(q, iarg(k, 2)):]
+      while units_of_text(r) < n - units(o): r = r + q
+      ret string(k, me + r[:byte_place(r, n - units(o))])
+    case "uppercaseString", "localizedUppercaseString", "uppercaseStringWithLocale:": ret string(k, upper(me))
+    case "lowercaseString", "localizedLowercaseString", "lowercaseStringWithLocale:": ret string(k, lower(me))
+    case "capitalizedString", "localizedCapitalizedString", "capitalizedStringWithLocale:": ret string(k, title(me))
+    case "componentsSeparatedByString:": ret _strings(k, split(me, sarg(k, 0)) if sarg(k, 0) != "" else [me])
+    case "componentsSeparatedByCharactersInSet:"
+      l = new str[0]
+      q = oarg(k, 0)
+      i = 0
+      from = 0
+      while i < len(me)
+        c = letter_from(me, i)
+        n = letter_long()
+        if in_set(q, c)
+          push(l, me[from:i])
+          from = i + n
+        end
+        i += n
+      end
+      push(l, me[from:])
+      ret _strings(k, l)
+    case "stringByTrimmingCharactersInSet:"
+      q = oarg(k, 0)
+      a = 0
+      b = len(me)
+      while a < b
+        if not in_set(q, letter_from(me, a)): break
+        a += letter_long()
+      end
+      while b > a
+        i = b - 1
+        while i > a and me[i] & 0xC0 == 0x80: i -= 1
+        if not in_set(q, letter_from(me, i)): break
+        b = i
+      end
+      ret string(k, me[a:b])
+    case "stringByReplacingOccurrencesOfString:withString:": ret string(k, replace(me, sarg(k, 0), sarg(k, 1)) if sarg(k, 0) != "" else me)
+    case "stringByReplacingOccurrencesOfString:withString:options:range:"
+      ret string(k, _replaced(me, sarg(k, 0), sarg(k, 1), iarg(k, 2), byte_place(me, iarg(k, 3)), byte_place(me, iarg(k, 3) + iarg(k, 4))))
+    case "stringByReplacingCharactersInRange:withString:"
+      a = byte_place(me, iarg(k, 0))
+      b = byte_place(me, iarg(k, 0) + iarg(k, 1))
+      ret string(k, me[:a] + sarg(k, 2) + me[b:])
+    case "intValue": ret int(max(min(whole_in(me), i64(2147483647)), i64(-2147483647) - 1))
+    case "integerValue", "longLongValue": ret whole_in(me)
+    case "doubleValue": ret real(k, real_in(me))
+    case "floatValue"
+      set_s(k.arm, 0, real_in(me))
+      ret 0
+    case "boolValue"
+      t = trim_left(me)
+      while len(t) > 1 and (t[0] == '0' or t[0] == '+' or t[0] == '-'): t = t[1:]
+      ret yes(len(t) > 0 and find("YyTt123456789", t[:1]) >= 0)
+    case "description", "debugDescription", "string", "copyWithZone:"
+      if s == "copyWithZone:"
+        if is_kind(o.cls, "NSMutableString"): ret new_str(k, me).at
+        ret hold(k, o.at)
+      end
+      ret o.at if s != "description" or not is_kind(o.cls, "NSMutableString") else string(k, me)
+    case "mutableCopyWithZone:"
+      q = make(k, "NSMutableString")
+      q.s = me
+      q.n = -1
+      ret q.at
+    case "UTF8String", "cString", "fileSystemRepresentation", "cStringUsingEncoding:"
+      a = new_piece(k, len(me) + 1, false)
+      put_c_text(k, a, me)
+      q = obj_of(k, data_id(k, ""))              # goes away with the pool
+      q.raw = [a]
+      ret a
+    case "lengthOfBytesUsingEncoding:": ret len(_coded(me, arg(k, 0))) - (2 if arg(k, 0) == 10 else 0)
+    case "maximumLengthOfBytesUsingEncoding:": ret len(me) * 3
+    case "getCString:maxLength:encoding:"
+      if len(me) + 1 > iarg(k, 1): ret 0
+      put_c_text(k, arg(k, 0), me)
+      ret 1
+    case "getCharacters:range:", "getCharacters:"
+      from = iarg(k, 1) if s == "getCharacters:range:" else 0
+      n = iarg(k, 2) if s == "getCharacters:range:" else units(o)
+      for i in n: put16(at(k.arm, arg(k, 0) + i * 2), unit_at(o, from + i))
+      ret 0
+    case "dataUsingEncoding:", "dataUsingEncoding:allowLossyConversion:": ret data_id(k, _coded(me, arg(k, 0)))
+    case "canBeConvertedToEncoding:": ret 1
+    case "lastPathComponent": ret string(k, path_last(me))
+    case "pathExtension": ret string(k, end_of_path(me))
+    case "stringByDeletingLastPathComponent": ret string(k, path_above(me))
+    case "stringByDeletingPathExtension"
+      e = end_of_path(me)
+      ret string(k, me[:len(me) - len(e) - 1] if e != "" else me)
+    case "stringByAppendingPathComponent:": ret string(k, path_plus(me, sarg(k, 0)))
+    case "stringByAppendingPathExtension:": ret string(k, me + "." + sarg(k, 0))
+    case "pathComponents"
+      l = [p for p in split(me, "/") if p != ""]
+      ret _strings(k, ["/"] + l if starts(me, "/") else l)
+    case "isAbsolutePath": ret yes(starts(me, "/"))
+    case "stringByStandardizingPath", "stringByExpandingTildeInPath", "stringByResolvingSymlinksInPath": ret o.at
+    case "stringByAddingPercentEscapesUsingEncoding:", "stringByAddingPercentEncodingWithAllowedCharacters:"
+      out = new_text()
+      q = oarg(k, 0) if s == "stringByAddingPercentEncodingWithAllowedCharacters:" else null
+      for b in me
+        ok = in_set(q, b) if q != null else b > 32 and b != '%' and b != '"' and b != '<' and b != '>' and b != '^' and b != '`' and b != '{' and b != '|' and b != '}' and b != '\\' and b != '[' and b != ']' and b != '#'
+        if ok and b < 128: out.add_byte(b)
+        else: out.add("%" + pad_zeros(digits_of(b, 16, true), 2))
+      end
+      ret string(k, out.text_str())
+    case "stringByRemovingPercentEncoding", "stringByReplacingPercentEscapesUsingEncoding:"
+      out = new_text()
+      i = 0
+      while i < len(me)
+        if me[i] == '%' and i + 2 < len(me)
+          out.add_byte(int(whole_from(me[i + 1:i + 3], 16)))
+          i += 3
+        else
+          out.add_byte(me[i])
+          i += 1
+        end
+      end
+      ret string(k, out.text_str())
+    case "enumerateLinesUsingBlock:"
+      for l in lines(me)
+        stop_ = new_piece(k, 16)
+        call_block(k, arg(k, 0), [string(k, l), stop_])
+        over_ = at(k.arm, stop_)[0] != 0
+        drop_piece(k, stop_)
+        if over_ or k.thrown != 0: break
+      end
+      ret 0
+    case "enumerateSubstringsInRange:options:usingBlock:"
+      _each_part(k, o, iarg(k, 0), iarg(k, 0) + iarg(k, 1), iarg(k, 2), arg(k, 3))
+      ret 0
+    case "writeToFile:atomically:encoding:error:", "writeToURL:atomically:encoding:error:", "writeToFile:atomically:"
+      ret yes(put_file(k, sarg(k, 0) if find(s, "URL") < 0 else path_of_url(k, arg(k, 0)), me))
+    case "stringByFoldingWithOptions:locale:": ret string(k, lower(me) if iarg(k, 0) & 1 != 0 else me)
+    case "precomposedStringWithCanonicalMapping", "decomposedStringWithCanonicalMapping", "precomposedStringWithCompatibilityMapping": ret o.at
+    case "lineRangeForRange:", "paragraphRangeForRange:"
+      a = byte_place(me, iarg(k, 0))
+      b = byte_place(me, iarg(k, 0) + iarg(k, 1))
+      while a > 0 and me[a - 1] != 10: a -= 1
+      while b < len(me) and me[b] != 10: b += 1
+      if b < len(me): b += 1
+      ret span_back(k, units_of_text(me[:a]), units_of_text(me[a:b]))
+    case "propertyList": ret id_of_json(k, read_plist(me))
+    case "stringByApplyingTransform:reverse:": ret o.at
+    # what can be changed
+    case "appendString:": ret _changed(o, me + sarg(k, 0))
+    case "appendFormat:": ret _changed(o, me + formatted(k, sarg(k, 0), px(k, 31)))
+    case "setString:": ret _changed(o, sarg(k, 0))
+    case "insertString:atIndex:"
+      a = byte_place(me, iarg(k, 1))
+      ret _changed(o, me[:a] + sarg(k, 0) + me[a:])
+    case "deleteCharactersInRange:", "replaceCharactersInRange:withString:"
+      if arg(k, 0) + arg(k, 1) > units(o)
+        raise(k, "NSRangeException", f"-[__NSCFString {s}]: Range or index out of bounds")
+        ret 0
+      end
+      a = byte_place(me, iarg(k, 0))
+      b = byte_place(me, iarg(k, 0) + iarg(k, 1))
+      ret _changed(o, me[:a] + (sarg(k, 2) if s != "deleteCharactersInRange:" else "") + me[b:])
+    case "replaceOccurrencesOfString:withString:options:range:"
+      n = count_text(me, sarg(k, 0))
+      _changed(o, _replaced(me, sarg(k, 0), sarg(k, 1), iarg(k, 2), byte_place(me, iarg(k, 3)), byte_place(me, iarg(k, 3) + iarg(k, 4))))
+      ret n
+  end
+  m = more_of_string
+  if m != null: ret m(k, o, s)
+  ret miss(k)
+end
+global more_of_string fn(Phone, Obj, str) i64    # drawing texts, in uikit.ail
+fn _changed(o Obj, s str) i64
+  o.s = s
+  o.n = -1
+  ret 0
+end
+fn _replaced(s str, a str, b str, options, from, to) str
+  if a == "": ret s
+  out = s[:from]
+  i = from
+  if options & 1024 != 0
+    r = regex(a, options & 1)
+    while i <= to
+      m = look(r, s, i)
+      if m == null: break
+      if m[1] > to: break
+      out = out + s[i:m[0]] + with_groups(b, s, m)
+      if m[1] == m[0]
+        if m[0] < len(s): out = out + s[m[0]:m[0] + 1]
+        i = m[0] + 1
+      else: i = m[1]
+    end
+    ret out + s[min(i, len(s)):]
+  end
+  while true
+    j = find_in(s, a, i, to, options & 1)
+    if j < 0: break
+    out = out + s[i:j] + b
+    i = j + len(a)
+  end
+  ret out + s[i:]
+end
+fn with_groups(b str, s str, m i32[]) str        # $1 and \$
+  if find(b, "$") < 0 and find(b, "\\") < 0: ret b
+  out = new_text()
+  i = 0
+  while i < len(b)
+    if b[i] == '\\' and i + 1 < len(b)
+      out.add_byte(b[i + 1])
+      i += 2
+    elif b[i] == '$' and i + 1 < len(b) and b[i + 1] >= '0' and b[i + 1] <= '9'
+      g = b[i + 1] - '0'
+      if g * 2 + 1 < len(m): if m[g * 2] >= 0: out.add(s[m[g * 2]:m[g * 2 + 1]])
+      i += 2
+    else
+      out.add_byte(b[i])
+      i += 1
+    end
+  end
+  ret out.text_str()
+end
+fn _each_part(k Phone, o Obj, from, to, options, b i64)     # letters (2), words (3), lines (0)
+  s = o.s
+  i = byte_place(s, from)
+  e = byte_place(s, to)
+  while i < e
+    j = i
+    if options & 255 == 2
+      letter_from(s, i)
+      j = i + letter_long()
+    elif options & 255 == 3
+      while i < e
+        c = letter_from(s, i)
+        if _is_letter(c): break
+        i += letter_long()
+      end
+      j = i
+      while j < e
+        c = letter_from(s, j)
+        if not _is_letter(c): break
+        j += letter_long()
+      end
+      if j == i: ret
+    else
+      while j < e and s[j] != 10: j += 1
+    end
+    stop_ = new_piece(k, 16)
+    a = units_of_text(s[:i])
+    call_block(k, b, [string(k, s[i:j]), i64(a), i64(units_of_text(s[i:j])), i64(a), i64(units_of_text(s[i:j])), stop_])
+    over_ = at(k.arm, stop_)[0] != 0
+    drop_piece(k, stop_)
+    if over_ or k.thrown != 0: ret
+    i = j + 1 if options & 255 == 0 else j
+  end
+end
+fn _strings(k Phone, l str[]) i64 = give(k, _string_list(k, l))
+fn _string_list(k Phone, l str[]) Obj
+  o = make(k, "NSArray")
+  o.list = [new_str(k, x).at for x in l]
+  ret o
+end
+fn strings_id(k Phone, l str[]) i64 = _strings(k, l)
+fn _string_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "string": ret _made(k, c, "")
+    case "stringWithString:": ret _made(k, c, sarg(k, 0))
+    case "stringWithFormat:", "localizedStringWithFormat:": ret _made(k, c, formatted(k, sarg(k, 0), px(k, 31)))
+    case "stringWithUTF8String:", "stringWithCString:encoding:": ret _made(k, c, c_text(k, arg(k, 0)))
+    case "stringWithCharacters:length:": ret _made(k, c, wide_letters(at(k.arm, arg(k, 0)), iarg(k, 1)) if iarg(k, 1) > 0 else "")
+    case "stringWithCapacity:": ret _made(k, c, "")
+    case "stringWithContentsOfFile:encoding:error:", "stringWithContentsOfURL:encoding:error:"
+      d = file_text(k, sarg(k, 0) if find(s, "URL") < 0 else path_of_url(k, arg(k, 0)))
+      if d == null
+        file_error(k, arg(k, 2), 260)
+        ret 0
+      end
+      ret _made(k, c, d)
+    case "pathWithComponents:"
+      r = ""
+      for x in items(k, arg(k, 0)): r = path_plus(r, text_of_id(k, x))
+      ret _made(k, c, r)
+    case "defaultCStringEncoding": ret 4
+    case "alloc", "allocWithZone:"
+      o = make(k, "NSMutableString" if is_kind(c, "NSMutableString") else "__NSCFString")
+      o.n = -1
+      ret o.at
+  end
+  ret miss(k)
+end
+fn _made(k Phone, c OClass, s str) i64
+  if k.thrown != 0: ret 0
+  if not is_kind(c, "NSMutableString"): ret string(k, s)
+  o = make(k, "NSMutableString")
+  o.s = s
+  o.n = -1
+  ret give(k, o)
+end
+
+# --- sets of letters: pairs from, to in raw; kind 1: all others ---
+fn in_set(o Obj, c) bool
+  if o == null: ret false
+  for i in len(o.raw) / 2: if c >= o.raw[i * 2] and c <= o.raw[i * 2 + 1]: ret o.kind != 1
+  ret o.kind == 1
+end
+fn _is_letter(c) bool = c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c >= 0xC0 and c < 0x2000 and c != 0xD7 and c != 0xF7 or c == '\''
+fn _set(k Phone, l i64[], kind = 0) i64
+  o = make(k, "NSCharacterSet")
+  o.raw = l
+  o.kind = kind
+  ret give(k, o)
+end
+fn _letters_of(s str) i64[]
+  l = new i64[0]
+  i = 0
+  while i < len(s)
+    c = letter_from(s, i)
+    i += letter_long()
+    push(l, c)
+    push(l, c)
+  end
+  ret l
+end
+const _BIG = [65, 90, 0xC0, 0xDE, 0x410, 0x42F, 0x400, 0x40F, 0x391, 0x3A9]
+const _SMALL = [97, 122, 0xDF, 0xFF, 0x430, 0x45F, 0x3B1, 0x3C9]
+const _OTHERS = [0x100, 0x24F, 0x460, 0x52F, 0x530, 0x1FFF, 0x3040, 0xD7FF]
+fn _set_plain(k Phone, c OClass, s str) i64
+  let l i32[] = new i32[0]
+  switch s
+    case "whitespaceCharacterSet": l = [32, 32, 9, 9, 160, 160, 0x2000, 0x200B, 0x3000, 0x3000]
+    case "whitespaceAndNewlineCharacterSet": l = [32, 32, 9, 13, 160, 160, 0x85, 0x85, 0x2000, 0x200B, 0x2028, 0x2029, 0x3000, 0x3000]
+    case "newlineCharacterSet": l = [10, 13, 0x85, 0x85, 0x2028, 0x2029]
+    case "decimalDigitCharacterSet": l = [48, 57, 0x660, 0x669]
+    case "letterCharacterSet": l = _BIG + _SMALL + _OTHERS
+    case "alphanumericCharacterSet": l = [48, 57] + _BIG + _SMALL + _OTHERS
+    case "uppercaseLetterCharacterSet": l = _BIG
+    case "lowercaseLetterCharacterSet": l = _SMALL
+    case "punctuationCharacterSet": l = [33, 35, 37, 42, 44, 47, 58, 59, 63, 64, 91, 93, 95, 95, 123, 123, 125, 125, 0xA1, 0xA1, 0xAB, 0xAB, 0xBB, 0xBB, 0xBF, 0xBF, 0x2010, 0x2027, 0x2030, 0x205E]
+    case "symbolCharacterSet": l = [36, 36, 43, 43, 60, 62, 94, 94, 96, 96, 124, 124, 126, 126, 0x20A0, 0x20BF, 0x2100, 0x2BFF]
+    case "controlCharacterSet", "illegalCharacterSet": l = [0, 31, 127, 159]
+    case "URLQueryAllowedCharacterSet", "URLFragmentAllowedCharacterSet": l = [33, 33, 36, 36, 38, 59, 61, 61, 63, 90, 95, 95, 97, 122, 126, 126]
+    case "URLPathAllowedCharacterSet": l = [33, 33, 36, 36, 38, 58, 61, 61, 64, 90, 95, 95, 97, 122, 126, 126]
+    case "URLHostAllowedCharacterSet", "URLUserAllowedCharacterSet", "URLPasswordAllowedCharacterSet": l = [33, 33, 36, 36, 38, 46, 48, 57, 59, 59, 61, 61, 65, 90, 95, 95, 97, 122, 126, 126]
+    case "characterSetWithCharactersInString:": ret _set(k, _letters_of(sarg(k, 0)))
+    case "characterSetWithRange:": ret _set(k, [arg(k, 0), arg(k, 0) + arg(k, 1) - 1])
+    case "alloc", "new": ret miss(k)
+    else: ret miss(k)
+  end
+  ret _set(k, [i64(x) for x in l])
+end
+fn _set_of_letters(k Phone, o Obj, s str) i64
+  if o.raw == null: o.raw = new i64[0]
+  switch s
+    case "invertedSet": ret _set(k, o.raw, 1 - o.kind)
+    case "characterIsMember:": ret yes(in_set(o, iarg(k, 0) & 65535))
+    case "longCharacterIsMember:": ret yes(in_set(o, iarg(k, 0)))
+    case "addCharactersInString:"
+      o.raw = o.raw + _letters_of(sarg(k, 0))
+      ret 0
+    case "removeCharactersInString:"
+      out = new i64[0]
+      x = _letters_of(sarg(k, 0))
+      for i in len(o.raw) / 2
+        let a i64 = o.raw[i * 2]
+        for q in int(o.raw[i * 2 + 1] - a) + 1
+          c = o.raw[i * 2] + q
+          if c in x
+            if a < c
+              push(out, a)
+              push(out, c - 1)
+            end
+            a = c + 1
+          end
+        end
+        if a <= o.raw[i * 2 + 1]
+          push(out, a)
+          push(out, o.raw[i * 2 + 1])
+        end
+      end
+      o.raw = out
+      ret 0
+    case "formUnionWithCharacterSet:"
+      o.raw = o.raw + oarg(k, 0).raw
+      ret 0
+    case "copyWithZone:", "mutableCopyWithZone:"
+      q = make(k, "NSMutableCharacterSet")
+      q.raw = o.raw[:]
+      q.kind = o.kind
+      ret q.at
+  end
+  ret miss(k)
+end
+
+# --- lists ---
+fn _bounds(k Phone, o Obj, i i64, s str) bool    # true: out of them, and thrown
+  if i >= 0 and i < len(o.list): ret false
+  raise(k, "NSRangeException", f"*** -[__NSArrayM {s}]: index {i} beyond bounds " + (f"[0 .. {len(o.list) - 1}]" if len(o.list) > 0 else "for empty array"))
+  ret true
+end
+fn _nothing(k Phone, v i64, s str) bool
+  if v != 0: ret false
+  raise(k, "NSInvalidArgumentException", f"*** -[__NSArrayM {s}]: object cannot be nil")
+  ret true
+end
+fn same(k Phone, a i64, b i64) bool
+  if a == b: ret true
+  if a == 0 or b == 0: ret false
+  x = obj_of(k, a)
+  y = obj_of(k, b)
+  if x != null and y != null: if isa(x, "NSString") and isa(y, "NSString"): ret x.s == y.s
+  ret send(k, a, "isEqual:", [b]) & 255 != 0
+end
+fn place_in(k Phone, l i64[], v i64) i32
+  for i, x in l: if same(k, x, v): ret i
+  ret -1
+end
+fn sorted_ids(k Phone, l i64[], than fn(Phone, i64, i64, i64) i32, w i64) i64[]     # keeps the order of equal ones
+  n = len(l)
+  if n < 2: ret l[:]
+  if n < 8
+    r = l[:]
+    for i in 1..n
+      x = r[i]
+      j = i
+      while j > 0
+        if than(k, r[j - 1], x, w) <= 0: break
+        r[j] = r[j - 1]
+        j -= 1
+      end
+      r[j] = x
+    end
+    ret r
+  end
+  a = sorted_ids(k, l[:n / 2], than, w)
+  b = sorted_ids(k, l[n / 2:], than, w)
+  r = new i64[n]
+  i = 0
+  j = 0
+  for q in n
+    if j >= len(b) or i < len(a) and than(k, a[i], b[j], w) <= 0
+      r[q] = a[i]
+      i += 1
+    else
+      r[q] = b[j]
+      j += 1
+    end
+  end
+  ret r
+end
+fn _by_block(k Phone, a i64, b i64, w i64) i32 = int(call_block(k, w, [a, b]))
+fn _by_selector(k Phone, a i64, b i64, w i64) i32 = int(send(k, a, c_text(k, w), [b]))
+fn _by_function(k Phone, a i64, b i64, w i64) i32 = int(call_at(k, w, [a, b, i64(0)]))
+fn _by_descriptors(k Phone, a i64, b i64, w i64) i32
+  for d in items(k, w)
+    q = obj_of(k, d)
+    x = send(k, a, "valueForKeyPath:", [string(k, q.s)]) if q.s != "" else a
+    y = send(k, b, "valueForKeyPath:", [string(k, q.s)]) if q.s != "" else b
+    r = int(call_block(k, kept(q, "block"), [x, y])) if kept(q, "block") != 0 else 0 if x == 0 and y == 0 else -1 if x == 0 else 1 if y == 0 else int(send(k, x, "compare:" if q.x == 0.0 else text_of_id(k, kept(q, "sel")), [y]))
+    if r != 0: ret r if q.kind == 1 else -r
+  end
+  ret 0
+end
+fn each(k Phone, l i64[], b i64, back = false)   # calls the block with every one, its number and a place to say stop
+  stop_ = new_piece(k, 16)
+  hold(k, b)
+  for i in len(l)
+    j = len(l) - 1 - i if back else i
+    hold(k, l[j])
+    call_block(k, b, [l[j], i64(j), stop_])
+    drop(k, l[j])
+    if at(k.arm, stop_)[0] != 0 or k.thrown != 0 or k.arm.bad != 0: break
+  end
+  drop(k, b)
+  drop_piece(k, stop_)
+end
+fn _step_through(k Phone, l i64[]) i64           # for (x in list): countByEnumeratingWithState:objects:count:
+  a = arg(k, 0)
+  from = int(get_id(k, a))
+  n = min(iarg(k, 2), len(l) - from)
+  if n <= 0: ret 0
+  for i in n: put_id(k, arg(k, 1) + i * 8, l[from + i])
+  put_id(k, a, from + n)
+  put_id(k, a + 8, arg(k, 1))
+  put_id(k, a + 16, a + 24)
+  ret n
+end
+fn listed_ids(k Phone, first i64) i64[]          # first, then the others on the stack, up to nil
+  l = new i64[0]
+  if first == 0: ret l
+  push(l, first)
+  a = px(k, 31)
+  while len(l) < 10000
+    v = get_id(k, a)
+    if v == 0: ret l
+    push(l, v)
+    a += 8
+  end
+  ret l
+end
+fn _ids_at(k Phone, a i64, n) i64[] = [get_id(k, a + i * 8) for i in n]
+fn _numbers_of(k Phone, a i64) i64[]             # NSIndexSet
+  o = obj_of(k, a)
+  if o == null: ret new i64[0]
+  ret o.raw if o.raw != null else new i64[0]
+end
+fn _words_of(k Phone, l i64[], depth) str
+  s = times("    ", depth) + "(\n"
+  for i, x in l: s = s + times("    ", depth + 1) + words_of(k, x, depth + 1) + (",\n" if i < len(l) - 1 else "\n")
+  ret s + times("    ", depth) + ")"
+end
+fn words_of(k Phone, a i64, depth) str           # as NSLog shows lists and tables
+  o = obj_of(k, a)
+  if o == null: ret describe(k, a)
+  if isa(o, "NSString"): ret _quoted(o.s)
+  if isa(o, "NSArray") and o.list != null: ret _words_of(k, o.list, depth)
+  if isa(o, "NSDictionary") and o.table != null
+    s = times("    ", depth) + "{\n"
+    for i, x in o.table.keys: s = s + times("    ", depth + 1) + words_of(k, x, depth + 1) + " = " + words_of(k, o.table.values[i], depth + 1) + ";\n"
+    ret s + times("    ", depth) + "}"
+  end
+  if isa(o, "NSNull"): ret "\"<null>\""
+  ret _quoted(describe(k, a))
+end
+fn _quoted(s str) str
+  plain = s != ""
+  out = new_text()
+  i = 0
+  while i < len(s)
+    c = letter_from(s, i)
+    i += letter_long()
+    if not (c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_' or c == '.' or c == '/' or c == ':' and false or c == '$'): plain = false
+    if c == '"' or c == '\\': out.add("\\" + letter_text(c))
+    elif c == 10: out.add("\\n")
+    elif c >= 128
+      l = [c] if c < 0x10000 else [0xD800 + (c - 0x10000 >> 10), 0xDC00 + (c - 0x10000 & 1023)]
+      for u in l: out.add("\\U" + pad_zeros(digits_of(u, 16, false), 4))
+    else: out.add_byte(c)
+  end
+  ret s if plain else "\"" + out.text_str() + "\""
+end
+
+fn _array(k Phone, o Obj, s str) i64
+  if o.list == null: o.list = new i64[0]
+  l = o.list
+  switch s
+    case "count": ret len(l)
+    case "objectAtIndex:", "objectAtIndexedSubscript:"
+      if _bounds(k, o, arg(k, 0), s): ret 0
+      ret l[iarg(k, 0)]
+    case "init", "initWithCapacity:": ret o.at
+    case "initWithObjects:", "initWithArray:", "initWithObjects:count:", "initWithArray:copyItems:"
+      o.list = listed_ids(k, arg(k, 0)) if s == "initWithObjects:" else _ids_at(k, arg(k, 0), iarg(k, 1)) if s == "initWithObjects:count:" else items(k, arg(k, 0))[:]
+      for x in o.list: hold(k, x)
+      ret o.at
+    case "initWithContentsOfFile:", "initWithContentsOfURL:"
+      j = _plist_file(k, s)
+      if j == null: ret 0
+      q = obj_of(k, id_of_json(k, j))
+      if q.list == null: ret 0
+      o.list = q.list[:]
+      for x in o.list: hold(k, x)
+      ret o.at
+    case "firstObject": ret l[0] if len(l) > 0 else 0
+    case "lastObject": ret l[len(l) - 1] if len(l) > 0 else 0
+    case "containsObject:": ret yes(place_in(k, l, arg(k, 0)) >= 0)
+    case "indexOfObject:"
+      i = place_in(k, l, arg(k, 0))
+      ret i if i >= 0 else NOT_FOUND
+    case "indexOfObjectIdenticalTo:"
+      for i, x in l: if x == arg(k, 0): ret i
+      ret NOT_FOUND
+    case "indexOfObject:inRange:"
+      for i in iarg(k, 1)..min(iarg(k, 1) + iarg(k, 2), len(l)): if same(k, l[i], arg(k, 0)): ret i
+      ret NOT_FOUND
+    case "countByEnumeratingWithState:objects:count:": ret _step_through(k, l)
+    case "enumerateObjectsUsingBlock:"
+      each(k, l[:], arg(k, 0))
+      ret 0
+    case "enumerateObjectsWithOptions:usingBlock:"
+      each(k, l[:], arg(k, 1), iarg(k, 0) & 2 != 0)
+      ret 0
+    case "indexOfObjectPassingTest:", "indexesOfObjectsPassingTest:"
+      r = new i64[0]
+      stop_ = new_piece(k, 16)
+      for i, x in l
+        if call_block(k, arg(k, 0), [x, i64(i), stop_]) & 255 != 0: push(r, i)
+        if at(k.arm, stop_)[0] != 0 or s == "indexOfObjectPassingTest:" and len(r) > 0: break
+      end
+      drop_piece(k, stop_)
+      if s == "indexOfObjectPassingTest:": ret r[0] if len(r) > 0 else NOT_FOUND
+      ret indexes_id(k, r)
+    case "objectsAtIndexes:": ret list_id(k, [l[int(i)] for i in _numbers_of(k, arg(k, 0)) if i < len(l)])
+    case "arrayByAddingObject:"
+      if _nothing(k, arg(k, 0), s): ret 0
+      ret list_id(k, l + [arg(k, 0)])
+    case "arrayByAddingObjectsFromArray:": ret list_id(k, l + items(k, arg(k, 0)))
+    case "subarrayWithRange:"
+      if arg(k, 0) + arg(k, 1) > len(l)
+        raise(k, "NSRangeException", f"*** -[NSArray subarrayWithRange:]: range {{{arg(k, 0)}, {arg(k, 1)}}} extends beyond bounds [0 .. {len(l) - 1}]")
+        ret 0
+      end
+      ret list_id(k, l[iarg(k, 0):iarg(k, 0) + iarg(k, 1)])
+    case "componentsJoinedByString:": ret string(k, join([describe(k, x) for x in l], sarg(k, 0)))
+    case "isEqualToArray:", "isEqual:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      if q == o: ret 1
+      m = items(k, q.at)
+      if not isa(q, "NSArray") or len(m) != len(l): ret 0
+      for i, x in l: if not same(k, x, m[i]): ret 0
+      ret 1
+    case "hash": ret len(l)
+    case "description", "descriptionWithLocale:": ret string(k, _words_of(k, l, 0))
+    case "copyWithZone:": ret new_list(k, l[:]).at if is_kind(o.cls, "NSMutableArray") else hold(k, o.at)
+    case "mutableCopyWithZone:": ret new_list(k, l[:], "NSMutableArray").at
+    case "sortedArrayUsingComparator:": ret list_id(k, sorted_ids(k, l, _by_block, arg(k, 0)))
+    case "sortedArrayWithOptions:usingComparator:": ret list_id(k, sorted_ids(k, l, _by_block, arg(k, 1)))
+    case "sortedArrayUsingSelector:": ret list_id(k, sorted_ids(k, l, _by_selector, arg(k, 0)))
+    case "sortedArrayUsingDescriptors:": ret list_id(k, sorted_ids(k, l, _by_descriptors, arg(k, 0)))
+    case "sortedArrayUsingFunction:context:": ret list_id(k, sorted_ids(k, l, _by_function, arg(k, 0)))
+    case "filteredArrayUsingPredicate:": ret list_id(k, [x for x in l if passes(k, arg(k, 0), x)])
+    case "makeObjectsPerformSelector:"
+      for x in l[:]: send(k, x, c_text(k, arg(k, 0)))
+      ret 0
+    case "makeObjectsPerformSelector:withObject:"
+      for x in l[:]: send(k, x, c_text(k, arg(k, 0)), [arg(k, 1)])
+      ret 0
+    case "firstObjectCommonWithArray:"
+      for x in l: if place_in(k, items(k, arg(k, 0)), x) >= 0: ret x
+      ret 0
+    case "objectEnumerator", "reverseObjectEnumerator"
+      m = l[:]
+      if s == "reverseObjectEnumerator": m = [l[len(l) - 1 - i] for i in len(l)]
+      ret give(k, new_list(k, m, "NSEnumerator"))
+    case "writeToFile:atomically:", "writeToURL:atomically:", "writeToURL:error:"
+      ret yes(put_file(k, sarg(k, 0) if s == "writeToFile:atomically:" else path_of_url(k, arg(k, 0)), plist_text(json_of_id(k, o.at))))
+    case "valueForKey:", "valueForKeyPath:"
+      name = sarg(k, 0)
+      if starts(name, "@"): ret _summed(k, l, name)
+      r = new i64[0]
+      for x in l
+        v = send(k, x, s, [arg(k, 0)])
+        push(r, v if v != 0 else null_id(k))
+      end
+      ret list_id(k, r)
+    case "setValue:forKey:"
+      for x in l[:]: send(k, x, s, [arg(k, 0), arg(k, 1)])
+      ret 0
+    # what can be changed
+    case "addObject:"
+      if _nothing(k, arg(k, 0), s): ret 0
+      push(l, hold(k, arg(k, 0)))
+      ret 0
+    case "insertObject:atIndex:"
+      if _nothing(k, arg(k, 0), s): ret 0
+      i = iarg(k, 1)
+      if i != len(l): if _bounds(k, o, i, s): ret 0
+      hold(k, arg(k, 0))
+      push(l, i64(0))
+      j = len(l) - 1
+      while j > i
+        l[j] = l[j - 1]
+        j -= 1
+      end
+      l[i] = arg(k, 0)
+      ret 0
+    case "removeObjectAtIndex:"
+      if _bounds(k, o, arg(k, 0), s): ret 0
+      _take_out(k, o, iarg(k, 0))
+      ret 0
+    case "removeLastObject"
+      if len(l) == 0
+        raise(k, "NSRangeException", "*** -[__NSArrayM removeLastObject]: cannot remove from empty array")
+        ret 0
+      end
+      later(k, pop(l))
+      ret 0
+    case "removeAllObjects"
+      o.list = new i64[0]
+      for x in l: later(k, x)
+      ret 0
+    case "removeObject:", "removeObjectIdenticalTo:"
+      i = 0
+      v = hold(k, arg(k, 0))
+      while i < len(o.list)
+        if o.list[i] == v or s == "removeObject:" and same(k, o.list[i], v): _take_out(k, o, i)
+        else: i += 1
+      end
+      drop(k, v)
+      ret 0
+    case "removeObjectsInArray:"
+      for v in items(k, arg(k, 0))[:]
+        i = 0
+        while i < len(o.list)
+          if same(k, o.list[i], v): _take_out(k, o, i)
+          else: i += 1
+        end
+      end
+      ret 0
+    case "removeObjectsInRange:"
+      for i in iarg(k, 1): if iarg(k, 0) < len(o.list): _take_out(k, o, iarg(k, 0))
+      ret 0
+    case "removeObjectsAtIndexes:"
+      r = _numbers_of(k, arg(k, 0))
+      i = len(r) - 1
+      while i >= 0
+        if r[i] < len(o.list): _take_out(k, o, int(r[i]))
+        i -= 1
+      end
+      ret 0
+    case "replaceObjectAtIndex:withObject:", "setObject:atIndexedSubscript:"
+      i = arg(k, 0) if s == "replaceObjectAtIndex:withObject:" else arg(k, 1)
+      v = arg(k, 1) if s == "replaceObjectAtIndex:withObject:" else arg(k, 0)
+      if _nothing(k, v, s): ret 0
+      if i == len(l) and s == "setObject:atIndexedSubscript:"
+        push(l, hold(k, v))
+        ret 0
+      end
+      if _bounds(k, o, i, s): ret 0
+      hold(k, v)
+      later(k, l[int(i)])
+      l[int(i)] = v
+      ret 0
+    case "exchangeObjectAtIndex:withObjectAtIndex:"
+      if _bounds(k, o, arg(k, 0), s) or _bounds(k, o, arg(k, 1), s): ret 0
+      x = l[iarg(k, 0)]
+      l[iarg(k, 0)] = l[iarg(k, 1)]
+      l[iarg(k, 1)] = x
+      ret 0
+    case "addObjectsFromArray:", "setArray:"
+      m = items(k, arg(k, 0))[:]
+      for x in m: hold(k, x)
+      if s == "setArray:"
+        for x in l: later(k, x)
+        o.list = m
+      else: for x in m: push(l, x)
+      ret 0
+    case "insertObjects:atIndexes:"
+      m = items(k, arg(k, 0))
+      for i, q in _numbers_of(k, arg(k, 1)): if i < len(m): send(k, o.at, "insertObject:atIndex:", [m[i], q])
+      ret 0
+    case "sortUsingComparator:": ret _reordered(o, sorted_ids(k, l, _by_block, arg(k, 0)))
+    case "sortWithOptions:usingComparator:": ret _reordered(o, sorted_ids(k, l, _by_block, arg(k, 1)))
+    case "sortUsingSelector:": ret _reordered(o, sorted_ids(k, l, _by_selector, arg(k, 0)))
+    case "sortUsingDescriptors:": ret _reordered(o, sorted_ids(k, l, _by_descriptors, arg(k, 0)))
+    case "sortUsingFunction:context:": ret _reordered(o, sorted_ids(k, l, _by_function, arg(k, 0)))
+    case "filterUsingPredicate:"
+      o.list = [x for x in l if passes(k, arg(k, 0), x)]
+      for x in l: if place_in(k, o.list, x) < 0: later(k, x)
+      ret 0
+  end
+  ret miss(k)
+end
+fn _reordered(o Obj, l i64[]) i64
+  o.list = l
+  ret 0
+end
+fn _take_out(k Phone, o Obj, i)
+  later(k, o.list[i])
+  o.list = o.list[:i] + o.list[i + 1:]
+end
+fn _summed(k Phone, l i64[], name str) i64       # @sum.price, @max.self, @count
+  if name == "@count": ret number_id(k, len(l), 'q')
+  p = find(name, ".")
+  path = name[p + 1:]
+  let v f64[] = new f64[0]
+  r = new i64[0]
+  for x in l
+    y = x if path == "self" else send(k, x, "valueForKeyPath:", [string(k, path)])
+    if y == 0: continue
+    push(r, y)
+    push(v, real_of(obj_of(k, y)))
+  end
+  switch name[:p]
+    case "@sum", "@avg"
+      a = 0.0
+      for x in v: a += x
+      ret number_real(k, a / float(max(len(v), 1)) if name[1] == 'a' else a, 'd')
+    case "@max", "@min"
+      if len(v) == 0: ret 0
+      b = 0
+      for i, x in v: if x > v[b] and name[2] == 'a' or x < v[b] and name[2] == 'i': b = i
+      ret r[b]
+    case "@distinctUnionOfObjects", "@unionOfObjects"
+      out = new i64[0]
+      for x in r: if name[1] == 'u' or place_in(k, out, x) < 0: push(out, x)
+      ret list_id(k, out)
+  end
+  ret 0
+end
+fn _array_plain(k Phone, c OClass, s str) i64
+  name = "NSMutableArray" if is_kind(c, "NSMutableArray") else "NSArray"
+  switch s
+    case "array", "arrayWithCapacity:": ret give(k, new_list(k, new i64[0], name))
+    case "arrayWithObject:"
+      if _nothing(k, arg(k, 0), s): ret 0
+      ret give(k, new_list(k, [arg(k, 0)], name))
+    case "arrayWithObjects:": ret give(k, new_list(k, listed_ids(k, arg(k, 0)), name))
+    case "arrayWithObjects:count:"
+      l = _ids_at(k, arg(k, 0), iarg(k, 1))
+      for x in l: if _nothing(k, x, s): ret 0
+      ret give(k, new_list(k, l, name))
+    case "arrayWithArray:": ret give(k, new_list(k, items(k, arg(k, 0))[:], name))
+    case "arrayWithContentsOfFile:", "arrayWithContentsOfURL:"
+      j = _plist_file(k, s)
+      if j == null: ret 0
+      q = obj_of(k, id_of_json(k, j))
+      ret give(k, new_list(k, q.list[:], name)) if q.list != null else 0
+  end
+  ret miss(k)
+end
+fn _plist_file(k Phone, s str) Json
+  d = file_text(k, path_of_url(k, arg(k, 0)) if find(s, "URL") >= 0 else sarg(k, 0))
+  ret read_plist(d) if d != null else null
+end
+fn _enumerator(k Phone, o Obj, s str) i64
+  switch s
+    case "nextObject"
+      i = int(o.n)
+      if i >= len(o.list): ret 0
+      o.n += 1
+      ret o.list[i]
+    case "allObjects": ret list_id(k, o.list[int(o.n):])
+    case "countByEnumeratingWithState:objects:count:": ret _step_through(k, o.list)
+  end
+  ret miss(k)
+end
+
+# --- numbers of places: NSIndexSet, NSIndexPath ---
+fn indexes_id(k Phone, l i64[]) i64
+  o = make(k, "NSMutableIndexSet")
+  o.raw = l
+  ret give(k, o)
+end
+fn _index_set(k Phone, o Obj, s str) i64
+  if o.raw == null: o.raw = new i64[0]
+  l = o.raw
+  switch s
+    case "count": ret len(l)
+    case "firstIndex": ret l[0] if len(l) > 0 else NOT_FOUND
+    case "lastIndex": ret l[len(l) - 1] if len(l) > 0 else NOT_FOUND
+    case "containsIndex:": ret yes(arg(k, 0) in l)
+    case "indexGreaterThanIndex:"
+      for x in l: if x > arg(k, 0): ret x
+      ret NOT_FOUND
+    case "indexLessThanIndex:"
+      r = i64(-1)
+      for x in l: if x < arg(k, 0): r = x
+      ret r if r >= 0 else NOT_FOUND
+    case "enumerateIndexesUsingBlock:"
+      stop_ = new_piece(k, 16)
+      for x in l[:]
+        call_block(k, arg(k, 0), [x, stop_])
+        if at(k.arm, stop_)[0] != 0: break
+      end
+      drop_piece(k, stop_)
+      ret 0
+    case "initWithIndex:", "initWithIndexesInRange:", "initWithIndexSet:"
+      o.raw = [arg(k, 0)] if s == "initWithIndex:" else oarg(k, 0).raw[:] if s == "initWithIndexSet:" else [arg(k, 0) + i for i in iarg(k, 1)]
+      ret o.at
+    case "addIndex:", "addIndexesInRange:", "addIndexes:"
+      for x in [arg(k, 0)] if s == "addIndex:" else oarg(k, 0).raw if s == "addIndexes:" else [arg(k, 0) + i for i in iarg(k, 1)]
+        i = len(o.raw)
+        while i > 0 and o.raw[i - 1] > x: i -= 1
+        if i > 0 and o.raw[i - 1] == x: continue
+        o.raw = o.raw[:i] + [x] + o.raw[i:]
+      end
+      ret 0
+    case "removeIndex:"
+      o.raw = [x for x in l if x != arg(k, 0)]
+      ret 0
+    case "removeIndexesInRange:"
+      o.raw = [x for x in l if x < arg(k, 0) or x >= arg(k, 0) + arg(k, 1)]
+      ret 0
+    case "removeAllIndexes"
+      o.raw = new i64[0]
+      ret 0
+    case "isEqualToIndexSet:", "isEqual:": ret yes(oarg(k, 0) != null and str(oarg(k, 0).raw) == str(l))
+    case "copyWithZone:", "mutableCopyWithZone:"
+      q = make(k, "NSMutableIndexSet")
+      q.raw = l[:]
+      ret q.at
+  end
+  ret miss(k)
+end
+fn _index_set_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "indexSet": ret indexes_id(k, new i64[0])
+    case "indexSetWithIndex:": ret indexes_id(k, [arg(k, 0)])
+    case "indexSetWithIndexesInRange:": ret indexes_id(k, [arg(k, 0) + i for i in iarg(k, 1)])
+  end
+  ret miss(k)
+end
+fn path_id(k Phone, section_ i64, row i64) i64
+  o = make(k, "NSIndexPath")
+  o.raw = [section_, row]
+  ret give(k, o)
+end
+fn _index_path(k Phone, o Obj, s str) i64
+  l = o.raw if o.raw != null else new i64[0]
+  switch s
+    case "section": ret l[0] if len(l) > 0 else 0
+    case "row", "item": ret l[1] if len(l) > 1 else 0
+    case "length": ret len(l)
+    case "indexAtPosition:": ret l[iarg(k, 0)] if iarg(k, 0) < len(l) else NOT_FOUND
+    case "isEqual:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      ret yes(isa(q, "NSIndexPath") and str(q.raw) == str(l))
+    case "compare:"
+      q = oarg(k, 0).raw
+      for i in min(len(l), len(q)): if l[i] != q[i]: ret -1 if l[i] < q[i] else 1
+      ret len(l) - len(q)
+    case "hash": ret (l[0] << 20) + l[1] if len(l) > 1 else 1
+    case "description": ret string(k, f"<NSIndexPath: 0x{digits_of(o.at, 16, false)}> {{length = {len(l)}, path = " + join([str(x) for x in l], " - ") + "}")
+    case "initWithIndexes:length:"
+      o.raw = _ids_at(k, arg(k, 0), iarg(k, 1))
+      ret o.at
+    case "indexPathByAddingIndex:"
+      q = make(k, "NSIndexPath")
+      q.raw = l + [arg(k, 0)]
+      ret give(k, q)
+  end
+  ret miss(k)
+end
+fn _index_path_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "indexPathForRow:inSection:", "indexPathForItem:inSection:": ret path_id(k, arg(k, 1), arg(k, 0))
+    case "indexPathWithIndex:"
+      o = make(k, "NSIndexPath")
+      o.raw = [arg(k, 0)]
+      ret give(k, o)
+  end
+  ret miss(k)
+end
+
+# --- tables ---
+fn meaning(k Phone, a i64) str                   # the same for keys that are equal
+  o = obj_of(k, a)
+  if o == null: ret "p" + str(a)
+  if is_kind(o.cls, "NSString"): ret "s" + o.s
+  if is_kind(o.cls, "NSNumber"): ret "n" + shortest_text(real_of(o)) if o.kind == 'd' or o.kind == 'f' else "n" + str(o.n)
+  if is_kind(o.cls, "NSIndexPath"): ret "i" + str(o.raw)
+  if is_kind(o.cls, "NSDate"): ret "d" + str(o.x)
+  if is_kind(o.cls, "NSURL") or is_kind(o.cls, "NSUUID") or is_kind(o.cls, "NSData"): ret "u" + o.s
+  if is_kind(o.cls, "NSValue"): ret "v" + str(o.f) + str(o.raw)
+  if is_kind(o.cls, "NSArray") or is_kind(o.cls, "NSSet"): ret "a" + join([meaning(k, x) for x in items(k, a)], ",")
+  if method_of(k, o.cls, "hash") != 0: ret "h" + str(send(k, a, "hash"))
+  ret "p" + str(a)
+end
+fn new_table(k Phone, name = "NSMutableDictionary") Obj
+  o = make(k, name)
+  o.table = OTable(new i64[0], new i64[0], new Map<str, i32>)
+  ret o
+end
+fn _table_of(o Obj) OTable
+  if o.table == null: o.table = OTable(new i64[0], new i64[0], new Map<str, i32>)
+  ret o.table
+end
+fn table_get(k Phone, o Obj, key_ i64) i64
+  if o == null: ret 0
+  t = _table_of(o)
+  i = t.places.get(meaning(k, key_), 0)
+  ret t.values[i - 1] if i > 0 else 0
+end
+fn table_put(k Phone, o Obj, key_ i64, v i64)
+  t = _table_of(o)
+  m = meaning(k, key_)
+  i = t.places.get(m, 0)
+  if v != 0: hold(k, v)
+  if i > 0
+    later(k, t.values[i - 1])
+    t.values[i - 1] = v
+    ret
+  end
+  push(t.keys, send(k, key_, "copy") if isa(obj_of(k, key_), "NSMutableString") else hold(k, key_))
+  push(t.values, v)
+  t.places.set(m, len(t.keys))
+end
+fn table_drop(k Phone, o Obj, key_ i64)
+  t = _table_of(o)
+  m = meaning(k, key_)
+  i = t.places.get(m, 0)
+  if i == 0: ret
+  later(k, t.keys[i - 1])
+  later(k, t.values[i - 1])
+  t.places.remove(m)
+  t.keys = t.keys[:i - 1] + t.keys[i:]
+  t.values = t.values[:i - 1] + t.values[i:]
+  for j in i - 1..len(t.keys): t.places.set(meaning(k, t.keys[j]), j + 1)
+end
+fn _table_clear(k Phone, o Obj)
+  t = _table_of(o)
+  for x in t.keys: later(k, x)
+  for x in t.values: later(k, x)
+  o.table = OTable(new i64[0], new i64[0], new Map<str, i32>)
+end
+fn text_get(k Phone, o Obj, key_ str) i64        # by the name
+  if o == null: ret 0
+  if o.table == null: ret 0
+  i = o.table.places.get("s" + key_, 0)
+  ret o.table.values[i - 1] if i > 0 else 0
+end
+fn _dictionary(k Phone, o Obj, s str) i64
+  t = _table_of(o)
+  switch s
+    case "count": ret len(t.keys)
+    case "objectForKey:", "objectForKeyedSubscript:": ret table_get(k, o, arg(k, 0))
+    case "valueForKey:"
+      if starts(sarg(k, 0), "@"): ret _object(k, o, s)
+      ret table_get(k, o, arg(k, 0))
+    case "init", "initWithCapacity:": ret o.at
+    case "initWithObjectsAndKeys:", "initWithObjects:forKeys:", "initWithObjects:forKeys:count:", "initWithDictionary:", "initWithDictionary:copyItems:"
+      _fill(k, o, s)
+      ret o.at
+    case "initWithContentsOfFile:", "initWithContentsOfURL:"
+      j = _plist_file(k, s)
+      if j == null: ret 0
+      q = obj_of(k, id_of_json(k, j))
+      if q.table == null: ret 0
+      for i, x in q.table.keys: table_put(k, o, x, q.table.values[i])
+      ret o.at
+    case "allKeys": ret list_id(k, t.keys[:])
+    case "allValues": ret list_id(k, t.values[:])
+    case "allKeysForObject:": ret list_id(k, [x for i, x in t.keys if same(k, t.values[i], arg(k, 0))])
+    case "keyEnumerator": ret give(k, new_list(k, t.keys[:], "NSEnumerator"))
+    case "objectEnumerator": ret give(k, new_list(k, t.values[:], "NSEnumerator"))
+    case "countByEnumeratingWithState:objects:count:": ret _step_through(k, t.keys)
+    case "enumerateKeysAndObjectsUsingBlock:", "enumerateKeysAndObjectsWithOptions:usingBlock:"
+      b = arg(k, 0) if s == "enumerateKeysAndObjectsUsingBlock:" else arg(k, 1)
+      stop_ = new_piece(k, 16)
+      keys_ = t.keys[:]
+      values_ = t.values[:]
+      for i, x in keys_
+        call_block(k, b, [x, values_[i], stop_])
+        if at(k.arm, stop_)[0] != 0 or k.thrown != 0: break
+      end
+      drop_piece(k, stop_)
+      ret 0
+    case "keysSortedByValueUsingComparator:", "keysSortedByValueUsingSelector:"
+      sorted_ = sorted_ids(k, t.values, _by_block if s == "keysSortedByValueUsingComparator:" else _by_selector, arg(k, 0))
+      out = new i64[0]
+      used_ = new bool[len(t.keys)]
+      for v in sorted_
+        for i, x in t.values
+          if x == v and not used_[i]
+            used_[i] = true
+            push(out, t.keys[i])
+            break
+          end
+        end
+      end
+      ret list_id(k, out)
+    case "objectsForKeys:notFoundMarker:"
+      r = new i64[0]
+      for x in items(k, arg(k, 0))
+        v = table_get(k, o, x)
+        push(r, v if v != 0 else arg(k, 1))
+      end
+      ret list_id(k, r)
+    case "isEqualToDictionary:", "isEqual:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      if not isa(q, "NSDictionary"): ret 0
+      if len(_table_of(q).keys) != len(t.keys): ret 0
+      for i, x in t.keys: if not same(k, t.values[i], table_get(k, q, x)): ret 0
+      ret 1
+    case "hash": ret len(t.keys)
+    case "description", "descriptionWithLocale:", "descriptionInStringsFileFormat": ret string(k, words_of(k, o.at, 0))
+    case "copyWithZone:"
+      if not is_kind(o.cls, "NSMutableDictionary"): ret hold(k, o.at)
+      ret _table_copy(k, o, "NSDictionary").at
+    case "mutableCopyWithZone:": ret _table_copy(k, o, "NSMutableDictionary").at
+    case "writeToFile:atomically:", "writeToURL:atomically:", "writeToURL:error:"
+      ret yes(put_file(k, sarg(k, 0) if s == "writeToFile:atomically:" else path_of_url(k, arg(k, 0)), plist_text(json_of_id(k, o.at))))
+    case "fileSize": ret whole_of(obj_of(k, text_get(k, o, "NSFileSize")))
+    case "fileModificationDate": ret text_get(k, o, "NSFileModificationDate")
+    case "fileType": ret text_get(k, o, "NSFileType")
+    # what can be changed
+    case "setObject:forKey:", "setObject:forKeyedSubscript:", "setValue:forKey:"
+      if arg(k, 1) == 0
+        raise(k, "NSInvalidArgumentException", "*** -[__NSDictionaryM setObject:forKey:]: key cannot be nil")
+        ret 0
+      end
+      if arg(k, 0) == 0
+        if s == "setObject:forKey:": raise(k, "NSInvalidArgumentException", f"*** -[__NSDictionaryM setObject:forKey:]: object cannot be nil (key: {describe(k, arg(k, 1))})")
+        else: table_drop(k, o, arg(k, 1))
+        ret 0
+      end
+      table_put(k, o, arg(k, 1), arg(k, 0))
+      ret 0
+    case "removeObjectForKey:"
+      table_drop(k, o, arg(k, 0))
+      ret 0
+    case "removeObjectsForKeys:"
+      for x in items(k, arg(k, 0)): table_drop(k, o, x)
+      ret 0
+    case "removeAllObjects"
+      _table_clear(k, o)
+      ret 0
+    case "addEntriesFromDictionary:", "setDictionary:"
+      q = oarg(k, 0)
+      if s == "setDictionary:": _table_clear(k, o)
+      if q != null: for i, x in _table_of(q).keys[:]: table_put(k, o, x, q.table.values[i])
+      ret 0
+  end
+  ret miss(k)
+end
+fn _table_copy(k Phone, o Obj, name str) Obj
+  q = new_table(k, name)
+  for i, x in o.table.keys: table_put(k, q, x, o.table.values[i])
+  ret q
+end
+fn _fill(k Phone, o Obj, s str)
+  if find(s, "ObjectsAndKeys:") >= 0
+    l = listed_ids(k, arg(k, 0))
+    for i in len(l) / 2: table_put(k, o, l[i * 2 + 1], l[i * 2])
+  elif find(s, "count:") >= 0
+    for i in iarg(k, 2)
+      v = get_id(k, arg(k, 0) + i * 8)
+      if v == 0
+        raise(k, "NSInvalidArgumentException", f"*** -[__NSPlaceholderDictionary initWithObjects:forKeys:count:]: attempt to insert nil object from objects[{i}]")
+        ret
+      end
+      table_put(k, o, get_id(k, arg(k, 1) + i * 8), v)
+    end
+  elif find(s, "Objects:") >= 0
+    v = items(k, arg(k, 0))
+    for i, x in items(k, arg(k, 1)): if i < len(v): table_put(k, o, x, v[i])
+  else
+    q = oarg(k, 0)
+    if q != null: for i, x in _table_of(q).keys: table_put(k, o, x, q.table.values[i])
+  end
+end
+fn _dictionary_plain(k Phone, c OClass, s str) i64
+  o = new_table(k, "NSMutableDictionary" if is_kind(c, "NSMutableDictionary") else "NSDictionary")
+  switch s
+    case "dictionary", "dictionaryWithCapacity:": ret give(k, o)
+    case "dictionaryWithObject:forKey:"
+      table_put(k, o, arg(k, 1), arg(k, 0))
+      ret give(k, o)
+    case "dictionaryWithObjectsAndKeys:", "dictionaryWithObjects:forKeys:", "dictionaryWithObjects:forKeys:count:", "dictionaryWithDictionary:"
+      _fill(k, o, s)
+      ret give(k, o)
+    case "dictionaryWithContentsOfFile:", "dictionaryWithContentsOfURL:"
+      j = _plist_file(k, s)
+      if j == null: ret 0
+      q = obj_of(k, id_of_json(k, j))
+      if q.table == null: ret 0
+      for i, x in q.table.keys: table_put(k, o, x, q.table.values[i])
+      ret give(k, o)
+  end
+  drop(k, o.at)
+  ret miss(k)
+end
+fn _set_of(k Phone, o Obj, s str) i64            # NSSet, NSMutableSet, NSOrderedSet, NSCountedSet
+  t = _table_of(o)
+  switch s
+    case "count": ret len(t.keys)
+    case "init", "initWithCapacity:": ret o.at
+    case "initWithObjects:", "initWithArray:", "initWithObjects:count:", "initWithSet:"
+      l = listed_ids(k, arg(k, 0)) if s == "initWithObjects:" else _ids_at(k, arg(k, 0), iarg(k, 1)) if s == "initWithObjects:count:" else items(k, arg(k, 0))[:]
+      for x in l: table_put(k, o, x, 0)
+      ret o.at
+    case "containsObject:": ret yes(meaning(k, arg(k, 0)) in t.places)
+    case "member:"
+      i = t.places.get(meaning(k, arg(k, 0)), 0)
+      ret t.keys[i - 1] if i > 0 else 0
+    case "allObjects", "array": ret list_id(k, t.keys[:])
+    case "anyObject", "firstObject": ret t.keys[0] if len(t.keys) > 0 else 0
+    case "lastObject": ret t.keys[len(t.keys) - 1] if len(t.keys) > 0 else 0
+    case "objectAtIndex:", "objectAtIndexedSubscript:": ret t.keys[iarg(k, 0)] if iarg(k, 0) < len(t.keys) else 0
+    case "indexOfObject:"
+      i = t.places.get(meaning(k, arg(k, 0)), 0)
+      ret i - 1 if i > 0 else NOT_FOUND
+    case "countForObject:": ret o.kept[meaning(k, arg(k, 0))].v if o.kept != null and meaning(k, arg(k, 0)) in o.kept else 0
+    case "countByEnumeratingWithState:objects:count:": ret _step_through(k, t.keys)
+    case "objectEnumerator": ret give(k, new_list(k, t.keys[:], "NSEnumerator"))
+    case "enumerateObjectsUsingBlock:"
+      stop_ = new_piece(k, 16)
+      for i, x in t.keys[:]
+        if is_kind(o.cls, "NSOrderedSet"): call_block(k, arg(k, 0), [x, i64(i), stop_])
+        else: call_block(k, arg(k, 0), [x, stop_])
+        if at(k.arm, stop_)[0] != 0: break
+      end
+      drop_piece(k, stop_)
+      ret 0
+    case "makeObjectsPerformSelector:"
+      for x in t.keys[:]: send(k, x, c_text(k, arg(k, 0)))
+      ret 0
+    case "isEqualToSet:", "isEqual:", "isSubsetOfSet:", "intersectsSet:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      if not isa(q, "NSSet"): ret 0
+      n = 0
+      for x in t.places.keys: if x in _table_of(q).places: n += 1
+      ret yes(n > 0 if s == "intersectsSet:" else n == len(t.keys) and (s == "isSubsetOfSet:" or len(q.table.keys) == n))
+    case "setByAddingObject:", "setByAddingObjectsFromArray:", "setByAddingObjectsFromSet:"
+      q = _table_copy(k, o, "NSSet")
+      for x in [arg(k, 0)] if s == "setByAddingObject:" else items(k, arg(k, 0)): table_put(k, q, x, 0)
+      ret give(k, q)
+    case "filteredSetUsingPredicate:"
+      q = new_table(k, "NSSet")
+      for x in t.keys: if passes(k, arg(k, 0), x): table_put(k, q, x, 0)
+      ret give(k, q)
+    case "description": ret string(k, "{" + _words_of(k, t.keys, 0) + "}")
+    case "copyWithZone:": ret _table_copy(k, o, "NSOrderedSet" if is_kind(o.cls, "NSOrderedSet") else "NSSet").at
+    case "mutableCopyWithZone:": ret _table_copy(k, o, "NSMutableOrderedSet" if is_kind(o.cls, "NSOrderedSet") else "NSMutableSet").at
+    case "sortedArrayUsingDescriptors:": ret list_id(k, sorted_ids(k, t.keys, _by_descriptors, arg(k, 0)))
+    # what can be changed
+    case "addObject:"
+      if _nothing(k, arg(k, 0), s): ret 0
+      if is_kind(o.cls, "NSCountedSet"): keep(k, o, meaning(k, arg(k, 0)), kept(o, meaning(k, arg(k, 0))) + 1, false)
+      if not (meaning(k, arg(k, 0)) in t.places): table_put(k, o, arg(k, 0), 0)
+      ret 0
+    case "removeObject:"
+      m = meaning(k, arg(k, 0))
+      if is_kind(o.cls, "NSCountedSet") and kept(o, m) > 1: keep(k, o, m, kept(o, m) - 1, false)
+      else: table_drop(k, o, arg(k, 0))
+      ret 0
+    case "removeAllObjects"
+      _table_clear(k, o)
+      ret 0
+    case "addObjectsFromArray:", "unionSet:", "setSet:"
+      l = items(k, arg(k, 0))[:]
+      if s == "setSet:": _table_clear(k, o)
+      for x in l: if not (meaning(k, x) in _table_of(o).places): table_put(k, o, x, 0)
+      ret 0
+    case "minusSet:"
+      for x in items(k, arg(k, 0))[:]: table_drop(k, o, x)
+      ret 0
+    case "intersectSet:"
+      q = _table_of(oarg(k, 0))
+      for x in t.keys[:]: if not (meaning(k, x) in q.places): table_drop(k, o, x)
+      ret 0
+  end
+  ret miss(k)
+end
+fn _set_of_plain(k Phone, c OClass, s str) i64
+  name = "NSCountedSet" if is_kind(c, "NSCountedSet") else "NSMutableOrderedSet" if is_kind(c, "NSMutableOrderedSet") else "NSOrderedSet" if is_kind(c, "NSOrderedSet") else "NSMutableSet" if is_kind(c, "NSMutableSet") else "NSSet"
+  l = new i64[0]
+  switch s
+    case "set", "setWithCapacity:", "orderedSet"
+    case "setWithObject:", "orderedSetWithObject:": l = [arg(k, 0)]
+    case "setWithObjects:", "orderedSetWithObjects:": l = listed_ids(k, arg(k, 0))
+    case "setWithObjects:count:": l = _ids_at(k, arg(k, 0), iarg(k, 1))
+    case "setWithArray:", "setWithSet:", "orderedSetWithArray:": l = items(k, arg(k, 0))[:]
+    else: ret miss(k)
+  end
+  o = new_table(k, name)
+  for x in l: table_put(k, o, x, 0)
+  ret give(k, o)
+end
+
+# --- between a Json and objects ---
+fn null_id(k Phone) i64
+  a = k.names.get("null", 0)
+  if a == 0
+    a = fixed_obj(k, "NSNull").at
+    k.names.set("null", a)
+  end
+  ret a
+end
+fn id_of_json(k Phone, j Json) i64
+  if j == null: ret 0
+  switch j.kind
+    case JNULL: ret null_id(k)
+    case JBOOL: ret number_id(k, 1 if j.num != 0.0 else 0, 'B')
+    case JNUM: ret number_id(k, i64(j.num), 'q') if j.num == floor(j.num) and abs(j.num) < 9.0e15 else number_real(k, j.num, 'd')
+    case JSTR: ret string(k, j.text)
+    case PDATA: ret data_id(k, j.text)
+    case PDATE: ret date_id(k, j.num)
+    case JARR: ret give(k, new_list(k, [id_of_json(k, x) for x in j.items if x != null], "NSMutableArray"))
+    case JOBJ
+      o = new_table(k)
+      for i, x in j.items
+        v = id_of_json(k, x)
+        if v != 0: table_put(k, o, string(k, j.keys[i]), v)
+      end
+      ret give(k, o)
+  end
+  ret 0
+end
+fn date_id(k Phone, v f64) i64
+  o = make(k, "NSDate")
+  o.x = v
+  ret give(k, o)
+end
+fn json_of_id(k Phone, a i64) Json               # null: something in it cannot be written so
+  o = obj_of(k, a)
+  if o == null: ret null
+  if isa(o, "NSString"): ret json_str(o.s)
+  if isa(o, "NSNumber")
+    if o.kind != 'B': ret json_num(real_of(o))
+    j = json_new(JBOOL)
+    j.num = float(o.n)
+    ret j
+  end
+  if isa(o, "NSNull"): ret json_new(JNULL)
+  if isa(o, "NSArray")
+    j = json_new(JARR)
+    for x in items(k, a)
+      v = json_of_id(k, x)
+      if v == null: ret null
+      push(j.items, v)
+    end
+    ret j
+  end
+  if isa(o, "NSDictionary")
+    j = json_new(JOBJ)
+    for i, x in _table_of(o).keys
+      v = json_of_id(k, o.table.values[i])
+      if v == null or not isa(obj_of(k, x), "NSString"): ret null
+      push(j.keys, text_of_id(k, x))
+      push(j.items, v)
+    end
+    ret j
+  end
+  if isa(o, "NSData")
+    j = json_new(PDATA)
+    j.text = o.s
+    ret j
+  end
+  if isa(o, "NSDate")
+    j = json_new(PDATE)
+    j.num = o.x
+    ret j
+  end
+  ret null
+end
+
+fn _null(k Phone, o Obj, s str) i64
+  if s == "description": ret string(k, "<null>")
+  ret miss(k)
+end
+fn _null_plain(k Phone, c OClass, s str) i64 = null_id(k) if s == "null" else miss(k)
+
+fn start_found()
+  system_class("NSObject", "", _object, _object_plain)
+  system_class("NSProxy", "", _object, _object_plain)
+  for n in ["__NSStackBlock__", "__NSGlobalBlock__", "__NSMallocBlock__"]: system_class(n, "NSObject", _block)
+  system_class("NSString", "NSObject", _string, _string_plain)
+  system_class("NSMutableString", "NSString", null, null)
+  system_class("__NSCFString", "NSString", null, null)
+  system_class("__NSCFConstantString", "NSString", null, null)
+  system_class("NSCharacterSet", "NSObject", _set_of_letters, _set_plain)
+  system_class("NSMutableCharacterSet", "NSCharacterSet", null, null)
+  system_class("NSValue", "NSObject", _value, _value_plain)
+  system_class("NSNumber", "NSValue", _number, _number_plain)
+  system_class("NSDecimalNumber", "NSNumber", null, null)
+  system_class("NSArray", "NSObject", _array, _array_plain)
+  system_class("NSMutableArray", "NSArray", null, null)
+  system_class("NSEnumerator", "NSObject", _enumerator, null)
+  system_class("NSIndexSet", "NSObject", _index_set, _index_set_plain)
+  system_class("NSMutableIndexSet", "NSIndexSet", null, null)
+  system_class("NSIndexPath", "NSObject", _index_path, _index_path_plain)
+  system_class("NSDictionary", "NSObject", _dictionary, _dictionary_plain)
+  system_class("NSMutableDictionary", "NSDictionary", null, null)
+  system_class("NSSet", "NSObject", _set_of, _set_of_plain)
+  system_class("NSMutableSet", "NSSet", null, null)
+  system_class("NSCountedSet", "NSMutableSet", null, null)
+  system_class("NSOrderedSet", "NSObject", _set_of, _set_of_plain)
+  system_class("NSMutableOrderedSet", "NSOrderedSet", null, null)
+  system_class("NSNull", "NSObject", _null, _null_plain)
+end
+fn _block(k Phone, o Obj, s str) i64
+  if s == "copy" or s == "copyWithZone:": ret copy_block(k, px(k, 0))
+  ret miss(k)
+end

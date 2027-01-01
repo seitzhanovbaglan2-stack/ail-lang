@@ -1,0 +1,353 @@
+# Small pictures of programs and files, drawn by formulas, so they are sharp in any size.
+#   icon("folder", 48)   names: see _draw_icon      wallpaper(kind, width, height)
+use "std/map" "gfx"
+
+struct _Pen                                      # draws in a square of 48 x 48 units
+  to Picture
+  size i32
+end
+
+global _icons Map<str, Picture>
+
+fn icon(name str, size) Picture
+  if _icons == null: _icons = new Map<str, Picture>
+  key = name + str(size)
+  have = _icons.get(key, null)
+  if have != null: ret have
+  p = _Pen(new_picture(size, size, true), size)
+  _draw_icon(p, name)
+  _icons.set(key, p.to)
+  ret p.to
+end
+
+fn _u(p _Pen, v) i32 = v * 16 * p.size / 48      # units to 1/16 points
+
+fn box(p _Pen, x, y, w, h, r, color, solid = 255)                    # a rectangle with round corners of any place
+  a = _u(p, x)
+  b = _u(p, y)
+  c = _u(p, x + w)
+  d = _u(p, y + h)
+  k = min(_u(p, r), min(c - a, d - b) / 2)
+  if k <= 0
+    p.to.shape([a, b, c, b, c, d, a, d], color, solid)
+    ret
+  end
+  at = new i32[0]
+  for corner in 4
+    cx = c - k if corner == 0 or corner == 3 else a + k
+    cy = b + k if corner < 2 else d - k
+    for i in 9
+      angle = (float(corner) + float(i) / 8.0) * 1.5707963
+      push(at, cx + int(cos(angle) * float(k)))
+      push(at, cy - int(sin(angle) * float(k)))
+    end
+  end
+  p.to.shape(at, color, solid)
+end
+
+fn poly(p _Pen, at i32[], color, solid = 255): p.to.shape([_u(p, v) for v in at], color, solid)
+
+fn line(p _Pen, x1, y1, x2, y2, thick, color, solid = 255)
+  p.to.stroke(_u(p, x1), _u(p, y1), _u(p, x2), _u(p, y2), max(_u(p, thick), 14), color, solid)
+end
+
+fn ball(p _Pen, x, y, d, color, solid = 255): box(p, x, y, d, d, d, color, solid)
+
+fn hoop(p _Pen, x, y, r, thick, color, from = 0, to = 360)           # an arc of a circle
+  let last_x = 0
+  let last_y = 0
+  steps = max((to - from) / 12, 2)
+  for i in steps + 1
+    angle = (float(from) + float(to - from) * float(i) / float(steps)) * 0.01745329
+    px = _u(p, x) + int(cos(angle) * float(_u(p, r)))
+    py = _u(p, y) - int(sin(angle) * float(_u(p, r)))
+    if i > 0: p.to.stroke(last_x, last_y, px, py, max(_u(p, thick), 14), color)
+    last_x = px
+    last_y = py
+  end
+end
+
+fn _tile(p _Pen, top_, bottom_)                  # a square with round corners and a slope of colors
+  box(p, 3, 3, 42, 42, 9, bottom_)
+  xs = p.to.points
+  for i in len(xs)
+    a = xs[i] & -16777216
+    if a != 0: xs[i] = a | mix(top_, bottom_, i / p.size * 255 / p.size)
+  end
+end
+
+fn _draw_icon(p _Pen, name str)
+  switch name
+    case "start"                                 # a shanyraq, the crown of a yurt
+      hoop(p, 24, 24, 19, 4, 0x2AA9E0)
+      for d in [-7, 0, 7]
+        k = 17 if d == 0 else 16
+        line(p, 24 + d, 24 - k, 24 + d * 2 / 3, 24, 3, 0x2AA9E0)
+        line(p, 24 + d * 2 / 3, 24, 24 + d, 24 + k, 3, 0x2AA9E0)
+        line(p, 24 - k, 24 + d, 24, 24 + d * 2 / 3, 3, 0x1787C4)
+        line(p, 24, 24 + d * 2 / 3, 24 + k, 24 + d, 3, 0x1787C4)
+      end
+    case "folder"
+      box(p, 3, 9, 20, 12, 3, 0xD9962B)
+      box(p, 3, 13, 42, 28, 4, 0xE8A93A)
+      box(p, 3, 17, 42, 24, 4, 0xFFCF5C)
+      box(p, 3, 38, 42, 3, 1, 0xE8A93A)
+    case "folder_up"
+      box(p, 3, 9, 20, 12, 3, 0xD9962B)
+      box(p, 3, 15, 42, 26, 4, 0xFFCF5C)
+      line(p, 24, 35, 24, 23, 4, 0x8A5A10)
+      line(p, 24, 22, 18, 28, 4, 0x8A5A10)
+      line(p, 24, 22, 30, 28, 4, 0x8A5A10)
+    case "file"
+      box(p, 9, 4, 30, 40, 3, 0xBFC8D2)
+      box(p, 10, 5, 28, 38, 3, 0xFFFFFF)
+      for i in 4: box(p, 15, 16 + i * 6, 18 if i < 3 else 11, 2, 1, 0x9AA7B4)
+    case "notepad"
+      box(p, 8, 5, 32, 39, 4, 0x2B88D8)
+      box(p, 10, 10, 28, 32, 2, 0xFFFFFF)
+      for i in 4: box(p, 14, 16 + i * 6, 20 if i < 3 else 12, 2, 1, 0x7FB2E0)
+      for i in 4: box(p, 13 + i * 6, 2, 3, 8, 1, 0x1B5E9C)
+    case "calculator"
+      _tile(p, 0x4A5568, 0x2D3748)
+      box(p, 9, 9, 30, 9, 2, 0xD6E4F0)
+      for i in 12: box(p, 9 + i % 4 * 8, 22 + i / 4 * 7, 6, 5, 1, 0xF6A623 if i % 4 == 3 else 0xF7FAFC)
+    case "terminal"
+      _tile(p, 0x343A46, 0x15181E)
+      line(p, 11, 15, 19, 22, 4, 0x6EE7A0)
+      line(p, 19, 22, 11, 29, 4, 0x6EE7A0)
+      line(p, 23, 32, 36, 32, 4, 0xFFFFFF)
+    case "settings"
+      for i in 8
+        angle = float(i) * 0.7853981
+        x = 24 + int(cos(angle) * 17.0)
+        y = 24 + int(sin(angle) * 17.0)
+        line(p, 24, 24, x, y, 9, 0x6B7A8C)
+      end
+      ball(p, 9, 9, 30, 0x6B7A8C)
+      ball(p, 16, 16, 16, 0xE9EEF3)
+      ball(p, 19, 19, 10, 0x3B93D9)
+    case "tasks"
+      _tile(p, 0x2D9CDB, 0x1B6CA8)
+      let last = 32
+      for i, y in [22, 30, 14, 26, 18, 24]
+        if i > 0: line(p, 3 + i * 7, last, 10 + i * 7, y, 3, 0xFFFFFF)
+        last = y
+      end
+      line(p, 8, 38, 40, 38, 2, 0xA9D6F2)
+    case "picture"
+      _tile(p, 0x5CC8F2, 0x2F80C8)
+      ball(p, 30, 10, 8, 0xFFE27A)
+      poly(p, [6, 38, 18, 20, 28, 34, 33, 27, 42, 38], 0xFFFFFF)
+      poly(p, [6, 38, 18, 20, 30, 38], 0xD8F0E0)
+    case "snake"
+      _tile(p, 0x58C26B, 0x2C8A45)
+      line(p, 12, 34, 28, 34, 7, 0xFFFFFF)
+      line(p, 28, 34, 28, 24, 7, 0xFFFFFF)
+      line(p, 28, 24, 16, 24, 7, 0xFFFFFF)
+      line(p, 16, 24, 16, 14, 7, 0xFFFFFF)
+      ball(p, 31, 10, 8, 0xE5484D)
+    case "computer"
+      box(p, 4, 7, 40, 27, 3, 0x37526E)
+      box(p, 7, 10, 34, 21, 1, 0x4FB3F0)
+      poly(p, [7, 31, 41, 10, 41, 31], 0x2E8FD0)
+      box(p, 20, 34, 8, 5, 0, 0x7A8CA0)
+      box(p, 13, 39, 22, 3, 1, 0x9AAABC)
+    case "disk"
+      box(p, 5, 14, 38, 21, 4, 0x8896A6)
+      box(p, 5, 14, 38, 13, 4, 0xC9D3DE)
+      ball(p, 35, 28, 4, 0x57D88A)
+      box(p, 10, 29, 14, 2, 1, 0x5D6B7A)
+    case "trash"
+      poly(p, [11, 14, 37, 14, 34, 43, 14, 43], 0xCFE3F2)
+      box(p, 8, 9, 32, 5, 2, 0x8FB4CE)
+      box(p, 19, 5, 10, 5, 2, 0x8FB4CE)
+      for i in 3: line(p, 18 + i * 6, 19, 19 + i * 5, 38, 2, 0x8FB4CE)
+    case "windows"                               # a program for Windows without a picture of its own
+      box(p, 5, 7, 38, 34, 4, 0x3A6EA5)
+      box(p, 7, 15, 34, 24, 2, 0xFFFFFF)
+      for i in 3: ball(p, 27 + i * 5, 9, 3, 0xDDE9F5)
+      box(p, 11, 20, 10, 6, 1, 0x7FB2E0)
+      box(p, 11, 29, 24, 2, 1, 0xB7C6D6)
+      box(p, 11, 33, 18, 2, 1, 0xB7C6D6)
+    case "android"
+      _tile(p, 0xE8F5E9, 0xB9E4C0)
+      ball(p, 12, 15, 24, 0x36B35F)
+      box(p, 10, 27, 28, 14, 0, 0xC3E8CA)
+      box(p, 12, 28, 24, 9, 2, 0x36B35F)
+      line(p, 16, 11, 19, 17, 2, 0x36B35F)
+      line(p, 32, 11, 29, 17, 2, 0x36B35F)
+      ball(p, 18, 20, 3, 0xFFFFFF)
+      ball(p, 27, 20, 3, 0xFFFFFF)
+    case "linux"
+      _tile(p, 0xFFD75E, 0xF2A91E)
+      ball(p, 13, 8, 22, 0x23272E)
+      box(p, 11, 16, 26, 26, 12, 0x23272E)
+      box(p, 16, 21, 16, 20, 8, 0xFFFFFF)
+      ball(p, 18, 13, 4, 0xFFFFFF)
+      ball(p, 26, 13, 4, 0xFFFFFF)
+      poly(p, [20, 18, 28, 18, 24, 23], 0xF28C1E)
+    case "ios"
+      _tile(p, 0x7A8CFF, 0xC05CF0)
+      box(p, 15, 9, 18, 30, 4, 0xFFFFFF)
+      box(p, 17, 13, 14, 21, 1, 0xB9A7FA)
+      box(p, 21, 36, 6, 1, 0, 0x9A86E8)
+    case "music"
+      _tile(p, 0xFF7AA8, 0xD9366F)
+      line(p, 20, 33, 20, 14, 3, 0xFFFFFF)
+      line(p, 34, 29, 34, 11, 3, 0xFFFFFF)
+      line(p, 20, 14, 34, 11, 4, 0xFFFFFF)
+      ball(p, 12, 29, 9, 0xFFFFFF)
+      ball(p, 26, 25, 9, 0xFFFFFF)
+    case "paint"
+      _tile(p, 0xFFFFFF, 0xE4ECF4)
+      for i, c in [0xE5484D, 0xF5A623, 0x46A758, 0x2F80ED]: ball(p, 8 + i * 8, 27 + i % 2 * 4, 9, c)
+      line(p, 20, 24, 36, 8, 5, 0x7A4B24)
+      line(p, 17, 27, 21, 23, 6, 0x2B2F36)
+    case "about"
+      ball(p, 4, 4, 40, 0x2F80ED)
+      ball(p, 22, 12, 5, 0xFFFFFF)
+      line(p, 24, 22, 24, 35, 5, 0xFFFFFF)
+    case "warning"
+      poly(p, [24, 4, 45, 42, 3, 42], 0xF5B83D)
+      line(p, 24, 17, 24, 29, 4, 0x3B2A05)
+      ball(p, 22, 34, 4, 0x3B2A05)
+    case "error"
+      ball(p, 4, 4, 40, 0xE5484D)
+      line(p, 17, 17, 31, 31, 4, 0xFFFFFF)
+      line(p, 31, 17, 17, 31, 4, 0xFFFFFF)
+    case "question"
+      ball(p, 4, 4, 40, 0x2F80ED)
+      hoop(p, 24, 18, 6, 4, 0xFFFFFF, -60, 180)
+      line(p, 27, 23, 24, 28, 4, 0xFFFFFF)
+      ball(p, 22, 33, 4, 0xFFFFFF)
+    case "power"
+      hoop(p, 24, 25, 14, 4, 0xFFFFFF, 125, 415)
+      line(p, 24, 8, 24, 22, 4, 0xFFFFFF)
+    case "search"
+      hoop(p, 20, 20, 11, 4, 0x808A96)
+      line(p, 29, 29, 39, 39, 5, 0x808A96)
+    else
+      box(p, 9, 4, 30, 40, 3, 0xBFC8D2)
+      box(p, 10, 5, 28, 38, 3, 0xF7F9FB)
+  end
+end
+
+# --- the picture behind the windows: the steppe, computed ---
+fn _noise(i) f64
+  n = i * 1103515245 + 12345
+  n = n ^ n >> 11 & 0x1FFFFF
+  n = n * 214013 + 2531011
+  ret float(n >> 8 & 0xFFFF) / 65536.0
+end
+
+fn _wave_at(x f64, seed) f64                     # smooth, 0..1
+  i = int(floor(x))
+  t = x - floor(x)
+  t = t * t * (3.0 - 2.0 * t)
+  ret _noise(i + seed) * (1.0 - t) + _noise(i + 1 + seed) * t
+end
+
+fn _hills(x f64, seed) f64 = _wave_at(x, seed) * 0.55 + _wave_at(x * 2.3, seed + 70) * 0.28 + _wave_at(x * 5.1, seed + 140) * 0.12 + _wave_at(x * 11.0, seed + 210) * 0.05
+
+fn _yurt(s Picture, x, y, w, night bool, scale)
+  body = 0xEFE6D6 if not night else 0x5A6484
+  roof = 0xF8F2E6 if not night else 0x6E7AA0
+  band = 0xC0453A if not night else 0x7A4A5C
+  h = w * 32 / 100
+  s.fill(x - w / 2, y - h, w, h, body)
+  s.shape([(x - w / 2) * 16 - 24, (y - h) * 16, (x - w / 7) * 16, (y - h - w * 27 / 100) * 16, (x + w / 7) * 16, (y - h - w * 27 / 100) * 16, (x + w / 2) * 16 + 24, (y - h) * 16], roof)
+  s.fill(x - w / 7, y - h - w * 30 / 100, w * 2 / 7, max(w / 28, 2), band)
+  s.fill(x - w / 2, y - h, w, max(w / 24, 2), band)
+  s.fill(x - w / 2, y - h / 3, w, max(w / 40, 1), band)
+  s.fill(x - w / 12, y - h * 4 / 5, w / 6, h * 4 / 5, 0xFFC765 if night else 0x8A3A2A)
+end
+
+fn wallpaper(kind, width, height) Picture        # 0 day, 1 sunset, 2 night, 3 plain blue
+  s = new_picture(width, height)
+  tops = [0x2F86D6, 0x2B2F6B, 0x070B1E, 0x0B2A5C]
+  lows = [0xCFEAFB, 0xF6A36B, 0x24386B, 0x2A78C8]
+  horizon = height * 68 / 100
+  for y in height: s.fill(0, y, width, 1, mix(tops[kind], lows[kind], min(y * 255 / horizon, 255)))
+  if kind == 3
+    for i in 7                                   # soft leaves around the middle
+      angle = float(i) * 0.8975979 + 0.3
+      cx = float(width) / 2.0 + cos(angle) * float(height) * 0.2
+      cy = float(height) * 0.5 + sin(angle) * float(height) * 0.2
+      r = height * 23 / 100
+      s.disc(int(cx) - r, int(cy) - r, r * 2, 0x55A8F0, 46)
+      s.disc(int(cx) - r * 2 / 3, int(cy) - r * 2 / 3, r * 4 / 3, 0x9AD0FF, 34)
+    end
+    s.disc(width / 2 - height / 9, height / 2 - height / 9, height * 2 / 9, 0xD8EEFF, 60)
+    ret s
+  end
+  night = kind == 2
+  sun_x = width * 70 / 100
+  sun_y = horizon * (30 if kind == 0 else 84 if kind == 1 else 28) / 100
+  glow = 0xFFF6D8 if kind == 0 else 0xFFD08A if kind == 1 else 0x9FB4E8
+  reach = height * 45 / 100
+  for y in max(sun_y - reach, 0)..min(sun_y + reach, height)
+    at = y * width
+    for x in max(sun_x - reach, 0)..min(sun_x + reach, width)
+      d = int(sqrt(float((x - sun_x) * (x - sun_x) + (y - sun_y) * (y - sun_y))))
+      if d < reach
+        k = (reach - d) * 255 / reach
+        k = k * k / 255 * k / 255 * (150 if not night else 90) / 255
+        s.points[at + x] = mix(s.points[at + x], glow, k)
+      end
+    end
+  end
+  r = height * (4 if night else 5) / 100
+  s.disc(sun_x - r, sun_y - r, r * 2, 0xF4F1E4 if night else 0xFFFDF2 if kind == 0 else 0xFFE9BE)
+  if night
+    s.disc(sun_x - r + r / 2, sun_y - r - r / 5, r * 2, mix(tops[2], lows[2], sun_y * 255 / horizon), 235)
+    for i in 260
+      x = int(_noise(i * 3 + 7) * float(width))
+      y = int(_noise(i * 5 + 11) * float(horizon) * 0.9)
+      s.dot(x, y, 0xFFFFFF, 60 + int(_noise(i * 7) * 190.0))
+      if i % 9 == 0: s.disc(x - 1, y - 1, 3, 0xDDE8FF, 160)
+    end
+  end
+  if kind == 0
+    for i in 9                                   # clouds
+      cx = int(_noise(i * 13 + 5) * float(width))
+      cy = height * 9 / 100 + int(_noise(i * 17 + 3) * float(height) * 0.26)
+      for k in 9
+        q = height * 2 / 100 + int(_noise(i * 31 + k) * float(height) * 0.035)
+        s.disc(cx + (k - 4) * height * 2 / 100 - q, cy - q + abs(k - 4) * 3, q * 2, 0xFFFFFF, 44)
+      end
+    end
+  end
+  far = [0x9CC4E2, 0xC98A86, 0x2A3A66]
+  near = [0x5E93B8, 0x7A4F6E, 0x18244A]
+  for layer in 3                                 # mountains, with snow on the first ones
+    base = horizon - height * (4 - layer * 4) / 100
+    tall = float(height) * (0.26 - 0.075 * float(layer))
+    c = mix(far[kind], near[kind], layer * 127)
+    for x in width
+      top_ = base - int(_hills(float(x) / float(height) * (2.1 + float(layer)), 40 + layer * 333) * tall)
+      s.fill(x, top_, 1, height - top_, c)
+      if layer == 0
+        snow = height * 3 / 100 - (base - height * 17 / 100 - top_) * -1 / 2
+        if snow > 0: s.tint(x, top_, 1, snow, 0xFFFFFF if not night else 0x9FB0DC, 150 if not night else 70)
+      end
+    end
+  end
+  grass = [0x8DB85A, 0x8A5A3A, 0x141E30]
+  dark = [0x3F7A35, 0x3A2433, 0x070B14]
+  for layer in 3
+    base = horizon + height * (3 + layer * 9) / 100
+    c1 = mix(grass[kind], dark[kind], layer * 80)
+    c2 = mix(grass[kind], dark[kind], layer * 80 + 80)
+    for x in width
+      top_ = base - int(_wave_at(float(x) / float(height) * (1.3 + float(layer) * 0.5), 900 + layer * 77) * float(height) * 0.06)
+      for y in top_..height
+        if y >= 0: s.points[y * width + x] = mix(c1, c2, min((y - top_) * 255 / (height * 14 / 100), 255))
+      end
+    end
+    if layer == 1
+      _yurt(s, width * 24 / 100, horizon + height * 105 / 1000, height * 17 / 100, night or kind == 1, 1)
+      _yurt(s, width * 35 / 100, horizon + height * 92 / 1000, height * 11 / 100, night or kind == 1, 1)
+    end
+  end
+  ret s
+end

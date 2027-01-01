@@ -1,0 +1,1077 @@
+# The programs of the system: files, notes, calculator, terminal, settings, tasks, pictures, a game.
+use "std/text" "std/map" "cpu" "gfx" "icons" "input" "disk" "desk" "edit" "ui" "shell" "console" "image"
+
+fn _what() str                                   # the file this task was started with
+  t = current.kind
+  current.kind = ""
+  ret t
+end
+
+# --- files ---
+fn files()
+  place = _what()
+  back_ = new str[0]
+  w = open_window("Файлдар", icon("folder", 48), 860, 520)
+  w.program = "Файлдар"
+  w.least_width = 480
+  w.least_height = 300
+  u = new_ui(w)
+  address_ = new_edit(place, true)
+  let list Found[] = null
+  chosen = -1
+  top_ = 0
+  held_path = ""
+  naming = new_edit("", true)
+  renaming = -1
+  let menu_at = -1
+  reload = true
+  while u.wait()
+    s = u.s
+    if reload
+      list = null
+      if place == "": _drives_now = drives_full()
+      if place != "" and not starts(place, "?")
+        list = list_folder(place)
+        if list == null
+          toast("Бума ашылмады", why_closed(place), icon("warning", 24))
+          place = ""
+        end
+      end
+      reload = false
+      if chosen >= (len(list) if list != null else 0): chosen = -1
+      if u.field != address_: address_.set_value(place if place != "" else "Бұл компьютер")
+      w.rename(path_name(place) if path_name(place) != "" else place if place != "" else "Бұл компьютер")
+    end
+    go = "?"
+    off = "~" if place != "" and is_read_only(place) else ""             # nothing can be changed there
+    # the line on top
+    s.fill(0, 0, w.width, 48, look.card)
+    if u.icon_button(10, 8, 32, "folder_up") or u.key != null and u.key.code == 8 and u.field == null
+      if place != "": go = "" if len(place) <= 3 else path_folder(place)
+    end
+    typed = u.line_edit(address_, 52, 9, w.width - 64 - 8, 30)          # this Enter is not for the chosen file
+    if typed
+      go = address_.value()
+      u.field = null
+    end
+    s.fill(0, 48, w.width, 1, look.line)
+    # places on the left
+    s.fill(0, 49, 190, w.height - 49, look.back)
+    y = 58
+    items = [["computer", "Бұл компьютер", ""], ["folder", "Жұмыс үстелі", DESKTOP], ["folder", "Бағдарламалар", PROGRAMS], ["picture", "Суреттер", PICTURES], ["folder", "Құжаттар", "C:\\Documents"]]
+    for d in _drives_now: push(items, ["disk", (d.label if d.label != "" else "Диск") + " (" + d.letter + ":)", d.letter + ":\\"])
+    for it in items
+      hot = u.area(6, y, 178, 30)
+      if hot or it[2] == place: s.round(6, y, 178, 30, 5, look.press if it[2] == place else look.hover)
+      s.put(icon(it[0], 18), 16, y + 6)
+      s.text(44, y + 7, NORMAL, text_cut(NORMAL, it[1], 134), look.text)
+      if u.hit(6, y, 178, 30)
+        if it[2] != "" and file_info(it[2]) == null: make_folder(it[2])
+        go = it[2]
+      end
+      y += 32
+    end
+    s.fill(190, 49, 1, w.height - 49, look.line)
+    s.fill(191, 49, w.width - 191, w.height - 49, look.card)
+    left = 200
+    wide_ = w.width - left - 16
+    action = ""
+    if place == ""
+      s.text(left + 8, 62, BOLD, "Құрылғылар мен дискілер", look.text)
+      for i, d in _drives_now
+        x = left + 8 + i % 2 * 300
+        y = 90 + i / 2 * 80
+        if u.area(x, y, 280, 68): s.round(x, y, 280, 68, 6, look.hover)
+        s.put(icon("disk", 44), x + 8, y + 12)
+        s.text(x + 62, y + 8, NORMAL, (d.label if d.label != "" else "Диск") + " (" + d.letter + ":)", look.text)
+        used = int((d.size - d.left) * 200 / max(d.size, i64(1)))
+        s.round(x + 62, y + 30, 200, 8, 3, look.line)
+        s.round(x + 62, y + 30, max(used, 4), 8, 3, look.accent)
+        about = f"{size_text(d.left)} бос, барлығы {size_text(d.size)}"
+        if d.ntfs != null: about = "BitLocker құлыптаған" if d.ntfs.locked else about + ", тек оқу"
+        s.text(x + 62, y + 44, SMALL, about, look.faint)
+        if u.twice and u.over(x, y, 280, 68): go = d.letter + ":\\"
+      end
+    elif list != null
+      name_wide = wide_ - 260
+      s.text(left + 34, 56, SMALL, "Аты", look.faint)
+      s.text(left + name_wide + 10, 56, SMALL, "Өзгертілген", look.faint)
+      s.text_in(left + wide_ - 90, 54, 80, 18, SMALL, "Көлемі", look.faint, 2)
+      s.fill(192, 74, w.width - 192, 1, look.line)
+      rows = (w.height - 78 - 26) / 28
+      if u.key != null and u.field == null and not typed
+        k = u.key.code
+        if k == 40: chosen = min(chosen + 1, len(list) - 1)
+        elif k == 38: chosen = max(chosen - 1, 0)
+        elif k == 13 and chosen >= 0: action = "open"
+        elif k == 46 and chosen >= 0: action = "delete"
+        elif k == 113 and chosen >= 0: action = "rename"
+        elif k == 116: reload = true
+        elif u.key.control and k == 'C' and chosen >= 0: action = "copy"
+        elif u.key.control and k == 'V': action = "paste"
+        if chosen < top_: top_ = max(chosen, 0)
+        if chosen >= top_ + rows: top_ = chosen - rows + 1
+      end
+      top_ = u.scroll_bar(w.width - 14, 78, w.height - 106, top_, len(list), rows)
+      if (u.event.kind == DOWN or u.right) and u.x > 192 and u.y > 76 and u.y < w.height - 26
+        chosen = top_ + (u.y - 78) / 28
+        if chosen >= len(list): chosen = -1
+        if renaming != chosen: renaming = -1
+        u.field = null
+      end
+      for i in top_..min(top_ + rows, len(list))
+        f = list[i]
+        y = 78 + (i - top_) * 28
+        hot = u.area(left, y, wide_, 27, false)
+        if i == chosen: s.round(left, y, wide_, 27, 4, mix(look.card, look.accent, 50))
+        elif hot: s.round(left, y, wide_, 27, 4, look.hover)
+        s.put(file_picture(f.name, f.folder, 18), left + 8, y + 5)
+        if i == renaming
+          if u.line_edit(naming, left + 30, y, min(name_wide - 30, 300), 27)
+            if naming.value() != "" and naming.value() != f.name
+              if not rename_path(path_in(place, f.name), naming.value()): toast("Атын өзгерту мүмкін болмады", f.name)
+              reload = true
+            end
+            renaming = -1
+            u.field = null
+          end
+        else: s.text(left + 34, y + 5, NORMAL, text_cut(NORMAL, f.name, name_wide - 40), look.text)
+        s.text(left + name_wide + 10, y + 5, NORMAL, f.when, look.faint)
+        if not f.folder: s.text_in(left + wide_ - 90, y, 80, 27, NORMAL, size_text(f.size), look.faint, 2)
+      end
+      if len(list) == 0: s.text_in(192, 120, w.width - 192, 30, NORMAL, "Бұл бума бос", look.faint, 1)
+      if u.twice and chosen >= 0 and u.x > 192 and u.y > 76: action = "open"
+      if u.right and u.x > 192
+        if chosen >= 0: open_menu(w, u.x, u.y, ["Ашу", "-", "Көшіру\tCtrl+C", off + "Атын өзгерту\tF2", off + "Жою\tDel"], 1)
+        else: open_menu(w, u.x, u.y, ["Жаңарту\tF5", "~Қою\tCtrl+V" if held_path == "" or off != "" else "Қою\tCtrl+V", "-", off + "Жаңа бума", off + "Жаңа мәтін файлы"], 2)
+      end
+      s.fill(191, w.height - 25, w.width - 191, 25, look.back)
+      if off != "": s.text_in(w.width - 150, w.height - 22, 130, 18, SMALL, "тек оқу", look.faint, 2)
+      s.text(left + 8, w.height - 20, SMALL, f"{len(list)} нысан" + (f",  таңдалды: {list[chosen].name}" if chosen >= 0 else ""), look.faint)
+    end
+    if u.command >= 0
+      if u.menu == 1: action = ["open", "", "copy", "rename", "delete"][u.command]
+      else: action = ["reload", "paste", "", "folder", "text"][u.command]
+    end
+    if off != "" and (action == "paste" or action == "rename" or action == "delete" or action == "folder" or action == "text")
+      toast("Бұл диск тек оқылады", "Windows дискісіндегі файлды C: дискісіне көшіріп алып өзгертіңіз", icon("disk", 24))
+      action = ""
+    end
+    switch action
+      case "open":
+        path = path_in(place, list[chosen].name)
+        if list[chosen].folder: go = path
+        else: open_path(path)
+      case "reload": reload = true
+      case "copy": held_path = path_in(place, list[chosen].name)
+      case "paste":
+        if held_path != ""
+          _copy_path(held_path, _free(place, path_name(held_path)))
+          reload = true
+        end
+      case "rename":
+        renaming = chosen
+        naming.set_value(list[chosen].name)
+        naming.choose_all()
+        u.field = naming
+      case "delete":
+        name = list[chosen].name
+        if ask("Жою", f"\"{name}\" біржола жойылсын ба? Оны қайтару мүмкін болмайды.", ["Жою", "Болдырмау"], "question") == 0
+          if not delete_path(path_in(place, name)): toast("Жою мүмкін болмады", name)
+          chosen = -1
+          reload = true
+        end
+      case "folder":
+        make_folder(free_name(place, "Жаңа бума", ""))
+        reload = true
+      case "text":
+        write_all(free_name(place, "Жаңа мәтін", ".txt"), "")
+        reload = true
+    end
+    if go != "?"
+      place = go if go == "" or go == "Бұл компьютер" else clean_path(go)
+      if place == "Бұл компьютер" or go == "Бұл компьютер": place = ""
+      chosen = -1
+      renaming = -1
+      top_ = 0
+      reload = true
+    end
+    u.done()
+    if reload: send(w, Event(FOCUS, w, 0, 0, 0, null, 0, 0))
+  end
+  find_icons()
+end
+
+global _drives_now Drive[]
+
+fn _free(folder str, name str) str
+  path = path_in(folder, name)
+  if file_info(path) == null: ret path
+  at = find_last(name, ".")
+  if at > 0: ret free_name(folder, name[:at], name[at:])
+  ret free_name(folder, name, "")
+end
+
+fn _copy_path(from str, to str)
+  list = list_folder(from)
+  if list != null
+    if starts(lower(to) + "\\", lower(from) + "\\"): ret                 # a folder into itself
+    make_folder(to)
+    for f in list: _copy_path(path_in(from, f.name), path_in(to, f.name))
+    ret
+  end
+  data = read_all(from)
+  if data == null or not write_all(to, data): toast("Көшіру мүмкін болмады", path_name(from), icon("warning", 24))
+end
+
+fn open_folder(path str): start_with("Файлдар", files, path)
+
+# --- notes ---
+fn notes()
+  path = _what()
+  text_ = read_all(path) if path != "" else ""
+  if text_ == null: text_ = ""
+  w = open_window("Блокнот", icon("notepad", 48), 720, 460)
+  w.program = "Блокнот"
+  w.least_width = 320
+  u = new_ui(w)
+  e = new_edit(text_)
+  e.font = MEDIUM
+  u.keeps_tab = true
+  let saved = true
+  while true
+    if not u.wait()
+      if saved: break
+      n = ask("Блокнот", "Өзгерістер сақталмаған. Сақтау керек пе?", ["Сақтау", "Сақтамау", "Болдырмау"], "question")
+      if n == 1: break
+      if n == 0
+        path = _save_notes(e, path)
+        if path != "": break
+      end
+      w.closed = false
+      show_window(w)
+      continue
+    end
+    name = path_name(path) if path != "" else "Атаусыз"
+    w.rename(("" if saved else "• ") + name + " - Блокнот")
+    s = u.s
+    s.fill(0, 0, w.width, 36, look.card)
+    s.fill(0, 36, w.width, 1, look.line)
+    if u.button(8, 4, 72, 28, "Файл"): open_menu(w, 8, 34, ["Жаңа\tCtrl+N", "Ашу\tCtrl+O", "Сақтау\tCtrl+S", "Басқаша сақтау", "-", "Шығу"], 1)
+    if u.button(84, 4, 80, 28, "Түзету"): open_menu(w, 84, 34, ["Қиып алу\tCtrl+X", "Көшіру\tCtrl+C", "Қою\tCtrl+V", "-", "Барлығын таңдау\tCtrl+A"], 2)
+    if u.button(168, 4, 40, 28, "A-"): e.font = NORMAL if e.font == MEDIUM else MEDIUM if e.font == LARGE else NORMAL
+    if u.button(212, 4, 40, 28, "A+"): e.font = MEDIUM if e.font == NORMAL else LARGE
+    order = ""
+    if u.command >= 0
+      if u.menu == 1: order = ["new", "open", "save", "save_as", "", "exit"][u.command]
+      else: _edit_key(e, [int('X'), int('C'), int('V'), 0, int('A')][u.command])
+    end
+    k = u.key
+    if k != null
+      if k.control and k.code == 'S': order = "save"
+      elif k.control and k.code == 'O': order = "open"
+      elif k.control and k.code == 'N': order = "new"
+      else
+        if e.key(k): saved = false
+        e.show_cursor()
+      end
+    end
+    if u.command >= 0 and u.menu == 2: saved = false
+    high = w.height - 37 - 24
+    if u.over(0, 37, w.width - 16, high)
+      x = u.x - 14
+      y = u.y - 45
+      if u.event.kind == DOWN and u.event.button == 1: e.press(x, y)
+      elif u.twice: e.choose_word()
+      elif u.held and u.from_y > 37: e.pull(x, y)
+      set_hand(1)
+    else: set_hand(0)
+    s.fill(0, 37, w.width, high, look.field)
+    rows = max((high - 12) / text_high(e.font), 1)
+    e.top = u.scroll_bar(w.width - 14, 40, high - 6, e.top, len(e.lines) + rows / 2, rows) if len(e.lines) > rows else 0
+    e.draw(s, 14, 45, w.width - 34, high - 10, focus == w)
+    s.text(12, w.height - 19, SMALL, f"Жол {e.line + 1}, баған {len(letters(e.lines[e.line][:e.at])) + 1}", look.faint)
+    s.text_in(0, w.height - 24, w.width - 14, 24, SMALL, "UTF-8", look.faint, 2)
+    u.done()
+    switch order
+      case "new": start_app(app_named("Блокнот"))
+      case "open":
+        f = choose_file("Файлды ашу", false, "")
+        if f != "": start_with("Блокнот", notes, f)
+      case "save", "save_as":
+        p = _save_notes(e, path if order == "save" else "")
+        if p != ""
+          path = p
+          saved = true
+          send(w, Event(FOCUS, w, 0, 0, 0, null, 0, 0))
+        end
+      case "exit": send(w, Event(CLOSE, w, 0, 0, 0, null, 0, 0))
+    end
+  end
+end
+
+fn _edit_key(e Edit, code): e.key(Key(code, 0, true, false, true, false, false))
+
+fn _save_notes(e Edit, path str) str
+  p = path
+  if p == "": p = choose_file("Файлды сақтау", true, "Құжат.txt")
+  if p == "": ret ""
+  if not write_all(p, e.value())
+    toast("Сақталмады", "Бұл диск тек оқылады, C: дискісіне сақтаңыз" if is_read_only(p) else p, icon("warning", 24))
+    ret ""
+  end
+  ret p
+end
+
+# A window to choose a file; "" if it was closed.
+fn choose_file(title str, saving bool, name str) str
+  place = "C:\\Documents"
+  if file_info(place) == null: make_folder(place)
+  w = open_window(title, icon("folder", 48), 560, 400)
+  w.bare = true
+  u = new_ui(w)
+  field = new_edit(name, true)
+  u.field = field
+  if saving: field.choose_all()                  # what is typed takes its place
+  top_ = 0
+  list = list_folder(place)
+  answer = ""
+  while u.wait()
+    s = u.s
+    go = ""
+    if u.icon_button(10, 8, 32, "folder_up"): go = path_folder(place)
+    s.text(52, 16, NORMAL, text_cut(NORMAL, place, w.width - 70), look.text)
+    s.fill(0, 48, w.width, w.height - 48 - 62, look.card)
+    rows = (w.height - 48 - 66) / 26
+    if list != null
+      top_ = u.scroll_bar(w.width - 14, 50, w.height - 116, top_, len(list), rows)
+      for i in top_..min(top_ + rows, len(list))
+        f = list[i]
+        y = 51 + (i - top_) * 26
+        if u.area(8, y, w.width - 28, 25): s.round(8, y, w.width - 28, 25, 4, look.hover)
+        s.put(file_picture(f.name, f.folder, 18), 16, y + 3)
+        s.text(42, y + 4, NORMAL, text_cut(NORMAL, f.name, w.width - 90), look.text)
+        if u.over(8, y, w.width - 28, 25)
+          if u.twice and f.folder: go = path_in(place, f.name)
+          elif u.twice or u.clicked and not f.folder
+            field.set_value(f.name)
+            if u.twice and not saving: answer = path_in(place, f.name)
+          end
+        end
+      end
+    end
+    ready_ = u.line_edit(field, 12, w.height - 46, w.width - 224, 30, "Файл аты")
+    ready_ = u.button(w.width - 200, w.height - 46, 90, 30, "Сақтау" if saving else "Ашу", true) or ready_
+    if u.button(w.width - 102, w.height - 46, 90, 30, "Болдырмау")
+      close_window(w)
+      ret ""
+    end
+    if ready_ and field.value() != "": answer = path_in(place, field.value())
+    if go != ""
+      place = go
+      list = list_folder(place)
+      top_ = 0
+    end
+    u.done()
+    if go != "": send(w, Event(FOCUS, w, 0, 0, 0, null, 0, 0))
+    if answer != ""
+      if saving and file_info(answer) != null
+        if ask(title, f"\"{path_name(answer)}\" бар. Орнына жазылсын ба?", ["Иә", "Жоқ"], "question") != 0
+          answer = ""
+          continue
+        end
+      end
+      if not saving and file_info(answer) == null
+        answer = ""
+        continue
+      end
+      close_window(w)
+      ret answer
+    end
+  end
+  ret ""
+end
+
+# --- calculator ---
+fn _calculate(a f64, b f64, sign) f64
+  switch sign
+    case '+': ret a + b
+    case '-': ret a - b
+    case '*': ret a * b
+    case '/': ret a / b if b != 0 else 0.0 / 0.0
+  end
+  ret b
+end
+
+fn _number_text(x f64) str
+  if x != x: ret "Нөлге бөлуге болмайды"
+  if x == floor(x) and abs(x) < 1e15: ret str(i64(x))
+  t = fixed(x, 10)
+  while ends(t, "0"): t = t[:len(t) - 1]
+  ret t
+end
+
+fn calculator()
+  w = open_window("Калькулятор", icon("calculator", 48), 320, 440)
+  w.program = "Калькулятор"
+  w.least_width = 260
+  w.least_height = 360
+  u = new_ui(w)
+  shown = "0"
+  above_ = ""
+  let kept = 0.0
+  let sign = 0
+  fresh_ = true
+  names = ["%", "CE", "C", "⌫", "1/x", "x²", "√x", "÷", "7", "8", "9", "×", "4", "5", "6", "-", "1", "2", "3", "+", "±", "0", ",", "="]
+  while u.wait()
+    s = u.s
+    s.text_in(16, 14, w.width - 32, 20, NORMAL, above_, look.faint, 2)
+    s.text_in(16, 38, w.width - 32, 54, HUGE if text_wide(HUGE, shown) < w.width - 32 else TITLE if text_wide(TITLE, shown) < w.width - 32 else NORMAL, shown, look.text, 2)
+    top_ = 104
+    cw = (w.width - 10) / 4
+    ch = (w.height - top_ - 6) / 6
+    press_ = ""
+    for i, n in names
+      x = 6 + i % 4 * cw
+      y = top_ + i / 4 * ch
+      hot = u.area(x, y, cw - 3, ch - 3)
+      digit = i >= 8 and i % 4 < 3
+      c = look.accent if n == "=" else look.card if digit else mix(look.back, look.card, 120)
+      if hot: c = mix(c, look.text, 36 if u.held else 18)
+      s.round(x, y, cw - 3, ch - 3, 5, c)
+      s.ring(x, y, cw - 3, ch - 3, 5, look.line, 1, 120)
+      if n == "⌫"
+        cx = x + cw / 2
+        cy = y + ch / 2
+        s.stroke((cx - 3) * 16, (cy - 4) * 16, (cx + 4) * 16, (cy + 3) * 16, 20, look.text)
+        s.stroke((cx + 4) * 16, (cy - 4) * 16, (cx - 3) * 16, (cy + 3) * 16, 20, look.text)
+        s.stroke((cx - 12) * 16, cy * 16 - 8, (cx - 6) * 16, (cy - 7) * 16, 18, look.text)
+        s.stroke((cx - 12) * 16, cy * 16 - 8, (cx - 6) * 16, (cy + 6) * 16, 18, look.text)
+      else: s.text_in(x, y, cw - 3, ch - 3, LARGE if digit else MEDIUM, n, 0xFFFFFF if n == "=" else look.text, 1)
+      if u.hit(x, y, cw - 3, ch - 3): press_ = n
+    end
+    if u.key != null
+      k = u.key.letter
+      if k >= '0' and k <= '9': press_ = chr(k)
+      elif k == '+' or k == '-' or k == '%': press_ = chr(k)
+      elif k == '*': press_ = "×"
+      elif k == '/': press_ = "÷"
+      elif k == '.' or k == ',': press_ = ","
+      elif k == 13 or k == '=': press_ = "="
+      elif k == 8: press_ = "⌫"
+      elif k == 27: press_ = "C"
+    end
+    x = float(replace(shown, ",", ".")) if shown[0] < 128 else 0.0
+    if press_ != ""
+      if len(press_) == 1 and press_[0] >= '0' and press_[0] <= '9'
+        if fresh_ or shown == "0": shown = press_
+        elif len(shown) < 16: shown = shown + press_
+        fresh_ = false
+      else
+        switch press_
+          case ",":
+            if fresh_: shown = "0"
+            if find(shown, ",") < 0: shown = shown + ","
+            fresh_ = false
+          case "C":
+            shown = "0"
+            above_ = ""
+            sign = 0
+            fresh_ = true
+          case "CE":
+            shown = "0"
+            fresh_ = true
+          case "⌫":
+            shown = shown[:len(shown) - 1] if not fresh_ and len(shown) > 1 else "0"
+            if shown == "-": shown = "0"
+          case "±": shown = replace(_number_text(-x), ".", ",")
+          case "x²":
+            above_ = "sqr(" + shown + ")"
+            shown = replace(_number_text(x * x), ".", ",")
+            fresh_ = true
+          case "√x":
+            above_ = "√(" + shown + ")"
+            shown = replace(_number_text(sqrt(x)), ".", ",") if x >= 0 else "Қате"
+            fresh_ = true
+          case "1/x":
+            above_ = "1/(" + shown + ")"
+            shown = replace(_number_text(_calculate(1.0, x, '/')), ".", ",")
+            fresh_ = true
+          case "%":
+            shown = replace(_number_text(kept * x / 100.0 if sign != 0 else x / 100.0), ".", ",")
+            fresh_ = true
+          case "=":
+            if sign != 0
+              above_ = f"{replace(_number_text(kept), ".", ",")} {_sign_text(sign)} {shown} ="
+              shown = replace(_number_text(_calculate(kept, x, sign)), ".", ",")
+              sign = 0
+            end
+            fresh_ = true
+          else
+            if sign != 0 and not fresh_
+              x = _calculate(kept, x, sign)
+              shown = replace(_number_text(x), ".", ",")
+            end
+            kept = x
+            sign = '+' if press_ == "+" else '-' if press_ == "-" else '*' if press_ == "×" else '/'
+            above_ = shown + " " + press_
+            fresh_ = true
+        end
+      end
+      send(w, Event(FOCUS, w, 0, 0, 0, null, 0, 0))
+    end
+    u.done()
+  end
+end
+
+fn _sign_text(c) str = "×" if c == '*' else "÷" if c == '/' else chr(c)
+
+# --- settings ---
+fn options()
+  w = open_window("Параметрлер", icon("settings", 48), 760, 520)
+  w.program = "Параметрлер"
+  w.least_width = 560
+  w.least_height = 360
+  u = new_ui(w)
+  page = 0
+  names = ["Безендіру", "Тіл және пернетақта", "Жүйе туралы"]
+  pictures = ["picture", "notepad", "computer"]
+  let samples = new Picture[0]
+  for i in 4: push(samples, wallpaper(i, 128, 80))
+  while u.wait()
+    s = u.s
+    s.text(24, 20, TITLE, "Параметрлер", look.text)
+    for i, n in names
+      y = 62 + i * 38
+      if u.area(10, y, 200, 34) or i == page: s.round(10, y, 200, 34, 5, look.press if i == page else look.hover)
+      if i == page: s.round(10, y + 9, 3, 16, 1, look.accent)
+      s.put(icon(pictures[i], 18), 22, y + 8)
+      s.text(50, y + 9, NORMAL, n, look.text)
+      if u.hit(10, y, 200, 34): page = i
+    end
+    x = 230
+    wide_ = w.width - x - 20
+    s.text(x, 20, TITLE, names[page], look.text)
+    again = false
+    if page == 0
+      _card(s, x, 62, wide_, 58)
+      s.text(x + 18, 74, NORMAL, "Қараңғы режим", look.text)
+      s.text(x + 18, 93, SMALL, "Терезелер мен мәзірлер қараңғы болады", look.faint)
+      if u.switch_button(x + wide_ - 58, 81, look.dark)
+        keep_setting("dark", "0" if look.dark else "1")
+        again = true
+      end
+      _card(s, x, 128, wide_, 76)
+      s.text(x + 18, 140, NORMAL, "Негізгі түс", look.text)
+      for i, c in [0x0067C0, 0x0F7B6C, 0x8A5CF0, 0xC2410C, 0xC0263E, 0x4D7C0F, 0x475569]
+        px = x + 18 + i * 40
+        if c == look.accent: s.ring(px - 3, 163, 34, 34, 17, look.text, 2)
+        s.disc(px, 166, 28, c)
+        u.area(px, 166, 28, 28)
+        if u.hit(px, 166, 28, 28)
+          keep_setting("accent", str(c))
+          again = true
+        end
+      end
+      _card(s, x, 212, wide_, 140)
+      s.text(x + 18, 224, NORMAL, "Тұсқағаз", look.text)
+      now = int(settings.get("wallpaper", "1"))
+      for i in 4
+        px = x + 18 + i * 134
+        if px + 128 > x + wide_: break
+        s.copy(samples[i], 0, 0, 122, 80, px, 250)
+        if i == now: s.ring(px - 3, 247, 128, 86, 5, look.accent, 2)
+        s.text_in(px, 332, 122, 18, SMALL, ["Күндізгі дала", "Кешкі дала", "Түнгі дала", "Көк гүл"][i], look.faint, 1)
+        if u.hit(px, 250, 122, 80)
+          keep_setting("wallpaper", str(i))
+          again = true
+        end
+      end
+    elif page == 1
+      for i, l in layouts
+        _card(s, x, 62 + i * 54, wide_, 46)
+        s.text(x + 18, 77 + i * 54, NORMAL, ["Қазақша", "Орысша", "Ағылшынша (US)"][i], look.text)
+        if i == layout: s.text_in(x, 62 + i * 54, wide_ - 18, 46, NORMAL, "Қазір осы", look.accent, 2)
+        elif u.button(x + wide_ - 100, 70 + i * 54, 84, 30, "Таңдау")
+          layout = i
+          on_layout()
+          again = true
+        end
+      end
+      s.text(x + 4, 232, NORMAL, "Тілді ауыстыру: Alt + Shift немесе Win + Бос орын", look.faint)
+    else
+      _card(s, x, 62, wide_, 280)
+      s.put(icon("start", 48), x + 20, 80)
+      s.text(x + 84, 82, TITLE, SYSTEM_NAME, look.text)
+      s.text(x + 84, 108, NORMAL, "AIL тілінде нөлден жазылған операциялық жүйе", look.faint)
+      facts = [["Нұсқа", VERSION], ["Экран", f"{desk_width} × {desk_height}"], ["Жады", f"{(pages_taken / 256)} МБ бағдарламаларға берілген"],
+               ["Тапсырмалар", str(len(tasks))], ["Тінтуір", _mouse_text()], ["Ашатындары", "Windows .exe, Android .apk, Linux ELF, iOS .ipa"]]
+      for i, f in facts
+        s.text(x + 24, 148 + i * 30, NORMAL, f[0], look.faint)
+        s.text(x + 170, 148 + i * 30, NORMAL, text_cut(NORMAL, f[1], wide_ - 190), look.text)
+      end
+    end
+    u.done()
+    if again
+      use_look()
+      for v in windows: send(v, Event(FOCUS, v, 0, 0, 0, null, 0, 0))
+    end
+  end
+end
+
+fn _mouse_text() str
+  if key_mouse: ret "пернелермен жүреді (Win + M)"
+  for m in mice
+    if m.found and not m.same: ret m.name + (", өз драйверіміз" if m.ways[m.way] == 'u' else ", UEFI арқылы")
+  end
+  if mice_moved: ret "PS/2"
+  ret "әлі қозғалған жоқ, құрылғылар саны: " + str(len(mice))
+end
+
+const SYSTEM_NAME = "Шаңырақ"
+const VERSION = "1.0"
+
+fn _card(s Picture, x, y, wide_, high)
+  s.round(x, y, wide_, high, 6, look.card)
+  s.ring(x, y, wide_, high, 6, look.line, 1, 150)
+end
+
+# --- tasks ---
+fn task_list()
+  w = open_window("Тапсырмалар", icon("tasks", 48), 600, 420)
+  w.program = "Тапсырмалар"
+  w.least_width = 420
+  u = new_ui(w)
+  u.tick = 1000
+  chosen = -1
+  let before = new i64[0]
+  let numbers = new i32[0]
+  let last = cycles()
+  let shares = new i32[0]
+  let load_ = new i32[60]
+  while u.wait()
+    s = u.s
+    if u.event != null and cycles() - last > _second() or len(shares) != len(tasks)
+      now = cycles()
+      shares = new i32[0]
+      total = 0
+      for t in tasks
+        old = i64(0)
+        for i, n in numbers
+          if n == t.number: old = before[i]
+        end
+        k = int((t.busy - old) * 1000 / max(now - last, i64(1)))
+        push(shares, min(max(k, 0), 1000))
+        total += k
+      end
+      load_ = load_[1:] + [min(max(total, 0) / 10, 100)]
+      before = [t.busy for t in tasks]
+      numbers = [t.number for t in tasks]
+      last = now
+    end
+    s.text(18, 14, TITLE, "Процестер", look.text)
+    s.text_in(0, 14, w.width - 20, 24, NORMAL, f"Процессор {load_[59]}%    Бағдарламалар жады {pages_used / 256} МБ", look.faint, 2)
+    s.fill(0, 48, w.width, w.height - 48 - 50, look.card)
+    s.text(18, 54, SMALL, "Аты", look.faint)
+    s.text(w.width - 260, 54, SMALL, "Түрі", look.faint)
+    s.text(w.width - 150, 54, SMALL, "Күйі", look.faint)
+    s.text_in(w.width - 80, 52, 62, 18, SMALL, "ОП", look.faint, 2)
+    for i, t in tasks
+      y = 74 + i * 28
+      if y > w.height - 80: break
+      hot = u.area(8, y, w.width - 16, 27)
+      if t.number == chosen: s.round(8, y, w.width - 16, 27, 4, mix(look.card, look.accent, 50))
+      elif hot: s.round(8, y, w.width - 16, 27, 4, look.hover)
+      s.text(18, y + 5, NORMAL, text_cut(NORMAL, t.name, w.width - 290), look.text)
+      s.text(w.width - 260, y + 5, NORMAL, "Жүйе" if t.space == null else "Бағдарлама", look.faint)
+      s.text(w.width - 150, y + 5, NORMAL, "Күтуде" if t.waiting else "Жүріп тұр", look.faint)
+      if i < len(shares): s.text_in(w.width - 80, y, 62, 27, NORMAL, f"{shares[i] / 10}.{shares[i] % 10}%", look.text, 2)
+      if u.over(8, y, w.width - 16, 27) and u.event.kind == DOWN: chosen = t.number
+    end
+    for i in 59
+      x = 18 + i * 3
+      s.stroke(x * 16, (w.height - 10 - load_[i] * 30 / 100) * 16, (x + 3) * 16, (w.height - 10 - load_[i + 1] * 30 / 100) * 16, 20, look.accent)
+    end
+    if u.button(w.width - 170, w.height - 40, 152, 30, "Тапсырманы тоқтату", true)
+      for t in tasks
+        if t.number == chosen and t.stack != null and t != current
+          close_windows_of(t)
+          stop_task(t)
+          break
+        end
+      end
+    end
+    u.done()
+  end
+end
+
+fn _second() i64 = clock_cycles() * 900
+
+fn close_windows_of(t Task)
+  for v in [x for x in windows]
+    if v.box != null
+      if v.box.task == t: close_window(v)
+    end
+  end
+end
+
+# --- pictures ---
+fn pictures()
+  path = _what()
+  if path == "": path = choose_file("Суретті ашу", false, "")
+  if path == "": ret
+  data = read_all(path)
+  p = read_picture(data) if data != null else null
+  if p == null
+    ask("Суреттер", f"\"{path_name(path)}\" суретін оқу мүмкін болмады.", ["Жарайды"], "error")
+    ret
+  end
+  w = open_window(path_name(path), icon("picture", 48), min(max(p.width + 40, 360), 900), min(max(p.height + 40, 280), 600))
+  w.program = "Суреттер"
+  u = new_ui(w)
+  while u.wait()
+    s = u.s
+    s.fill(0, 0, w.width, w.height, 0x1E1E1E if look.dark else 0xE9ECF0)
+    a = p.width
+    b = p.height
+    if a > w.width - 20
+      b = b * (w.width - 20) / a
+      a = w.width - 20
+    end
+    if b > w.height - 20
+      a = a * (w.height - 20) / b
+      b = w.height - 20
+    end
+    s.put_sized(p, (w.width - a) / 2, (w.height - b) / 2, max(a, 1), max(b, 1))
+    u.done()
+  end
+end
+
+# --- a game ---
+fn snake_game()
+  w = open_window("Жылан", icon("snake", 48), 480, 420)
+  w.program = "Жылан"
+  w.fixed = true
+  best = int(settings.get("snake", "0"))
+  while not w.closed
+    let xs = [8, 7, 6]
+    let ys = [8, 8, 8]
+    dx = 1
+    dy = 0
+    let next_x = 1
+    let next_y = 0
+    fx = 14
+    fy = 9
+    dead = false
+    while not dead and not w.closed
+      until = clock_ms() + max(130 - len(xs) * 2, 60)
+      while clock_ms() < until and not w.closed
+        e = next_event(w.box, max(int(until - clock_ms()), 1))
+        if e == null: break
+        if e.kind == CLOSE: close_window(w)
+        if e.kind == KEY and e.key.down
+          k = e.key.code
+          if k == 37 and dx == 0
+            next_x = -1
+            next_y = 0
+          elif k == 39 and dx == 0
+            next_x = 1
+            next_y = 0
+          elif k == 38 and dy == 0
+            next_x = 0
+            next_y = -1
+          elif k == 40 and dy == 0
+            next_x = 0
+            next_y = 1
+          end
+        end
+      end
+      if w != focus: continue
+      dx = next_x
+      dy = next_y
+      x = xs[0] + dx
+      y = ys[0] + dy
+      if x < 0 or y < 0 or x >= 24 or y >= 19: dead = true
+      for i in len(xs)
+        if xs[i] == x and ys[i] == y: dead = true
+      end
+      if dead: break
+      grow = x == fx and y == fy
+      xs = [x] + xs
+      ys = [y] + ys
+      if grow
+        fx = random(24)
+        fy = random(19)
+      else
+        xs = xs[:len(xs) - 1]
+        ys = ys[:len(ys) - 1]
+      end
+      s = w.face
+      s.fill(0, 0, 480, 420, 0x14281C)
+      for i in 24 * 19
+        if (i % 24 + i / 24) % 2 == 0: s.fill(i % 24 * 20, 40 + i / 24 * 20, 20, 20, 0x183022)
+      end
+      s.text(14, 11, MEDIUM, f"Ұпай: {len(xs) - 3}", 0xFFFFFF)
+      s.text_in(0, 8, 466, 24, NORMAL, f"Үздік: {best}", 0x9FC8AE, 2)
+      s.disc(fx * 20 + 3, 43 + fy * 20, 14, 0xE5484D)
+      for i in len(xs): s.round(xs[i] * 20 + 1, 41 + ys[i] * 20, 18, 18, 6, 0x8BE28F if i == 0 else 0x4FB866)
+      w.show()
+    end
+    if w.closed: break
+    if len(xs) - 3 > best
+      best = len(xs) - 3
+      keep_setting("snake", str(best))
+    end
+    if ask("Жылан", f"Ойын бітті. Ұпайыңыз: {len(xs) - 3}", ["Қайтадан", "Шығу"]) != 0: break
+  end
+  close_window(w)
+end
+
+fn start_apps()
+  _drives_now = drives()
+  add_app("Файлдар", "folder", files)
+  add_app("Блокнот", "notepad", notes)
+  add_app("Калькулятор", "calculator", calculator)
+  add_app("Терминал", "terminal", terminal)
+  add_app("Параметрлер", "settings", options)
+  add_app("Тапсырмалар", "tasks", task_list)
+  add_app("Суреттер", "picture", pictures)
+  add_app("Жылан", "snake", snake_game)
+  openers.set("folder", open_folder)
+  for end_ in ["txt", "md", "ail", "ini", "log", "json", "xml", "c", "py", "java", "sh", "nsh", "csv"]: openers.set(end_, p => _open_notes(p))
+  for end_ in ["png", "bmp"]: openers.set(end_, p => _open_picture(p))
+end
+
+fn _open_notes(path str): start_with("Блокнот", notes, path)
+fn _open_picture(path str): start_with("Суреттер", pictures, path)
+
+# --- terminal ---
+global run_place = ""                            # the folder the terminal is in
+global more_commands fn(str) str                  # finds commands of Linux
+global runners Map<str, fn(str, str[], Console)>                      # programs that run inside of a console, by kind
+
+fn terminal()
+  c = open_console("Терминал", icon("terminal", 48))
+  c.w.program = "Терминал"
+  c.put_out("\x1b[96m" + SYSTEM_NAME + " " + VERSION + "\x1b[0m\nБұйрықтар тізімі: help\n\n")
+  place = "C:\\"
+  while true
+    c.put_out("\x1b[92m" + place + "\x1b[0m> ")
+    line = c.read_line()
+    if line == null: ret
+    line = trim(line)
+    if line == "" or line == "\x04": continue
+    place = _whole_line(c, place, line)
+    if place == "": break
+  end
+  close_window(c.w)
+end
+
+fn _full(place str, name str) str
+  if len(name) > 1
+    if name[1] == ':': ret clean_path(name)
+  end
+  if name[:1] == "\\" or name[:1] == "/": ret clean_path(place[:2] + name)
+  ret clean_path(path_in(place, name))
+end
+
+fn _signs(line str) str[]                        # "a | b > c": what is between the signs, and the signs
+  out = new str[0]
+  now = ""
+  let mark u8 = 0
+  i = 0
+  while i < len(line)
+    b = line[i]
+    i += 1
+    if mark != 0
+      if b == mark: mark = 0
+    elif b == '"' or b == '\'': mark = b
+    elif b == '|' or b == '>' or b == '<'
+      sign = chr(int(b))
+      if b == '>' and line[i:i + 1] == ">"
+        sign = ">>"
+        i += 1
+      end
+      push(out, trim(now))
+      push(out, sign)
+      now = ""
+      continue
+    end
+    now = now + chr(int(b))
+  end
+  push(out, trim(now))
+  ret out
+end
+
+fn _whole_line(c Console, place str, line str) str                    # with "> file", ">> file", "< file" and "one | two"
+  parts = _signs(line)
+  given = ""                                     # what the program before has written
+  has_given = false
+  i = 0
+  while i < len(parts)
+    what = parts[i]
+    to = ""
+    add = false
+    pipe_ = false
+    i += 1
+    while i < len(parts)
+      sign = parts[i]
+      name = parts[i + 1]
+      i += 2
+      if sign == "|"
+        i -= 1
+        pipe_ = true
+        break
+      end
+      words = cut_words(name)
+      if ends(what, " 2")                        # errors are not kept apart from the rest
+        what = trim(what[:len(what) - 2])
+        if len(words) > 1: what = what + " " + join(words[1:], " ")
+        continue
+      end
+      if len(words) == 0
+        c.put_out("Файл аты жазылмаған\n")
+        ret place
+      end
+      if sign == "<"
+        given = read_all(_full(place, words[0]))
+        if given == null
+          c.put_out("Файл табылмады: " + words[0] + "\n")
+          ret place
+        end
+        has_given = true
+      else
+        to = words[0]
+        add = sign == ">>"
+      end
+      if len(words) > 1: what = what + " " + join(words[1:], " ")
+    end
+    if what == "": ret place
+    c.waiting = new str[0]
+    if has_given
+      c.waiting = split(replace(given, "\r\n", "\n"), "\n")
+      if c.waiting[len(c.waiting) - 1] == "": c.waiting = c.waiting[:len(c.waiting) - 1]
+    end
+    c.given = has_given
+    if to != "" or pipe_: c.kept = new str[0]
+    place = _command(c, place, cut_words(what), what)
+    t = join(c.kept, "") if c.kept != null else ""
+    c.kept = null
+    if c.given: c.waiting = new str[0]
+    c.given = false
+    if c.closed: ret place
+    if to != "" and lower(to) != "nul" and to != "/dev/null"
+      if add
+        old = read_all(_full(place, to))
+        if old != null: t = old + t
+      end
+      if not write_all(_full(place, to), t): c.put_out("Файлға жазу мүмкін болмады: " + to + "\n")
+    end
+    given = t
+    has_given = true
+  end
+  ret place
+end
+
+fn _command(c Console, place str, parts str[], line str) str          # returns the folder to be in; "" ends
+  name = lower(parts[0])
+  a = parts[1] if len(parts) > 1 else ""
+  switch name
+    case "help":
+      c.put_out("dir [бума]          бумадағы файлдар\ncd бума             бумаға өту\ntype файл           файлды көрсету\ncopy бірі екіншісі  көшіру\ndel файл            жою\nmkdir бума          жаңа бума\n")
+      c.put_out("ren файл аты        атын өзгерту\necho мәтін          мәтінді жазу\ntasks               тапсырмалар\nkill нөмір          тапсырманы тоқтату\nmem                 жады\ntime                уақыт\ncls                 тазалау\nexit                шығу\n")
+      c.put_out("\nБағдарламаны іске қосу үшін атын жазыңыз: hello.exe, app.apk, busybox ls, app.ipa\nбірі > файл         жазғанын файлға сақтау (>> соңына қосу, < файлдан оқу)\nбірі | екіншісі     біріншінің жазғанын екіншіге беру\n")
+    case "exit": ret ""
+    case "cls", "clear": clear_console(c)
+    case "cd":
+      if a == ""
+        c.put_out(place + "\n")
+        ret place
+      end
+      to = _full(place, a)
+      about = file_info(to)
+      if about != null and about.folder: ret to
+      c.put_out("Мұндай бума жоқ: " + to + "\n")
+    case "dir", "ls":
+      list = list_folder(_full(place, a) if a != "" else place)
+      if list == null: c.put_out("Мұндай бума жоқ\n")
+      else
+        for f in list: c.put_out(f"{f.when}  {pad_left("<DIR>" if f.folder else str(f.size), 11)}  " + ("\x1b[94m" + f.name + "\x1b[0m" if f.folder else f.name) + "\n")
+        c.put_out(f"Барлығы: {len(list)}\n")
+      end
+    case "type", "cat":
+      t = read_all(_full(place, a)) if a != "" or not c.given else join(c.waiting, "\n")
+      if t == null: c.put_out("Файл табылмады\n")
+      else: c.put_out(t if ends(t, "\n") else t + "\n")
+    case "copy", "cp":
+      t = read_all(_full(place, a))
+      if t == null or len(parts) < 3: c.put_out("Қолданылуы: copy бірі екіншісі\n")
+      else
+        to = _full(place, parts[2])
+        about = file_info(to)
+        if about != null and about.folder: to = path_in(to, path_name(a))
+        c.put_out("Көшірілді\n" if write_all(to, t) else "Көшіру мүмкін болмады\n")
+      end
+    case "del", "rm":
+      if a == "" or not delete_path(_full(place, a)): c.put_out("Жою мүмкін болмады\n")
+    case "mkdir", "md":
+      if a == "" or not make_folder(_full(place, a)): c.put_out("Бума жасалмады\n")
+    case "ren", "mv":
+      if len(parts) < 3 or not rename_path(_full(place, a), parts[2]): c.put_out("Атын өзгерту мүмкін болмады\n")
+    case "echo":
+      c.put_out(line[5:] + "\n")
+    case "tasks", "ps":
+      for t in tasks: c.put_out(f"{pad_left(str(t.number), 4)}  {t.name}\n")
+    case "kill":
+      for t in tasks
+        if str(t.number) == a and t.stack != null and t != current
+          close_windows_of(t)
+          stop_task(t)
+          ret place
+        end
+      end
+      c.put_out("Мұндай тапсырма жоқ\n")
+    case "mem": c.put_out(f"Бағдарламалар алғаны: {pages_used * 4} КБ, бөлінгені: {pages_taken * 4} КБ\n")
+    case "time", "date":
+      t = clock()
+      c.put_out(f"{t.day:02}.{t.month:02}.{t.year} {t.hour:02}:{t.minute:02}:{t.second:02}\n")
+    else: _run_file(c, place, parts)
+  end
+  ret place
+end
+
+fn _run_file(c Console, place str, parts str[])
+  for folder in [place, PROGRAMS, PROGRAMS + "\\Linux", PROGRAMS + "\\Windows"]
+    for end_ in ["", ".exe", ".apk", ".ipa"]
+      path = _full(folder, parts[0] + end_)
+      about = file_info(path)
+      if about == null: continue
+      if about.folder: continue
+      kind = kind_of_file(path)
+      f = runners.get(kind, null)
+      run_place = place
+      if f != null: f(path, parts, c)
+      else: open_path(path)
+      ret
+    end
+  end
+  if more_commands != null
+    path = more_commands(parts[0])
+    if path != ""
+      f = runners.get("linux", null)
+      run_place = place
+      if f != null: f(path, parts, c)
+      ret
+    end
+  end
+  c.put_out("Мұндай бұйрық не бағдарлама жоқ: " + parts[0] + "\n")
+end
+
+fn kind_of_file(path str) str                    # by its first bytes
+  data = read_start(path, 4)
+  if data == null: ret ""
+  if len(data) < 4: ret ""
+  if data[0] == 'M' and data[1] == 'Z': ret "windows"
+  if data[0] == 127 and data[1] == 'E': ret "linux"
+  ret path_end(path)
+end

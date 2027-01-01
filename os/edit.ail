@@ -1,0 +1,309 @@
+# Text that a person changes: one line or many. Used by the programs of the system and by the EDIT control of Windows programs.
+#   e = new_edit("text", single = true)     e.key(k)  true if it changed the text    e.draw(picture, x, y, w, h, FONT, active)
+#   e.press(x, y, shift)  e.pull(x, y)      in points from the corner of the text    e.value()  e.set_value(s)
+use "std/text" "gfx" "input" "desk"
+
+struct Edit
+  lines str[]
+  line i32                                       # the place of the cursor: line, and byte in it
+  at i32
+  line2 i32                                      # the other end of what is chosen
+  at2 i32
+  top i32                                        # first line shown
+  left i32                                       # points hidden on the left
+  single bool
+  hidden bool                                    # a password
+  digits bool
+  locked bool
+  most i32                                       # letters; 0: any
+  font i32
+  wide i32
+  high i32
+  changed bool
+  wish i32                                       # column to come back to when going up and down
+end
+
+fn new_edit(text str, single = false) Edit
+  e = Edit([""], 0, 0, 0, 0, 0, 0, single, false, false, false, 0, NORMAL, 100, 100, false, -1)
+  e.set_value(text)
+  ret e
+end
+
+fn set_value(e Edit, text str)
+  e.lines = split(replace(text, "\r", ""), "\n")
+  if e.single: e.lines = [e.lines[0]]
+  e.line = 0
+  e.at = 0
+  e.line2 = 0
+  e.at2 = 0
+  e.top = 0
+  e.left = 0
+end
+
+fn value(e Edit) str = join(e.lines, "\n")
+
+fn _before(a, b, c, d) bool = a < c or a == c and b < d
+
+fn _chosen(e Edit) i32[]                         # from line, byte, to line, byte
+  if _before(e.line, e.at, e.line2, e.at2): ret [e.line, e.at, e.line2, e.at2]
+  ret [e.line2, e.at2, e.line, e.at]
+end
+
+fn has_choice(e Edit) bool = e.line != e.line2 or e.at != e.at2
+
+fn chosen_text(e Edit) str
+  c = _chosen(e)
+  if c[0] == c[2]: ret e.lines[c[0]][c[1]:c[3]]
+  parts = [e.lines[c[0]][c[1]:]]
+  for i in c[0] + 1..c[2]: push(parts, e.lines[i])
+  push(parts, e.lines[c[2]][:c[3]])
+  ret join(parts, "\n")
+end
+
+fn drop_choice(e Edit) bool
+  if not has_choice(e): ret false
+  c = _chosen(e)
+  whole = e.lines[c[0]][:c[1]] + e.lines[c[2]][c[3]:]
+  e.lines = e.lines[:c[0]] + [whole] + e.lines[c[2] + 1:]
+  _go(e, c[0], c[1], false)
+  ret true
+end
+
+fn _go(e Edit, line, at, keep bool)
+  e.line = line
+  e.at = at
+  if not keep
+    e.line2 = line
+    e.at2 = at
+  end
+  e.wish = -1
+end
+
+fn insert_text(e Edit, t str)
+  drop_choice(e)
+  parts = split(replace(t, "\r", ""), "\n")
+  if e.single: parts = [join(parts, " ")]
+  if e.most > 0 and len(letters(value(e))) + len(letters(parts[0])) > e.most: ret
+  now = e.lines[e.line]
+  rest = now[e.at:]
+  if len(parts) == 1
+    e.lines[e.line] = now[:e.at] + parts[0] + rest
+    _go(e, e.line, e.at + len(parts[0]), false)
+    ret
+  end
+  last = parts[len(parts) - 1]
+  end_ = e.lines[e.line + 1:]
+  e.lines = e.lines[:e.line] + [now[:e.at] + parts[0]] + parts[1:len(parts) - 1] + [last + rest] + end_
+  _go(e, e.line + len(parts) - 1, len(last), false)
+end
+
+fn _back(s str, at) i32
+  i = at - 1
+  while i > 0 and s[i] & 0xC0 == 0x80: i -= 1
+  ret max(i, 0)
+end
+
+fn _next(s str, at) i32
+  i = at + 1
+  while i < len(s) and s[i] & 0xC0 == 0x80: i += 1
+  ret min(i, len(s))
+end
+
+fn choose_all(e Edit)
+  e.line2 = 0
+  e.at2 = 0
+  e.line = len(e.lines) - 1
+  e.at = len(e.lines[e.line])
+end
+
+fn key(e Edit, k Key) bool                       # true: the text changed
+  if not k.down: ret false
+  s = e.lines[e.line]
+  if k.control
+    switch k.code
+      case 'A': choose_all(e)
+      case 'C':
+        if has_choice(e): clipboard = chosen_text(e)
+      case 'X':
+        if has_choice(e) and not e.locked
+          clipboard = chosen_text(e)
+          ret drop_choice(e)
+        end
+      case 'V':
+        if not e.locked and clipboard != ""
+          insert_text(e, clipboard)
+          ret true
+        end
+      case 36: _go(e, 0, 0, k.shift)
+      case 35: _go(e, len(e.lines) - 1, len(e.lines[len(e.lines) - 1]), k.shift)
+      case 37:
+        i = e.at
+        while i > 0 and s[max(i - 1, 0)] == ' ': i -= 1
+        while i > 0 and s[max(i - 1, 0)] != ' ': i -= 1
+        _go(e, e.line, i, k.shift)
+      case 39:
+        i = e.at
+        while i < len(s) and s[min(i, len(s) - 1)] != ' ': i += 1
+        while i < len(s) and s[min(i, len(s) - 1)] == ' ': i += 1
+        _go(e, e.line, i, k.shift)
+    end
+    ret false
+  end
+  if k.alt or k.win: ret false
+  switch k.code
+    case 37:
+      if has_choice(e) and not k.shift
+        c = _chosen(e)
+        _go(e, c[0], c[1], false)
+      elif e.at > 0: _go(e, e.line, _back(s, e.at), k.shift)
+      elif e.line > 0: _go(e, e.line - 1, len(e.lines[e.line - 1]), k.shift)
+      ret false
+    case 39:
+      if e.at < len(s): _go(e, e.line, _next(s, e.at), k.shift)
+      elif e.line + 1 < len(e.lines): _go(e, e.line + 1, 0, k.shift)
+      ret false
+    case 38:
+      _up_down(e, -1, k.shift)
+      ret false
+    case 40:
+      _up_down(e, 1, k.shift)
+      ret false
+    case 33:
+      _up_down(e, -max(e.high / text_high(e.font) - 1, 1), k.shift)
+      ret false
+    case 34:
+      _up_down(e, max(e.high / text_high(e.font) - 1, 1), k.shift)
+      ret false
+    case 36:
+      _go(e, e.line, 0, k.shift)
+      ret false
+    case 35:
+      _go(e, e.line, len(s), k.shift)
+      ret false
+    case 8:
+      if e.locked: ret false
+      if drop_choice(e): ret true
+      if e.at > 0
+        i = _back(s, e.at)
+        e.lines[e.line] = s[:i] + s[e.at:]
+        _go(e, e.line, i, false)
+        ret true
+      end
+      if e.line > 0
+        above_ = e.lines[e.line - 1]
+        e.lines[e.line - 1] = above_ + s
+        e.lines = e.lines[:e.line] + e.lines[e.line + 1:]
+        _go(e, e.line - 1, len(above_), false)
+        ret true
+      end
+      ret false
+    case 46:
+      if e.locked: ret false
+      if drop_choice(e): ret true
+      if e.at < len(s)
+        e.lines[e.line] = s[:e.at] + s[_next(s, e.at):]
+        ret true
+      end
+      if e.line + 1 < len(e.lines)
+        e.lines[e.line] = s + e.lines[e.line + 1]
+        e.lines = e.lines[:e.line + 1] + e.lines[e.line + 2:]
+        ret true
+      end
+      ret false
+    case 13:
+      if e.single or e.locked: ret false
+      insert_text(e, "\n")
+      ret true
+  end
+  if e.locked or k.letter < 32 and k.letter != 9 or e.single and k.letter == 9: ret false
+  if e.digits and (k.letter < '0' or k.letter > '9'): ret false
+  insert_text(e, letter_text(k.letter))
+  ret true
+end
+
+fn _up_down(e Edit, step, keep bool)
+  x = e.wish if e.wish >= 0 else text_wide(e.font, e.lines[e.line][:e.at])
+  l = min(max(e.line + step, 0), len(e.lines) - 1)
+  _go(e, l, text_fits(e.font, e.lines[l], x + 3), keep)
+  e.wish = x
+end
+
+fn _place(e Edit, x, y) i32[]
+  l = min(max(y / text_high(e.font) + e.top, 0), len(e.lines) - 1)
+  s = _shown(e, l)
+  n = text_fits(e.font, s, max(x + e.left + 3, 0))
+  ret [l, n if not e.hidden else n / 3]
+end
+
+fn _shown(e Edit, l) str = times("•", len(letters(e.lines[l]))) if e.hidden else e.lines[l]
+
+fn press(e Edit, x, y, keep = false)
+  p = _place(e, x, y)
+  _go(e, p[0], p[1], keep)
+end
+
+fn pull(e Edit, x, y)
+  p = _place(e, x, y)
+  e.line = p[0]
+  e.at = p[1]
+end
+
+fn choose_word(e Edit)
+  s = e.lines[e.line]
+  from = e.at
+  to = e.at
+  while from > 0 and s[from - 1] != ' ': from -= 1
+  while to < len(s) and s[to] != ' ': to += 1
+  e.at2 = from
+  e.at = to
+  e.line2 = e.line
+end
+
+fn turn(e Edit, lines): e.top = min(max(e.top + lines, 0), max(len(e.lines) - 1, 0))
+
+fn _x_of(e Edit, l, at) i32
+  if e.hidden: ret text_wide(e.font, times("•", len(letters(e.lines[l][:at]))))
+  ret text_wide(e.font, e.lines[l][:at])
+end
+
+fn show_cursor(e Edit)                           # scroll so that it can be seen
+  rows = max(e.high / text_high(e.font), 1)
+  if e.line < e.top: e.top = e.line
+  if e.line >= e.top + rows: e.top = e.line - rows + 1
+  x = _x_of(e, e.line, e.at)
+  if x < e.left: e.left = max(x - 40, 0)
+  if x > e.left + e.wide - 4: e.left = x - e.wide + 40 if not e.single else x - e.wide + 4
+end
+
+fn draw(e Edit, s Picture, x, y, width, height, active bool, color = -1)
+  e.wide = width
+  e.high = height
+  ink = look.text if color == -1 else color
+  l1 = s.left
+  t1 = s.top
+  r1 = s.right
+  b1 = s.bottom
+  s.clip_more(x, y, width, height)
+  high = text_high(e.font)
+  c = _chosen(e)
+  chosen_ = has_choice(e)
+  row = y
+  for l in e.top..len(e.lines)
+    if row >= y + height: break
+    t = _shown(e, l)
+    if chosen_ and l >= c[0] and l <= c[2]
+      a = _x_of(e, l, c[1]) if l == c[0] else 0
+      b = _x_of(e, l, c[3]) if l == c[2] else text_wide(e.font, t) + 6
+      s.fill(x - e.left + a, row, b - a, high, mix(look.field, look.accent, 110 if active else 50))
+    end
+    s.text(x - e.left, row, e.font, t, ink)
+    if active and l == e.line: s.fill(x - e.left + _x_of(e, l, e.at), row, 1, high, ink)
+    row += high
+  end
+  s.left = l1
+  s.top = t1
+  s.right = r1
+  s.bottom = b1
+end
+fn copied() str = clipboard
+fn copy_words(s str): clipboard = s

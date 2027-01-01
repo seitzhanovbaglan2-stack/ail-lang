@@ -1,0 +1,2543 @@
+# The views of iOS: the tree of UIView and CALayer, their places, animations, layout, drawing, touches, gestures and scrolling.
+# A UView stands behind a UIView and its CALayer, or behind a CALayer alone. What single controls do stands in uiparts.ail,
+# screens, tables and dialogs in uimore.ail, Auto Layout in autolay.ail, colors and texts in uibase.ail.
+#   ui_touch(k, 0, x, y) (0 down, 1 moved, 2 up)   ui_key(k, key)   ui_wheel(k, x, y, by)   ui_round(k)   ui_draw(k, picture)
+use "std/text" "std/map" "std/math" "cpu" "gfx" "vec" "input" "edit" "arm" "objc" "found" "foundmore" "uibase" "uiparts" "uimore" "autolay" "solve"
+
+const VIEW = 0
+const LABEL = 1
+const BUTTON = 2
+const PICTURE = 3
+const FIELD = 4
+const WRITING = 5
+const SWITCH = 6
+const SLIDER = 7
+const STEPPER = 8
+const SEGMENTS = 9
+const PROGRESS = 10
+const SPINNER = 11
+const SCROLL = 12
+const TABLE = 13
+const GRID = 14
+const PAGES = 15
+const PICKER = 16
+const BAR = 17                                   # with a title and buttons
+const GUIDE = 18
+const STACK = 19
+const CONTROL = 20
+const CELL = 21
+const WINDOW = 22
+const GLASS = 23
+const SEARCH = 24
+const TABS = 25
+const DATE = 26
+const HEAD = 27                                  # UITableViewHeaderFooterView
+const TOOLS = 28
+const REFRESH = 29
+const SHAPE = 1                                  # skins: what a layer draws
+const GRADIENT = 2
+const LETTERS = 3
+
+struct UView
+  o Obj                                          # null: a layer without a view
+  layer Obj
+  kind i32
+  skin i32
+  up UView
+  kids UView[]
+  number i32
+  cx f64                                         # of its anchor point, in the parent
+  cy f64
+  w f64
+  h f64
+  bx f64                                         # what of its inside is at the left top corner
+  by f64
+  ax f64
+  ay f64
+  m f64[]                                        # null: none
+  alpha f64
+  hidden bool
+  clips bool
+  user bool                                      # wants touches
+  multi bool
+  back i32
+  tint i32                                       # 0: as the parent
+  tag i64
+  mask i32                                       # autoresizing
+  free bool                                      # placed by constraints
+  need bool                                      # layout
+  paint bool                                     # drawRect
+  face Picture                                   # what drawRect gave
+  round f64
+  corners i32
+  edge f64
+  edge_color i32
+  shade f64                                      # how strong its shadow is
+  shade_color i32
+  shade_r f64
+  shade_x f64
+  shade_y f64
+  con Obj                                        # its view controller
+  limits ULimit[]
+  guides UView[]
+  hug f64[]
+  firm f64[]
+  gaps f64[]                                     # margins: top, left, bottom, right
+  moves UMove[]
+  hands Obj[]
+  # texts
+  s str
+  rich Obj
+  size f64
+  looks i32
+  font Obj
+  ink i32
+  align i32
+  lines i32
+  mode i32
+  shrink f64                                     # how small the letters may get
+  flow UFlow
+  flow_w f64
+  # controls
+  on bool
+  chosen bool
+  lit bool
+  acts UAct[]
+  delegate i64
+  source i64
+  pic Obj
+  fit i32                                        # contentMode
+  value f64
+  low f64
+  high f64
+  step f64
+  roll URoll
+  edit Edit
+  words UView                                    # the label inside
+  icon UView
+  row UView[]                                    # of a stack
+  more ptr                                       # UTable, UBar, ...
+  path f64[]                                     # of a shape
+  fill i32
+  wide f64
+  begin_ f64
+  end_ f64
+  dash f64[]
+  colors i64[]
+  steps f64[]
+  from f64[]
+  to f64[]
+  base i32                                       # number of its first variable while the constraints are solved
+  seen f64                                       # for which width its height was asked
+  wish f64[]
+end
+struct UMove                                     # something that changes in time
+  v UView
+  what str                                       # c center, s size, o inside, a alpha, m matrix, b color, r corners, B begin, E end of a line, f fill, w width of it
+  from f64[]
+  to f64[]
+  start i64
+  ms f64
+  curve i32                                      # 0 soft on both ends, 1 at the beginning, 2 at the end, 3 even, 4 like a spring
+  damp f64
+  again f64                                      # how many times; huge: for ever
+  back bool                                      # and back again
+  keys f64[][]                                   # values between, and when
+  times f64[]
+  group UGroup
+  name str                                       # addAnimation:forKey:
+  stay bool
+  done bool
+end
+struct UGroup                                    # one animateWithDuration
+  ms f64
+  delay f64
+  curve i32
+  damp f64
+  again f64
+  back bool
+  left i32
+  block i64
+  old UGroup
+  target i64                                     # of a CAAnimation: its delegate, and itself
+  who i64
+end
+struct UAct
+  target i64
+  sel str
+  events i64
+  block i64
+end
+struct URoll
+  cw f64
+  ch f64
+  inset f64[]                                    # top, left, bottom, right
+  auto f64[]                                     # added by the bars
+  vx f64                                         # points in a ms
+  vy f64
+  paging bool
+  bounce bool
+  on bool
+  held bool                                      # by the finger
+  slow bool                                      # goes on by itself
+  to f64[]                                       # on its way there
+  from f64[]
+  start i64
+  ms f64
+  lines bool
+  lines2 bool
+  shown i64                                      # when it moved last
+  zoom f64
+  low f64
+  high f64
+  always bool
+  always2 bool
+  adjust i32
+end
+struct UTouch
+  o Obj
+  v UView
+  x f64
+  y f64
+  px f64
+  py f64
+  sx f64
+  sy f64
+  at i64
+  began i64
+  phase i32
+  taps i32
+  hands Obj[]
+  owner Obj                                      # the gesture that took it
+  roll UView
+  rolls UView[]
+  dead bool                                      # its view was told that it is over
+  vx f64
+  vy f64
+  hold_at i64
+  far bool
+end
+struct UHand                                     # UIGestureRecognizer
+  o Obj
+  kind i32                                       # 1 tap, 2 long, 3 pan, 4 swipe, 5 pinch, 6 turn, 7 from the edge
+  state i32                                      # 0 possible, 1 began, 2 changed, 3 ended, 4 cancelled, 5 failed
+  acts UAct[]
+  v UView
+  delegate i64
+  taps i32
+  way i32
+  ms f64
+  x f64
+  y f64
+  bx f64
+  by f64
+  on bool
+  quiet_ bool                                    # cancelsTouchesInView
+  after Obj[]                                    # those that have to fail before
+  scale f64
+end
+
+global _kinds Map<str, i32>
+global _count i32
+global _last_tap f64[]
+global ui_loop fn(Phone)                         # goes round until the program is over
+fn _v_ptr(v UView) ptr = v
+fn _hand_ptr(h UHand) ptr = h
+
+fn _kind_of(c_ OClass) i32
+  if _kinds == null
+    _kinds = new Map<str, i32>
+    for i, n in ["UIView CALayer", "UILabel", "UIButton", "UIImageView", "UITextField", "UITextView", "UISwitch", "UISlider", "UIStepper", "UISegmentedControl", "UIProgressView", "UIActivityIndicatorView", "UIScrollView", "UITableView", "UICollectionView", "UIPageControl", "UIPickerView", "UINavigationBar", "UILayoutGuide", "UIStackView", "UIControl", "UITableViewCell UICollectionReusableView", "UIWindow", "UIVisualEffectView", "UISearchBar", "UITabBar", "UIDatePicker", "UITableViewHeaderFooterView", "UIToolbar", "UIRefreshControl"]: for x in split(n, " "): _kinds.set(x, i)
+  end
+  c = c_
+  while c != null
+    if c.name in _kinds: ret _kinds[c.name]
+    c = c.parent
+  end
+  ret 0
+end
+fn new_uview(kind) UView
+  v = new UView
+  _count += 1
+  v.number = _count
+  v.kind = kind
+  v.kids = new UView[0]
+  v.ax = 0.5
+  v.ay = 0.5
+  v.alpha = 1.0
+  v.user = true
+  v.on = true
+  v.corners = 15
+  v.edge_color = BLACK
+  v.shade_color = BLACK
+  v.shade_r = 3.0
+  v.shade_y = -3.0
+  v.hug = [250.0, 250.0]
+  v.firm = [750.0, 750.0]
+  v.gaps = [8.0, 8.0, 8.0, 8.0]
+  v.size = 17.0
+  v.lines = 1
+  v.mode = 4
+  v.need = true
+  v.end_ = 1.0
+  v.wide = 1.0
+  v.high = 1.0
+  v.fill = BLACK
+  ret v
+end
+fn view_at(k Phone, o Obj) UView
+  if o == null: ret null
+  if o.own != null
+    let old UView = view(o.own)
+    ret old
+  end
+  layer_ = is_kind(o.cls, "CALayer")
+  v = new_uview(_kind_of(o.cls))
+  o.own = _v_ptr(v)
+  if layer_
+    v.layer = o
+    v.user = false
+    for i, n in ["CAShapeLayer", "CAGradientLayer", "CATextLayer"]: if is_kind(o.cls, n): v.skin = i + 1
+    ret v
+  end
+  v.o = o
+  c = o.cls
+  if not c.system
+    if has(k, c.at, "layerClass")
+      q = class_at(k, send(k, c.at, "layerClass"))
+      if q != null
+        for i, n in ["CAShapeLayer", "CAGradientLayer", "CATextLayer"]: if is_kind(q, n): v.skin = i + 1
+        l = new_obj(k, q)
+        l.own = o.own
+        v.layer = l
+      end
+    end
+  end
+  start_part(k, v)
+  if has(k, o.at, "drawRect:"): v.paint = true
+  ret v
+end
+fn v_of(k Phone, a i64) UView
+  o = obj_of(k, a)
+  if o == null: ret null
+  if o.own != null
+    if o.kind == -77: ret null
+    let v UView = view(o.own)
+    ret v
+  end
+  if not is_kind(o.cls, "UIView") and not is_kind(o.cls, "CALayer") and not is_kind(o.cls, "UILayoutGuide"): ret null
+  ret view_at(k, o)
+end
+fn id(v UView) i64 = 0 if v == null else v.o.at if v.o != null else v.layer.at if v.layer != null else 0
+fn layer_of(k Phone, v UView) Obj
+  if v.layer == null
+    v.layer = make(k, "CALayer")
+    v.layer.own = _v_ptr(v)
+  end
+  ret v.layer
+end
+fn swap(k Phone, old Obj, new_ Obj) Obj
+  if new_ != null: hold(k, new_.at)
+  if old != null: drop(k, old.at)
+  ret new_
+end
+fn watch_for(k Phone, v UView, a i64)            # a is not held: v is told when it goes away
+  if a == 0: ret
+  u = ui(k)
+  l = u.watched.get(a, null)
+  if l == null: u.watched.set(a, [v])
+  elif len([x for x in l if x == v]) == 0: push(l, v)
+end
+
+fn _gone_view(k Phone, o Obj)
+  u = ui(k)
+  if u == null: ret
+  l = u.watched.get(o.at, null)
+  if l != null
+    for v in l
+      if v.delegate == o.at: v.delegate = 0
+      if v.source == o.at: v.source = 0
+      if v.con == o: v.con = null
+    end
+    u.watched.remove(o.at)
+  end
+  if u.first_con == o.at: u.first_con = 0
+  if o.own == null: ret
+  if is_kind(o.cls, "UIGestureRecognizer") or is_kind(o.cls, "CADisplayLink"): ret
+  if not is_kind(o.cls, "UIView") and not is_kind(o.cls, "CALayer")
+    gone_other(k, o)
+    ret
+  end
+  let v UView = view(o.own)
+  if v.o != o and v.o != null
+    v.layer = null
+    ret
+  end
+  kids = v.kids
+  v.kids = new UView[0]
+  for x in kids
+    x.up = null
+    drop(k, id(x))
+  end
+  for h in (v.hands if v.hands != null else new Obj[0])
+    hand_of(h).v = null
+    drop(k, h.at)
+  end
+  for a in (v.acts if v.acts != null else new UAct[0]): if a.block != 0: drop(k, a.block)
+  for x in [v.rich, v.font, v.pic]: if x != null: drop(k, x.at)
+  if v.moves != null
+    for m in v.moves: m.done = true
+    u.moving = [x for x in u.moving if x != v]
+  end
+  if u.first == v: u.first = null
+  if u.touch != null
+    if u.touch.v == v: u.touch.v = null
+    u.touch.rolls = [x for x in u.touch.rolls if x != v]
+    if u.touch.roll == v: u.touch.roll = null
+  end
+  gone_part(k, v)
+  end_limits(k, v)
+  if v.layer != null and v.o == o
+    v.layer.own = null
+    drop(k, v.layer.at)
+  end
+end
+
+# --- places ---
+fn box_of(v UView) f64[]
+  if v.m == null: ret [v.cx - v.w * v.ax, v.cy - v.h * v.ay, v.w, v.h]
+  q = moved_box([-v.w * v.ax, -v.h * v.ay, v.w, v.h], v.m)
+  ret [q[0] + v.cx, q[1] + v.cy, q[2], q[3]]
+end
+fn to_up(v UView) f64[]                          # from its inside to the inside of the parent
+  a = [1.0, 0.0, 0.0, 1.0, -v.bx - v.ax * v.w, -v.by - v.ay * v.h]
+  if v.m != null: a = both(a, v.m)
+  a[4] = a[4] + v.cx
+  a[5] = a[5] + v.cy
+  ret a
+end
+fn to_window(v_ UView, top UView = null) f64[]
+  m = PLAIN()
+  v = v_
+  while v != null and v != top
+    m = both(m, to_up(v))
+    v = v.up
+  end
+  ret m
+end
+fn moved_point(from UView, to UView, x f64, y f64) f64[]
+  q = [x, y] if from == null else placed(to_window(from), [x, y])
+  ret q if to == null else placed(back_from(to_window(to)), q)
+end
+fn window_of(v_ UView) UView
+  v = v_
+  while v != null and v.up != null: v = v.up
+  ret v if v != null and v.kind == WINDOW else null
+end
+fn below(v_ UView, top UView) bool               # v is top, or inside of it
+  v = v_
+  while v != null
+    if v == top: ret true
+    v = v.up
+  end
+  ret false
+end
+
+fn redraw(k Phone): ui(k).drawn = false
+fn need(k Phone, v UView)
+  if v == null: ret
+  v.need = true
+  u = ui(k)
+  u.laid = false
+  u.drawn = false
+end
+fn again(k Phone, v_ UView)                      # its own size or a constraint has changed
+  v = v_
+  if v != null
+    v.wish = null
+    v.flow = null
+  end
+  while v != null
+    need(k, v)
+    if not v.free: ret
+    v = v.up
+  end
+end
+
+fn set_size(k Phone, v UView, w_ f64, h_ f64)
+  w = max(w_, 0.0) if w_ < 1.0e9 else 0.0
+  h = max(h_, 0.0) if h_ < 1.0e9 else 0.0
+  if w == v.w and h == v.h: ret
+  old = [v.w, v.h]
+  v.w = w
+  v.h = h
+  changed(k, v, "s", old, [w, h])
+  if v.flow_w != w: v.flow = null
+  v.face = null
+  for x in v.kids: if not x.free and x.mask != 0: _follow(k, x, old[0], old[1], w, h)
+  need(k, v)
+  if v.con != null: again(k, v)
+end
+fn set_center(k Phone, v UView, x f64, y f64)
+  if x == v.cx and y == v.cy: ret
+  old = [v.cx, v.cy]
+  v.cx = x
+  v.cy = y
+  changed(k, v, "c", old, [x, y])
+  redraw(k)
+end
+fn put_box(k Phone, v UView, x f64, y f64, w f64, h f64)               # as setFrame: of the system does
+  if v.m != null and not is_plain(v.m)
+    q = moved_box([0.0, 0.0, 1.0, 1.0], [v.m[0], v.m[1], v.m[2], v.m[3], 0.0, 0.0])
+    kx = abs(v.m[0]) + abs(v.m[2])
+    ky = abs(v.m[1]) + abs(v.m[3])
+    straight_ = abs(v.m[1]) < 0.0001 and abs(v.m[2]) < 0.0001
+    set_size(k, v, w / max(kx, 0.0001) if straight_ else w, h / max(ky, 0.0001) if straight_ else h)
+    set_center(k, v, x + w * v.ax, y + h * v.ay)
+    ret
+  end
+  set_size(k, v, w, h)
+  set_center(k, v, x + v.w * v.ax, y + v.h * v.ay)
+end
+fn give_box(k Phone, v UView, x f64, y f64, w f64, h f64)              # the program may want to know
+  if v.o != null: if not v.o.cls.system: if has(k, v.o.at, "setFrame:")
+    q = box_of(v)
+    if q[0] != x or q[1] != y or q[2] != w or q[3] != h: send(k, v.o.at, "setFrame:", null, [x, y, w, h])
+    ret
+  end
+  put_box(k, v, x, y, w, h)
+end
+fn _follow(k Phone, v UView, ow f64, oh f64, w f64, h f64)             # autoresizing
+  q = box_of(v)
+  a = _shared(q[0], q[2], ow - q[0] - q[2], w - ow, v.mask & 7)
+  b = _shared(q[1], q[3], oh - q[1] - q[3], h - oh, v.mask >> 3)
+  give_box(k, v, a[0], b[0], a[1], b[1])
+end
+fn _shared(a f64, s f64, b f64, more f64, how) f64[]                   # how: 1 the first gap, 2 the size, 4 the last gap
+  if how == 0: ret [a, s]
+  sum = (a if how & 1 != 0 else 0.0) + (s if how & 2 != 0 else 0.0) + (b if how & 4 != 0 else 0.0)
+  n = float((how & 1) + (how >> 1 & 1) + (how >> 2 & 1))
+  x = a
+  z = s
+  if how & 1 != 0: x += more * (a / sum if abs(sum) > 0.0001 else 1.0 / n)
+  if how & 2 != 0: z += more * (s / sum if abs(sum) > 0.0001 else 1.0 / n)
+  ret [x, z]
+end
+
+# --- the tree ---
+fn insert(k Phone, up UView, v UView, at_)       # at -1: on top
+  if v == null or up == null or v == up: ret
+  u = ui(k)
+  at = at_
+  who = id(v)
+  old = window_of(v)
+  if v.o != null: try_send(k, who, "willMoveToSuperview:", [id(up)])
+  hold(k, who)
+  if v.up != null
+    i = 0
+    if v.up == up and at >= 0
+      for j, x in up.kids: if x == v: i = j
+      if i < at: at -= 1
+    end
+    _cut(k, v, v.up != up)
+  end
+  if at < 0 or at > len(up.kids): at = len(up.kids)
+  push(up.kids, null)
+  for i in range(len(up.kids) - 1, at, -1): up.kids[i] = up.kids[i - 1]
+  up.kids[at] = v
+  v.up = up
+  if v.free: again(k, up)
+  need(k, up)
+  need(k, v)
+  if v.o != null
+    try_send(k, id(up), "didAddSubview:", [who])
+    try_send(k, who, "didMoveToSuperview")
+    if window_of(v) != old: _tell_window(k, v)
+  end
+  u.drawn = false
+end
+fn _tell_window(k Phone, v UView)
+  if v.o != null
+    try_send(k, id(v), "didMoveToWindow")
+    if v.kind == SPINNER or v.kind == TABLE or v.kind == GRID: need(k, v)
+  end
+  if v.con != null: con_seen(k, v)
+  for x in v.kids[:]: _tell_window(k, x)
+end
+fn _cut(k Phone, v UView, limits_ bool)          # out of its parent
+  up = v.up
+  if up == null: ret
+  if limits_
+    w = up
+    while w != null
+      cut_limits(k, w, v)
+      w = w.up
+    end
+  end
+  up.kids = [x for x in up.kids if x != v]
+  if up.row != null: up.row = [x for x in up.row if x != v]
+  v.up = null
+  if v.free: again(k, up)
+  need(k, up)
+  drop(k, id(v))
+end
+fn take_out(k Phone, v UView)
+  if v == null: ret
+  if v.up == null: ret
+  who = id(v)
+  hold(k, who)
+  if v.o != null: try_send(k, who, "willMoveToSuperview:", [i64(0)])
+  if below(ui(k).first, v) and ui(k).first != null: leave_first(k)
+  _cut(k, v, true)
+  if v.o != null
+    try_send(k, who, "didMoveToSuperview")
+    _tell_window(k, v)
+  end
+  drop(k, who)
+end
+fn place_of(v UView) i32
+  if v.up == null: ret -1
+  for i, x in v.up.kids: if x == v: ret i
+  ret -1
+end
+fn new_view(k Phone, name str) UView             # held once
+  o = make(k, name)
+  ret view_at(k, o)
+end
+fn add_new(k Phone, up UView, name str) UView    # held by its parent only
+  v = new_view(k, name)
+  insert(k, up, v, -1)
+  drop(k, id(v))
+  ret v
+end
+fn tint_of(v_ UView) i32
+  v = v_
+  while v != null
+    if v.tint != 0: ret v.tint
+    v = v.up
+  end
+  ret BLUE
+end
+
+# --- layout ---
+fn lay_all(k Phone)
+  u = ui(k)
+  for i in 12
+    if u.laid: break
+    u.laid = true
+    u.busy = true
+    for w in u.windows[:]: lay_tree(k, w)
+    u.busy = false
+    u.layouts += 1
+    if k.over or k.thrown != 0: ret
+  end
+  u.laid = true
+end
+fn lay_tree(k Phone, v UView)
+  if v.need
+    v.need = false
+    if not v.free: solve_inside(k, v)
+    con = v.con
+    if con != null: try_send(k, con.at, "viewWillLayoutSubviews")
+    if v.o != null and has(k, id(v), "layoutSubviews"): send(k, id(v), "layoutSubviews")
+    else: lay_inside(k, v)
+    if con != null: try_send(k, con.at, "viewDidLayoutSubviews")
+  end
+  for x in v.kids[:]: if x.up == v: lay_tree(k, x)
+end
+
+# --- things that change in time ---
+fn changed(k Phone, v UView, what str, from f64[], to f64[])
+  u = ui(k)
+  u.drawn = false
+  g = u.anim
+  if g == null or u.still: ret
+  if v.up == null and v.kind != WINDOW: ret
+  begin = now_of(v, what, from)
+  if v.moves != null: v.moves = [m for m in v.moves if m.what != what or m.name != "" or _left(m)]
+  g.left += 1
+  add_move(k, UMove(v, what, begin, to, clock_ms() + i64(g.delay), max(g.ms, 1.0), g.curve, g.damp, g.again, g.back, null, null, g, "", false, false))
+end
+fn _left(m UMove) bool                           # it is replaced: its group must not wait for it
+  m.done = true
+  if m.group != null: m.group.left -= 1
+  ret false
+end
+fn add_move(k Phone, m UMove)
+  u = ui(k)
+  if m.v.moves == null: m.v.moves = new UMove[0]
+  push(m.v.moves, m)
+  if len([x for x in u.moving if x == m.v]) == 0: push(u.moving, m.v)
+  u.drawn = false
+end
+fn _bent(t f64, m UMove) f64
+  switch m.curve
+    case 0: ret 2.0 * t * t if t < 0.5 else 1.0 - (2.0 - 2.0 * t) * (2.0 - 2.0 * t) / 2.0
+    case 1: ret t * t
+    case 2: ret 1.0 - (1.0 - t) * (1.0 - t)
+    case 4
+      z = min(max(m.damp, 0.05), 1.0)
+      if z >= 0.999: ret 1.0 - (1.0 + 8.0 * t) * exp(-8.0 * t) if t < 1.0 else 1.0
+      f = 6.5 / z
+      d = f * sqrt(1.0 - z * z)
+      ret 1.0 - exp(-z * f * t) * (cos(d * t) + z / sqrt(1.0 - z * z) * sin(d * t)) if t < 1.0 else 1.0
+  end
+  ret t
+end
+fn _value_now(m UMove, now i64, value f64[]) f64[]
+  t = float(now - m.start) / m.ms
+  if t < 0.0: ret m.from if m.name == "" else value
+  turns = m.again * (2.0 if m.back else 1.0)
+  if t >= turns
+    if m.name != "" and not m.stay: ret value
+    if m.back and m.name == "": ret value
+    t = 1.0
+  elif t > 1.0 or m.again > 1.0
+    n = floor(t)
+    t = t - n
+    if m.back and i64(n) & 1 == 1: t = 1.0 - t
+  end
+  if m.keys != null
+    n = len(m.keys)
+    i = 0
+    while i < n - 2 and t > m.times[i + 1]: i += 1
+    w = m.times[i + 1] - m.times[i]
+    p = min(max((t - m.times[i]) / w, 0.0), 1.0) if w > 0.0 else 1.0
+    ret _between(m.keys[i], m.keys[i + 1], p, m.what)
+  end
+  ret _between(m.from, m.to, _bent(t, m), m.what)
+end
+fn _between(a f64[], b f64[], t f64, what str) f64[]
+  if what == "m"                                 # a turn goes around, not through the middle
+    sa = sqrt(a[0] * a[0] + a[1] * a[1])
+    sb = sqrt(b[0] * b[0] + b[1] * b[1])
+    if sa > 0.0001 and sb > 0.0001
+      ta = atan2(a[1], a[0])
+      tb = atan2(b[1], b[0])
+      if tb - ta > PI + 0.0001: tb -= 2.0 * PI
+      if ta - tb > PI + 0.0001: tb += 2.0 * PI
+      da = a[0] * a[3] - a[1] * a[2]
+      db = b[0] * b[3] - b[1] * b[2]
+      s = sa + (sb - sa) * t
+      z = da / sa + (db / sb - da / sa) * t
+      r = ta + (tb - ta) * t
+      ret [cos(r) * s, sin(r) * s, -sin(r) * z, cos(r) * z, a[4] + (b[4] - a[4]) * t, a[5] + (b[5] - a[5]) * t]
+    end
+  end
+  n = min(len(a), len(b))
+  ret [a[i] + (b[i] - a[i]) * t for i in n]
+end
+fn now_of(v UView, what str, value f64[]) f64[]  # as it is seen at this moment
+  if v.moves == null: ret value
+  if len(v.moves) == 0: ret value
+  r = value
+  now = clock_ms()
+  for m in v.moves: if m.what == what: r = _value_now(m, now, r)
+  ret r
+end
+fn step_moves(k Phone)
+  u = ui(k)
+  if len(u.moving) == 0: ret
+  now = clock_ms()
+  u.drawn = false
+  ended = new UGroup[0]
+  for v in u.moving[:]
+    if v.moves == null: continue
+    any = false
+    for m in v.moves
+      if float(now - m.start) / m.ms >= m.again * (2.0 if m.back else 1.0) and not m.done
+        if m.stay: m.again = 1.0e18
+        else: m.done = true
+        any = true
+        if m.group != null
+          m.group.left -= 1
+          if m.group.left == 0: push(ended, m.group)
+        end
+      end
+    end
+    if any: v.moves = [m for m in v.moves if not m.done]
+    if len(v.moves) == 0: u.moving = [x for x in u.moving if x != v]
+  end
+  for g in ended: end_group(k, g, true)
+end
+fn end_group(k Phone, g UGroup, all bool)
+  if g.block != 0
+    b = g.block
+    g.block = 0
+    call_block(k, b, [yes(all)])
+    drop(k, b)
+  end
+  if g.who != 0
+    a = g.who
+    g.who = 0
+    if g.target != 0 and has(k, g.target, "animationDidStop:finished:"): send(k, g.target, "animationDidStop:finished:", [a, yes(all)])
+    if g.target != 0: drop(k, g.target)
+    drop(k, a)
+  end
+end
+fn begin_group(k Phone, ms f64, delay f64, options i64, damp f64) UGroup
+  u = ui(k)
+  curve = int(options >> 16 & 15)
+  g = UGroup(ms * 1000.0, delay * 1000.0, 4 if damp >= 0.0 else 3 if curve == 3 else curve, damp, 1.0e15 if options & 8 != 0 else 1.0, options & 16 != 0, 0, 0, u.anim, 0, 0)
+  u.anim = g
+  ret g
+end
+fn close_group(k Phone, g UGroup, block i64)
+  ui(k).anim = g.old
+  if block == 0: ret
+  g.block = copy_block(k, block)
+  if g.left > 0: ret
+  p = post_act(k, i64(g.delay), (k2, p2) => _group_later(k2, p2))
+  p.block = g.block
+  g.block = 0
+end
+fn _group_later(k Phone, p Post): call_block(k, p.block, [i64(1)])
+fn animate(k Phone, ms f64, act fn(Phone, UView), v UView)             # for the system itself
+  g = begin_group(k, ms, 0.0, 0, -1.0)
+  g.curve = 2
+  act(k, v)
+  ui(k).anim = g.old
+end
+
+# --- drawing ---
+fn ui_draw(k Phone, s Picture)
+  u = ui(k)
+  s.no_clip()
+  if u.board == null or u.board.s != s: u.board = new_board(s)
+  b = u.board
+  b.m = PLAIN()
+  b.solid = 255
+  b.restore_to(0)
+  s.fill(0, 0, s.width, s.height, 0)
+  pool_begin(k)
+  n = b.save()
+  b.clip_box(0.0, 0.0, u.w, u.h)
+  for w in u.windows: draw_view(k, b, w)
+  if not u.bar_hidden: draw_status(k, b)
+  b.restore_to(n)
+  b.finish()
+  pool_end(k)
+  u.drawn = true
+end
+fn picture_of_view(k Phone, v UView) Picture     # as it looks now, with everything in it
+  p = new_picture(max(int(ceil(v.w)), 1), max(int(ceil(v.h)), 1), true)
+  b = new_board(p)
+  _draw_in_place(k, b, v)
+  b.finish()
+  ret p
+end
+fn _draw_in_place(k Phone, b Board, v UView)
+  n = b.save()
+  q = [v.cx, v.cy, v.w * v.ax, v.h * v.ay]
+  m = v.m
+  v.m = null
+  v.cx = q[2]
+  v.cy = q[3]
+  draw_view(k, b, v)
+  v.cx = q[0]
+  v.cy = q[1]
+  v.m = m
+  b.restore_to(n)
+end
+fn draw_view(k Phone, b Board, v UView)
+  if v.hidden: ret
+  live = false
+  if v.moves != null: live = len(v.moves) > 0
+  alpha = now_of(v, "a", [v.alpha])[0] if live else v.alpha
+  if alpha < 0.005: ret
+  n = b.save()
+  cx = v.cx
+  cy = v.cy
+  w = v.w
+  h = v.h
+  bx = v.bx
+  by = v.by
+  m = v.m
+  back = v.back
+  round_ = v.round
+  if live
+    q = now_of(v, "c", [cx, cy])
+    cx = q[0]
+    cy = q[1]
+    q = now_of(v, "s", [w, h])
+    w = q[0]
+    h = q[1]
+    q = now_of(v, "o", [bx, by])
+    bx = q[0]
+    by = q[1]
+    q = now_of(v, "m", m if m != null else PLAIN())
+    m = null if is_plain(q) else q
+    round_ = now_of(v, "r", [round_])[0]
+    q = now_of(v, "b", parts_of_color(back))
+    back = argb(q[0], q[1], q[2], q[3])
+    q = now_of(v, "t", [0.0, 0.0])               # moved by an animation of the layer
+    cx += q[0]
+    cy += q[1]
+  end
+  if m == null: b.move_by(cx - w * v.ax, cy - h * v.ay)
+  else
+    b.move_by(cx, cy)
+    b.use_matrix(m)
+    b.move_by(-w * v.ax, -h * v.ay)
+  end
+  solid = b.solid
+  apart = alpha < 0.995 and len(v.kids) > 0 and (back >> 24 != 0 or len(v.kids) > 1)
+  if apart: b.begin_layer(int(alpha * 255.0))
+  elif alpha < 0.995: b.solid = int(float(b.solid) * alpha)
+  if v.shade > 0.0 and (back >> 24 != 0 or v.path != null or v.pic != null or len(v.kids) > 0 or v.kind != VIEW) and not v.clips and w > 0.0
+    c = v.shade_color
+    b.shadow_box(v.shade_x, v.shade_y, w, h, max(round_, v.shade_r), max(v.shade_r * 1.6, 1.0), int(float(c >> 24 & 255) * min(v.shade, 1.0)) << 24 | c & 0xFFFFFF)
+  end
+  if v.clips
+    if round_ > 0.5: b.clip_path(rounded(0.0, 0.0, w, h, round_, v.corners))
+    elif not b.clip_box(0.0, 0.0, w, h)
+      b.restore_to(n)
+      ret
+    end
+  end
+  seen_ = true
+  if straight(b.m)
+    x1 = b.m[4]
+    y1 = b.m[5]
+    k1 = b.m[0]
+    seen_ = x1 < float(b.s.right) and y1 < float(b.s.bottom) and x1 + w * k1 > float(b.s.left) and y1 + h * b.m[3] > float(b.s.top) or k1 < 0.0 or b.m[3] < 0.0
+  end
+  if seen_
+    if back >> 24 != 0 and w > 0.0 and h > 0.0
+      brush = solid_brush(back)
+      p = kept(v.o, "ground")
+      if p != 0: if kept(obj_of(k, p), "pattern") != 0: brush = brush_of(k, obj_of(k, p))
+      b.fill_path(rounded(0.0, 0.0, w, h, round_, v.corners) if round_ > 0.3 and not v.clips else box_path(0.0, 0.0, w, h), brush)
+    end
+    if v.skin != 0: _draw_skin(k, b, v, w, h, live)
+    elif v.layer != null: if kept(v.layer, "contents") != 0: draw_fitted(b, obj_of(k, kept(v.layer, "contents")), w, h, 0, 255, 0)
+    if v.paint: _draw_own(k, b, v, w, h)
+    if v.kind != VIEW: draw_part(k, b, v, w, h, bx, by)
+  end
+  if len(v.kids) > 0 and (seen_ or not v.clips)
+    if bx != 0.0 or by != 0.0: b.move_by(-bx, -by)
+    for x in v.kids: draw_view(k, b, x)
+    if bx != 0.0 or by != 0.0: b.move_by(bx, by)
+  end
+  if seen_
+    if v.roll != null: _draw_rollers(k, b, v, w, h, bx, by)
+    if v.edge > 0.0 and w > 0.0
+      e = v.edge
+      if v.clips and round_ > 0.5
+        b.restore_to(n)
+        b.save()
+        if m == null: b.move_by(cx - w * v.ax, cy - h * v.ay)
+        else
+          b.move_by(cx, cy)
+          b.use_matrix(m)
+          b.move_by(-w * v.ax, -h * v.ay)
+        end
+        b.solid = int(float(solid) * alpha)
+      end
+      at = rounded(e / 2.0, e / 2.0, w - e, h - e, max(round_ - e / 2.0, 0.0), v.corners)
+      close_piece(at)
+      b.stroke_path(at, e, solid_brush(v.edge_color))
+    end
+  end
+  b.restore_to(n)
+end
+fn _draw_own(k Phone, b Board, v UView, w f64, h f64)                  # drawRect:, kept until setNeedsDisplay
+  if v.face == null and w > 0.0 and h > 0.0
+    p = new_picture(min(int(ceil(w)), 4000), min(int(ceil(h)), 4000), true)
+    c = new_board(p)
+    if v.bx != 0.0 or v.by != 0.0: c.move_by(-v.bx, -v.by)
+    v.face = p
+    begin_graph(k, c, w, h, 1.0)
+    send(k, id(v), "drawRect:", null, [v.bx, v.by, w, h])
+    c.finish()
+    end_graph(k)
+  end
+  if v.face != null: b.put_image(v.face, 0, 0, v.face.width, v.face.height, 0.0, 0.0, float(v.face.width) * w / max(ceil(w), 1.0), float(v.face.height) * h / max(ceil(h), 1.0))
+end
+fn _draw_skin(k Phone, b Board, v UView, w f64, h f64, live bool)
+  switch v.skin
+    case SHAPE:
+      if v.path == null: ret
+      n = b.save()
+      f = v.fill
+      ink = v.ink
+      if live
+        q = now_of(v, "f", parts_of_color(f))
+        f = argb(q[0], q[1], q[2], q[3])
+      end
+      if f >> 24 != 0: b.fill_path(v.path, solid_brush(f))
+      if ink >> 24 != 0
+        wide = now_of(v, "w", [v.wide])[0] if live else v.wide
+        at = part_of_path(v.path, now_of(v, "B", [v.begin_])[0] if live else v.begin_, now_of(v, "E", [v.end_])[0] if live else v.end_)
+        if wide > 0.0 and len(at) > 3: b.stroke_path(at, wide, solid_brush(ink), false, v.mode if v.mode < 3 else 0, v.dash)
+      end
+      b.restore_to(n)
+    case GRADIENT:
+      if v.colors == null: ret
+      a = v.from if v.from != null else [0.5, 0.0]
+      z = v.to if v.to != null else [0.5, 1.0]
+      round_ = v.round if not v.clips else 0.0
+      b.fill_path(rounded(0.0, 0.0, w, h, round_, v.corners), gradient_brush(v.colors, v.steps if v.steps != null else even_steps(len(v.colors)), 1, a[0] * w, a[1] * h, z[0] * w, z[1] * h))
+    case LETTERS: draw_flow(b, flow_text(k, v.s, v.rich, plain_look(v.size, v.looks & 1 != 0, v.ink if v.ink != 0 else WHITE), w, 0, 0), 0.0, 0.0, w, v.align)
+  end
+end
+fn draw_fitted(b Board, o Obj, w f64, h f64, fit, solid, color)        # contentMode: 0 fill, 1 whole, 2 cover, 4 middle, 5 top, ...
+  z = image_size(o)
+  if z[0] <= 0.0 or z[1] <= 0.0: ret
+  x = 0.0
+  y = 0.0
+  iw = w
+  ih = h
+  if fit == 1 or fit == 2
+    r = min(w / z[0], h / z[1]) if fit == 1 else max(w / z[0], h / z[1])
+    iw = z[0] * r
+    ih = z[1] * r
+  elif fit > 3
+    iw = z[0]
+    ih = z[1]
+  end
+  if fit != 0 and fit != 3
+    x = (w - iw) / 2.0
+    y = (h - ih) / 2.0
+    if fit == 5 or fit == 9 or fit == 10: y = 0.0
+    if fit == 6 or fit == 11 or fit == 12: y = h - ih
+    if fit == 7 or fit == 9 or fit == 11: x = 0.0
+    if fit == 8 or fit == 10 or fit == 12: x = w - iw
+  end
+  draw_image(b, o, floor(x + 0.5), floor(y + 0.5), iw, ih, solid, color)
+end
+fn _draw_rollers(k Phone, b Board, v UView, w f64, h f64, bx f64, by f64)
+  r = v.roll
+  if clock_ms() - r.shown > 900: ret
+  a = int(min(float(900 - (clock_ms() - r.shown)) / 300.0, 1.0) * 90.0) << 24
+  if r.lines and r.ch > h
+    l = max(h * h / r.ch, 30.0)
+    y = by / max(r.ch - h, 1.0) * (h - l - 6.0) + 3.0
+    b.fill_path(rounded(w - 6.0, min(max(y, 3.0), h - 12.0), 3.0, l, 1.5, 15), solid_brush(a))
+  end
+  if r.lines2 and r.cw > w
+    l = max(w * w / r.cw, 30.0)
+    x = bx / max(r.cw - w, 1.0) * (w - l - 6.0) + 3.0
+    b.fill_path(rounded(min(max(x, 3.0), w - 12.0), h - 6.0, l, 3.0, 1.5, 15), solid_brush(a))
+  end
+end
+
+# --- who comes next ---
+fn next_of(k Phone, a i64) i64                   # responder chain
+  v = v_of(k, a) if is_kind(class_of(k, a), "UIView") else null
+  if v != null
+    if v.con != null: ret v.con.at
+    if v.up != null: ret id(v.up)
+    ret ui(k).app if v.kind == WINDOW else 0
+  end
+  c = con_of(k, a)
+  if c != null
+    if c.view != null: if c.view.up != null: ret id(c.view.up)
+    ret 0
+  end
+  if a == ui(k).app: ret ui(k).delegate if ui(k).delegate != a else 0
+  ret 0
+end
+fn find_who(k Phone, from i64, sel str) i64
+  a = from
+  for i in 100
+    if a == 0: ret 0
+    if has(k, a, sel): ret a
+    a = next_of(k, a)
+  end
+  ret 0
+end
+fn send_act(k Phone, target_ i64, sel str, sender i64) bool
+  target = target_
+  if starts(sel, "\x01")
+    own_act(k, target, sel[1:], sender)
+    ret true
+  end
+  if target == 0: target = find_who(k, id(ui(k).first) if ui(k).first != null else sender, sel)
+  if target == 0: target = find_who(k, sender, sel)
+  if target == 0: ret false
+  e = event_id(k)
+  send(k, target, sel, [sender, e])
+  ret true
+end
+fn event_id(k Phone) i64 = one_of(k, "UIEvent")
+fn fire(k Phone, v UView, events i64)
+  if v.acts == null: ret
+  who = id(v)
+  hold(k, who)
+  for a in v.acts[:]
+    if a.events & events == 0: continue
+    if a.block != 0: call_block(k, a.block, [who])
+    else: send_act(k, a.target, a.sel, who)
+    if k.thrown != 0: break
+  end
+  drop(k, who)
+end
+fn add_act(k Phone, v UView, target i64, sel str, events i64)
+  if v.acts == null: v.acts = new UAct[0]
+  for a in v.acts
+    if a.target == target and a.sel == sel
+      a.events = a.events | events
+      ret
+    end
+  end
+  push(v.acts, UAct(target, sel, events, 0))
+end
+
+# --- touches ---
+fn hit_view(k Phone, v UView, x f64, y f64) UView                      # x, y in its own inside
+  if v.hidden or v.alpha < 0.01 or not v.user: ret null
+  if v.o == null: ret null
+  if not v.o.cls.system: if has(k, id(v), "hitTest:withEvent:"): ret v_of(k, send(k, id(v), "hitTest:withEvent:", [event_id(k)], [x, y]))
+  ret hit_inside(k, v, x, y)
+end
+fn inside(k Phone, v UView, x f64, y f64) bool
+  if not v.o.cls.system: if has(k, id(v), "pointInside:withEvent:"): ret send(k, id(v), "pointInside:withEvent:", [event_id(k)], [x, y]) & 255 != 0
+  more = 6.0 if v.kind == SWITCH or v.kind == SLIDER else 0.0
+  ret x >= v.bx - more and y >= v.by - more and x < v.bx + v.w + more and y < v.by + v.h + more
+end
+fn hit_inside(k Phone, v UView, x f64, y f64) UView
+  if not inside(k, v, x, y): ret null
+  if v.kind != SWITCH and v.kind != SLIDER and v.kind != STEPPER and v.kind != SEGMENTS
+    for i in len(v.kids)
+      w = v.kids[len(v.kids) - 1 - i]
+      if w.o == null: continue
+      q = placed(back_from(to_up(w)), [x, y])
+      r = hit_view(k, w, q[0], q[1])
+      if r != null: ret r
+    end
+  end
+  ret v
+end
+fn hand_of(o Obj) UHand
+  let h UHand = view(o.own)
+  ret h
+end
+fn _touch_set(k Phone, t UTouch) i64
+  s = new_table(k, "NSSet")
+  table_put(k, s, t.o.at, t.o.at)
+  ret give(k, s)
+end
+fn give_touch(k Phone, v_ UView, name str, t UTouch)                   # to the view, then to those behind it
+  a = id(v_)
+  for i in 60
+    if a == 0: ret
+    if has(k, a, name)
+      send(k, a, name, [_touch_set(k, t), event_id(k)])
+      ret
+    end
+    v = v_of(k, a) if is_kind(class_of(k, a), "UIView") else null
+    if v != null
+      if v.kind >= CONTROL and v.kind == CONTROL or _is_control(v)
+        track(k, v, t, name)
+        ret
+      end
+      if v.kind == CELL
+        touch_cell(k, v, t, name)
+        ret
+      end
+    end
+    a = next_of(k, a)
+  end
+end
+fn _is_control(v UView) bool = v.kind == BUTTON or v.kind >= SWITCH and v.kind <= SEGMENTS or v.kind == FIELD or v.kind == WRITING or v.kind == PAGES or v.kind == PICKER or v.kind == DATE or v.kind == CONTROL or v.kind == TABS
+fn end_touch(k Phone, t UTouch, name str)        # the view is told once
+  if t.dead: ret
+  t.dead = true
+  if t.v != null: give_touch(k, t.v, name, t)
+end
+fn top_window(k Phone) UView
+  u = ui(k)
+  r = null
+  for w in u.windows: if not w.hidden and w.user: if r == null or w.value >= r.value: r = w
+  ret r
+end
+
+fn ui_touch(k Phone, action, x f64, y f64)
+  u = ui(k)
+  pool_begin(k)
+  now = clock_ms()
+  if action == 0
+    w = top_window(k)
+    if w != null
+      q = placed(back_from(to_up(w)), [x, y])
+      v = hit_view(k, w, q[0], q[1])
+      if v != null: _begin_touch(k, v, x, y, now)
+    end
+  elif u.touch != null
+    t = u.touch
+    t.px = t.x
+    t.py = t.y
+    t.x = x
+    t.y = y
+    dt = float(max(now - t.at, i64(1)))
+    if action == 1
+      if now > t.at
+        t.vx = t.vx * 0.4 + (x - t.px) / dt * 0.6
+        t.vy = t.vy * 0.4 + (y - t.py) / dt * 0.6
+      end
+      t.at = now
+      t.phase = 1
+      if abs(x - t.sx) > 8.0 or abs(y - t.sy) > 8.0: t.far = true
+      _move_touch(k, t)
+    else
+      if now - t.at > 80
+        t.vx = 0.0
+        t.vy = 0.0
+      end
+      t.at = now
+      t.phase = 3
+      _end_touches(k, t)
+      if u.touch == t: u.touch = null
+      drop(k, t.o.at)
+    end
+  end
+  pool_end(k)
+end
+fn _begin_touch(k Phone, v UView, x f64, y f64, now i64)
+  u = ui(k)
+  taps = 1
+  if _last_tap != null: if float(now) - _last_tap[2] < 350.0 and abs(x - _last_tap[0]) < 20.0 and abs(y - _last_tap[1]) < 20.0: taps = int(_last_tap[3]) + 1
+  _last_tap = [x, y, float(now), float(taps)]
+  o = make(k, "UITouch")
+  t = UTouch(o, v, x, y, x, y, x, y, now, now, 0, taps, new Obj[0], null, null, new UView[0], false, 0.0, 0.0, now + 500, false)
+  o.own = _touch_ptr(t)
+  u.touch = t
+  w = v
+  stopped = false
+  while w != null
+    if w.hands != null
+      for h in w.hands
+        q = hand_of(h)
+        if not q.on: continue
+        if q.delegate != 0 and has(k, q.delegate, "gestureRecognizer:shouldReceiveTouch:"): if send(k, q.delegate, "gestureRecognizer:shouldReceiveTouch:", [h.at, o.at]) & 255 == 0: continue
+        q.state = 0
+        push(t.hands, h)
+        if has(k, h.at, "touchesBegan:withEvent:"): send(k, h.at, "touchesBegan:withEvent:", [_touch_set(k, t), event_id(k)])
+      end
+    end
+    if w.roll != null
+      push(t.rolls, w)
+      if w.roll.slow or w.roll.to != null
+        w.roll.slow = false
+        if w.roll.to == null and abs(w.roll.vx) + abs(w.roll.vy) > 0.06: stopped = true
+        w.roll.to = null
+        _stopped(k, w)
+      end
+    end
+    w = w.up
+  end
+  if stopped
+    t.dead = true
+    t.taps = 0
+    ret
+  end
+  give_touch(k, v, "touchesBegan:withEvent:", t)
+end
+fn _touch_ptr(t UTouch) ptr = t
+fn _may(k Phone, h UHand) bool
+  if h.delegate != 0 and has(k, h.delegate, "gestureRecognizerShouldBegin:"): ret send(k, h.delegate, "gestureRecognizerShouldBegin:", [h.o.at]) & 255 != 0
+  if h.v != null: if h.v.o != null: if has(k, id(h.v), "gestureRecognizerShouldBegin:"): ret send(k, id(h.v), "gestureRecognizerShouldBegin:", [h.o.at]) & 255 != 0
+  ret true
+end
+fn act_hand(k Phone, h UHand, state)
+  h.state = state
+  o = h.o
+  hold(k, o.at)
+  for a in h.acts[:]
+    if a.block != 0: call_block(k, a.block, [o.at])
+    else: send_act(k, a.target, a.sel, o.at)
+  end
+  drop(k, o.at)
+end
+fn _take(k Phone, t UTouch, h UHand)
+  t.owner = h.o
+  if h.quiet_: end_touch(k, t, "touchesCancelled:withEvent:")
+end
+fn _move_touch(k Phone, t UTouch)
+  dx = t.x - t.sx
+  dy = t.y - t.sy
+  if t.owner != null
+    h = hand_of(t.owner)
+    if h.kind == 2 or h.kind == 3 or h.kind == 7: act_hand(k, h, 2)
+    ret
+  end
+  if t.roll != null
+    roll_by(k, t.roll, t.px - t.x, t.py - t.y, true)
+    ret
+  end
+  if t.far
+    w = t.v
+    while w != null
+      for h in t.hands
+        q = hand_of(h)
+        if q.v != w or q.state != 0: continue
+        if q.kind == 1 or q.kind == 2: q.state = 5
+        if (q.kind == 3 or q.kind == 7 and t.sx < 25.0) and _may(k, q)
+          q.x = t.sx
+          q.y = t.sy
+          _take(k, t, q)
+          act_hand(k, q, 1)
+          ret
+        end
+        if q.kind == 4 and t.at - t.began < 700
+          far = 40.0
+          good = dx > far and abs(dy) < abs(dx) * 0.7 and q.way & 1 != 0 or dx < -far and abs(dy) < abs(dx) * 0.7 and q.way & 2 != 0 or dy < -far and abs(dx) < abs(dy) * 0.7 and q.way & 4 != 0 or dy > far and abs(dx) < abs(dy) * 0.7 and q.way & 8 != 0
+          if good and _may(k, q)
+            _take(k, t, q)
+            act_hand(k, q, 3)
+            ret
+          end
+        end
+      end
+      if w.roll != null and w.roll.on and not (w.kind == WRITING and ui(k).first == w)
+        r = w.roll
+        across = r.cw + r.inset[1] + r.inset[3] > w.w + 0.5 or r.always2
+        down = r.ch + r.inset[0] + r.inset[2] + r.auto[0] + r.auto[2] > w.h + 0.5 or r.always or (w.kind == TABLE and r.bounce) or not across and r.bounce and w.kind == SCROLL and r.ch > 0.0
+        if (abs(dy) >= abs(dx) and down or abs(dx) > abs(dy) and across) and not _holds_moves(t.v) and not moves_cell(t.v)
+          t.roll = w
+          end_touch(k, t, "touchesCancelled:withEvent:")
+          r.held = true
+          r.slow = false
+          tell_roll(k, w, "scrollViewWillBeginDragging:")
+          roll_by(k, w, t.sx - t.x, t.sy - t.y, true)
+          ret
+        end
+      end
+      w = w.up
+    end
+    if not t.dead and t.v != null: if t.v.kind == CELL or t.v.up != null and in_cell(t.v) != null: slide_cell(k, t, dx, dy)
+  end
+  if not t.dead and t.v != null: give_touch(k, t.v, "touchesMoved:withEvent:", t)
+end
+fn _holds_moves(v UView) bool = v != null and (v.kind == SLIDER or v.kind == PICKER or v.kind == DATE)
+fn _end_touches(k Phone, t UTouch)
+  if t.owner != null
+    h = hand_of(t.owner)
+    if (h.kind == 2 or h.kind == 3 or h.kind == 7) and h.state < 3: act_hand(k, h, 3)
+    h.state = 0
+    ret
+  end
+  if t.roll != null
+    _release(k, t.roll, t)
+    ret
+  end
+  if not t.far and not (t.dead and t.taps == 0)
+    control_ = t.v != null and _is_control(t.v)
+    for h in t.hands
+      q = hand_of(h)
+      if q.kind != 1 or q.state != 0 or q.taps != t.taps: continue
+      if control_ and q.v != t.v: continue
+      if not _may(k, q): continue
+      wait_ = false
+      for x in q.after: if hand_of(x).kind == 1 and hand_of(x).taps > q.taps: wait_ = true
+      q.x = t.x
+      q.y = t.y
+      if q.quiet_: end_touch(k, t, "touchesCancelled:withEvent:")
+      if wait_
+        p = post_act(k, 330, (k2, p2) => _late_tap(k2, p2))
+        p.what = hold(k, h.at)
+        p.number = p.number
+        q.bx = float(t.taps)
+      else: act_hand(k, q, 3)
+      q.state = 0
+      if k.thrown != 0: ret
+      if q.quiet_: break
+    end
+  end
+  end_touch(k, t, "touchesEnded:withEvent:")
+end
+fn _late_tap(k Phone, p Post)                    # nobody tapped again
+  o = obj_of(k, p.what)
+  if o == null: ret
+  h = hand_of(o)
+  if _last_tap != null: if int(_last_tap[3]) > h.taps: ret
+  act_hand(k, h, 3)
+  h.state = 0
+end
+fn _step_hold(k Phone)                           # long presses
+  t = ui(k).touch
+  if t == null: ret
+  if t.owner != null or t.roll != null or t.far: ret
+  now = clock_ms()
+  for h in t.hands
+    q = hand_of(h)
+    if q.kind == 2 and q.state == 0 and float(now - t.began) >= q.ms and _may(k, q)
+      q.x = t.sx
+      q.y = t.sy
+      _take(k, t, q)
+      act_hand(k, q, 1)
+      ret
+    end
+  end
+end
+
+# --- scrolling ---
+fn new_roll() URoll = URoll(0.0, 0.0, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], 0.0, 0.0, false, true, true, false, false, null, null, 0, 0.0, true, true, -10000, 1.0, 1.0, 1.0, false, false, 0)
+fn roll_limits(v UView) f64[]                    # least x, y, most x, y
+  r = v.roll
+  x = -r.inset[1]
+  y = -r.inset[0] - r.auto[0]
+  ret [x, y, max(r.cw + r.inset[3] - v.w, x), max(r.ch + r.inset[2] + r.auto[2] - v.h, y)]
+end
+fn tell_roll(k Phone, v UView, name str)
+  if v.delegate != 0 and has(k, v.delegate, name): send(k, v.delegate, name, [id(v)])
+end
+fn set_inside(k Phone, v UView, x f64, y f64)    # contentOffset
+  if v.bx == x and v.by == y: ret
+  old = [v.bx, v.by]
+  v.bx = x
+  v.by = y
+  changed(k, v, "o", old, [x, y])
+  if v.roll != null
+    v.roll.shown = clock_ms()
+    if v.kind == TABLE or v.kind == GRID: need(k, v)
+    if v.paint: v.face = null
+    if v.o != null and has(k, id(v), "layoutSubviews"): need(k, v)
+    rolled(k, v)
+    tell_roll(k, v, "scrollViewDidScroll:")
+  end
+end
+fn roll_by(k Phone, v UView, dx_ f64, dy_ f64, finger bool)
+  r = v.roll
+  l = roll_limits(v)
+  dx = dx_
+  dy = dy_
+  if l[2] <= l[0] and not r.always2: dx = 0.0
+  if l[3] <= l[1] and not r.always and not (v.kind == TABLE) and not (r.bounce and l[2] <= l[0] and finger): dy = 0.0
+  x = v.bx + dx
+  y = v.by + dy
+  if finger and r.bounce
+    if x < l[0] and dx < 0.0 or x > l[2] and dx > 0.0: x = v.bx + dx * 0.4
+    if y < l[1] and dy < 0.0 or y > l[3] and dy > 0.0: y = v.by + dy * 0.4
+  else
+    x = min(max(x, l[0]), l[2])
+    y = min(max(y, l[1]), l[3])
+  end
+  set_inside(k, v, x, y)
+end
+fn _release(k Phone, v UView, t UTouch)
+  r = v.roll
+  r.held = false
+  l = roll_limits(v)
+  r.vx = -t.vx if l[2] > l[0] or r.always2 else 0.0
+  r.vy = -t.vy if l[3] > l[1] or r.always or v.kind == TABLE else 0.0
+  fast = abs(r.vx) > 0.05 or abs(r.vy) > 0.05
+  if v.delegate != 0 and has(k, v.delegate, "scrollViewWillEndDragging:withVelocity:targetContentOffset:")
+    a = new_piece(k, 16)
+    put_reals(k, a, [min(max(v.bx + r.vx * 325.0, l[0]), l[2]), min(max(v.by + r.vy * 325.0, l[1]), l[3])])
+    q = reals_at(k, a, 2)
+    send(k, v.delegate, "scrollViewWillEndDragging:withVelocity:targetContentOffset:", [id(v), a], [r.vx, r.vy])
+    z = reals_at(k, a, 2)
+    drop_piece(k, a)
+    if (z[0] != q[0] or z[1] != q[1]) and not r.paging
+      tell_drag_end(k, v, true)
+      go_to(k, v, z[0], z[1], 300.0)
+      r.slow = true
+      ret
+    end
+  end
+  if r.paging
+    px_ = floor((v.bx + (r.vx * 200.0 if abs(r.vx) > 0.15 else 0.0)) / max(v.w, 1.0) + 0.5) if abs(r.vx) <= 0.15 else floor(v.bx / max(v.w, 1.0)) + (1.0 if r.vx > 0.0 else 0.0)
+    py_ = floor(v.by / max(v.h, 1.0) + 0.5) if abs(r.vy) <= 0.15 else floor(v.by / max(v.h, 1.0)) + (1.0 if r.vy > 0.0 else 0.0)
+    tell_drag_end(k, v, true)
+    go_to(k, v, min(max(px_ * v.w, l[0]), l[2]), min(max(py_ * v.h, l[1]), l[3]), 300.0)
+    r.slow = true
+    ret
+  end
+  out = v.bx < l[0] or v.by < l[1] or v.bx > l[2] or v.by > l[3]
+  if v.kind == TABLE or v.kind == SCROLL or v.kind == GRID
+    pulled(k, v)
+    l = roll_limits(v)                           # refreshing takes its place at the top
+  end
+  tell_drag_end(k, v, fast or out)
+  if fast and not out: r.slow = true
+  elif out
+    go_to(k, v, min(max(v.bx, l[0]), l[2]), min(max(v.by, l[1]), l[3]), 300.0)
+    r.slow = true
+  end
+end
+fn tell_drag_end(k Phone, v UView, more bool): if v.delegate != 0 and has(k, v.delegate, "scrollViewDidEndDragging:willDecelerate:"): send(k, v.delegate, "scrollViewDidEndDragging:willDecelerate:", [id(v), yes(more)])
+fn _stopped(k Phone, v UView): tell_roll(k, v, "scrollViewDidEndDecelerating:")
+fn go_to(k Phone, v UView, x f64, y f64, ms f64)
+  r = v.roll
+  if ms <= 0.0 or v.bx == x and v.by == y
+    r.to = null
+    r.slow = false
+    set_inside(k, v, x, y)
+    ret
+  end
+  r.from = [v.bx, v.by]
+  r.to = [x, y]
+  r.start = clock_ms()
+  r.ms = ms
+  r.slow = false
+  ui(k).drawn = false
+end
+fn _step_rolls(k Phone, v UView, passed f64) bool                      # is any still moving?
+  live = false
+  r = v.roll
+  if r != null
+    if r.to != null
+      t = min(float(clock_ms() - r.start) / r.ms, 1.0)
+      e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+      z = r.to
+      set_inside(k, v, r.from[0] + (z[0] - r.from[0]) * e, r.from[1] + (z[1] - r.from[1]) * e)
+      live = true
+      if t >= 1.0
+        r.to = null
+        slow = r.slow
+        r.slow = false
+        if slow: _stopped(k, v)
+        else: tell_roll(k, v, "scrollViewDidEndScrollingAnimation:")
+      end
+    elif r.slow
+      l = roll_limits(v)
+      f = pow(0.997, passed)
+      x = v.bx + r.vx * passed
+      y = v.by + r.vy * passed
+      r.vx = r.vx * f
+      r.vy = r.vy * f
+      out = false
+      if x < l[0] or x > l[2]
+        r.vx = r.vx * pow(0.98, passed) if r.bounce else 0.0
+        out = true
+        if not r.bounce: x = min(max(x, l[0]), l[2])
+      end
+      if y < l[1] or y > l[3]
+        r.vy = r.vy * pow(0.98, passed) if r.bounce else 0.0
+        out = true
+        if not r.bounce: y = min(max(y, l[1]), l[3])
+      end
+      set_inside(k, v, x, y)
+      live = true
+      if abs(r.vx) < 0.02 and abs(r.vy) < 0.02
+        r.slow = false
+        if out and r.bounce
+          go_to(k, v, min(max(x, l[0]), l[2]), min(max(y, l[1]), l[3]), 260.0)
+          r.slow = true
+        else: _stopped(k, v)
+      end
+    elif clock_ms() - r.shown < 900
+      if clock_ms() - r.shown > 580: ui(k).drawn = false
+      live = true
+    end
+  end
+  for x in v.kids[:]: if _step_rolls(k, x, passed): live = true
+  ret live
+end
+fn ui_wheel(k Phone, x f64, y f64, by f64)       # points
+  w = top_window(k)
+  if w == null: ret
+  pool_begin(k)
+  q = placed(back_from(to_up(w)), [x, y])
+  v = hit_view(k, w, q[0], q[1])
+  while v != null
+    if v.roll != null and v.roll.on
+      l = roll_limits(v)
+      if l[3] > l[1] and (by < 0.0 and v.by > l[1] or by > 0.0 and v.by < l[3])
+        v.roll.slow = false
+        v.roll.to = null
+        roll_by(k, v, 0.0, by, false)
+        break
+      end
+      if l[2] > l[0] and l[3] <= l[1]
+        if v.roll.paging: go_to(k, v, min(max((floor(v.bx / max(v.w, 1.0) + 0.5) + (1.0 if by > 0.0 else -1.0)) * v.w, l[0]), l[2]), v.by, 250.0)
+        else: roll_by(k, v, by, 0.0, false)
+        break
+      end
+    end
+    v = v.up
+  end
+  pool_end(k)
+end
+
+# --- going round ---
+global _round_at i64
+fn ui_round(k Phone) i32                         # does what is due; how many ms nothing will happen from now on
+  u = ui(k)
+  run_posts(k)
+  if k.over or k.thrown != 0 or k.arm.bad != 0: ret 0
+  pool_begin(k)
+  now = clock_ms()
+  passed = float(min(max(now - _round_at, i64(1)), i64(60)))
+  _round_at = now
+  for l in u.links[:]
+    if l.kind != 0 or now < l.n: continue
+    l.n = max(l.n + 16, now + 8)
+    l.x = float(now) / 1000.0
+    send(k, l.raw[0], l.s, [l.at])
+    if k.thrown != 0: break
+  end
+  _step_hold(k)
+  step_moves(k)
+  live = false
+  for w in u.windows[:]: if _step_rolls(k, w, passed): live = true
+  if step_parts(k): live = true
+  if u.first != null and now - u.caret_at > 500
+    u.caret_at = now
+    u.caret = not u.caret
+    u.drawn = false
+  end
+  if not u.laid and k.thrown == 0: lay_all(k)
+  if after_layout(k) and not u.laid and k.thrown == 0: lay_all(k)
+  pool_end(k)
+  wait_ = i64(1000)
+  if not u.drawn or not u.laid or live or len(u.moving) > 0: wait_ = 15
+  else
+    if u.first != null: wait_ = min(wait_, u.caret_at + 501 - now)
+    if u.touch != null: wait_ = min(wait_, i64(40))
+    for l in u.links: if l.kind == 0: wait_ = min(wait_, l.n - now)
+  end
+  if len(k.posts) > 0: wait_ = min(wait_, k.posts[0].at - clock_ms())
+  ret int(max(wait_, i64(0)))
+end
+
+# --- UIView ---
+fn views_id(k Phone, l UView[]) i64 = list_id(k, [id(x) for x in l if x.o != null])
+fn _view(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  u = ui(k)
+  me = o.at
+  switch s
+    case "init": ret send(k, me, "initWithFrame:", null, [0.0, 0.0, 0.0, 0.0])
+    case "initWithFrame:"
+      q = four_of(k)
+      z = part_size(k, v)
+      put_box(k, v, q[0], q[1], z[0] if q[2] == 0.0 and z[0] > 0.0 else q[2], z[1] if (q[3] == 0.0 or v.kind == SWITCH) and z[1] > 0.0 else q[3])
+      ret me
+    case "initWithCoder:": ret me
+    case "frame": ret back4(k, box_of(v))
+    case "bounds": ret four(k, v.bx, v.by, v.w, v.h)
+    case "center": ret back2(k, v.cx, v.cy)
+    case "setFrame:": put_box(k, v, pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))
+    case "setBounds:"
+      q = four_of(k)
+      set_size(k, v, q[2], q[3])
+      set_inside(k, v, q[0], q[1])
+      redraw(k)
+    case "setCenter:": set_center(k, v, pd(k, 0), pd(k, 1))
+    case "transform": ret back_matrix(k, v.m)
+    case "setTransform:": set_turn(k, v, reals_at(k, arg(k, 0), 6))
+    case "transform3D": ret back_matrix(k, deep(v.m if v.m != null else PLAIN()))
+    case "setTransform3D:": set_turn(k, v, flat(reals_at(k, arg(k, 0), 16)))
+    case "alpha": ret real(k, v.alpha)
+    case "setAlpha:": set_alpha(k, v, pd(k, 0))
+    case "isHidden": ret yes(v.hidden)
+    case "setHidden:"
+      let hide bool = arg(k, 0) & 255 != 0
+      if v.hidden != hide
+        v.hidden = hide
+        if v.up != null: if v.up.kind == STACK: again(k, v.up)
+        redraw(k)
+      end
+    case "backgroundColor": ret 0 if v.back == 0 and kept(o, "ground") == 0 else kept(o, "ground") if kept(o, "ground") != 0 else color_id(k, v.back)
+    case "setBackgroundColor:"
+      keep(k, o, "ground", arg(k, 0))
+      set_ground(k, v, color_of(k, arg(k, 0)))
+    case "isOpaque": ret 1
+    case "setOpaque:", "setClearsContextBeforeDrawing:", "setExclusiveTouch:", "setSemanticContentAttribute:", "setNeedsUpdateConstraints", "updateConstraintsIfNeeded", "updateConstraints", "setPreservesSuperviewLayoutMargins:", "setInsetsLayoutMarginsFromSafeArea:", "endEditing", "setAccessibilityTraits:", "setIsAccessibilityElement:", "setAccessibilityElementsHidden:", "tintColorDidChange", "addMotionEffect:", "setOverrideUserInterfaceStyle:", "setShouldGroupAccessibilityChildren:": ret 0
+    case "clipsToBounds": ret yes(v.clips)
+    case "setClipsToBounds:"
+      v.clips = arg(k, 0) & 255 != 0
+      redraw(k)
+    case "isUserInteractionEnabled": ret yes(v.user)
+    case "setUserInteractionEnabled:": v.user = arg(k, 0) & 255 != 0
+    case "isMultipleTouchEnabled": ret yes(v.multi)
+    case "setMultipleTouchEnabled:": v.multi = arg(k, 0) & 255 != 0
+    case "tag": ret v.tag
+    case "setTag:": v.tag = arg(k, 0)
+    case "viewWithTag:": ret id(_with_tag(v, arg(k, 0)))
+    case "contentMode": ret v.fit
+    case "setContentMode:"
+      v.fit = int(arg(k, 0))
+      redraw(k)
+    case "tintColor": ret color_id(k, tint_of(v))
+    case "setTintColor:"
+      v.tint = color_of(k, arg(k, 0))
+      _tinted(k, v)
+    case "superview": ret id(v.up) if v.up != null and v.up.o != null else 0
+    case "subviews": ret views_id(k, v.kids)
+    case "window": ret id(window_of(v))
+    case "layer": ret layer_of(k, v).at
+    case "addSubview:": insert(k, v, v_of(k, arg(k, 0)), -1)
+    case "insertSubview:atIndex:"
+      n = arg(k, 1)
+      i = 0
+      for j, x in v.kids
+        if x.o == null: continue
+        if n == 0: break
+        n -= 1
+        i = j + 1
+      end
+      insert(k, v, v_of(k, arg(k, 0)), i)
+    case "insertSubview:belowSubview:": insert(k, v, v_of(k, arg(k, 0)), max(place_of(v_of(k, arg(k, 1))), 0) if arg(k, 1) != 0 else -1)
+    case "insertSubview:aboveSubview:": insert(k, v, v_of(k, arg(k, 0)), place_of(v_of(k, arg(k, 1))) + 1 if arg(k, 1) != 0 else -1)
+    case "removeFromSuperview": take_out(k, v)
+    case "bringSubviewToFront:": if arg(k, 0) != 0: _reorder(k, v, v_of(k, arg(k, 0)), true)
+    case "sendSubviewToBack:": if arg(k, 0) != 0: _reorder(k, v, v_of(k, arg(k, 0)), false)
+    case "exchangeSubviewAtIndex:withSubviewAtIndex:"
+      a = int(arg(k, 0))
+      b = int(arg(k, 1))
+      if a < len(v.kids) and b < len(v.kids)
+        x = v.kids[a]
+        v.kids[a] = v.kids[b]
+        v.kids[b] = x
+        redraw(k)
+      end
+    case "isDescendantOfView:": ret yes(below(v, v_of(k, arg(k, 0))))
+    case "didAddSubview:", "willRemoveSubview:", "willMoveToSuperview:", "didMoveToSuperview", "willMoveToWindow:", "didMoveToWindow", "drawRect:", "prepareForInterfaceBuilder", "traitCollectionDidChange:", "safeAreaInsetsDidChange", "layoutMarginsDidChange", "didUpdateFocusInContext:withAnimationCoordinator:": ret 0
+    case "layoutSubviews": lay_inside(k, v)
+    case "setNeedsLayout": need(k, v)
+    case "layoutIfNeeded"
+      top = v
+      while top.up != null: top = top.up
+      if u.busy: lay_tree(k, v)
+      else: for i in 6
+        lay_tree(k, top)
+        if not _any_need(top): break
+      end
+    case "setNeedsDisplay", "setNeedsDisplayInRect:"
+      v.face = null
+      redraw(k)
+    case "autoresizingMask": ret v.mask
+    case "setAutoresizingMask:": v.mask = int(arg(k, 0))
+    case "autoresizesSubviews": ret 1
+    case "setAutoresizesSubviews:": ret 0
+    case "sizeToFit"
+      q = asked_size(k, v, v.w if v.kind == LABEL and v.lines != 1 and v.w > 0.0 else 100000.0, 100000.0)
+      b4 = box_of(v)
+      give_box(k, v, b4[0], b4[1], q[0], q[1])
+    case "sizeThatFits:"
+      q = fitting_size(k, v, pd(k, 0) if pd(k, 0) > 0.0 else 100000.0, pd(k, 1) if pd(k, 1) > 0.0 else 100000.0)
+      ret back2(k, q[0], q[1])
+    case "intrinsicContentSize"
+      q = own_size(k, v, 0.0)
+      ret back2(k, q[0], q[1])
+    case "invalidateIntrinsicContentSize": again(k, v)
+    case "systemLayoutSizeFittingSize:", "systemLayoutSizeFittingSize:withHorizontalFittingPriority:verticalFittingPriority:"
+      two = len(s) > 40
+      q = fit_inside(k, v, pd(k, 0), pd(k, 1), single(k, 2) if two else 50.0, single(k, 3) if two else 50.0)
+      ret back2(k, q[0], q[1])
+    case "pointInside:withEvent:": ret yes(pd(k, 0) >= v.bx and pd(k, 1) >= v.by and pd(k, 0) < v.bx + v.w and pd(k, 1) < v.by + v.h)
+    case "hitTest:withEvent:"
+      if v.hidden or v.alpha < 0.01 or not v.user: ret 0
+      ret id(hit_inside(k, v, pd(k, 0), pd(k, 1)))
+    case "convertPoint:toView:"
+      q = moved_point(v, v_of(k, arg(k, 0)), pd(k, 0), pd(k, 1))
+      ret back2(k, q[0], q[1])
+    case "convertPoint:fromView:"
+      q = moved_point(v_of(k, arg(k, 0)), v, pd(k, 0), pd(k, 1))
+      ret back2(k, q[0], q[1])
+    case "convertRect:toView:", "convertRect:fromView:"
+      a = v if s == "convertRect:toView:" else v_of(k, arg(k, 0))
+      b = v_of(k, arg(k, 0)) if s == "convertRect:toView:" else v
+      m = both(to_window(a) if a != null else PLAIN(), back_from(to_window(b)) if b != null else PLAIN())
+      ret back4(k, moved_box(four_of(k), m))
+    case "addGestureRecognizer:"
+      h = oarg(k, 0)
+      if h == null: ret 0
+      q = hand_of(h)
+      if q.v != null: q.v.hands = [x for x in q.v.hands if x != h]
+      if v.hands == null: v.hands = new Obj[0]
+      hold(k, h.at)
+      push(v.hands, h)
+      q.v = v
+    case "removeGestureRecognizer:"
+      h = oarg(k, 0)
+      if h == null or v.hands == null: ret 0
+      if hand_of(h).v == v
+        v.hands = [x for x in v.hands if x != h]
+        hand_of(h).v = null
+        drop(k, h.at)
+      end
+    case "gestureRecognizers": ret list_id(k, [x.at for x in v.hands]) if v.hands != null else 0
+    case "setGestureRecognizers:": for x in (v.hands[:] if v.hands != null else new Obj[0]): send(k, me, "removeGestureRecognizer:", [x.at])
+    case "endEditing:"
+      if u.first != null and below(u.first, v): leave_first(k)
+      ret 1
+    case "layoutMargins", "directionalLayoutMargins": ret back4(k, v.gaps)
+    case "setLayoutMargins:", "setDirectionalLayoutMargins:"
+      v.gaps = four_of(k)
+      again(k, v)
+    case "safeAreaInsets": ret back4(k, safe_of(k, v))
+    case "alignmentRectInsets": ret four(k, 0.0, 0.0, 0.0, 0.0)
+    case "contentScaleFactor": ret real(k, 1.0)
+    case "setContentScaleFactor:": ret 0
+    case "traitCollection": ret traits_id(k)
+    case "snapshotViewAfterScreenUpdates:"
+      w = new_view(k, "UIImageView")
+      w.pic = obj_of(k, hold(k, image_id(k, picture_of_view(k, v))))
+      put_box(k, w, 0.0, 0.0, v.w, v.h)
+      ret later(k, id(w))
+    case "drawViewHierarchyInRect:afterScreenUpdates:"
+      if graph_now(k) != null: draw_fitted(graph_now(k).b, obj_of(k, image_id(k, picture_of_view(k, v))), pd(k, 2), pd(k, 3), 0, 255, 0)
+      ret 1
+    case "maskView": ret 0
+    case "nextResponder": ret next_of(k, me)
+    case "becomeFirstResponder": ret yes(become_first(k, v))
+    case "resignFirstResponder"
+      if u.first == v: leave_first(k)
+      ret 1
+    case "isFirstResponder": ret yes(u.first == v)
+    case "canBecomeFirstResponder": ret yes(v.kind == FIELD or v.kind == WRITING)
+    case "canResignFirstResponder": ret 1
+    case "isAccessibilityElement": ret 0
+    case "isFocused": ret 0
+    case "encodeWithCoder:": ret 0
+    case "description": ret string(k, f"<{o.cls.name}: 0x{digits_of(me, 16, false)}; frame = ({real_words(box_of(v)[0])} {real_words(box_of(v)[1])}; {real_words(v.w)} {real_words(v.h)})>")
+    case "touchesBegan:withEvent:", "touchesMoved:withEvent:", "touchesEnded:withEvent:", "touchesCancelled:withEvent:"
+      t = u.touch
+      if t == null: ret 0
+      if _is_control(v): track(k, v, t, s)
+      elif v.kind == CELL: touch_cell(k, v, t, s)
+      else: _pass_touch(k, next_of(k, me), s, t)
+    else: ret limits_of_view(k, v, s)
+  end
+  ret 0
+end
+fn _pass_touch(k Phone, a_ i64, name str, t UTouch)
+  a = a_
+  for i in 60
+    if a == 0: ret
+    if has(k, a, name)
+      send(k, a, name, [_touch_set(k, t), event_id(k)])
+      ret
+    end
+    v = v_of(k, a) if is_kind(class_of(k, a), "UIView") else null
+    if v != null
+      if _is_control(v)
+        track(k, v, t, name)
+        ret
+      end
+      if v.kind == CELL
+        touch_cell(k, v, t, name)
+        ret
+      end
+    end
+    a = next_of(k, a)
+  end
+end
+fn _any_need(v UView) bool
+  if v.need: ret true
+  for x in v.kids: if _any_need(x): ret true
+  ret false
+end
+fn _with_tag(v UView, tag i64) UView
+  if v.tag == tag and v.o != null: ret v
+  for x in v.kids
+    r = _with_tag(x, tag)
+    if r != null: ret r
+  end
+  ret null
+end
+fn _tinted(k Phone, v UView)
+  if v.o != null: try_send(k, id(v), "tintColorDidChange")
+  if v.kind == BUTTON: refresh_button(k, v)
+  for x in v.kids: _tinted(k, x)
+  redraw(k)
+end
+fn _reorder(k Phone, up UView, v UView, front bool)
+  if v == null: ret
+  if v.up != up: ret
+  rest = [x for x in up.kids if x != v]
+  up.kids = rest + [v] if front else [v] + rest
+  redraw(k)
+end
+fn set_alpha(k Phone, v UView, a f64)
+  if a == v.alpha: ret
+  old = [v.alpha]
+  v.alpha = min(max(a, 0.0), 1.0)
+  changed(k, v, "a", old, [v.alpha])
+end
+fn set_turn(k Phone, v UView, m f64[])
+  old = v.m if v.m != null else PLAIN()
+  v.m = null if is_plain(m) else m
+  changed(k, v, "m", old, m)
+  redraw(k)
+end
+fn set_ground(k Phone, v UView, c)
+  if v.back == c: ret
+  old = parts_of_color(v.back)
+  if v.back >> 24 == 0: old = [parts_of_color(c)[0], parts_of_color(c)[1], parts_of_color(c)[2], 0.0]
+  v.back = c
+  changed(k, v, "b", old, parts_of_color(c))
+  redraw(k)
+end
+
+fn _view_plain(k Phone, c OClass, s str) i64
+  u = ui(k)
+  switch s
+    case "animateWithDuration:animations:", "animateWithDuration:animations:completion:", "animateWithDuration:delay:options:animations:completion:", "animateWithDuration:delay:usingSpringWithDamping:initialSpringVelocity:options:animations:completion:", "animateKeyframesWithDuration:delay:options:animations:completion:", "transitionWithView:duration:options:animations:completion:"
+      ms = pd(k, 0)
+      delay = 0.0
+      damp = -1.0
+      options = i64(0)
+      block = arg(k, 0)
+      done = arg(k, 1) if s == "animateWithDuration:animations:completion:" else 0
+      if find(s, "delay:") >= 0
+        delay = pd(k, 1)
+        options = arg(k, 0)
+        block = arg(k, 1)
+        done = arg(k, 2)
+        if find(s, "Spring") >= 0: damp = pd(k, 2)
+      elif s[0] == 't'
+        block = arg(k, 2)
+        done = arg(k, 3)
+      end
+      g = begin_group(k, ms, delay, options, damp)
+      hold(k, done)
+      if block != 0: call_block(k, block)
+      if g.left == 0 and s[0] == 't': g.delay = ms * 1000.0
+      close_group(k, g, done)
+      drop(k, done)
+    case "addKeyframeWithRelativeStartTime:relativeDuration:animations:"
+      g = u.anim
+      if g == null: ret 0
+      a = g.delay
+      b = g.ms
+      g.delay = a + b * pd(k, 0)
+      g.ms = b * pd(k, 1)
+      call_block(k, arg(k, 0))
+      g.delay = a
+      g.ms = b
+    case "performWithoutAnimation:"
+      old = u.still
+      u.still = true
+      call_block(k, arg(k, 0))
+      u.still = old
+    case "transitionFromView:toView:duration:options:completion:"
+      a = v_of(k, arg(k, 0))
+      b = v_of(k, arg(k, 1))
+      if a != null and b != null and a.up != null
+        insert(k, a.up, b, place_of(a))
+        take_out(k, a)
+      end
+      if arg(k, 3) != 0: close_group(k, begin_group(k, pd(k, 0), pd(k, 0), 0, -1.0), arg(k, 3))
+    case "beginAnimations:context:"
+      g = begin_group(k, 0.2, 0.0, 0, -1.0)
+    case "setAnimationDuration:": if u.anim != null: u.anim.ms = pd(k, 0) * 1000.0
+    case "setAnimationDelay:": if u.anim != null: u.anim.delay = pd(k, 0) * 1000.0
+    case "setAnimationCurve:": if u.anim != null: u.anim.curve = int(arg(k, 0))
+    case "setAnimationRepeatCount:": if u.anim != null: u.anim.again = single(k, 0)
+    case "setAnimationRepeatAutoreverses:": if u.anim != null: u.anim.back = arg(k, 0) & 255 != 0
+    case "setAnimationDelegate:", "setAnimationDidStopSelector:", "setAnimationBeginsFromCurrentState:", "setAnimationTransition:forView:cache:", "setAnimationWillStartSelector:": ret 0
+    case "commitAnimations": if u.anim != null: u.anim = u.anim.old
+    case "setAnimationsEnabled:": u.still = arg(k, 0) & 255 == 0
+    case "areAnimationsEnabled": ret yes(not u.still)
+    case "layerClass": ret class_named(k, "CALayer").at
+    case "requiresConstraintBasedLayout": ret 0
+    case "appearance", "appearanceWhenContainedInInstancesOfClasses:", "appearanceWhenContainedIn:"
+      o = obj_of(k, k.names.get("look " + c.name, 0))
+      if o == null
+        o = fixed_obj(k, "UIAppearanceNote")
+        o.s = c.name
+        k.names.set("look " + c.name, o.at)
+      end
+      ret o.at
+    case "userInterfaceLayoutDirectionForSemanticContentAttribute:": ret 0
+    case "inheritedAnimationDuration": ret real(k, u.anim.ms / 1000.0 if u.anim != null else 0.0)
+    else: ret miss(k)
+  end
+  ret 0
+end
+
+# --- CALayer ---
+fn _layer(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  switch s
+    case "init", "initWithLayer:": ret o.at
+    case "frame": ret back4(k, box_of(v))
+    case "setFrame:": put_box(k, v, pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))
+    case "bounds": ret four(k, v.bx, v.by, v.w, v.h)
+    case "setBounds:"
+      q = four_of(k)
+      set_size(k, v, q[2], q[3])
+      set_inside(k, v, q[0], q[1])
+    case "position": ret back2(k, v.cx, v.cy)
+    case "setPosition:": set_center(k, v, pd(k, 0), pd(k, 1))
+    case "anchorPoint": ret back2(k, v.ax, v.ay)
+    case "setAnchorPoint:"
+      v.ax = pd(k, 0)
+      v.ay = pd(k, 1)
+      redraw(k)
+    case "zPosition": ret real(k, kept_real(o, "zPosition", 0.0))
+    case "opacity": ret back_single(k, v.alpha)
+    case "setOpacity:": set_alpha(k, v, single(k, 0))
+    case "isHidden": ret yes(v.hidden)
+    case "setHidden:"
+      v.hidden = arg(k, 0) & 255 != 0
+      redraw(k)
+    case "masksToBounds": ret yes(v.clips)
+    case "setMasksToBounds:"
+      v.clips = arg(k, 0) & 255 != 0
+      redraw(k)
+    case "cornerRadius": ret real(k, v.round)
+    case "setCornerRadius:"
+      old = v.round
+      v.round = pd(k, 0)
+      changed(k, v, "r", [old], [v.round])
+    case "maskedCorners": ret v.corners
+    case "setMaskedCorners:"
+      v.corners = int(arg(k, 0))
+      redraw(k)
+    case "borderWidth": ret real(k, v.edge)
+    case "setBorderWidth:"
+      v.edge = pd(k, 0)
+      redraw(k)
+    case "borderColor": ret color_id(k, v.edge_color)
+    case "setBorderColor:"
+      v.edge_color = color_of(k, arg(k, 0))
+      redraw(k)
+    case "backgroundColor": ret color_id(k, v.back) if v.back != 0 else 0
+    case "setBackgroundColor:": set_ground(k, v, color_of(k, arg(k, 0)))
+    case "shadowOpacity": ret back_single(k, v.shade)
+    case "setShadowOpacity:"
+      v.shade = single(k, 0)
+      redraw(k)
+    case "shadowRadius": ret real(k, v.shade_r)
+    case "setShadowRadius:": v.shade_r = pd(k, 0)
+    case "shadowOffset": ret back2(k, v.shade_x, v.shade_y)
+    case "setShadowOffset:"
+      v.shade_x = pd(k, 0)
+      v.shade_y = pd(k, 1)
+    case "shadowColor": ret color_id(k, v.shade_color)
+    case "setShadowColor:": v.shade_color = color_of(k, arg(k, 0))
+    case "setShadowPath:", "setShouldRasterize:", "setRasterizationScale:", "setContentsScale:", "setNeedsDisplayOnBoundsChange:", "setAllowsEdgeAntialiasing:", "setDrawsAsynchronously:", "setMagnificationFilter:", "setMinificationFilter:", "setActions:", "setCornerCurve:": ret 0
+    case "contentsScale": ret real(k, 1.0)
+    case "affineTransform": ret back_matrix(k, v.m)
+    case "setAffineTransform:": set_turn(k, v, reals_at(k, arg(k, 0), 6))
+    case "transform": ret back_matrix(k, deep(v.m if v.m != null else PLAIN()))
+    case "setTransform:": set_turn(k, v, flat(reals_at(k, arg(k, 0), 16)))
+    case "contents": ret kept(o, "contents")
+    case "setContents:"
+      keep(k, o, "contents", arg(k, 0))
+      redraw(k)
+    case "superlayer": ret layer_of(k, v.up).at if v.up != null else 0
+    case "sublayers": ret list_id(k, [layer_of(k, x).at for x in v.kids]) if len(v.kids) > 0 else 0
+    case "setSublayers:": for x in v.kids[:]: if x.o == null: take_out(k, x)
+    case "addSublayer:": insert(k, v, v_of(k, arg(k, 0)), -1)
+    case "insertSublayer:atIndex:": insert(k, v, v_of(k, arg(k, 0)), int(arg(k, 1)))
+    case "insertSublayer:below:": insert(k, v, v_of(k, arg(k, 0)), max(place_of(v_of(k, arg(k, 1))), 0))
+    case "insertSublayer:above:": insert(k, v, v_of(k, arg(k, 0)), place_of(v_of(k, arg(k, 1))) + 1)
+    case "replaceSublayer:with:"
+      a = v_of(k, arg(k, 0))
+      if a == null: ret 0
+      insert(k, v, v_of(k, arg(k, 1)), max(place_of(a), 0))
+      take_out(k, a)
+    case "removeFromSuperlayer": take_out(k, v)
+    case "delegate": ret id(v) if v.o != null else kept(o, "delegate")
+    case "setMask:"
+      q = v_of(k, arg(k, 0))
+      keep(k, o, "mask", arg(k, 0))
+      if q != null and q.path != null and v.w > 0.0
+        v.clips = true
+        v.round = 0.0
+        z = box_of_path(q.path)
+        if len(q.path) > 20: v.round = _roundness(q.path, z)
+      end
+      redraw(k)
+    case "mask": ret kept(o, "mask")
+    case "setNeedsDisplay"
+      v.face = null
+      redraw(k)
+    case "setNeedsLayout": need(k, v)
+    case "layoutIfNeeded": lay_tree(k, v)
+    case "layoutSublayers", "display", "displayIfNeeded": ret 0
+    case "containsPoint:": ret yes(pd(k, 0) >= 0.0 and pd(k, 1) >= 0.0 and pd(k, 0) < v.w and pd(k, 1) < v.h)
+    case "presentationLayer", "modelLayer"
+      if s == "modelLayer" or v.moves == null: ret o.at
+      q = make(k, "CALayer")
+      w = view_at(k, q)
+      z = now_of(v, "c", [v.cx, v.cy])
+      w.cx = z[0]
+      w.cy = z[1]
+      z = now_of(v, "s", [v.w, v.h])
+      w.w = z[0]
+      w.h = z[1]
+      w.alpha = now_of(v, "a", [v.alpha])[0]
+      z = now_of(v, "m", v.m if v.m != null else PLAIN())
+      w.m = null if is_plain(z) else z
+      ret give(k, q)
+    case "renderInContext:"
+      g = graph_of(k, arg(k, 0))
+      if g != null: _draw_in_place(k, g.b, v)
+    case "addAnimation:forKey:": start_animation(k, v, oarg(k, 0), sarg(k, 1) if arg(k, 1) != 0 else "")
+    case "removeAllAnimations", "removeAnimationForKey:"
+      if v.moves != null
+        name = sarg(k, 0) if s != "removeAllAnimations" else ""
+        for m in v.moves: if m.name != "" and (name == "" or m.name == "*" + name): m.done = true
+        groups = [m.group for m in v.moves if m.done and m.group != null]
+        v.moves = [m for m in v.moves if not m.done]
+        for g in groups: end_group(k, g, false)
+        redraw(k)
+      end
+    case "animationForKey:", "animationKeys"
+      l = [m for m in v.moves if m.name != ""] if v.moves != null else new UMove[0]
+      if s == "animationKeys": ret strings_id(k, [m.name[1:] for m in l]) if len(l) > 0 else 0
+      for m in l: if m.name == "*" + sarg(k, 0) and m.group != null: ret m.group.who
+    case "setSpeed:", "setTimeOffset:", "setBeginTime:", "setEdgeAntialiasingMask:": ret quiet(k, o, s)
+    case "convertTime:fromLayer:", "convertTime:toLayer:": ret 0
+    case "convertPoint:toLayer:", "convertPoint:fromLayer:"
+      q = moved_point(v, v_of(k, arg(k, 0)), pd(k, 0), pd(k, 1)) if s == "convertPoint:toLayer:" else moved_point(v_of(k, arg(k, 0)), v, pd(k, 0), pd(k, 1))
+      ret back2(k, q[0], q[1])
+    case "setValue:forKeyPath:", "setValue:forKey:"
+      p = sarg(k, 1)
+      f = _values_of(k, arg(k, 0))
+      if starts(p, "transform."): set_turn(k, v, _with_part(v.m if v.m != null else PLAIN(), p, f[0]))
+      else: ret miss(k)
+    case "valueForKeyPath:"
+      p = sarg(k, 0)
+      m = v.m if v.m != null else PLAIN()
+      if starts(p, "transform.rotation"): ret number_real(k, atan2(m[1], m[0]), 'd')
+      if starts(p, "transform.scale"): ret number_real(k, sqrt(m[0] * m[0] + m[1] * m[1]), 'd')
+      ret miss(k)
+    # the special ones
+    case "path": ret kept(o, "path")
+    case "setPath:"
+      keep(k, o, "path", arg(k, 0))
+      v.path = oarg(k, 0).f if oarg(k, 0) != null else null
+      redraw(k)
+    case "fillColor": ret color_id(k, v.fill) if v.fill != 0 else 0
+    case "setFillColor:"
+      old = v.fill
+      v.fill = color_of(k, arg(k, 0))
+      changed(k, v, "f", parts_of_color(old), parts_of_color(v.fill))
+    case "strokeColor": ret color_id(k, v.ink) if v.ink != 0 else 0
+    case "setStrokeColor:"
+      v.ink = color_of(k, arg(k, 0))
+      redraw(k)
+    case "lineWidth": ret real(k, v.wide)
+    case "setLineWidth:"
+      v.wide = pd(k, 0)
+      redraw(k)
+    case "setLineCap:"
+      n = sarg(k, 0)
+      v.mode = 1 if find(lower(n), "round") >= 0 else 2 if find(lower(n), "square") >= 0 else 0
+    case "setLineJoin:", "setFillRule:", "setMiterLimit:", "setLineDashPhase:": ret 0
+    case "setLineDashPattern:": v.dash = [real_of(obj_of(k, x)) for x in items(k, arg(k, 0))] if arg(k, 0) != 0 else null
+    case "strokeStart": ret real(k, v.begin_)
+    case "strokeEnd": ret real(k, v.end_)
+    case "setStrokeStart:"
+      old = v.begin_
+      v.begin_ = pd(k, 0)
+      changed(k, v, "B", [old], [v.begin_])
+    case "setStrokeEnd:"
+      old = v.end_
+      v.end_ = pd(k, 0)
+      changed(k, v, "E", [old], [v.end_])
+    case "setColors:"
+      v.colors = [i64(color_of(k, x)) for x in items(k, arg(k, 0))]
+      keep(k, o, "colors", arg(k, 0))
+      redraw(k)
+    case "colors": ret kept(o, "colors")
+    case "setLocations:": v.steps = [real_of(obj_of(k, x)) for x in items(k, arg(k, 0))] if arg(k, 0) != 0 else null
+    case "setStartPoint:": v.from = [pd(k, 0), pd(k, 1)]
+    case "setEndPoint:": v.to = [pd(k, 0), pd(k, 1)]
+    case "startPoint": ret back2(k, v.from[0], v.from[1]) if v.from != null else back2(k, 0.5, 0.0)
+    case "endPoint": ret back2(k, v.to[0], v.to[1]) if v.to != null else back2(k, 0.5, 1.0)
+    case "setString:"
+      q = oarg(k, 0)
+      v.s = q.s if q != null else ""
+      v.rich = swap(k, v.rich, q if q != null and isa(q, "NSAttributedString") else null)
+      redraw(k)
+    case "setFontSize:": v.size = pd(k, 0)
+    case "setFont:": if oarg(k, 0) != null: v.looks = oarg(k, 0).kind
+    case "setForegroundColor:": v.ink = color_of(k, arg(k, 0))
+    case "setAlignmentMode:": v.align = 1 if find(lower(sarg(k, 0)), "center") >= 0 else 2 if find(lower(sarg(k, 0)), "right") >= 0 else 0
+    case "setWrapped:", "setTruncationMode:": ret 0
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+fn _roundness(at f64[], z f64[]) f64             # of a mask: how far from the corner the outline begins
+  least = 1.0e9
+  for i in range(0, len(at), 2): if at[i] != GAP: least = min(least, abs(at[i] - z[0]) + abs(at[i + 1] - z[1]))
+  ret least / 0.5858 if least < 1.0e8 else 0.0
+end
+
+# --- CAAnimation ---
+fn _values_of(k Phone, a i64) f64[]              # a number, a place, a color, a matrix
+  o = obj_of(k, a)
+  if o == null: ret [0.0]
+  if isa(o, "UIColor"): ret o.f
+  if isa(o, "UIBezierPath"): ret [0.0]
+  if isa(o, "NSNumber"): ret [real_of(o)]
+  if o.f != null: ret flat(o.f) if len(o.f) == 16 else o.f
+  ret [0.0]
+end
+fn _with_part(m f64[], path str, x f64) f64[]
+  if starts(path, "transform.rotation")
+    s = sqrt(m[0] * m[0] + m[1] * m[1])
+    q = turned(x * 180.0 / PI)
+    ret [q[0] * s, q[1] * s, q[2] * s, q[3] * s, m[4], m[5]]
+  end
+  if path == "transform.scale" or path == "transform.scale.xy"
+    s = sqrt(m[0] * m[0] + m[1] * m[1])
+    r = x / s if s > 0.0001 else 0.0
+    ret [m[0] * r, m[1] * r, m[2] * r, m[3] * r, m[4], m[5]] if s > 0.0001 else [x, 0.0, 0.0, x, m[4], m[5]]
+  end
+  if path == "transform.scale.x": ret [x, m[1], m[2], m[3], m[4], m[5]]
+  if path == "transform.scale.y": ret [m[0], m[1], m[2], x, m[4], m[5]]
+  if path == "transform.translation.x" or path == "transform.translation": ret [m[0], m[1], m[2], m[3], x, m[5]]
+  if path == "transform.translation.y": ret [m[0], m[1], m[2], m[3], m[4], x]
+  ret m
+end
+fn _model(v UView, path str) f64[]               # what it is without the animation
+  switch path
+    case "opacity": ret [v.alpha]
+    case "position": ret [v.cx, v.cy]
+    case "position.x": ret [v.cx]
+    case "position.y": ret [v.cy]
+    case "bounds.size", "bounds": ret [v.w, v.h]
+    case "backgroundColor": ret parts_of_color(v.back)
+    case "fillColor": ret parts_of_color(v.fill)
+    case "cornerRadius": ret [v.round]
+    case "strokeEnd": ret [v.end_]
+    case "strokeStart": ret [v.begin_]
+    case "lineWidth": ret [v.wide]
+    case "transform": ret v.m if v.m != null else PLAIN()
+  end
+  m = v.m if v.m != null else PLAIN()
+  if starts(path, "transform.rotation"): ret [atan2(m[1], m[0])]
+  if starts(path, "transform.scale"): ret [sqrt(m[0] * m[0] + m[1] * m[1])]
+  if path == "transform.translation.x": ret [m[4]]
+  if path == "transform.translation.y": ret [m[5]]
+  ret [0.0]
+end
+fn _curve_of(k Phone, o Obj) i32
+  t = obj_of(k, kept(o, "timingFunction"))
+  if t == null: ret 3
+  if ends(t.s, "Linear") or t.s == "linear": ret 3
+  if ends(t.s, "InEaseOut") or ends(t.s, "Default"): ret 0
+  if ends(t.s, "EaseIn"): ret 1
+  if ends(t.s, "EaseOut"): ret 2
+  ret 0
+end
+fn start_animation(k Phone, v UView, a Obj, key_ str)
+  if a == null: ret
+  target = kept(a, "delegate")
+  g = UGroup(0.0, 0.0, 0, 0.0, 1.0, false, 0, 0, null, hold(k, target), hold(k, a.at))
+  sec = kept_real(a, "duration", 0.25)
+  _animate(k, v, a, key_, g, sec if sec > 0.0 else 0.25, 0.0, a)
+  if v.moves != null and key_ != ""              # a new one under the same name replaces the old one
+    for m in v.moves
+      if m.name == "*" + key_ and m.group != g: m.done = true
+    end
+    v.moves = [m for m in v.moves if not m.done]
+  end
+  if g.left == 0: end_group(k, g, true)
+end
+fn _animate(k Phone, v UView, a Obj, key_ str, g UGroup, sec_ f64, delay_ f64, whole Obj)
+  sec = kept_real(a, "duration", sec_)
+  if sec <= 0.0: sec = sec_
+  begin = kept_real(a, "beginTime", 0.0)
+  delay = delay_ + (max(begin - float(clock_ms()) / 1000.0, 0.0) if begin > float(clock_ms()) / 2000.0 and a == whole else begin if a != whole else 0.0)
+  if isa(a, "CAAnimationGroup")
+    for x in items(k, kept(a, "animations")): _animate(k, v, obj_of(k, x), key_, g, sec, delay, whole)
+    ret
+  end
+  path = obj_of(k, kept(a, "keyPath")).s if kept(a, "keyPath") != 0 else ""
+  what = ""
+  switch path
+    case "opacity": what = "a"
+    case "position", "position.x", "position.y": what = "c"
+    case "bounds", "bounds.size": what = "s"
+    case "backgroundColor": what = "b"
+    case "fillColor": what = "f"
+    case "cornerRadius": what = "r"
+    case "strokeEnd": what = "E"
+    case "strokeStart": what = "B"
+    case "lineWidth": what = "w"
+    else: if starts(path, "transform"): what = "m"
+  end
+  if what == ""
+    tell(k, "animation of " + path + " is not known here")
+    ret
+  end
+  model = _model(v, path)
+  keys = new (f64[])[0]
+  times = null
+  extra = kept(a, "additive") & 255 != 0
+  if isa(a, "CAKeyframeAnimation")
+    l = items(k, kept(a, "values"))
+    p = obj_of(k, kept(a, "path"))
+    if p != null and len(l) == 0
+      for i in range(0, len(p.f), 2): if p.f[i] != GAP: push(keys, [p.f[i], p.f[i + 1]])
+    else: for x in l: push(keys, _values_of(k, x))
+    t = items(k, kept(a, "keyTimes"))
+    if len(t) == len(keys) and len(t) > 0: times = [real_of(obj_of(k, x)) for x in t]
+  else
+    from = kept(a, "fromValue")
+    to = kept(a, "toValue")
+    by = kept(a, "byValue")
+    one = _values_of(k, from) if from != 0 else model
+    two = _values_of(k, to) if to != 0 else model
+    if by != 0 and to == 0: two = [one[i] + _values_of(k, by)[i] for i in len(one)]
+    keys = [one, two]
+  end
+  if len(keys) == 0: ret
+  if len(keys) == 1: push(keys, keys[0])
+  if times == null: times = even_steps(len(keys))
+  base = _model(v, "transform") if what == "m" else model
+  full = new (f64[])[0]
+  for x in keys
+    y = x
+    if extra: y = [x[i] + model[i] for i in min(len(x), len(model))]
+    if path == "position.x": y = [y[0], v.cy]
+    elif path == "position.y": y = [v.cx, y[0]]
+    elif what == "s" and len(y) == 4: y = [y[2], y[3]]
+    elif what == "m" and path != "transform": y = _with_part(base, path, y[0]) if len(y) == 1 else _with_part(_with_part(base, "transform.translation.x", y[0]), "transform.translation.y", y[1])
+    push(full, y)
+  end
+  turns = starts(path, "transform.rotation")
+  if turns and len(full) == 2                    # more than half a turn: through steps between
+    n = min(int(abs(keys[1][0] - keys[0][0]) / 1.5) + 1, 60)
+    if n > 1
+      c = _curve_of(k, a)
+      full = [_with_part(base, path, keys[0][0] + (keys[1][0] - keys[0][0]) * _bent(float(i) / float(n), UMove(null, "", null, null, 0, 1.0, c, 0.0, 1.0, false, null, null, null, "", false, false))) for i in n + 1]
+      times = even_steps(n + 1)
+    end
+  end
+  again_ = max(kept_single(whole, "repeatCount"), kept_single(a, "repeatCount"))
+  back_ = (kept(whole, "autoreverses") | kept(a, "autoreverses")) & 255 != 0
+  stay = has_kept(whole, "removedOnCompletion") and kept(whole, "removedOnCompletion") & 255 == 0
+  g.left += 1
+  easy = len(full) == 2
+  add_move(k, UMove(v, what, full[0], full[len(full) - 1], clock_ms() + i64(delay * 1000.0), sec * 1000.0, _curve_of(k, a) if not isa(a, "CASpringAnimation") else 4, 0.5, max(again_, 1.0), back_, null if easy else full, times, g, "*" + key_, stay, false))
+end
+fn kept_single(o Obj, name str) f64              # a property of the type float
+  if not has_kept(o, name): ret 0.0
+  f = o.kept[name].f
+  if f == null: ret 0.0
+  v = real_bits(f[0])
+  let b i32[1]
+  b[0] = int(v & 0xFFFFFFFF)
+  ret single_at(pointer(address(addr(b))))
+end
+fn _animation_plain(k Phone, c OClass, s str) i64
+  if s == "animation": ret give(k, new_obj(k, c))
+  if s == "animationWithKeyPath:"
+    o = new_obj(k, c)
+    keep(k, o, "keyPath", arg(k, 0))
+    ret give(k, o)
+  end
+  ret miss(k)
+end
+fn _timing_plain(k Phone, c OClass, s str) i64
+  o = make(k, "CAMediaTimingFunction")
+  o.s = sarg(k, 0) if s == "functionWithName:" else ""
+  ret give(k, o)
+end
+fn _transaction_plain(k Phone, c OClass, s str) i64
+  u = ui(k)
+  switch s
+    case "begin": begin_group(k, 0.25, 0.0, 0, -1.0).curve = 77
+    case "commit"
+      g = u.anim
+      if g != null and g.curve == 77 or g != null
+        u.anim = g.old
+        if g.block != 0
+          b = g.block
+          g.block = 0
+          p = post_act(k, i64(g.ms), (k2, p2) => _group_later(k2, p2))
+          p.block = b
+        end
+      end
+    case "setCompletionBlock:": if u.anim != null: u.anim.block = copy_block(k, arg(k, 0))
+    case "setAnimationDuration:": if u.anim != null: u.anim.ms = pd(k, 0) * 1000.0
+    case "setDisableActions:": if u.anim != null and arg(k, 0) & 255 != 0: u.anim.ms = 0.0
+    case "setAnimationTimingFunction:", "flush", "setValue:forKey:": ret 0
+    else: ret miss(k)
+  end
+  ret 0
+end
+
+# --- gestures ---
+fn _hand(k Phone, o Obj, s str) i64
+  if o.own == null
+    h = UHand(o, 0, 0, new UAct[0], null, 0, 1, 1, 500.0, 0.0, 0.0, 0.0, 0.0, true, true, new Obj[0], 1.0)
+    for i, n in ["UITapGestureRecognizer", "UILongPressGestureRecognizer", "UIPanGestureRecognizer", "UISwipeGestureRecognizer", "UIPinchGestureRecognizer", "UIRotationGestureRecognizer", "UIScreenEdgePanGestureRecognizer"]: if is_kind(o.cls, n): h.kind = i + 1
+    o.own = _hand_ptr(h)
+  end
+  h = hand_of(o)
+  t = ui(k).touch
+  switch s
+    case "init": ret o.at
+    case "initWithTarget:action:"
+      if arg(k, 1) != 0: push(h.acts, UAct(arg(k, 0), c_text(k, arg(k, 1)), 1, 0))
+      ret o.at
+    case "addTarget:action:": push(h.acts, UAct(arg(k, 0), c_text(k, arg(k, 1)), 1, 0))
+    case "removeTarget:action:": h.acts = [a for a in h.acts if not (arg(k, 0) == 0 or a.target == arg(k, 0))]
+    case "view": ret id(h.v)
+    case "state": ret h.state
+    case "setState:"                             # a recognizer of the program itself
+      h.state = int(arg(k, 0))
+      if h.state >= 1 and h.state <= 3: act_hand(k, h, h.state)
+    case "delegate": ret h.delegate
+    case "setDelegate:": h.delegate = arg(k, 0)
+    case "isEnabled": ret yes(h.on)
+    case "setEnabled:": h.on = arg(k, 0) & 255 != 0
+    case "cancelsTouchesInView": ret yes(h.quiet_)
+    case "setCancelsTouchesInView:": h.quiet_ = arg(k, 0) & 255 != 0
+    case "setDelaysTouchesBegan:", "setDelaysTouchesEnded:", "setNumberOfTouchesRequired:", "setMinimumNumberOfTouches:", "setMaximumNumberOfTouches:", "setAllowableMovement:", "setEdges:", "reset": ret 0
+    case "numberOfTouches": ret 1
+    case "numberOfTouchesRequired": ret 1
+    case "numberOfTapsRequired": ret h.taps
+    case "setNumberOfTapsRequired:": h.taps = int(arg(k, 0))
+    case "requireGestureRecognizerToFail:": if oarg(k, 0) != null: push(h.after, oarg(k, 0))
+    case "direction": ret h.way
+    case "setDirection:": h.way = int(arg(k, 0))
+    case "minimumPressDuration": ret real(k, h.ms / 1000.0)
+    case "setMinimumPressDuration:": h.ms = pd(k, 0) * 1000.0
+    case "locationInView:", "locationOfTouch:inView:"
+      x = t.x if t != null else h.x
+      y = t.y if t != null else h.y
+      q = moved_point(null, v_of(k, arg(k, 0 if s == "locationInView:" else 1)), x, y)
+      ret back2(k, q[0], q[1])
+    case "translationInView:"
+      if t == null: ret back2(k, 0.0, 0.0)
+      a = moved_point(null, v_of(k, arg(k, 0)), t.x, t.y)
+      b = moved_point(null, v_of(k, arg(k, 0)), h.x, h.y)
+      ret back2(k, a[0] - b[0], a[1] - b[1])
+    case "setTranslation:inView:"
+      if t == null: ret 0
+      h.x = t.x - pd(k, 0)
+      h.y = t.y - pd(k, 1)
+    case "velocityInView:": ret back2(k, t.vx * 1000.0, t.vy * 1000.0) if t != null else back2(k, 0.0, 0.0)
+    case "scale", "setScale:"
+      if s == "setScale:": h.scale = pd(k, 0)
+      ret real(k, h.scale)
+    case "rotation", "velocity": ret real(k, 0.0)
+    case "setRotation:", "touchesBegan:withEvent:", "touchesMoved:withEvent:", "touchesEnded:withEvent:", "touchesCancelled:withEvent:": ret 0
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+fn _touch(k Phone, o Obj, s str) i64
+  let t UTouch = view(o.own)
+  switch s
+    case "locationInView:", "preciseLocationInView:"
+      q = moved_point(null, v_of(k, arg(k, 0)), t.x, t.y)
+      ret back2(k, q[0], q[1])
+    case "previousLocationInView:"
+      q = moved_point(null, v_of(k, arg(k, 0)), t.px, t.py)
+      ret back2(k, q[0], q[1])
+    case "view": ret id(t.v)
+    case "window": ret id(window_of(t.v)) if t.v != null else 0
+    case "phase": ret t.phase if not t.dead or t.phase == 3 else 4
+    case "tapCount": ret t.taps
+    case "timestamp": ret real(k, float(t.at) / 1000.0)
+    case "force", "maximumPossibleForce", "majorRadius": ret real(k, 1.0)
+    case "type": ret 0
+    case "gestureRecognizers": ret list_id(k, [x.at for x in t.hands])
+  end
+  ret miss(k)
+end
+fn _event(k Phone, o Obj, s str) i64
+  t = ui(k).touch
+  switch s
+    case "allTouches", "touchesForView:", "touchesForWindow:", "touchesForGestureRecognizer:": ret _touch_set(k, t) if t != null else 0
+    case "timestamp": ret real(k, float(clock_ms()) / 1000.0)
+    case "type", "subtype": ret 0
+    case "coalescedTouchesForTouch:": ret list_id(k, [arg(k, 0)])
+  end
+  ret miss(k)
+end
+fn _link(k Phone, o Obj, s str) i64              # CADisplayLink: raw[0] its target, s the message, n when next, kind 1 paused
+  u = ui(k)
+  switch s
+    case "addToRunLoop:forMode:"
+      if len([x for x in u.links if x == o]) == 0
+        hold(k, o.at)
+        push(u.links, o)
+        o.n = clock_ms()
+      end
+    case "invalidate", "removeFromRunLoop:forMode:"
+      if len([x for x in u.links if x == o]) > 0
+        u.links = [x for x in u.links if x != o]
+        if s == "invalidate" and o.raw[0] != 0
+          drop(k, o.raw[0])
+          o.raw[0] = 0
+        end
+        drop(k, o.at)
+      end
+    case "timestamp": ret real(k, o.x)
+    case "targetTimestamp": ret real(k, o.x + 0.0166667)
+    case "duration": ret real(k, 0.0166667)
+    case "isPaused": ret yes(o.kind != 0)
+    case "setPaused:"
+      o.kind = 1 if arg(k, 0) & 255 != 0 else 0
+      o.n = clock_ms()
+    case "setFrameInterval:", "setPreferredFramesPerSecond:", "setPreferredFrameRateRange:": ret 0
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _link_plain(k Phone, c OClass, s str) i64
+  if s != "displayLinkWithTarget:selector:": ret miss(k)
+  o = make(k, "CADisplayLink")
+  o.raw = [hold(k, arg(k, 0))]
+  o.s = c_text(k, arg(k, 1))
+  ret give(k, o)
+end
+fn _appearance(k Phone, o Obj, s str) i64        # what all bars get: +[UINavigationBar appearance]
+  if starts(s, "set") and count_text(s, ":") == 1: ret quiet(k, o, s)
+  if starts(s, "set") and count_text(s, ":") == 2: ret 0
+  ret quiet(k, o, s)
+end
+
+fn new_ui_app(k Phone, w f64, h f64, dark bool) UiApp
+  u = new UiApp
+  u.k = k
+  u.w = w
+  u.h = h
+  u.dark = dark
+  u.graphs = new UGraph[0]
+  u.windows = new UView[0]
+  u.moving = new UView[0]
+  u.links = new Obj[0]
+  u.watched = new Map<i64, UView[]>
+  u.colors = new Map<str, i64>
+  u.images = new Map<str, i64>
+  k.ui = _app_ptr(u)
+  ret u
+end
+fn _app_ptr(u UiApp) ptr = u
+
+fn start_uikit()
+  on_gone_more = _gone_view
+  system_class("UIResponder", "NSObject", _responder, null)
+  system_class("UIView", "UIResponder", _view, _view_plain)
+  system_class("CALayer", "NSObject", _layer, (k, c, s) => give(k, new_obj(k, c)) if s == "layer" else miss(k))
+  for n in ["CAShapeLayer", "CAGradientLayer", "CATextLayer", "CATransformLayer", "CAReplicatorLayer", "CAScrollLayer", "CATiledLayer"]: system_class(n, "CALayer", null, null)
+  system_class("CAAnimation", "NSObject", quiet, _animation_plain)
+  for n in ["CAPropertyAnimation CAAnimation", "CABasicAnimation CAPropertyAnimation", "CASpringAnimation CABasicAnimation", "CAKeyframeAnimation CAPropertyAnimation", "CAAnimationGroup CAAnimation", "CATransition CAAnimation"]: system_class(split(n, " ")[0], split(n, " ")[1], null, null)
+  system_class("CAMediaTimingFunction", "NSObject", quiet, _timing_plain)
+  system_class("CATransaction", "NSObject", null, _transaction_plain)
+  system_class("CADisplayLink", "NSObject", _link, _link_plain)
+  system_class("UIGestureRecognizer", "NSObject", _hand, null)
+  for n in ["UITapGestureRecognizer", "UILongPressGestureRecognizer", "UIPanGestureRecognizer", "UISwipeGestureRecognizer", "UIPinchGestureRecognizer", "UIRotationGestureRecognizer"]: system_class(n, "UIGestureRecognizer", null, null)
+  system_class("UIScreenEdgePanGestureRecognizer", "UIPanGestureRecognizer", null, null)
+  system_class("UITouch", "NSObject", _touch, null)
+  system_class("UIEvent", "NSObject", _event, null)
+  system_class("UIAppearanceNote", "NSObject", _appearance, null)
+  system_function("CACurrentMediaTime", k => real(k, float(clock_ms()) / 1000.0))
+  name_scalars("alpha d,hidden B,tag q,opacity f,cornerRadius d,borderWidth d,enabled B,selected B,highlighted B,value f,numberOfLines q,progress f,on B,currentPage q,numberOfPages q,userInteractionEnabled B,selectedSegmentIndex q,contentMode q,textAlignment q")
+  start_uibase()
+  start_uiparts()
+  start_uimore()
+  start_autolay()
+end
+fn _responder(k Phone, o Obj, s str) i64
+  switch s
+    case "nextResponder": ret next_of(k, o.at)
+    case "becomeFirstResponder", "resignFirstResponder", "canResignFirstResponder": ret 1
+    case "isFirstResponder", "canBecomeFirstResponder", "canPerformAction:withSender:", "inputView", "inputAccessoryView", "undoManager": ret 0
+    case "touchesBegan:withEvent:", "touchesMoved:withEvent:", "touchesEnded:withEvent:", "touchesCancelled:withEvent:"
+      if ui(k).touch != null: _pass_touch(k, next_of(k, o.at), s, ui(k).touch)
+      ret 0
+    case "motionBegan:withEvent:", "motionEnded:withEvent:", "motionCancelled:withEvent:", "reloadInputViews", "remoteControlReceivedWithEvent:": ret 0
+  end
+  ret miss(k)
+end

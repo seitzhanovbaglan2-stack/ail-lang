@@ -1,0 +1,134 @@
+# Sine, arc, power and logarithm from their series, for chips without a unit that knows them.
+const __HALF_PI = 1.5707963267948966
+
+# Sine (part 0) or cosine (part 1) from the series near 0.
+fn __wave(x f64, part) f64
+  if x != x or x > 1e15 or x < -1e15: ret 0.0 / 0.0
+  turns = __os_floor(x / __HALF_PI + 0.5)
+  r = x - turns * 1.5707963267341256 - turns * 6.077100506303966e-11 - turns * 2.0222662487959506e-21
+  q = int(i64(turns) & 3) + part
+  s = r * r
+  y = 1.0
+  term = 1.0
+  odd = q & 1
+  if odd == 0
+    y = r
+    term = r
+  end
+  for i in 1..11
+    d = 2 * i - odd
+    term = -term * s / float(d * (d + 1))
+    y += term
+  end
+  if q & 2 != 0: ret -y
+  ret y
+end
+
+fn __os_sin(x f64) f64 = __wave(x, 0)
+fn __os_cos(x f64) f64 = __wave(x, 1)
+fn __os_tan(x f64) f64 = __wave(x, 0) / __wave(x, 1)
+
+fn __arc(x f64) f64
+  if x < 0: ret -__arc(-x)
+  if x > 1: ret __HALF_PI - __arc(1 / x)
+  if x > 0.2                                     # half the angle until the series is short
+    ret 2 * __arc(x / (1 + __sqrt(1 + x * x)))
+  end
+  s = x * x
+  y = 0.0
+  term = x
+  for i in 14
+    y += term / float(2 * i + 1)
+    term = -term * s
+  end
+  ret y
+end
+
+fn __os_sqrt(x f64) f64 = __root(x)
+fn __sqrt(x f64) f64 = __root(x)
+
+fn __os_atan2(y f64, x f64) f64
+  pi = 2 * __HALF_PI
+  if x == 0
+    if y == 0: ret 0
+    if y > 0: ret __HALF_PI
+    ret -__HALF_PI
+  end
+  a = __arc(y / x)
+  if x > 0: ret a
+  if y < 0: ret a - pi
+  ret a + pi
+end
+
+fn __os_exp(x f64) f64
+  if x != x: ret x
+  if x > 709.782712893384: ret 1.0 / 0.0
+  if x < -745.2: ret 0
+  n = __os_floor(x / 0.6931471805599453 + 0.5)
+  r = x - n * 0.693147180369123816490 - n * 1.90821492927058770002e-10
+  y = 1.0
+  term = 1.0
+  for i in 1..15
+    term = term * r / float(i)
+    y += term
+  end
+  k = int(n)
+  if k < -1000: ret y * __number(i64(k + 1100 + 1023) << 52) * __number(i64(1023 - 1100 + 200) << 52) * __number(i64(1023 - 200) << 52)
+  if k > 1000: ret y * __number(i64(k - 100 + 1023) << 52) * __number(i64(100 + 1023) << 52)
+  ret y * __number(i64(k + 1023) << 52)
+end
+
+fn __os_log(x f64) f64
+  if x < 0 or x != x: ret 0.0 / 0.0
+  if x == 0: ret -1.0 / 0.0
+  if x > 1.7976931348623157e308: ret x
+  e = 0
+  v = x
+  if v < 2.2250738585072014e-308
+    v = v * 18014398509481984.0
+    e = -54
+  end
+  bits = __bits(v)
+  e += int(bits >> 52) - 1023
+  m = __number(bits & 0xFFFFFFFFFFFFF | i64(1023) << 52)
+  if m > 1.4142135623730951
+    m = m / 2
+    e += 1
+  end
+  s = (m - 1) / (m + 1)
+  q = s * s
+  y = 0.0
+  term = s
+  for i in 14
+    y += term / float(2 * i + 1)
+    term = term * q
+  end
+  ret float(e) * 0.693147180369123816490 + (2 * y + float(e) * 1.90821492927058770002e-10)
+end
+
+fn __os_pow(x f64, y f64) f64
+  if y == 0 or x == 1: ret 1
+  whole = __os_floor(y) == y
+  if whole and y > -1024 and y < 1024            # exact for small whole powers
+    n = int(y)
+    if n < 0: n = -n
+    r = 1.0
+    b = x
+    while n > 0
+      if n & 1 == 1: r = r * b
+      b = b * b
+      n = n >> 1
+    end
+    if y < 0: ret 1 / r
+    ret r
+  end
+  if x == 0
+    if y > 0: ret 0
+    ret 1.0 / 0.0
+  end
+  if x > 0: ret __os_exp(y * __os_log(x))
+  if not whole: ret 0.0 / 0.0
+  r = __os_exp(y * __os_log(-x))
+  if __os_floor(y / 2) * 2 != y: ret -r
+  ret r
+end

@@ -1,0 +1,490 @@
+# Patterns of letters, as Java and others write them:  r = regex("(\\d+)-(\\w*)")   m = r.look("a 12-xy", 0)   m[0] m[1] where all of it begins and ends, m[2] m[3] the first group
+#   . [a-z] [^a] \d \w \s \b ^ $ ( ) (?: ) (?= ) (?! ) | * + ? {2,5} and the same with ? behind, \1; flags: 1 no difference of A and a, 2 . is also a line end, 4 ^ $ at every line
+use "std/text" "gfx"
+
+struct Regex
+  code i32[]                                     # kind, a, b
+  sets i32[][]                                   # pairs from, to; the first says 1 if it is what is not in it
+  groups i32
+  names str[]
+  flags i32
+  bad str
+  s i32[]                                        # the pattern
+  at i32
+  hit bool                                       # it wanted to look behind the end of the text
+end
+
+const _ONE = 1
+const _ANY = 2
+const _SET = 3
+const _SPLIT = 4
+const _JUMP = 5
+const _SAVE = 6
+const _EDGE = 7
+const _DONE = 8
+const _AGAIN = 9
+const _AHEAD = 10
+
+fn regex(pattern str, flags = 0) Regex
+  r = Regex(new i32[0], new (i32[])[0], 1, new str[0], flags, "", _letters(pattern), 0, false)
+  _add(r, _SAVE, 0, 0)
+  _either(r)
+  if r.at < len(r.s): r.bad = "Unmatched closing ')'"
+  _add(r, _SAVE, 1, 0)
+  _add(r, _DONE, 0, 0)
+  ret r
+end
+
+fn _letters(s str) i32[]
+  out = new i32[0]
+  i = 0
+  while i < len(s)
+    push(out, letter_from(s, i))
+    i += letter_long()
+  end
+  ret out
+end
+
+fn _add(r Regex, kind, a, b) i32
+  at = len(r.code)
+  push(r.code, kind)
+  push(r.code, a)
+  push(r.code, b)
+  ret at
+end
+
+fn _put_in(r Regex, at, kind, a, b)              # everything from `at` moves on by one
+  tail = r.code[at:]
+  r.code = r.code[:at]
+  for i in range(0, len(tail), 3)
+    if tail[i] == _SPLIT or tail[i] == _JUMP or tail[i] == _AHEAD
+      if tail[i + 1] >= at: tail[i + 1] += 3
+      if tail[i] == _SPLIT and tail[i + 2] >= at: tail[i + 2] += 3
+    end
+  end
+  _add(r, kind, a, b)
+  r.code = r.code + tail
+end
+
+fn _next(r Regex) i32 = r.s[r.at] if r.at < len(r.s) else -1
+
+fn _either(r Regex)
+  start = len(r.code)
+  ends_ = new i32[0]
+  _row(r)
+  while _next(r) == '|'
+    r.at += 1
+    push(ends_, _add(r, _JUMP, 0, 0))
+    _put_in(r, start, _SPLIT, start + 3, len(r.code) + 3)
+    for i in len(ends_): ends_[i] += 3
+    start = len(r.code)
+    _row(r)
+  end
+  for at in ends_: r.code[at + 1] = len(r.code)
+end
+
+fn _row(r Regex)
+  while r.at < len(r.s) and _next(r) != '|' and _next(r) != ')'
+    start = len(r.code)
+    _piece(r)
+    _repeat(r, start)
+  end
+end
+
+fn _copy_of(r Regex, part i32[], from)           # the code `part`, which stood at `from`, once more at the end
+  move = len(r.code) - from
+  for i in range(0, len(part), 3)
+    a = part[i + 1]
+    b = part[i + 2]
+    if part[i] == _SPLIT or part[i] == _JUMP or part[i] == _AHEAD
+      a += move
+      if part[i] == _SPLIT: b += move
+    end
+    _add(r, part[i], a, b)
+  end
+end
+
+fn _repeat(r Regex, start)
+  c = _next(r)
+  least = 0
+  most = -1
+  if c == '*': r.at += 1
+  elif c == '+'
+    least = 1
+    r.at += 1
+  elif c == '?'
+    most = 1
+    r.at += 1
+  elif c == '{'
+    r.at += 1
+    least = _number_in(r)
+    most = least
+    if _next(r) == ','
+      r.at += 1
+      most = _number_in(r) if _next(r) != '}' else -1
+    end
+    if _next(r) == '}': r.at += 1
+  else: ret
+  lazy = _next(r) == '?'
+  if lazy or _next(r) == '+': r.at += 1
+  part = r.code[start:]
+  r.code = r.code[:start]
+  for i in least: _copy_of(r, part, start)
+  if most < 0
+    top_ = len(r.code)
+    _add(r, _SPLIT, 0, 0)
+    _copy_of(r, part, start)
+    _add(r, _JUMP, top_, 0)
+    _way(r, top_, lazy)
+  else
+    splits = new i32[0]
+    for i in most - least
+      push(splits, _add(r, _SPLIT, 0, 0))
+      _copy_of(r, part, start)
+    end
+    for at in splits: _way(r, at, lazy)
+  end
+end
+
+fn _way(r Regex, at, lazy bool)                  # into the piece, or past everything
+  r.code[at + 1] = len(r.code) if lazy else at + 3
+  r.code[at + 2] = at + 3 if lazy else len(r.code)
+end
+
+fn _number_in(r Regex) i32
+  n = 0
+  while _next(r) >= '0' and _next(r) <= '9'
+    n = n * 10 + _next(r) - '0'
+    r.at += 1
+  end
+  ret n
+end
+
+fn _class_of(c) i32[]                            # \d and so on; null: none
+  switch c
+    case 'd': ret [0, '0', '9']
+    case 'D': ret [1, '0', '9']
+    case 'w': ret [0, 'a', 'z', 'A', 'Z', '0', '9', '_', '_']
+    case 'W': ret [1, 'a', 'z', 'A', 'Z', '0', '9', '_', '_']
+    case 's': ret [0, 9, 13, 32, 32]
+    case 'S': ret [1, 9, 13, 32, 32]
+  end
+  ret null
+end
+
+fn _letter_after(r Regex, c) i32                 # what stands behind \
+  switch c
+    case 'n': ret 10
+    case 't': ret 9
+    case 'r': ret 13
+    case 'f': ret 12
+    case 'e': ret 27
+    case '0': ret 0
+    case 'u', 'x'
+      v = 0
+      for i in (4 if c == 'u' else 2)
+        d = _next(r)
+        v = v * 16 + (d - '0' if d <= '9' else (d | 32) - 'a' + 10)
+        r.at += 1
+      end
+      ret v
+  end
+  ret c
+end
+
+fn _named(r Regex) i32[]                         # \p{Lu}, \p{L}, \p{Alpha}
+  name = ""
+  if _next(r) == '{'
+    r.at += 1
+    while _next(r) != '}' and _next(r) >= 0
+      name = name + letter_text(_next(r))
+      r.at += 1
+    end
+    r.at += 1
+  else
+    name = letter_text(_next(r))
+    r.at += 1
+  end
+  switch name
+    case "Lu", "Upper", "IsUppercase", "javaUpperCase": ret [0, 'A', 'Z', 0x410, 0x42F, 0x400, 0x40F]
+    case "Ll", "Lower", "IsLowercase", "javaLowerCase": ret [0, 'a', 'z', 0x430, 0x45F]
+    case "N", "Nd", "Digit", "IsDigit": ret [0, '0', '9']
+    case "P", "Punct", "IsPunctuation": ret [0, 33, 47, 58, 64, 91, 96, 123, 126, 0x2010, 0x205E, 0xAB, 0xAB, 0xBB, 0xBB]
+    case "Alnum": ret [0, '0', '9', 'a', 'z', 'A', 'Z', 0xC0, 0x24FF]
+    case "Space", "IsWhite_Space", "Z", "Zs": ret [0, 9, 13, 32, 32, 160, 160]
+    case "M", "Mn": ret [0, 0x300, 0x36F]
+    case "InCombiningDiacriticalMarks": ret [0, 0x300, 0x36F]
+  end
+  ret [0, 'a', 'z', 'A', 'Z', 0xAA, 0xAA, 0xB5, 0xB5, 0xC0, 0x2FF, 0x370, 0x1FFF, 0x2C00, 0xD7FF]
+end
+
+fn _set_in(r Regex) i32[]                        # after [
+  out = new i32[1]
+  if _next(r) == '^'
+    out[0] = 1
+    r.at += 1
+  end
+  first = true
+  while (_next(r) != ']' or first) and _next(r) >= 0
+    first = false
+    c = _next(r)
+    r.at += 1
+    if c == '[' and _next(r) != ':'
+      more = _set_in(r)
+      out = out + (more[1:] if more[0] == 0 else _others(more))
+      continue
+    end
+    if c == '&' and _next(r) == '&'
+      r.at += 1
+      continue
+    end
+    if c == '\\'
+      c = _next(r)
+      r.at += 1
+      more = _named(r) if c == 'p' or c == 'P' else _class_of(c)
+      if more != null
+        if c == 'P': more[0] = 1
+        out = out + (more[1:] if more[0] == 0 else _others(more))
+        continue
+      end
+      c = _letter_after(r, c)
+    end
+    to = c
+    if _next(r) == '-' and r.at + 1 < len(r.s) and r.s[r.at + 1] != ']'
+      r.at += 1
+      to = _next(r)
+      r.at += 1
+      if to == '\\'
+        to = _next(r)
+        r.at += 1
+        to = _letter_after(r, to)
+      end
+    end
+    push(out, c)
+    push(out, to)
+  end
+  if _next(r) < 0: r.bad = "Unclosed character class"
+  r.at += 1
+  ret out
+end
+
+fn _others(chars i32[]) i32[]                      # the pairs of what is not in the set
+  pairs = chars[1:]
+  out = new i32[0]
+  at = 0
+  while true
+    low = 0x110000
+    high = 0
+    for i in range(0, len(pairs), 2)
+      if pairs[i + 1] >= at and pairs[i] < low
+        low = pairs[i]
+        high = pairs[i + 1]
+      end
+    end
+    if low == 0x110000: break
+    if low > at
+      push(out, at)
+      push(out, low - 1)
+    end
+    at = max(high + 1, at)
+  end
+  push(out, at)
+  push(out, 0x10FFFF)
+  ret out
+end
+
+fn _add_set(r Regex, chars i32[])
+  push(r.sets, chars)
+  _add(r, _SET, len(r.sets) - 1, 0)
+end
+
+fn _piece(r Regex)
+  c = _next(r)
+  r.at += 1
+  switch c
+    case '.': _add(r, _ANY, 0, 0)
+    case '^': _add(r, _EDGE, 0, 0)
+    case '$': _add(r, _EDGE, 1, 0)
+    case '[': _add_set(r, _set_in(r))
+    case '('
+      group = r.groups
+      kind = 0
+      if _next(r) == '?'
+        r.at += 1
+        k = _next(r)
+        r.at += 1
+        kind = 1
+        if k == '=' or k == '!': kind = 2 if k == '=' else 3
+        elif k == '<' or k == 'P'
+          kind = 0
+          if k == 'P': r.at += 1
+          name = ""
+          while _next(r) != '>' and _next(r) >= 0
+            name = name + letter_text(_next(r))
+            r.at += 1
+          end
+          r.at += 1
+          while len(r.names) <= group: push(r.names, "")
+          r.names[group] = name
+        elif k != ':'                            # (?i) and (?i: )
+          r.at -= 1
+          while _next(r) >= 'a' and _next(r) <= 'z'
+            if _next(r) == 'i': r.flags = r.flags | 1
+            elif _next(r) == 's': r.flags = r.flags | 2
+            elif _next(r) == 'm': r.flags = r.flags | 4
+            r.at += 1
+          end
+          r.at += 1
+          if r.s[r.at - 1] == ')': ret
+        end
+      end
+      if kind == 0
+        r.groups += 1
+        _add(r, _SAVE, group * 2, 0)
+      end
+      at = _add(r, _AHEAD, 0, kind - 2) if kind >= 2 else 0
+      _either(r)
+      if _next(r) != ')': r.bad = "Unclosed group"
+      r.at += 1
+      if kind == 0: _add(r, _SAVE, group * 2 + 1, 0)
+      if kind >= 2
+        _add(r, _DONE, 0, 0)
+        r.code[at + 1] = len(r.code)
+      end
+    case '\\'
+      c = _next(r)
+      r.at += 1
+      if c == 'b' or c == 'B': _add(r, _EDGE, 2 if c == 'b' else 3, 0)
+      elif c == 'A' or c == 'z' or c == 'Z': _add(r, _EDGE, 4 if c == 'A' else 5, 0)
+      elif c >= '1' and c <= '9': _add(r, _AGAIN, c - '0', 0)
+      elif c == 'Q'
+        while r.at < len(r.s) and not (_next(r) == '\\' and r.at + 1 < len(r.s) and r.s[min(r.at + 1, len(r.s) - 1)] == 'E')
+          _add(r, _ONE, _next(r), 0)
+          r.at += 1
+        end
+        r.at += 2
+      elif c == 'p' or c == 'P'
+        chars = _named(r)
+        if c == 'P': chars[0] = 1
+        _add_set(r, chars)
+      elif _class_of(c) != null: _add_set(r, _class_of(c))
+      else: _add(r, _ONE, _letter_after(r, c), 0)
+    else
+      if c == '*' or c == '+' or c == '?': r.bad = "Dangling meta character '" + letter_text(c) + "'"
+      _add(r, _ONE, c, 0)
+  end
+end
+
+fn _small(c) i32
+  if c >= 'A' and c <= 'Z': ret c + 32
+  if c >= 0x410 and c <= 0x42F: ret c + 32
+  if c >= 0x400 and c <= 0x40F: ret c + 80
+  if c >= 0x460 and c < 0x530 and c & 1 == 0: ret c + 1
+  ret c
+end
+
+fn _in_set(chars i32[], c) bool
+  for i in range(1, len(chars), 2)
+    if c >= chars[i] and c <= chars[i + 1]: ret chars[0] == 0
+  end
+  ret chars[0] != 0
+end
+
+fn _is_word(c) bool = c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_' or c >= 0xC0
+
+# From the letter `from` on, exactly there or (look) at the first place that fits. Places are in bytes. null: none.
+fn match_at(r Regex, s str, from, to_end = false) i32[] = _run(r, s, from, 0, to_end)
+
+fn look(r Regex, s str, from) i32[]
+  i = from
+  while i <= len(s)
+    m = _run(r, s, i, 0, false)
+    if m != null: ret m
+    i += 1
+    while i < len(s) and s[i] & 0xC0 == 0x80: i += 1
+  end
+  ret null
+end
+
+fn _run(r Regex, s str, from, start, to_end bool) i32[]
+  saves = new i32[r.groups * 2]
+  for i in len(saves): saves[i] = -1
+  stack = new i32[0]                             # place in the code, place in the text; or -1 - which save, what it was
+  pc = start
+  at = from
+  steps = 0
+  while true
+    good = true
+    a = r.code[pc + 1]
+    switch r.code[pc]
+      case 1, 2, 3
+        if at >= len(s)
+          good = false
+          r.hit = true
+        else
+          c = int(s[at])
+          long = 1
+          if c >= 128
+            c = letter_from(s, at)
+            long = letter_long()
+          end
+          if r.code[pc] == _ONE: good = c == a or r.flags & 1 != 0 and _small(c) == _small(a)
+          elif r.code[pc] == _ANY: good = r.flags & 2 != 0 or c != 10 and c != 13
+          else: good = _in_set(r.sets[a], c) or r.flags & 1 != 0 and (_in_set(r.sets[a], _small(c)) or c >= 'a' and c <= 'z' and _in_set(r.sets[a], c - 32))
+          at += long
+          pc += 3
+        end
+      case 4
+        push(stack, r.code[pc + 2])
+        push(stack, at)
+        pc = a
+      case 5: pc = a
+      case 6
+        push(stack, -1 - a)
+        push(stack, saves[a])
+        saves[a] = at
+        pc += 3
+      case 7
+        before = int(s[at - 1]) if at > 0 else 0
+        after = int(s[at]) if at < len(s) else 0
+        if a == 0: good = at == 0 or r.flags & 4 != 0 and before == 10
+        elif a == 1
+          if at >= len(s): r.hit = true
+          good = at == len(s) or at == len(s) - 1 and after == 10 or r.flags & 4 != 0 and after == 10
+        elif a == 2 or a == 3: good = (_is_word(before) != _is_word(after)) == (a == 2)
+        else: good = at == 0 if a == 4 else at == len(s)
+        pc += 3
+      case 8
+        if not to_end or at == len(s) or start != 0: ret saves
+        good = false
+      case 9
+        x = s[saves[a * 2]:saves[a * 2 + 1]] if saves[a * 2] >= 0 else ""
+        good = s[at:min(at + len(x), len(s))] == x
+        at += len(x)
+        pc += 3
+      case 10
+        m = _run(r, s, at, pc + 3, false)
+        good = (m != null) == (r.code[pc + 2] == 0)
+        if m != null and good
+          for i in range(2, len(m)): if m[i] >= 0: saves[i] = m[i]
+        end
+        pc = a
+    end
+    steps += 1
+    if steps > 2000000: ret null
+    if not good
+      while true
+        if len(stack) == 0: ret null
+        v = pop(stack)
+        k = pop(stack)
+        if k < 0: saves[-1 - k] = v
+        else
+          pc = k
+          at = v
+          break
+        end
+      end
+    end
+  end
+  ret null
+end

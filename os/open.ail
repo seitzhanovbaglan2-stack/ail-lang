@@ -1,0 +1,80 @@
+# Which part of the system opens which file: programs for Windows, Linux, Android and iOS, from the desktop, the start menu and the terminal.
+use "std/text" "std/map" "cpu" "gfx" "icons" "disk" "desk" "shell" "console" "apps" "win" "winc" "winui" "winplus" "winmore" "winthrow" "linux" "dex" "regex" "java" "javamore" "stream" "vec" "apk" "droidraw" "droidview" "droid" "droidmore" "sql" "droidsql" "ios"
+
+fn _plain_name(path str) str
+  name = path_name(path)
+  at = find_last(name, ".")
+  ret name[:at] if at > 0 else name
+end
+
+fn _look_into(path str) App                      # null: not a program
+  switch path_end(path)
+    case "exe":
+      p = picture_of_program(path)
+      ret App(_plain_name(path), "windows", p if p != null else icon("windows", 48), path, null)
+  end
+  if path_end(path) == "apk": ret _android_app(path)
+  if path_end(path) == "ipa": ret _ios_app(path)
+  if kind_of_file(path) == "linux": ret App(path_name(path), "linux", icon("linux", 48), path, null)
+  ret null
+end
+
+fn _android_app(path str) App
+  data = read_all(path)
+  k = open_apk(data) if data != null else null
+  if k == null: ret null
+  ret App(label_of(k), "android", picture_of_apk(k, 48), path, null)
+end
+
+fn _ios_app(path str) App
+  data = read_all(path)
+  p = open_ipa(data) if data != null else null
+  ret App(name_of_ipa(p), "ios", picture_of_ipa(p, 48), path, null) if p != null else null
+end
+
+fn _windows_in_console(path str, parts str[], c Console)
+  p = start_windows(path, quoted(parts), c)
+  while p.main == null and not p.over: wait_ms(5)
+  if p.subsystem != 3 and not p.over: ret
+  watch_program(p, c)
+  c.raw = false
+  c.hide = false
+  c.color = c.first
+  if c.x > 0: c.put_out("\n")
+end
+
+fn start_openers()
+  runners = new Map<str, fn(str, str[], Console)>
+  app_maker = _look_into
+  start_win()
+  start_winc()
+  start_winui()
+  start_winplus()
+  start_winmore()
+  start_winthrow()
+  start_linux_layer()
+  start_java()
+  start_javamore()
+  start_stream()
+  more_static = java_more_static
+  start_droidraw()
+  start_droidview()
+  start_droid()
+  start_droidmore()
+  start_droidsql()
+  start_ios()
+  on_static = droid_static
+  openers.set("*", _open_by_look)
+  runners.set("linux", linux_in_console)
+  openers.set("exe", p => _open_windows(p))
+  openers.set("apk", open_android)
+  openers.set("ipa", open_ios)
+  runners.set("windows", _windows_in_console)
+end
+
+fn _open_windows(path str): start_windows(path, quoted([path]), null)
+
+fn _open_by_look(path str)                       # no known end of the name: the first bytes tell
+  if kind_of_file(path) == "linux": open_linux(path)
+  else: toast("Бұл файлды ашатын бағдарлама жоқ", path_name(path), icon("file", 24))
+end

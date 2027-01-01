@@ -1,0 +1,295 @@
+# Program files of iOS and macOS (Mach-O): puts the parts into memory, moves the pointers and asks for the address of every name
+# that the system has to give.
+#   m = open_macho(data)   m.why tells what is wrong with it   load_macho(m, base, find)   run_at(t, m.entry)
+use "std/text" "std/map" "cpu"
+
+struct MachO
+  data str
+  d ptr
+  from i32                                       # where this program begins in the file (there may be several for different processors)
+  why str                                        # "": it can be used
+  parts MachPart[]
+  first i64                                      # the lowest address it wants
+  size i64                                       # how much memory all parts need
+  slide i64                                      # base - first
+  start i64                                      # as the file says it
+  entry i64
+  sections Map<str, MachPart>                    # "__DATA,__objc_classlist" and so on
+  libraries str[]
+  missing str[]                                  # names that nobody knew
+  commands i32[]
+end
+struct MachPart
+  name str
+  at i64                                         # its address: first as the file says, after load_macho the real one
+  size i64
+  off i64                                        # where in the file
+  filled i64                                     # how much of it is in the file
+end
+
+fn _name16(p ptr) str
+  n = 0
+  while n < 16 and p[n] != 0: n += 1
+  ret str_from(p, n)
+end
+fn _turned(p ptr) i32 = p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]
+
+fn open_macho(data str) MachO
+  m = new MachO
+  m.data = data
+  m.d = data
+  m.why = ""
+  m.parts = new MachPart[0]
+  m.sections = new Map<str, MachPart>
+  m.libraries = new str[0]
+  m.missing = new str[0]
+  m.commands = new i32[0]
+  if len(data) < 64
+    m.why = "not a program"
+    ret m
+  end
+  if _turned(m.d) == 0xCAFEBABE                  # several in one file
+    old = false
+    for i in min(_turned(m.d + 4), 20)
+      p = m.d + 8 + i * 20
+      if _turned(p) == 0x0100000C and (_turned(p + 4) & 255) != 2: m.from = _turned(p + 8)
+      elif _turned(p) == 0x0100000C and m.from == 0: m.from = _turned(p + 8)
+      elif _turned(p) == 12: old = true
+    end
+    if m.from == 0
+      m.why = "only for the old 32 bit telephones" if old else "not for the ARM64 processor"
+      ret m
+    end
+  end
+  d = m.d + m.from
+  if load(d) == 0xFEEDFACE
+    m.why = "only for the old 32 bit telephones"
+    ret m
+  end
+  if load(d) != 0xFEEDFACF
+    m.why = "not a program"
+    ret m
+  end
+  if load(d + 4) != 0x0100000C
+    m.why = "not for the ARM64 processor"
+    ret m
+  end
+  at = 32
+  first = i64(-1)
+  last = i64(0)
+  for i in load(d + 16)
+    if m.from + at + 8 > len(data): break
+    p = d + at
+    push(m.commands, at)
+    switch load(p)
+      case 0x19                                  # a part
+        s = MachPart(_name16(p + 8), get64(p + 24), get64(p + 32), get64(p + 40), get64(p + 48))
+        if s.name != "__PAGEZERO" and s.size > 0
+          if first < 0 or s.at < first: first = s.at
+          last = max(last, s.at + s.size)
+        end
+        push(m.parts, s)
+        for k in load(p + 64)
+          q = p + 72 + k * 80
+          m.sections.set(_name16(q + 16) + "," + _name16(q), MachPart(_name16(q), get64(q + 32), get64(q + 40), i64(load(q + 48)), 0))
+        end
+      case 0xC, 0x80000018, 0x8000001F: push(m.libraries, _text_at(p + load(p + 8)))
+      case 0x80000028: m.start = get64(p + 8)
+      case 0x2C: if load(p + 16) != 0: m.why = "encrypted by the App Store"
+    end
+    at += load(p + 4)
+  end
+  m.first = first
+  m.size = last - first
+  if first < 0 or m.size > 0x40000000: m.why = "not a program"
+  ret m
+end
+fn _text_at(p ptr) str
+  n = 0
+  while p[n] != 0: n += 1
+  ret str_from(p, n)
+end
+
+fn section(m MachO, name str) MachPart = m.sections.get("__DATA," + name, m.sections.get("__DATA_CONST," + name, m.sections.get("__TEXT," + name, m.sections.get("__DATA_DIRTY," + name, null))))
+
+fn load_macho(m MachO, base i64, find fn(str) i64)
+  m.slide = base - m.first
+  d = m.d + m.from
+  for s in m.parts
+    if s.name == "__PAGEZERO": continue
+    s.at += m.slide
+    n = min(min(s.filled, s.size), i64(len(m.data) - m.from) - s.off)
+    if n > 0: copy_bytes(pointer(s.at), d + int(s.off), n)
+  end
+  for k, s in m.sections: s.at += m.slide
+  m.entry = base + m.start
+  for at in m.commands
+    p = d + at
+    switch load(p)
+      case 0x22, 0x80000022
+        if m.slide != 0: _rebase(m, d + load(p + 8), load(p + 12))
+        _bind(m, d + load(p + 16), load(p + 20), find)
+        _bind(m, d + load(p + 32), load(p + 36), find)
+      case 0x80000034: _chains(m, d + load(p + 8), find)
+    end
+  end
+end
+
+global _q ptr
+fn _long_number() i64
+  v = i64(0)
+  move = 0
+  while true
+    b = _q[0]
+    _q = _q + 1
+    if move < 64: v = v | i64(b & 127) << move
+    move += 7
+    if b < 128: ret v
+  end
+  ret v
+end
+fn _signed_number() i64
+  v = i64(0)
+  move = 0
+  while true
+    b = _q[0]
+    _q = _q + 1
+    if move < 64: v = v | i64(b & 127) << move
+    move += 7
+    if b < 128
+      if b & 64 != 0 and move < 64: v = v | i64(-1) << move
+      ret v
+    end
+  end
+  ret v
+end
+
+fn _rebase(m MachO, p ptr, size)
+  _q = p
+  end_ = address(p) + size
+  a = i64(0)
+  while address(_q) < end_
+    b = _q[0]
+    _q = _q + 1
+    n = b & 15
+    switch b >> 4
+      case 0: ret
+      case 2: a = m.parts[n].at + _long_number()
+      case 3: a += _long_number()
+      case 4: a += n * 8
+      case 5, 6:
+        let k i64 = n if b >> 4 == 5 else _long_number()
+        while k > 0
+          put64(pointer(a), get64(pointer(a)) + m.slide)
+          a += 8
+          k -= 1
+        end
+      case 7
+        put64(pointer(a), get64(pointer(a)) + m.slide)
+        a += 8 + _long_number()
+      case 8
+        k = _long_number()
+        step = _long_number()
+        while k > 0
+          put64(pointer(a), get64(pointer(a)) + m.slide)
+          a += 8 + step
+          k -= 1
+        end
+    end
+  end
+end
+
+fn _asked(m MachO, name str, weak_ bool, find fn(str) i64) i64
+  v = find(name)
+  if v == 0 and not weak_: push(m.missing, name)
+  ret v
+end
+
+fn _bind(m MachO, p ptr, size, find fn(str) i64)
+  _q = p
+  end_ = address(p) + size
+  a = i64(0)
+  add_ = i64(0)
+  v = i64(0)
+  while address(_q) < end_
+    b = _q[0]
+    _q = _q + 1
+    n = b & 15
+    switch b >> 4
+      case 2: _long_number()
+      case 4
+        name = _text_at(_q)
+        _q = _q + len(name) + 1
+        v = _asked(m, name, n & 1 == 1, find)
+      case 6: add_ = _signed_number()
+      case 7: a = m.parts[n].at + _long_number()
+      case 8: a += _long_number()
+      case 9, 10, 11
+        put64(pointer(a), v + add_ if v != 0 else 0)
+        a += 8
+        if b >> 4 == 10: a += _long_number()
+        elif b >> 4 == 11: a += n * 8
+      case 12
+        k = _long_number()
+        step = _long_number()
+        while k > 0
+          put64(pointer(a), v + add_ if v != 0 else 0)
+          a += 8 + step
+          k -= 1
+        end
+    end
+  end
+end
+
+fn _chains(m MachO, p ptr, find fn(str) i64)     # since Xcode 13: every pointer tells how far the next one is
+  starts = p + load(p + 4)
+  imports = p + load(p + 8)
+  texts = p + load(p + 12)
+  n = load(p + 16)
+  kind = load(p + 20)
+  values = new i64[n]
+  adds = new i64[n]
+  for i in n
+    w = load(imports + i * (4 if kind == 1 else 8 if kind == 2 else 16))
+    at = w >> 9 & 0x7FFFFF
+    if kind == 3
+      v = get64(imports + i * 16)
+      w = int(v >> 8) & 256
+      at = int(v >> 32)
+      adds[i] = get64(imports + i * 16 + 8)
+    elif kind == 2: adds[i] = load(imports + i * 8 + 4)
+    values[i] = _asked(m, _text_at(texts + at), w >> 8 & 1 == 1, find)
+  end
+  for i in load(starts)
+    if load(starts + 4 + i * 4) == 0: continue
+    s = starts + load(starts + 4 + i * 4)
+    page = get16(s + 4)
+    form = get16(s + 6)
+    base = m.first + m.slide + get64(s + 8)
+    step = 8 if form == 1 or form == 9 or form == 12 else 4
+    for k in get16(s + 20)
+      begin = get16(s + 22 + k * 2)
+      if begin == 0xFFFF: continue
+      a = base + i64(k) * page + begin
+      while true
+        v = get64(pointer(a))
+        next = int(v >> 51 & 0xFFF)
+        r = i64(0)
+        if step == 8                             # for processors that sign pointers
+          next = int(v >> 51 & 0x7FF)
+          if v >> 62 & 1 == 1
+            o = int(v & 0xFFFFFF) if form == 12 else int(v & 65535)
+            r = values[o] + adds[o] if values[o] != 0 else 0
+          elif v < 0: r = (v & 0xFFFFFFFF) + m.first + m.slide
+          else: r = (v & 0x7FFFFFFFFFF) + (m.slide if form == 1 else m.first + m.slide)
+        elif v < 0
+          o = int(v & 0xFFFFFF)
+          r = values[o] + adds[o] + (v >> 24 & 255) if values[o] != 0 else 0
+        else: r = (v & 0xFFFFFFFFF) + (m.slide if form == 2 else m.first + m.slide) | (v >> 36 & 255) << 56
+        put64(pointer(a), r)
+        if next == 0: break
+        a += next * step
+      end
+    end
+  end
+end

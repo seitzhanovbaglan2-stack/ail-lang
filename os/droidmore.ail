@@ -1,0 +1,3169 @@
+# What programs for Android ask the phone for: Context, Intent, resources, settings, handlers, services, animations and many small things.
+use "std/text" "std/map" "std/math" "cpu" "gfx" "vec" "icons" "disk" "desk" "input" "image" "dex" "java" "apk" "droidraw" "droidview" "droid" "droidsql"
+
+# --- Intent and Bundle ---
+struct DIntent
+  action str
+  class_ str                                     # kz.app.Second
+  data JObj                                      # an Uri
+  kind str
+  package str
+  flags i32
+  cats str[]
+  extras JObj                                    # a Bundle
+  code i32
+end
+fn intent_of(o JObj) DIntent
+  if o.x == null
+    i = DIntent("", "", null, "", "", 0, new str[0], null, -1)
+    let p ptr = i
+    o.x = p
+  end
+  let i DIntent = view(o.x)
+  ret i
+end
+fn new_intent(t JThread) JObj = new_native(t, "android/content/Intent")
+fn component(t JThread, package str, name str) JObj
+  o = new_native(t, "android/content/ComponentName")
+  put_slot(o.f, 0, give(t, package))
+  put_slot(o.f, 1, give(t, name))
+  ret o
+end
+fn _extras(t JThread, i DIntent) JObj
+  if i.extras == null: i.extras = new_native(t, "android/os/Bundle")
+  ret i.extras
+end
+
+fn _intent(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  short = t.m.short
+  n = len(short)
+  if t.m.flags & 8 != 0
+    if t.name == "createChooser": ret ref(o)
+    ret miss(t)
+  end
+  i = intent_of(o)
+  x = obj_at(a, 1) if n > 0 and short[0] == 'L' else null
+  switch t.name
+    case "<init>"
+      if n == 0: ret 0
+      if x != null and x.cls == t.vm.text
+        i.action = x.s
+        if n > 1: i.data = obj_at(a, 2)
+        if n == 4: _class_into(i, obj_at(a, 4))
+      elif x != null and is_named(x, "android/content/Intent")
+        q = intent_of(x)
+        i.action = q.action
+        i.class_ = q.class_
+        i.data = q.data
+        i.kind = q.kind
+        i.flags = q.flags
+        i.cats = q.cats[:]
+        if q.extras != null: call_named(t, _extras(t, i), "putAll", "(Landroid/os/Bundle;)V", [ref(q.extras)])
+      elif n >= 2: _class_into(i, obj_at(a, 2))
+      ret 0
+    case "setClass"
+      _class_into(i, obj_at(a, 2))
+      ret ref(o)
+    case "setClassName"
+      i.class_ = text_at_(a, 2)
+      if starts(i.class_, "."): i.class_ = droid(t).apk.package + i.class_
+      ret ref(o)
+    case "setComponent"
+      i.class_ = text_at_(x.f, 1) if x != null else ""
+      ret ref(o)
+    case "getComponent": ret ref(component(t, droid(t).apk.package, i.class_)) if i.class_ != "" else 0
+    case "getAction": ret give(t, i.action) if i.action != "" else 0
+    case "setAction"
+      i.action = x.s if x != null else ""
+      ret ref(o)
+    case "getData": ret ref(i.data)
+    case "getDataString": ret give(t, i.data.s) if i.data != null else 0
+    case "setData", "setDataAndType"
+      i.data = x
+      if n > 1: i.kind = text_at_(a, 2)
+      ret ref(o)
+    case "getType", "resolveType": ret give(t, i.kind) if i.kind != "" and i.kind != null else 0
+    case "setType"
+      i.kind = x.s if x != null else ""
+      ret ref(o)
+    case "getScheme": ret give(t, i.data.s[:max(find(i.data.s, ":"), 0)]) if i.data != null else 0
+    case "getPackage": ret give(t, i.package) if i.package != "" else 0
+    case "setPackage"
+      i.package = x.s if x != null else ""
+      ret ref(o)
+    case "getFlags": ret i.flags
+    case "setFlags"
+      i.flags = int_at(a, 1)
+      ret ref(o)
+    case "addFlags"
+      i.flags = i.flags | int_at(a, 1)
+      ret ref(o)
+    case "addCategory"
+      push(i.cats, x.s)
+      ret ref(o)
+    case "hasCategory": ret yes(x.s in i.cats)
+    case "getCategories": ret 0
+    case "putExtra"
+      _put_value(t, _extras(t, i), text_at_(a, 1), short[1], slot(a, 2))
+      ret ref(o)
+    case "putExtras"
+      q = intent_of(x).extras if is_named(x, "android/content/Intent") else x
+      if q != null: call_named(t, _extras(t, i), "putAll", "(Landroid/os/Bundle;)V", [ref(q)])
+      ret ref(o)
+    case "getExtras": ret ref(i.extras)
+    case "hasExtra": ret yes(i.extras != null and table_find(t, table_of(i.extras), x) >= 0)
+    case "removeExtra"
+      if i.extras != null: table_remove(t, table_of(i.extras), x)
+      ret 0
+    case "resolveActivity": ret ref(component(t, droid(t).apk.package, i.class_)) if i.class_ != "" else 0
+    case "cloneFilter", "clone"
+      q = new_intent(t)
+      call_named(t, q, "<init>", "(Landroid/content/Intent;)V", [ref(o)])
+      ret ref(q)
+    case "setClipData", "replaceExtras", "setExtrasClassLoader", "addFlag", "removeFlags", "removeCategory", "putStringArrayListExtra", "putIntegerArrayListExtra", "putParcelableArrayListExtra", "putCharSequenceArrayListExtra"
+      if starts(t.name, "put"): _put_value(t, _extras(t, i), text_at_(a, 1), 'L', slot(a, 2))
+      ret ref(o)
+    case "toString": ret give(t, "Intent { act=" + i.action + " cmp=" + i.class_ + " }")
+    case "filterEquals": ret yes(i.action == intent_of(x).action and i.class_ == intent_of(x).class_)
+  end
+  if starts(t.name, "get") and ends(t.name, "Extra"): ret _get_value(t, i.extras, a)
+  ret miss(t)
+end
+fn _class_into(i DIntent, c JObj)
+  if c == null: ret
+  let k JClass = view(c.x)
+  i.class_ = java_name(k)
+end
+fn _put_value(t JThread, o JObj, key str, letter, v i64) = table_put(t, table_of(o), new_string(t.vm, key), obj_of(box_for(t, letter, v)))
+fn _get_value(t JThread, o JObj, a ptr) i64      # (key), (key, other)
+  n = len(t.m.short)
+  k = table_find(t, table_of(o), obj_at(a, 1)) if o != null else -1
+  other = slot(a, 2) if n > 1 and t.m.short[1] == t.m.gives else 0
+  if k < 0: ret other
+  x = table_of(o).values[k]
+  if t.m.gives == 'L': ret ref(x) if x != null else other
+  if x == null: ret other
+  if x.cls == t.vm.text: ret other
+  if t.m.gives == 'F' or t.m.gives == 'D' or is_box(x, "Float") or is_box(x, "Double")
+    if t.m.gives == 'F': ret float_bits(real_of_box(x))
+    if t.m.gives == 'D': ret double_bits(real_of_box(x))
+    ret int(real_of_box(x))
+  end
+  ret number_of(x)
+end
+fn _bundle(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  if t.m.flags & 8 != 0: ret miss(t)
+  m = table_of(o)
+  short = t.m.short
+  switch t.name
+    case "<init>"
+      if len(short) == 1 and short[0] == 'L' and slot(a, 1) != 0
+        q = table_of(obj_at(a, 1))
+        for i, k in q.keys: if q.live[i]: table_put(t, m, k, q.values[i])
+      end
+      ret 0
+    case "putAll"
+      q = table_of(obj_at(a, 1))
+      for i, k in q.keys: if q.live[i]: table_put(t, m, k, q.values[i])
+      ret 0
+    case "containsKey": ret yes(table_find(t, m, obj_at(a, 1)) >= 0)
+    case "remove"
+      table_remove(t, m, obj_at(a, 1))
+      ret 0
+    case "clear"
+      table_clear(m)
+      ret 0
+    case "isEmpty": ret yes(m.size == 0)
+    case "size": ret m.size
+    case "keySet": ret ref(new_list(t, live_keys(m), "java/util/Collections$View"))
+    case "get": ret _get_value(t, o, a)
+    case "setClassLoader": ret 0
+    case "toString"
+      s = "Bundle["
+      for i, k in m.keys: if m.live[i]: s = s + (", " if len(s) > 7 else "") + any_text(t, k) + "=" + any_text(t, m.values[i])
+      ret give(t, s + "]")
+  end
+  if starts(t.name, "put")
+    _put_value(t, o, text_at_(a, 1), short[1], slot(a, 2))
+    ret 0
+  end
+  if starts(t.name, "get"): ret _get_value(t, o, a)
+  ret miss(t)
+end
+fn _intent_filter(t JThread, a ptr) i64          # x: a list of actions
+  o = obj_at(a, 0)
+  l = list_of(o)
+  switch t.name
+    case "<init>": if len(t.m.short) > 0 and slot(a, 1) != 0: push(l.items, obj_at(a, 1))
+    case "addAction": push(l.items, obj_at(a, 1))
+    case "hasAction"
+      for x in l.items: if x.s == text_at_(a, 1): ret 1
+      ret 0
+    case "addCategory", "setPriority", "addDataScheme", "addDataType": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _component(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>"
+      x = obj_at(a, 1)
+      put_slot(o.f, 0, slot(a, 1) if x != null and x.cls == t.vm.text else give(t, droid(t).apk.package))
+      y = obj_at(a, 2)
+      if y != null and y.cls != t.vm.text
+        let k JClass = view(y.x)
+        put_slot(o.f, 1, give(t, java_name(k)))
+      else: put_slot(o.f, 1, slot(a, 2))
+      ret 0
+    case "getPackageName": ret slot(o.f, 0)
+    case "getClassName": ret slot(o.f, 1)
+    case "getShortClassName": ret slot(o.f, 1)
+    case "flattenToString", "flattenToShortString", "toString": ret give(t, text_at_(o.f, 0) + "/" + text_at_(o.f, 1))
+  end
+  ret miss(t)
+end
+fn outside_intent(t JThread, i DIntent) bool     # what the system itself can do with it
+  g = droid(t)
+  s = i.data.s if i.data != null else ""
+  switch i.action
+    case "android.intent.action.VIEW", "android.intent.action.DIAL", "android.intent.action.CALL", "android.intent.action.SENDTO"
+      if starts(s, "file:")
+        open_path(disk_path(s[7:]))
+        ret true
+      end
+      toast(label_of(g.apk), "Бағдарлама мынаны ашқысы келді, бірақ бұл жүйеде әзірге желі жоқ: " + s, g.icon)
+      ret true
+    case "android.intent.action.SEND"
+      x = i.extras
+      k = table_find(t, table_of(x), new_string(t.vm, "android.intent.extra.TEXT")) if x != null else -1
+      if k >= 0
+        clipboard = any_text(t, table_of(x).values[k])
+        toast_of(t, "Мәтін алмасу буферіне көшірілді")
+        ret true
+      end
+      toast_of(t, "Бөлісетін бағдарлама жоқ")
+      ret true
+    case "android.settings.SETTINGS", "android.settings.APPLICATION_DETAILS_SETTINGS", "android.settings.WIFI_SETTINGS", "android.settings.action.MANAGE_OVERLAY_PERMISSION", "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS", "android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "android.settings.ACCESSIBILITY_SETTINGS", "android.settings.USAGE_ACCESS_SETTINGS"
+      toast_of(t, "Бұл баптаулар бұл жүйеде жоқ")
+      ret true
+  end
+  ret false
+end
+
+fn _uri(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  if t.m.flags & 8 != 0
+    switch t.name
+      case "parse", "fromFile"
+        n = new_native(t, "android/net/Uri")
+        n.s = o.s if t.name == "parse" else "file://" + o.s
+        ret ref(n)
+      case "encode", "decode": ret call_static(t, "java/net/URLEncoder" if t.name == "encode" else "java/net/URLDecoder", t.name, [slot(a, 0), give(t, "UTF-8")], "LL")
+      case "withAppendedPath"
+        n = new_native(t, "android/net/Uri")
+        n.s = o.s + "/" + text_at_(a, 1)
+        ret ref(n)
+    end
+    ret miss(t)
+  end
+  s = o.s
+  c = find(s, ":")
+  rest = s[c + 1:]
+  host = ""
+  if starts(rest, "//")
+    rest = rest[2:]
+    k = 0
+    while k < len(rest) and rest[k] != '/' and rest[k] != '?' and rest[k] != '#': k += 1
+    host = rest[:k]
+    rest = rest[k:]
+  end
+  part = ""
+  k = find(rest, "#")
+  if k >= 0
+    part = rest[k + 1:]
+    rest = rest[:k]
+  end
+  ask_ = ""
+  k = find(rest, "?")
+  if k >= 0
+    ask_ = rest[k + 1:]
+    rest = rest[:k]
+  end
+  switch t.name
+    case "toString": ret give(t, s)
+    case "getScheme": ret give(t, s[:c]) if c > 0 else 0
+    case "getHost", "getAuthority": ret give(t, host) if host != "" else 0
+    case "getPath", "getEncodedPath": ret give(t, rest)
+    case "getLastPathSegment": ret give(t, rest[find_last(rest, "/") + 1:])
+    case "getQuery", "getEncodedQuery": ret give(t, ask_) if ask_ != "" else 0
+    case "getFragment": ret give(t, part) if part != "" else 0
+    case "getSchemeSpecificPart": ret give(t, s[c + 1:])
+    case "getPathSegments": ret ref(new_list(t, [new_string(t.vm, x) for x in split(rest, "/") if x != ""]))
+    case "getQueryParameter"
+      for x in split(ask_, "&"): if starts(x, text_at_(a, 1) + "="): ret call_static(t, "java/net/URLDecoder", "decode", [give(t, x[len(text_at_(a, 1)) + 1:]), give(t, "UTF-8")], "LL")
+      ret 0
+    case "equals": ret yes(obj_at(a, 1) != null and obj_at(a, 1).s == s)
+    case "hashCode": ret hash_text(o)
+    case "buildUpon"
+      n = new_native(t, "android/net/Uri$Builder")
+      n.s = s
+      ret ref(n)
+  end
+  ret miss(t)
+end
+fn _uri_builder(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  if o.s == null: o.s = ""
+  switch t.name
+    case "<init>": ret 0
+    case "scheme": o.s = text_at_(a, 1) + "://" + o.s
+    case "authority", "encodedAuthority": o.s = o.s + text_at_(a, 1)
+    case "path", "appendPath", "appendEncodedPath": o.s = o.s + ("" if starts(text_at_(a, 1), "/") else "/") + text_at_(a, 1)
+    case "appendQueryParameter": o.s = o.s + ("&" if find(o.s, "?") >= 0 else "?") + text_at_(a, 1) + "=" + obj_of(call_static(t, "java/net/URLEncoder", "encode", [slot(a, 2), give(t, "UTF-8")], "LL")).s
+    case "fragment": o.s = o.s + "#" + text_at_(a, 1)
+    case "build", "toString"
+      if t.name == "toString": ret give(t, o.s)
+      n = new_native(t, "android/net/Uri")
+      n.s = o.s
+      ret ref(n)
+    else: ret miss(t)
+  end
+  ret ref(o)
+end
+fn uri_data(t JThread, uri JObj) str
+  s = uri.s
+  if starts(s, "file:///android_asset/"): ret droid(t).apk.asset(s[22:])
+  if starts(s, "file://"): ret read_all(disk_path(s[7:]))
+  if starts(s, "/"): ret read_all(disk_path(s))
+  if starts(s, "android.resource://")
+    id = int(plain_number(s[find_last(s, "/") + 1:]))
+    v = resource(droid(t).apk, id)
+    if v != null and v.kind == 3: ret unzip_file(droid(t).apk, v.text)
+  end
+  ret null
+end
+
+# --- Context ---
+fn resources(t JThread) JObj
+  g = droid(t)
+  if g.resources == null: g.resources = new_native(t, "android/content/res/Resources")
+  ret g.resources
+end
+
+fn _service_of(t JThread, name str) JObj         # getSystemService
+  g = droid(t)
+  o = g.prefs.get("service " + name, null)
+  if o == null
+    kind = ""
+    for x in ["layout_inflater android/view/LayoutInflater", "window android/view/WindowManager", "activity android/app/ActivityManager", "notification android/app/NotificationManager", "clipboard android/content/ClipboardManager", "input_method android/view/inputmethod/InputMethodManager",
+              "vibrator android/os/Vibrator", "audio android/media/AudioManager", "sensor android/hardware/SensorManager", "connectivity android/net/ConnectivityManager", "wifi android/net/wifi/WifiManager", "location android/location/LocationManager", "power android/os/PowerManager",
+              "alarm android/app/AlarmManager", "phone android/telephony/TelephonyManager", "keyguard android/app/KeyguardManager", "batterymanager android/os/BatteryManager", "storage android/os/storage/StorageManager", "jobscheduler android/app/job/JobScheduler", "display android/hardware/display/DisplayManager",
+              "uimode android/app/UiModeManager", "usagestats android/app/usage/UsageStatsManager", "device_policy android/app/admin/DevicePolicyManager", "bluetooth android/bluetooth/BluetoothManager", "camera android/hardware/camera2/CameraManager", "download android/app/DownloadManager", "accessibility android/view/accessibility/AccessibilityManager"]
+      p = split(x, " ")
+      if p[0] == name or "L" + p[1] + ";" == name: kind = p[1]
+    end
+    if kind == "": ret null
+    o = new_native(t, kind)
+    g.prefs.set("service " + name, o)
+  end
+  ret o
+end
+
+fn _path_object(t JThread, path str) JObj        # a java.io.File; the folder is made
+  o = new_native(t, "java/io/File")
+  o.s = path
+  call_named(t, o, "mkdirs", "()Z", new i64[0])
+  ret o
+end
+
+fn _context(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  g = droid(t)
+  k = g.apk
+  short = t.m.short
+  n = len(short)
+  if t.m.flags & 8 != 0: ret miss(t)
+  x = obj_at(a, 1) if n > 0 and short[0] == 'L' else null
+  s = screen_of(o)
+  theme = s.theme if s != null else g.theme
+  switch t.name
+    case "<init>", "attachBaseContext", "onCreate", "onTerminate", "onConfigurationChanged", "onLowMemory", "onTrimMemory", "registerActivityLifecycleCallbacks", "unregisterActivityLifecycleCallbacks", "registerComponentCallbacks", "unregisterComponentCallbacks": ret 0
+    case "getApplicationContext", "getApplication", "getBaseContext", "createDeviceProtectedStorageContext", "createConfigurationContext", "createPackageContext": ret ref(g.context if g.context != null else o)
+    case "getResources": ret ref(resources(t))
+    case "getString", "getText", "getColor", "getDrawable", "getColorStateList", "getDimension"
+      a2 = alloc(n * 8 + 8)
+      for i in n: put_slot(a2, i + 1, slot(a, i + 1))
+      put_slot(a2, 0, ref(resources(t)))
+      ret _resources(t, a2)
+    case "getAssets": ret ref(new_native(t, "android/content/res/AssetManager"))
+    case "getPackageName", "getOpPackageName", "getBasePackageName": ret give(t, k.package)
+    case "getPackageManager": ret ref(new_native(t, "android/content/pm/PackageManager"))
+    case "getApplicationInfo": ret ref(_app_info(t))
+    case "getClassLoader": ret ref(new_native(t, "java/lang/ClassLoader"))
+    case "getContentResolver": ret ref(new_native(t, "android/content/ContentResolver"))
+    case "getMainLooper": ret ref(looper_object(t, g.looper))
+    case "getMainExecutor": ret ref(new_native(t, "android/os/Handler$Executor"))
+    case "getTheme"
+      q = new_native(t, "android/content/res/Resources$Theme")
+      let p ptr = theme
+      q.x = p
+      ret ref(q)
+    case "setTheme"
+      if s != null
+        s.theme = read_theme(k, int_at(a, 1))
+        s.bar = s.theme.bar
+        g.theme = s.theme
+        g.dark = s.theme.dark
+        dv(s.root).back = drawable_from(t, s.theme, RVal(2, 0x01010054, null))
+        s.bar_color = color_of(k, s.theme, RVal(2, 0x01010433, null), 0xFF3F51B5)
+      end
+      ret 0
+    case "obtainStyledAttributes"
+      i = 1
+      let tag Tag = null
+      let ids JObj = null
+      style = 0
+      from = 0
+      if short[0] == 'I'                         # (style, attrs)
+        style = int_at(a, 1)
+        ids = obj_at(a, 2)
+      elif x != null and x.cls.name == "[I": ids = x
+      else
+        tag = tag_of(x)
+        ids = obj_at(a, 2)
+        if n > 2: from = int_at(a, 3)
+        if n > 3: style = int_at(a, 4)
+      end
+      ret ref(_typed(t, theme, tag, ids, from, style))
+    case "getSystemService"
+      if x == null: ret 0
+      if x.cls == t.vm.text: ret ref(_service_of(t, x.s))
+      let c JClass = view(x.x)
+      ret ref(_service_of(t, c.name))
+    case "getSystemServiceName": ret 0
+    case "startActivity", "startActivityIfNeeded"
+      start_soon(t, x, -1)
+      ret 1
+    case "startActivities"
+      for q in items_of(t, x): start_soon(t, q, -1)
+      ret 0
+    case "startService", "startForegroundService"
+      post_act(g, 0, _start_wish, x)
+      ret ref(component(t, k.package, intent_of(x).class_))
+    case "stopService"
+      c = intent_of(x).class_
+      q = g.services.get(c, null)
+      if q == null: ret 0
+      post_act(g, 0, _stop_wish, q)
+      ret 1
+    case "bindService"
+      q = new_native(t, "android/content/Bound")
+      put_slot(q.f, 0, ref(x))
+      put_slot(q.f, 1, slot(a, 2))
+      post_act(g, 0, _bind_wish, q)
+      ret yes(t.vm.defs.get("L" + replace(intent_of(x).class_, ".", "/") + ";", -1) >= 0)
+    case "unbindService": ret 0
+    case "sendBroadcast", "sendOrderedBroadcast", "sendStickyBroadcast"
+      post_act(g, 0, _tell_receivers, x)
+      ret 0
+    case "registerReceiver"
+      if slot(a, 2) != 0
+        f = list_of(obj_at(a, 2)).items
+        if x != null
+          push(g.receivers, x)
+          push(g.filters, obj_at(a, 2))
+        end
+        for y in f: if y.s == "android.intent.action.BATTERY_CHANGED": ret ref(_battery(t))
+      end
+      ret 0
+    case "unregisterReceiver"
+      f = new JObj[0]
+      r = new JObj[0]
+      for i, y in g.receivers
+        if y == x: continue
+        push(r, y)
+        push(f, g.filters[i])
+      end
+      g.receivers = r
+      g.filters = f
+      ret 0
+    case "checkSelfPermission", "checkCallingOrSelfPermission", "checkPermission", "checkCallingPermission": ret 0
+    case "enforceCallingOrSelfPermission": ret 0
+    case "getSharedPreferences": ret ref(preferences(t, x.s if x != null else "default"))
+    case "deleteSharedPreferences"
+      g.prefs.remove(x.s)
+      delete_path(disk_path(g.places + "/shared_prefs/" + x.s + ".xml"))
+      ret 1
+    case "getFilesDir", "getNoBackupFilesDir": ret ref(_path_object(t, g.places + "/files"))
+    case "getCacheDir", "getCodeCacheDir": ret ref(_path_object(t, g.places + "/cache"))
+    case "getDataDir": ret ref(_path_object(t, g.places))
+    case "getDir": ret ref(_path_object(t, g.places + "/app_" + x.s))
+    case "getExternalFilesDir", "getExternalCacheDir", "getObbDir": ret ref(_path_object(t, "/sdcard/Android/data/" + k.package + ("/files" if t.name == "getExternalFilesDir" else "/cache") + ("/" + x.s if x != null else "")))
+    case "getExternalFilesDirs", "getExternalCacheDirs": ret ref(new_items(t.vm, [_path_object(t, "/sdcard/Android/data/" + k.package + "/files")], "Ljava/io/File;"))
+    case "getFileStreamPath", "getDatabasePath"
+      q = new_native(t, "java/io/File")
+      _path_object(t, g.places + ("/files" if t.name == "getFileStreamPath" else "/databases"))
+      q.s = g.places + ("/files/" if t.name == "getFileStreamPath" else "/databases/") + x.s
+      ret ref(q)
+    case "openFileInput": ret ref(make(t, "Ljava/io/FileInputStream;", "(Ljava/lang/String;)V", [give(t, g.places + "/files/" + x.s)]))
+    case "openFileOutput"
+      _path_object(t, g.places + "/files")
+      ret ref(make(t, "Ljava/io/FileOutputStream;", "(Ljava/lang/String;Z)V", [give(t, g.places + "/files/" + x.s), yes(int_at(a, 2) & 0x8000 != 0)]))
+    case "deleteFile": ret yes(delete_path(disk_path(g.places + "/files/" + x.s)))
+    case "fileList"
+      f = list_folder(disk_path(g.places + "/files"))
+      ret ref(new_items(t.vm, [new_string(t.vm, y.name) for y in f] if f != null else new JObj[0], "Ljava/lang/String;"))
+    case "openOrCreateDatabase", "deleteDatabase", "databaseList": ret open_database_(t, a)
+    case "isRestricted", "isDeviceProtectedStorage", "isUiContext": ret 0
+    case "getDisplay": ret ref(new_native(t, "android/view/Display"))
+    case "getAttributionTag", "getWallpaper", "grantUriPermission", "revokeUriPermission": ret 0
+    # --- a Service ---
+    case "onStartCommand"
+      call_named(t, o, "onStart", "(Landroid/content/Intent;I)V", [slot(a, 1), slot(a, 3)])
+      ret 1
+    case "onStart", "onDestroy", "onBind", "onRebind", "onUnbind", "onTaskRemoved", "onHandleIntent", "setIntentRedelivery": ret 0
+    case "startForeground", "stopForeground": ret 0
+    case "stopSelf", "stopSelfResult"
+      post_act(g, 0, _stop_wish, o)
+      ret 1
+    case "toString": ret give(t, java_name(o.cls) + "@1")
+  end
+  ret miss(t)
+end
+
+# --- services of the program ---
+fn _service_object(g DApp, name str) JObj
+  t = g.main
+  o = g.services.get(name, null)
+  if o != null: ret o
+  cls = "L" + replace(name, ".", "/") + ";"
+  if t.vm.defs.get(cls, -1) < 0: ret null
+  o = make(t, cls, "()V", new i64[0])
+  if t.thrown != null: ret null
+  g.services.set(name, o)
+  call_named(t, o, "onCreate", "()V", new i64[0])
+  ret o if t.thrown == null else null
+end
+fn _start_wish(g DApp, x JObj)
+  t = g.main
+  name = intent_of(x).class_
+  o = _service_object(g, name)
+  if o == null: ret
+  g.notes += 1
+  if is_named(o, "android/app/IntentService")
+    h = new_native(t, "java/lang/Thread")
+    r = new_native(t, "android/app/IntentService$Work")
+    put_slot(r.f, 0, ref(o))
+    put_slot(r.f, 1, ref(x))
+    put_slot(h.f, 0, ref(r))
+    start_thread(t, h)
+    ret
+  end
+  call_named(t, o, "onStartCommand", "(Landroid/content/Intent;II)I", [ref(x), 0, i64(g.notes)])
+end
+fn _intent_work(t JThread, a ptr) i64
+  if t.name != "run": ret miss(t)
+  o = obj_at(a, 0)
+  call_named(t, obj_at(o.f, 0), "onHandleIntent", "(Landroid/content/Intent;)V", [slot(o.f, 1)])
+  if t.thrown == null: post_act(droid(t), 0, _stop_wish, obj_at(o.f, 0))
+  ret 0
+end
+fn _stop_wish(g DApp, o JObj)
+  for name, x in g.services
+    if x == o
+      g.services.remove(name)
+      call_named(g.main, o, "onDestroy", "()V", new i64[0])
+      ret
+    end
+  end
+end
+fn _bind_wish(g DApp, q JObj)
+  t = g.main
+  x = obj_at(q.f, 0)
+  o = _service_object(g, intent_of(x).class_)
+  if o == null: ret
+  let b i64 = call_named(t, o, "onBind", "(Landroid/content/Intent;)Landroid/os/IBinder;", [ref(x)])
+  if b != 0 and t.thrown == null: call_named(t, obj_at(q.f, 1), "onServiceConnected", "(Landroid/content/ComponentName;Landroid/os/IBinder;)V", [ref(component(t, g.apk.package, java_name(o.cls))), b])
+end
+fn _tell_receivers(g DApp, x JObj)
+  t = g.main
+  i = intent_of(x)
+  ctx = app_context(t)
+  list = g.receivers[:]
+  for j, r in list
+    if t.thrown != null: ret
+    if j >= len(g.filters): break
+    on = false
+    for y in list_of(g.filters[j]).items: if y.s == i.action: on = true
+    if on: call_named(t, r, "onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V", [ref(ctx), ref(x)])
+  end
+  name = i.class_
+  if name != "" and t.vm.defs.get("L" + replace(name, ".", "/") + ";", -1) >= 0
+    r = make(t, "L" + replace(name, ".", "/") + ";", "()V", new i64[0])
+    if t.thrown == null: call_named(t, r, "onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V", [ref(ctx), ref(x)])
+  end
+end
+fn _battery(t JThread) JObj
+  o = new_intent(t)
+  intent_of(o).action = "android.intent.action.BATTERY_CHANGED"
+  x = _extras(t, intent_of(o))
+  for p in ["level 100", "scale 100", "status 5", "plugged 1", "health 2", "temperature 250", "voltage 4200"]: _put_value(t, x, split(p, " ")[0], 'I', int(split(p, " ")[1]))
+  _put_value(t, x, "present", 'Z', 1)
+  _put_value(t, x, "technology", 'L', give(t, "Li-ion"))
+  ret o
+end
+fn _receiver(t JThread, a ptr) i64
+  switch t.name
+    case "<init>", "onReceive", "abortBroadcast", "setResultCode", "setResultData", "getResultCode", "getResultData", "isOrderedBroadcast": ret 0
+    case "goAsync": ret ref(new_native(t, "android/content/BroadcastReceiver$PendingResult"))
+  end
+  ret miss(t)
+end
+
+# --- resources ---
+fn _no_resource(t JThread, id) i64
+  throw_new(t, "android/content/res/Resources$NotFoundException", "Resource ID #0x" + lower(hex64(id & 0xFFFFFFFF)))
+  ret 0
+end
+fn _resources(t JThread, a ptr) i64
+  g = droid(t)
+  k = g.apk
+  m = g.theme
+  short = t.m.short
+  n = len(short)
+  if t.m.flags & 8 != 0: ret ref(resources(t)) if t.name == "getSystem" else miss(t)
+  id = int_at(a, 1) if n > 0 and short[0] == 'I' else 0
+  let v RVal = null
+  if id != 0: v = settled(k, m, RVal(1, id, null))
+  switch t.name
+    case "getString", "getText"
+      s = text_from(k, m, v)
+      if s == null or v != null and v.kind == 1: ret slot(a, 2) if n == 2 and short[1] == 'L' and t.name == "getText" else _no_resource(t, id)
+      if n == 2 and t.name == "getString": s = java_format(t, s, items_of(t, obj_at(a, 2)))
+      ret give(t, s)
+    case "getColor"
+      if v == null: ret _no_resource(t, id)
+      ret color_of(k, m, v)
+    case "getColorStateList": ret ref(new_colors(t, shades_of(k, m, v)))
+    case "getDrawable", "getDrawableForDensity": ret ref(drawable_from(t, m, RVal(1, id, null)))
+    case "getDimension", "getDimensionPixelSize", "getDimensionPixelOffset"
+      if v == null or v.kind == 1: ret _no_resource(t, id)
+      if t.name == "getDimension": ret give_real(size_from(v))
+      ret int(size_from(v) + (0.5 if t.name == "getDimensionPixelSize" else 0.0))
+    case "getInteger": ret v.data if v != null else _no_resource(t, id)
+    case "getBoolean": ret yes(v.data != 0) if v != null else _no_resource(t, id)
+    case "getFloat": ret give_real(number_in(v)) if v != null else _no_resource(t, id)
+    case "getFraction": ret give_real(number_in(v))
+    case "getStringArray", "getTextArray": ret ref(new_items(t.vm, [new_string(t.vm, s) for s in text_array(g, id)], "Ljava/lang/String;" if t.name == "getStringArray" else "Ljava/lang/CharSequence;"))
+    case "getIntArray"
+      b = bag(k, id)
+      if b == null: ret _no_resource(t, id)
+      o = new_array_of(find_class(t.vm, "[I"), len(b.vals))
+      for i, x in b.vals: store(o.f + i * 4, settled(k, m, x).data)
+      ret ref(o)
+    case "obtainTypedArray"
+      b = bag(k, id)
+      if b == null: ret _no_resource(t, id)
+      ret ref(_typed_array(t, m, b.vals))
+    case "getQuantityString", "getQuantityText"
+      b = bag(k, id)
+      if b == null: ret _no_resource(t, id)
+      let one RVal = null
+      let other RVal = null
+      for i, x in b.names                        # 0x01000004 other, 0x01000006 one
+        if x == 0x01000004: other = b.vals[i]
+        if x == 0x01000006: one = b.vals[i]
+      end
+      s = text_from(k, m, one if int_at(a, 2) == 1 and one != null else other)
+      if n > 2: s = java_format(t, s, items_of(t, obj_at(a, 3)))
+      ret give(t, s)
+    case "getIdentifier"
+      name = text_at_(a, 1)
+      kind = text_at_(a, 2) if slot(a, 2) != 0 else ""
+      if find(name, ":") >= 0: name = name[find(name, ":") + 1:]
+      if find(name, "/") < 0: name = kind + "/" + name
+      if slot(a, 3) != 0 and text_at_(a, 3) == "android": ret system_number(name)
+      ret resource_number(k, name)
+    case "getResourceName": ret give(t, (k.package if id >> 24 & 255 != 1 else "android") + ":" + (resource_name(k, id) if id >> 24 & 255 != 1 else system_name(id)))
+    case "getResourceEntryName", "getResourceTypeName"
+      s = resource_name(k, id) if id >> 24 & 255 != 1 else system_name(id)
+      i = find(s, "/")
+      ret give(t, s[i + 1:] if t.name == "getResourceEntryName" else s[:i])
+    case "getResourcePackageName": ret give(t, k.package)
+    case "openRawResource"
+      if v == null or v.kind != 3: ret _no_resource(t, id)
+      ret ref(new_input(t, unzip_file(k, v.text)))
+    case "getXml", "getLayout", "getAnimation"
+      if v == null: ret _no_resource(t, id)
+      ret ref(attrs_of(t, k.xml_of(v.text)))
+    case "getDisplayMetrics": ret ref(_metrics(t, new_native(t, "android/util/DisplayMetrics")))
+    case "getConfiguration"
+      o = new_native(t, "android/content/res/Configuration")
+      put_field(o, "orientation", 1)
+      put_field(o, "screenWidthDp", 360)
+      put_field(o, "screenHeightDp", g.low)
+      put_field(o, "smallestScreenWidthDp", 360)
+      put_field(o, "densityDpi", 160)
+      put_field(o, "fontScale", float_bits(1.0))
+      put_field(o, "screenLayout", 2)
+      put_field(o, "uiMode", 0x11)
+      put_field(o, "locale", java_static(t, find_class(t.vm, "Ljava/util/Locale;"), "kk", "Ljava/util/Locale;"))
+      ret ref(o)
+    case "getAssets": ret ref(new_native(t, "android/content/res/AssetManager"))
+    case "getValue"
+      if v != null: _into_typed_value(t, obj_at(a, 2), v)
+      ret 0
+    case "getFont": ret ref(constant(t, "android/graphics/Typeface", "DEFAULT"))
+    case "newTheme"
+      q = new_native(t, "android/content/res/Resources$Theme")
+      let p ptr = m
+      q.x = p
+      ret ref(q)
+    case "obtainAttributes": ret ref(_typed(t, m, tag_of(obj_at(a, 1)), obj_at(a, 2), 0, 0))
+    case "updateConfiguration", "flushLayoutCache": ret 0
+  end
+  ret miss(t)
+end
+fn _metrics(t JThread, o JObj) JObj
+  g = droid(t)
+  put_field(o, "widthPixels", g.window.width)
+  put_field(o, "heightPixels", g.low)
+  put_field(o, "density", float_bits(1.0))
+  put_field(o, "scaledDensity", float_bits(1.0))
+  put_field(o, "densityDpi", 160)
+  put_field(o, "xdpi", float_bits(160.0))
+  put_field(o, "ydpi", float_bits(160.0))
+  ret o
+end
+fn _into_typed_value(t JThread, o JObj, v RVal)
+  put_field(o, "type", v.kind)
+  put_field(o, "data", v.data)
+  if v.kind == 3: put_field(o, "string", give(t, v.text))
+  if v.kind == 3 or v.kind == 1: put_field(o, "resourceId", v.data)
+end
+fn _typed_value(t JThread, a ptr) i64
+  switch t.name
+    case "applyDimension"
+      x = float_at(a, 1)
+      switch int_at(a, 0)
+        case 3: x = x * 160.0 / 72.0
+        case 4: x = x * 160.0
+        case 5: x = x * 160.0 / 25.4
+      end
+      ret give_real(x)
+    case "complexToDimension", "complexToDimensionPixelSize"
+      x = size_from(RVal(5, int_at(a, 0), null))
+      ret give_real(x) if t.name == "complexToDimension" else int(x + 0.5)
+    case "getDimension": ret give_real(size_from(RVal(5, int(field(obj_at(a, 0), "data")), null)))
+  end
+  ret miss(t)
+end
+fn _theme(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  let m Theme = view(o.x)
+  k = droid(t).apk
+  switch t.name
+    case "resolveAttribute"
+      v = theme_value(k, m, int_at(a, 1))
+      if v == null: ret 0
+      w = settled(k, m, v) if int_at(a, 3) != 0 else v
+      if w == null: ret 0
+      _into_typed_value(t, obj_at(a, 2), w)
+      if v.kind == 1: put_field(obj_at(a, 2), "resourceId", v.data)
+      ret 1
+    case "obtainStyledAttributes"
+      if t.m.short[0] == 'I': ret ref(_typed(t, m, null, obj_at(a, 2), 0, int_at(a, 1)))
+      if len(t.m.short) == 1: ret ref(_typed(t, m, null, obj_at(a, 1), 0, 0))
+      ret ref(_typed(t, m, tag_of(obj_at(a, 1)), obj_at(a, 2), int_at(a, 3), int_at(a, 4)))
+    case "applyStyle"
+      n = read_theme(k, int_at(a, 1))
+      for q, v in n.vals: if int_at(a, 2) != 0 or m.vals.get(q, null) == null: m.vals.set(q, v)
+      ret 0
+    case "getResources": ret ref(resources(t))
+    case "setTo": ret 0
+  end
+  ret miss(t)
+end
+
+struct DTyped
+  vals RVal[]
+  theme Theme
+end
+fn _typed_array(t JThread, m Theme, vals RVal[]) JObj
+  o = new_native(t, "android/content/res/TypedArray")
+  d = DTyped(vals, m)
+  let p ptr = d
+  o.x = p
+  ret o
+end
+fn _style_value(k Apk, id, want, deep) RVal
+  b = bag(k, id) if id != 0 and deep < 20 and id >> 24 & 255 != 1 else null
+  if b == null: ret null
+  for i, x in b.names: if x == want: ret b.vals[i]
+  ret _style_value(k, b.parent, want, deep + 1)
+end
+fn _typed(t JThread, m Theme, x Tag, ids JObj, from, style) JObj
+  k = droid(t).apk
+  own = attr(x, "style") if x != null else null
+  if own != null and own.kind == 2: own = theme_value(k, m, own.data)
+  base = theme_value(k, m, from) if from != 0 else null
+  out = new RVal[ids.n]
+  for i in ids.n
+    want = load(ids.f + i * 4)
+    let v RVal = null
+    if x != null: for j, id in x.ids: if id == want and id != 0: v = x.vals[j]
+    if v == null and own != null: v = _style_value(k, own.data, want, 0)
+    if v == null and base != null: v = _style_value(k, base.data, want, 0)
+    if v == null and style != 0: v = _style_value(k, style, want, 0)
+    if v == null: v = theme_value(k, m, want)
+    out[i] = v
+  end
+  ret _typed_array(t, m, out)
+end
+fn _typed_get(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  let d DTyped = view(o.x)
+  g = droid(t)
+  k = g.apk
+  n = len(t.m.short)
+  switch t.name
+    case "recycle", "close": ret 0
+    case "length": ret len(d.vals)
+    case "getIndexCount"
+      c = 0
+      for v in d.vals: if v != null: c += 1
+      ret c
+    case "getIndex"
+      c = int_at(a, 1)
+      for i, v in d.vals
+        if v == null: continue
+        if c == 0: ret i
+        c -= 1
+      end
+      ret 0
+    case "getResources": ret ref(resources(t))
+    case "getPositionDescription": ret give(t, "")
+  end
+  i = int_at(a, 1)
+  raw = d.vals[i] if i >= 0 and i < len(d.vals) else null
+  v = settled(k, d.theme, raw)
+  other = slot(a, 2) if n > 1 else 0
+  switch t.name
+    case "hasValue", "hasValueOrEmpty": ret yes(v != null)
+    case "getString", "getText", "getNonResourceString": ret give(t, text_from(k, d.theme, v))
+    case "getColor": ret color_of(k, d.theme, v) if v != null else other
+    case "getColorStateList": ret ref(new_colors(t, shades_of(k, d.theme, v)))
+    case "getInt", "getInteger": ret v.data if v != null and v.kind >= 16 else int(number_in(v)) if v != null and v.kind == 4 else other
+    case "getBoolean": ret yes(v.data != 0) if v != null else other
+    case "getFloat": ret give_real(number_in(v)) if v != null else other
+    case "getFraction": ret give_real(number_in(v)) if v != null else slot(a, 4)
+    case "getDimension": ret give_real(size_from(v)) if v != null and v.kind == 5 else other
+    case "getDimensionPixelSize", "getDimensionPixelOffset": ret int(size_from(v) + 0.5) if v != null and v.kind == 5 else other
+    case "getLayoutDimension": ret int(size_from(v) + 0.5) if v != null and v.kind == 5 else v.data if v != null else other if t.m.short[1] == 'I' else 0
+    case "getDrawable": ret ref(drawable_from(t, d.theme, raw)) if raw != null else 0
+    case "getResourceId", "getThemeAttributeId"
+      let r RVal = raw
+      if r != null and r.kind == 2: r = theme_value(k, d.theme, r.data)
+      ret r.data if r != null and (r.kind == 1 or r.kind == 3 and r.data != 0) else other
+    case "getTextArray": ret ref(new_items(t.vm, [new_string(t.vm, s) for s in text_array(g, raw.data)], "Ljava/lang/CharSequence;")) if raw != null else 0
+    case "getType": ret v.kind if v != null else 0
+    case "peekValue"
+      if v == null: ret 0
+      q = new_native(t, "android/util/TypedValue")
+      _into_typed_value(t, q, v)
+      ret ref(q)
+    case "getValue"
+      if v == null: ret 0
+      _into_typed_value(t, obj_at(a, 2), v)
+      ret 1
+    case "getFont": ret 0
+  end
+  ret miss(t)
+end
+
+fn _assets(t JThread, a ptr) i64
+  k = droid(t).apk
+  switch t.name
+    case "open"
+      d = k.asset(text_at_(a, 1))
+      if d == null
+        throw_new(t, "java/io/FileNotFoundException", text_at_(a, 1))
+        ret 0
+      end
+      ret ref(new_input(t, d))
+    case "list"
+      at = "assets/" + text_at_(a, 1)
+      if not ends(at, "/"): at = at + "/"
+      out = new str[0]
+      for f in k.files
+        if not starts(f, at): continue
+        s = f[len(at):]
+        if find(s, "/") >= 0: s = s[:find(s, "/")]
+        if s != "" and not (s in out): push(out, s)
+      end
+      ret ref(new_items(t.vm, [new_string(t.vm, s) for s in out], "Ljava/lang/String;"))
+    case "close": ret 0
+  end
+  ret miss(t)
+end
+
+# --- SharedPreferences: C:\Android\data\data\<program>\shared_prefs\<name>.xml ---
+fn preferences(t JThread, name str) JObj
+  g = droid(t)
+  o = g.prefs.get(name, null)
+  if o != null: ret o
+  o = new_native(t, "android/content/SharedPreferences$Of")
+  o.s = name
+  g.prefs.set(name, o)
+  d = read_all(disk_path(g.places + "/shared_prefs/" + name + ".xml"))
+  if d != null: _read_prefs(t, table_of(o), d)
+  ret o
+end
+fn _plain_xml(s str) str = replace(replace(replace(replace(replace(replace(s, "&quot;", "\""), "&apos;", "'"), "&lt;", "<"), "&gt;", ">"), "&#10;", "\n"), "&amp;", "&")
+fn _safe_xml(s str) str = replace(replace(replace(replace(replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;"), "\n", "&#10;")
+fn _in_quotes(s str, name str) str
+  i = find(s, " " + name + "=\"")
+  if i < 0: ret ""
+  r = s[i + len(name) + 3:]
+  ret _plain_xml(r[:max(find(r, "\""), 0)])
+end
+fn _read_prefs(t JThread, m JTable, d str)
+  i = 0
+  let many JObj = null
+  while i < len(d)
+    if d[i] != '<'
+      i += 1
+      continue
+    end
+    e = i + find(d[i:], ">")
+    if e < i: ret
+    tag = d[i + 1:e]
+    name = _in_quotes(tag, "name")
+    key = new_string(t.vm, name)
+    inside = d[e + 1:]
+    inside = inside[:max(find(inside, "<"), 0)]
+    val = _in_quotes(tag, "value")
+    if starts(tag, "string") and many != null and name == "": call_named(t, many, "add", "(Ljava/lang/Object;)Z", [give(t, _plain_xml(inside))])
+    elif starts(tag, "string"): table_put(t, m, key, new_string(t.vm, _plain_xml(inside)))
+    elif starts(tag, "int"): table_put(t, m, key, boxed(t, "Integer", int(plain_number(val))))
+    elif starts(tag, "long"): table_put(t, m, key, boxed(t, "Long", _long_text(val)))
+    elif starts(tag, "boolean"): table_put(t, m, key, boxed(t, "Boolean", yes(val == "true")))
+    elif starts(tag, "float"): table_put(t, m, key, boxed(t, "Float", float_bits(plain_number(val))))
+    elif starts(tag, "set")
+      many = new_native(t, "java/util/HashSet")
+      table_put(t, m, key, many)
+    elif starts(tag, "/set"): many = null
+    i = e + 1
+  end
+end
+fn _long_text(s str) i64
+  let v i64 = 0
+  for i in len(s): if s[i] >= '0' and s[i] <= '9': v = v * 10 + s[i] - '0'
+  ret -v if starts(s, "-") else v
+end
+fn _write_prefs(t JThread, o JObj)
+  m = table_of(o)
+  s = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n"
+  for i, k in m.keys
+    if not m.live[i]: continue
+    v = m.values[i]
+    name = " name=\"" + _safe_xml(k.s) + "\""
+    if v == null: continue
+    if v.cls == t.vm.text: s = s + "    <string" + name + ">" + _safe_xml(v.s) + "</string>\n"
+    elif is_named(v, "java/util/Collection")
+      s = s + "    <set" + name + ">\n"
+      for x in items_of(t, v): s = s + "        <string>" + _safe_xml(any_text(t, x)) + "</string>\n"
+      s = s + "    </set>\n"
+    else
+      kind = "int" if is_box(v, "Integer") else "long" if is_box(v, "Long") else "boolean" if is_box(v, "Boolean") else "float"
+      s = s + "    <" + kind + name + " value=\"" + any_text(t, v) + "\" />\n"
+    end
+  end
+  g = droid(t)
+  _path_object(t, g.places + "/shared_prefs")
+  write_all(disk_path(g.places + "/shared_prefs/" + o.s + ".xml"), s + "</map>\n")
+end
+fn _prefs(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "edit"
+      e = new_native(t, "android/content/SharedPreferences$Edit")
+      put_slot(e.f, 0, ref(o))
+      ret ref(e)
+    case "getAll": ret _all_prefs(t, o)
+    case "contains": ret yes(table_find(t, table_of(o), obj_at(a, 1)) >= 0)
+    case "registerOnSharedPreferenceChangeListener"
+      put_slot(o.f, 0, slot(a, 1))
+      ret 0
+    case "unregisterOnSharedPreferenceChangeListener"
+      put_slot(o.f, 0, 0)
+      ret 0
+  end
+  if starts(t.name, "get"): ret _get_value(t, o, a)
+  ret miss(t)
+end
+fn _all_prefs(t JThread, o JObj) i64
+  n = new_native(t, "java/util/HashMap")
+  m = table_of(o)
+  for i, k in m.keys: if m.live[i]: table_put(t, table_of(n), k, m.values[i])
+  ret ref(n)
+end
+fn _prefs_edit(t JThread, a ptr) i64             # fields: of what; clear first; x: what changes, a missing value takes away
+  o = obj_at(a, 0)
+  m = table_of(o)
+  switch t.name
+    case "apply", "commit"
+      p = obj_at(o.f, 0)
+      q = table_of(p)
+      if slot(o.f, 1) != 0: table_clear(q)
+      keys = live_keys(m)
+      for i, k in m.keys
+        if not m.live[i]: continue
+        if m.values[i] == null: table_remove(t, q, k)
+        else: table_put(t, q, k, m.values[i])
+      end
+      _write_prefs(t, p)
+      table_clear(m)
+      put_slot(o.f, 1, 0)
+      f = obj_at(p.f, 0)
+      if f != null: for k in keys: call_named(t, f, "onSharedPreferenceChanged", "(Landroid/content/SharedPreferences;Ljava/lang/String;)V", [ref(p), ref(k)])
+      ret 1
+    case "clear": put_slot(o.f, 1, 1)
+    case "remove": table_put(t, m, obj_at(a, 1), null)
+    else
+      if not starts(t.name, "put"): ret miss(t)
+      _put_value(t, o, text_at_(a, 1), t.m.short[1], slot(a, 2))
+  end
+  ret ref(o)
+end
+
+# --- Handler, Looper, Message ---
+fn looper_from(o JObj) DLooper
+  let l DLooper = view(o.x)
+  ret l
+end
+fn _looper(t JThread, a ptr) i64
+  g = droid(t)
+  switch t.name
+    case "getMainLooper": ret ref(looper_object(t, g.looper))
+    case "myLooper"
+      for l in g.loopers: if l.thread == t: ret ref(looper_object(t, l))
+      ret 0
+    case "prepare", "prepareMainLooper"
+      looper_of(g, t)
+      ret 0
+    case "loop"
+      run_looper(t, looper_of(g, t))
+      ret 0
+    case "quit", "quitSafely"
+      l = looper_from(obj_at(a, 0))
+      l.over = true
+      awake(l.thread.task)
+      ret 0
+    case "getThread"
+      l = looper_from(obj_at(a, 0))
+      if l.thread.me == null: ret call_static(l.thread, "java/lang/Thread", "currentThread", new i64[0], "")
+      ret ref(l.thread.me)
+    case "isCurrentThread": ret yes(looper_from(obj_at(a, 0)).thread == t)
+    case "myQueue", "getQueue": ret ref(new_native(t, "android/os/MessageQueue"))
+  end
+  ret miss(t)
+end
+fn _message_from(t JThread, o JObj, what) JObj
+  m = new_native(t, "android/os/Message")
+  put_slot(m.f, 0, what)
+  put_field(m, "target", ref(o))
+  ret m
+end
+fn _handler(t JThread, a ptr) i64                # fields: its looper, a Callback
+  o = obj_at(a, 0)
+  g = droid(t)
+  short = t.m.short
+  n = len(short)
+  switch t.name
+    case "<init>"
+      for i in n
+        x = obj_at(a, i + 1) if short[i] == 'L' else null
+        if x == null: continue
+        if is_named(x, "android/os/Looper"): put_slot(o.f, 0, ref(x))
+        else: put_slot(o.f, 1, ref(x))
+      end
+      if slot(o.f, 0) == 0
+        for l in g.loopers: if l.thread == t: put_slot(o.f, 0, ref(looper_object(t, l)))
+        if slot(o.f, 0) == 0: throw_new(t, "java/lang/RuntimeException", "Can't create handler inside thread that has not called Looper.prepare()")
+      end
+      ret 0
+    case "createAsync"
+      q = new_native(t, "android/os/Handler")
+      put_slot(q.f, 0, slot(a, 0))
+      ret ref(q)
+    case "getLooper": ret slot(o.f, 0)
+    case "dispatchMessage"
+      m = obj_at(a, 1)
+      run = obj_of(field(m, "callback"))
+      if run != null
+        call_named(t, run, "run", "()V", new i64[0])
+        ret 0
+      end
+      f = obj_at(o.f, 1)
+      if f != null: if call_named(t, f, "handleMessage", "(Landroid/os/Message;)Z", [ref(m)]) & 1 != 0: ret 0
+      call_named(t, o, "handleMessage", "(Landroid/os/Message;)V", [ref(m)])
+      ret 0
+    case "handleMessage": ret 0
+    case "obtainMessage"
+      m = _message_from(t, o, int_at(a, 1) if n > 0 else 0)
+      if n == 2: put_slot(m.f, 3, slot(a, 2))
+      elif n >= 3
+        put_slot(m.f, 1, slot(a, 2))
+        put_slot(m.f, 2, slot(a, 3))
+        if n == 4: put_slot(m.f, 3, slot(a, 4))
+      end
+      ret ref(m)
+    case "execute"
+      post_run(g, obj_at(a, 1), 0)
+      ret 0
+  end
+  if slot(o.f, 0) == 0: ret miss(t)
+  l = looper_from(obj_at(o.f, 0))
+  now = clock_ms()
+  switch t.name
+    case "post": post_to(l, DMsg(now, 0, o, null, obj_at(a, 1), null, null))
+    case "postDelayed": post_to(l, DMsg(now + max(slot(a, n), i64(0)), 0, o, null, obj_at(a, 1), null, null))
+    case "postAtTime": post_to(l, DMsg(slot(a, n), 0, o, null, obj_at(a, 1), null, null))
+    case "postAtFrontOfQueue": post_to(l, DMsg(0, 0, o, null, obj_at(a, 1), null, null))
+    case "sendMessage", "sendMessageDelayed", "sendMessageAtTime", "sendMessageAtFrontOfQueue"
+      m = obj_at(a, 1)
+      put_field(m, "target", ref(o))
+      at = now if t.name == "sendMessage" else now + max(slot(a, 2), i64(0)) if t.name == "sendMessageDelayed" else slot(a, 2) if t.name == "sendMessageAtTime" else i64(0)
+      post_to(l, DMsg(at, 0, o, m, null, null, null))
+    case "sendEmptyMessage", "sendEmptyMessageDelayed", "sendEmptyMessageAtTime"
+      at = now if n == 1 else now + max(slot(a, 2), i64(0)) if t.name == "sendEmptyMessageDelayed" else slot(a, 2)
+      post_to(l, DMsg(at, 0, o, _message_from(t, o, int_at(a, 1)), null, null, null))
+    case "removeCallbacks": l.list = [m for m in l.list if not (m.handler == o and m.run == obj_at(a, 1) and m.run != null)]
+    case "removeMessages": l.list = [m for m in l.list if not (m.handler == o and m.message != null and _what_of(m) == int_at(a, 1))]
+    case "removeCallbacksAndMessages": l.list = [m for m in l.list if m.handler != o]
+    case "hasMessages"
+      for m in l.list: if m.handler == o and m.message != null and _what_of(m) == int_at(a, 1): ret 1
+      ret 0
+    case "hasCallbacks"
+      for m in l.list: if m.handler == o and m.run == obj_at(a, 1): ret 1
+      ret 0
+    else: ret miss(t)
+  end
+  ret 1
+end
+fn _what_of(m DMsg) i32 = int_at(m.message.f, 0)
+fn _message(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "obtain"
+      m = new_native(t, "android/os/Message")
+      if len(t.m.short) > 0 and o != null
+        if is_named(o, "android/os/Message"): copy_bytes(m.f, o.f, 64)
+        else
+          put_field(m, "target", ref(o))
+          n = len(t.m.short)
+          if n > 1 and t.m.short[1] == 'I': put_slot(m.f, 0, slot(a, 1))
+          elif n > 1: put_field(m, "callback", slot(a, 1))
+          if n == 3: put_slot(m.f, 3, slot(a, 2))
+          if n >= 4
+            put_slot(m.f, 1, slot(a, 2))
+            put_slot(m.f, 2, slot(a, 3))
+          end
+          if n == 5: put_slot(m.f, 3, slot(a, 4))
+        end
+      end
+      ret ref(m)
+    case "sendToTarget"
+      call_named(t, obj_of(field(o, "target")), "sendMessage", "(Landroid/os/Message;)Z", [ref(o)])
+      ret 0
+    case "setData": put_field(o, "data", slot(a, 1))
+    case "getData", "peekData"
+      if field(o, "data") == 0 and t.name == "getData": put_field(o, "data", ref(new_native(t, "android/os/Bundle")))
+      ret field(o, "data")
+    case "setTarget": put_field(o, "target", slot(a, 1))
+    case "getTarget": ret field(o, "target")
+    case "getCallback": ret field(o, "callback")
+    case "getWhen": ret clock_ms()
+    case "recycle", "setAsynchronous", "copyFrom": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _handler_thread(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  g = droid(t)
+  switch t.name
+    case "run"
+      l = looper_of(g, t)
+      call_named(t, o, "onLooperPrepared", "()V", new i64[0])
+      run_looper(t, l)
+      ret 0
+    case "getLooper"
+      for i in 400
+        if o.x != null: for l in g.loopers: if l.thread == thread_of(o): ret ref(looper_object(t, l))
+        if o.x == null: ret 0
+        wait_ms(5)
+      end
+      ret 0
+    case "quit", "quitSafely"
+      if o.x != null: for l in g.loopers: if l.thread == thread_of(o)
+        l.over = true
+        awake(l.thread.task)
+      end
+      ret 1
+    case "onLooperPrepared": ret 0
+  end
+  ret miss(t)
+end
+
+fn _async(t JThread, a ptr) i64                  # AsyncTask; fields: state, stopped, result, what it was given
+  o = obj_at(a, 0)
+  g = droid(t)
+  switch t.name
+    case "<init>", "onPreExecute", "onPostExecute", "onProgressUpdate", "doInBackground": ret 0
+    case "execute", "executeOnExecutor"
+      put_slot(o.f, 0, 1)
+      put_slot(o.f, 3, slot(a, len(t.m.short)))
+      call_named(t, o, "onPreExecute", "()V", new i64[0])
+      if t.thrown != null: ret 0
+      h = new_native(t, "java/lang/Thread")
+      r = new_native(t, "android/os/AsyncTask$Work")
+      put_slot(r.f, 0, ref(o))
+      put_slot(h.f, 0, ref(r))
+      start_thread(t, h)
+      ret ref(o)
+    case "cancel"
+      put_slot(o.f, 1, 1)
+      ret 1
+    case "isCancelled": ret slot(o.f, 1)
+    case "onCancelled"
+      if len(t.m.short) == 1: call_named(t, o, "onCancelled", "()V", new i64[0])
+      ret 0
+    case "publishProgress"
+      q = new_native(t, "android/os/AsyncTask$Work")
+      put_slot(q.f, 0, ref(o))
+      put_slot(q.f, 1, slot(a, 1))
+      post_act(g, 0, _async_step, q)
+      ret 0
+    case "getStatus": ret ref(constant(t, "android/os/AsyncTask$Status", ["PENDING", "RUNNING", "FINISHED"][int_at(o.f, 0)]))
+    case "get"
+      while int_at(o.f, 0) < 2
+        if t.vm.over: end_task()
+        wait_ms(5)
+      end
+      ret slot(o.f, 2)
+  end
+  ret miss(t)
+end
+fn _async_step(g DApp, q JObj)
+  o = obj_at(q.f, 0)
+  if slot(o.f, 1) != 0: ret
+  call_named(g.main, o, "onProgressUpdate", "([Ljava/lang/Object;)V", [slot(q.f, 1)])
+end
+fn _async_work(t JThread, a ptr) i64
+  if t.name != "run": ret miss(t)
+  o = obj_at(obj_at(a, 0).f, 0)
+  let v i64 = call_named(t, o, "doInBackground", "([Ljava/lang/Object;)Ljava/lang/Object;", [slot(o.f, 3)])
+  if t.thrown != null: ret 0
+  put_slot(o.f, 2, v)
+  put_slot(o.f, 0, 2)
+  post_act(droid(t), 0, _async_end, o)
+  ret 0
+end
+fn _async_end(g DApp, o JObj): call_named(g.main, o, "onCancelled" if slot(o.f, 1) != 0 else "onPostExecute", "(Ljava/lang/Object;)V", [slot(o.f, 2)])
+
+fn _count_down(t JThread, a ptr) i64             # CountDownTimer; fields: how long, step, until, stopped
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>"
+      put_slot(o.f, 0, slot(a, 1))
+      put_slot(o.f, 1, slot(a, 2))
+      ret 0
+    case "start"
+      put_slot(o.f, 2, clock_ms() + slot(o.f, 0))
+      put_slot(o.f, 3, 0)
+      post_act(droid(t), 0, _count_step, o)
+      ret ref(o)
+    case "cancel"
+      put_slot(o.f, 3, 1)
+      ret 0
+    case "onTick", "onFinish": ret 0
+  end
+  ret miss(t)
+end
+fn _count_step(g DApp, o JObj)
+  if slot(o.f, 3) != 0: ret
+  left_ = slot(o.f, 2) - clock_ms()
+  if left_ <= 0
+    call_named(g.main, o, "onFinish", "()V", new i64[0])
+    ret
+  end
+  began = clock_ms()
+  call_named(g.main, o, "onTick", "(J)V", [left_])
+  next_ = max(slot(o.f, 1) - (clock_ms() - began), i64(1))
+  post_act(g, min(next_, max(left_, i64(1))), _count_step, o)
+end
+
+# --- short messages, notes ---
+fn _toast(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "makeText"
+      n = new_native(t, "android/widget/Toast")
+      n.s = text_from(droid(t).apk, droid(t).theme, RVal(1, int_at(a, 1), null)) if t.m.short[1] == 'I' else any_text(t, obj_at(a, 1))
+      ret ref(n)
+    case "show"
+      if o.s == null and slot(o.f, 0) != 0: o.s = _texts_in(obj_at(o.f, 0))
+      if o.s != null: toast_of(t, o.s)
+      ret 0
+    case "setText"
+      o.s = any_text(t, obj_at(a, 1))
+      ret 0
+    case "setView"
+      put_slot(o.f, 0, slot(a, 1))
+      ret 0
+    case "getView": ret slot(o.f, 0)
+    case "<init>", "setGravity", "setDuration", "cancel", "setMargin", "getDuration": ret 0
+  end
+  ret miss(t)
+end
+fn _texts_in(o JObj) str
+  v = dv(o)
+  s = v.text
+  for q in v.kids
+    x = _texts_in(q)
+    if x != "": s = x if s == "" else s + "\n" + x
+  end
+  ret s
+end
+
+fn _note_builder(t JThread, a ptr) i64           # Notification.Builder; fields: title text icon intent
+  o = obj_at(a, 0)
+  switch t.name
+    case "setContentTitle": put_slot(o.f, 0, slot(a, 1))
+    case "setContentText": put_slot(o.f, 1, slot(a, 1))
+    case "setContentIntent": put_slot(o.f, 3, slot(a, 1))
+    case "<init>": ret 0
+    case "build", "getNotification"
+      n = new_native(t, "android/app/Notification")
+      copy_bytes(n.f, o.f, 32)
+      ret ref(n)
+    else: if t.m.gives != 'L': ret miss(t)
+  end
+  ret ref(o)
+end
+fn _notes(t JThread, a ptr) i64
+  switch t.name
+    case "notify"
+      n = obj_at(a, len(t.m.short))
+      g = droid(t)
+      x = obj_at(n.f, 0)
+      y = obj_at(n.f, 1)
+      toast(any_text(t, x) if x != null else label_of(g.apk), any_text(t, y) if y != null else "", g.icon.sized(24, 24))
+      ret 0
+    case "createNotificationChannel", "createNotificationChannels", "cancel", "cancelAll", "createNotificationChannelGroup", "deleteNotificationChannel": ret 0
+    case "areNotificationsEnabled": ret 1
+    case "getActiveNotifications": ret ref(new_items(t.vm, new JObj[0], "Landroid/service/notification/StatusBarNotification;"))
+    case "getNotificationChannel", "getImportance": ret 0
+  end
+  ret miss(t)
+end
+fn _pending(t JThread, a ptr) i64                # PendingIntent; fields: intent, kind
+  o = obj_at(a, 0)
+  switch t.name
+    case "getActivity", "getService", "getBroadcast", "getForegroundService"
+      n = new_native(t, "android/app/PendingIntent")
+      put_slot(n.f, 0, slot(a, 2))
+      put_slot(n.f, 1, 0 if t.name == "getActivity" else 2 if t.name == "getBroadcast" else 1)
+      ret ref(n)
+    case "send"
+      _send_pending(droid(t), o)
+      ret 0
+    case "cancel": ret 0
+  end
+  ret miss(t)
+end
+fn _send_pending(g DApp, o JObj)
+  x = obj_at(o.f, 0)
+  if slot(o.f, 1) == 0: start_soon(g.main, x, -1)
+  elif slot(o.f, 1) == 1: _start_wish(g, x)
+  else: _tell_receivers(g, x)
+end
+fn _alarm(t JThread, a ptr) i64
+  g = droid(t)
+  switch t.name
+    case "set", "setExact", "setExactAndAllowWhileIdle", "setAndAllowWhileIdle", "setRepeating", "setInexactRepeating", "setWindow", "setAlarmClock"
+      if t.m.short[len(t.m.short) - 1] != 'L' or t.name == "setAlarmClock": ret 0
+      at = slot(a, 2)
+      ms = at - ms_1970() if int_at(a, 1) < 2 else at - clock_ms()
+      post_act(g, ms, _send_pending, obj_at(a, len(t.m.short)))
+      ret 0
+    case "cancel"
+      x = obj_at(a, 1)
+      g.looper.list = [m for m in g.looper.list if m.who != x]
+      ret 0
+    case "canScheduleExactAlarms": ret 1
+  end
+  ret miss(t)
+end
+
+# --- the phone about itself ---
+fn _app_info(t JThread) JObj
+  g = droid(t)
+  o = new_native(t, "android/content/pm/ApplicationInfo")
+  put_field(o, "packageName", give(t, g.apk.package))
+  put_field(o, "name", give(t, label_of(g.apk)))
+  put_field(o, "processName", give(t, g.apk.package))
+  put_field(o, "dataDir", give(t, g.places))
+  put_field(o, "sourceDir", give(t, "/data/app/base.apk"))
+  put_field(o, "publicSourceDir", give(t, "/data/app/base.apk"))
+  put_field(o, "nativeLibraryDir", give(t, "/data/app/lib"))
+  put_field(o, "targetSdkVersion", 29)
+  put_field(o, "uid", 10001)
+  put_field(o, "enabled", 1)
+  put_field(o, "metaData", ref(new_native(t, "android/os/Bundle")))
+  ret o
+end
+fn _packages(t JThread, a ptr) i64
+  g = droid(t)
+  k = g.apk
+  x = obj_at(a, 1) if len(t.m.short) > 0 and t.m.short[0] == 'L' else null
+  switch t.name
+    case "getPackageInfo", "getInstalledPackages"
+      if t.name == "getPackageInfo" and x != null and x.cls == t.vm.text and x.s != k.package
+        throw_new(t, "android/content/pm/PackageManager$NameNotFoundException", x.s)
+        ret 0
+      end
+      o = new_native(t, "android/content/pm/PackageInfo")
+      put_field(o, "packageName", give(t, k.package))
+      s = text_from(k, g.theme, attr(k.manifest, "versionName"))
+      put_field(o, "versionName", give(t, s if s != null else "1.0"))
+      v = attr(k.manifest, "versionCode")
+      put_field(o, "versionCode", v.data if v != null else 1)
+      put_field(o, "firstInstallTime", ms_1970())
+      put_field(o, "lastUpdateTime", ms_1970())
+      put_field(o, "applicationInfo", ref(_app_info(t)))
+      ret ref(o) if t.name == "getPackageInfo" else ref(new_list(t, [o]))
+    case "getApplicationInfo"
+      if x != null and x.s != k.package
+        throw_new(t, "android/content/pm/PackageManager$NameNotFoundException", x.s)
+        ret 0
+      end
+      ret ref(_app_info(t))
+    case "getInstalledApplications": ret ref(new_list(t, [_app_info(t)]))
+    case "getApplicationLabel": ret give(t, label_of(k))
+    case "getApplicationIcon", "getActivityIcon", "getDefaultActivityIcon": ret ref(image_drawable(t, picture_of_apk(k, 48)))
+    case "getLaunchIntentForPackage"
+      if x.s != k.package: ret 0
+      o = new_intent(t)
+      if len(g.screens) > 0: intent_of(o).class_ = java_name(g.screens[0].o.cls)
+      ret ref(o)
+    case "hasSystemFeature": ret yes(find(x.s, "touchscreen") >= 0)
+    case "resolveActivity", "resolveService": ret 0
+    case "queryIntentActivities", "queryIntentServices", "queryBroadcastReceivers", "getInstalledModules", "getPreferredActivities": ret ref(new_list(t, new JObj[0]))
+    case "checkPermission", "checkSignatures": ret 0
+    case "getNameForUid": ret give(t, k.package)
+    case "getPackagesForUid": ret ref(new_items(t.vm, [new_string(t.vm, k.package)], "Ljava/lang/String;"))
+    case "getInstallerPackageName", "setComponentEnabledSetting", "getComponentEnabledSetting", "getServiceInfo", "getActivityInfo", "getReceiverInfo": ret 0
+    case "canRequestPackageInstalls", "isInstantApp", "isSafeMode": ret 0
+    case "getUserBadgedLabel": ret slot(a, 1)
+    case "loadLabel": ret give(t, label_of(k))
+    case "loadIcon": ret ref(image_drawable(t, picture_of_apk(k, 48)))
+  end
+  ret miss(t)
+end
+fn _activity_manager(t JThread, a ptr) i64
+  switch t.name
+    case "getMemoryInfo"
+      o = obj_at(a, 1)
+      put_field(o, "totalMem", max(i64(pages_taken), i64(131072)) * 4096)
+      put_field(o, "availMem", (max(i64(pages_taken), i64(131072)) - i64(pages_used)) * 4096)
+      put_field(o, "threshold", 67108864)
+      ret 0
+    case "getRunningAppProcesses"
+      o = new_native(t, "android/app/ActivityManager$RunningAppProcessInfo")
+      put_field(o, "processName", give(t, droid(t).apk.package))
+      put_field(o, "pid", current.number + 1000)
+      put_field(o, "uid", 10001)
+      put_field(o, "importance", 100)
+      put_field(o, "pkgList", ref(new_items(t.vm, [new_string(t.vm, droid(t).apk.package)], "Ljava/lang/String;")))
+      ret ref(new_list(t, [o]))
+    case "getRunningServices", "getRunningTasks", "getAppTasks", "getRecentTasks": ret ref(new_list(t, new JObj[0]))
+    case "getMemoryClass": ret 256
+    case "getLargeMemoryClass": ret 512
+    case "isLowRamDevice", "killBackgroundProcesses", "getMyMemoryState", "clearApplicationUserData", "isUserAMonkey", "isBackgroundRestricted", "getLockTaskModeState": ret 0
+    case "getProcessMemoryInfo": ret ref(new_items(t.vm, new JObj[0], "Landroid/os/Debug$MemoryInfo;"))
+    case "getDeviceConfigurationInfo": ret ref(new_native(t, "android/content/pm/ConfigurationInfo"))
+  end
+  ret miss(t)
+end
+fn _environment(t JThread, a ptr) i64
+  switch t.name
+    case "getExternalStorageDirectory": ret ref(_path_object(t, "/sdcard"))
+    case "getExternalStoragePublicDirectory": ret ref(_path_object(t, "/sdcard/" + text_at_(a, 0)))
+    case "getDataDirectory", "getRootDirectory", "getDownloadCacheDirectory": ret ref(_path_object(t, "/data" if t.name == "getDataDirectory" else "/system"))
+    case "getExternalStorageState", "getStorageState": ret give(t, "mounted")
+    case "isExternalStorageEmulated", "isExternalStorageManager": ret 1
+    case "isExternalStorageRemovable": ret 0
+  end
+  ret miss(t)
+end
+fn _stat_fs(t JThread, a ptr) i64
+  let size i64 = 1048576
+  let free_ i64 = 524288
+  for d in drives()
+    if d.letter == "C"
+      size = d.size / 4096
+      free_ = d.left / 4096
+    end
+  end
+  switch t.name
+    case "<init>", "restat": ret 0
+    case "getBlockSize", "getBlockSizeLong": ret 4096
+    case "getBlockCount", "getBlockCountLong": ret size
+    case "getAvailableBlocks", "getAvailableBlocksLong", "getFreeBlocks", "getFreeBlocksLong": ret free_
+    case "getTotalBytes": ret size * 4096
+    case "getAvailableBytes", "getFreeBytes": ret free_ * 4096
+  end
+  ret miss(t)
+end
+fn _settings(t JThread, a ptr) i64               # Settings.System, Secure, Global
+  key = text_at_(a, 1)
+  n = len(t.m.short)
+  switch t.name
+    case "getString"
+      if key == "android_id": ret give(t, "a11ce5f00d15ea5e")
+      if key == "device_name": ret give(t, "AIL")
+      ret 0
+    case "getInt", "getLong", "getFloat"
+      if key == "screen_brightness": ret 200
+      if key == "animator_duration_scale" or key == "window_animation_scale": ret give_real(1.0) if t.name == "getFloat" else 1
+      if n > 2: ret slot(a, 2)
+      throw_new(t, "android/provider/Settings$SettingNotFoundException", key)
+      ret 0
+    case "putInt", "putString", "putFloat", "putLong", "canDrawOverlays", "canWrite": ret 1
+    case "getUriFor": ret 0
+  end
+  ret miss(t)
+end
+fn _clipboard(t JThread, a ptr) i64
+  switch t.name
+    case "setPrimaryClip", "setText"
+      x = obj_at(a, 1)
+      if x == null: ret 0
+      clipboard = obj_at(x.f, 0).s if is_named(x, "android/content/ClipData") and slot(x.f, 0) != 0 else any_text(t, x)
+      ret 0
+    case "getPrimaryClip"
+      if clipboard == "": ret 0
+      n = new_native(t, "android/content/ClipData")
+      put_slot(n.f, 0, give(t, clipboard))
+      ret ref(n)
+    case "getText": ret give(t, clipboard)
+    case "hasPrimaryClip", "hasText": ret yes(clipboard != "")
+    case "clearPrimaryClip": clipboard = ""
+    case "addPrimaryClipChangedListener", "removePrimaryClipChangedListener": ret 0
+    case "getPrimaryClipDescription": ret ref(new_native(t, "android/content/ClipDescription"))
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _clip(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "newPlainText", "newHtmlText"
+      n = new_native(t, "android/content/ClipData")
+      put_slot(n.f, 0, give(t, any_text(t, obj_at(a, 1))))
+      ret ref(n)
+    case "getItemCount": ret 1
+    case "getItemAt": ret ref(o)
+    case "getText", "coerceToText": ret slot(o.f, 0)
+    case "getUri", "getIntent", "getHtmlText": ret 0
+    case "getDescription": ret ref(new_native(t, "android/content/ClipDescription"))
+  end
+  ret miss(t)
+end
+
+fn _nothing_there(t JThread, a ptr) i64          # parts that a computer without them has: every question is answered with nothing
+  switch t.name
+    case "<init>": ret 0
+    case "isAcceptingText", "hasVibrator", "isActive": ret yes(t.name != "hasVibrator")
+    case "isScreenOn", "isInteractive", "isIgnoringBatteryOptimizations": ret 1
+    case "getStreamMaxVolume": ret 15
+    case "getStreamVolume": ret 7
+    case "getRingerMode": ret 2
+    case "getIntProperty": ret 100 if int_at(a, 1) == 4 else 0
+    case "isCharging": ret 1
+    case "requestAudioFocus": ret 1
+    case "newWakeLock", "createWifiLock": ret ref(new_native(t, "android/os/PowerManager$WakeLock"))
+    case "getSensorList", "getProviders", "getAllProviders", "getStorageVolumes", "getAllPendingJobs", "getScanResults", "getConfiguredNetworks": ret ref(new_list(t, new JObj[0]))
+    case "getCameraIdList": ret ref(new_items(t.vm, new JObj[0], "Ljava/lang/String;"))
+    case "getAllNetworks": ret ref(new_items(t.vm, new JObj[0], "Landroid/net/Network;"))
+    case "getSimState": ret 1
+    case "getNetworkOperatorName", "getSimOperatorName": ret give(t, "")
+    case "getCurrentModeType": ret 1
+    case "create"
+      if t.m.gives == 'L': ret ref(new_object(t.m.owner))
+      ret 0
+    case "build": ret ref(new_object(find_class(t.vm, t.m.sig[find(t.m.sig, ")") + 1:])))
+  end
+  if t.m.gives == 'L' and ends(t.m.owner.name, "Builder;") and t.m.flags & 8 == 0: ret slot(a, 0)
+  if has_method_of_object(t.name): ret miss(t)
+  ret 0
+end
+fn has_method_of_object(name str) bool = name == "toString" or name == "equals" or name == "hashCode" or name == "getClass" or name == "wait" or name == "notify" or name == "notifyAll"
+
+# --- small helpers of Android ---
+fn _log(t JThread, a ptr) i64
+  switch t.name
+    case "v", "d", "i", "w", "e", "wtf", "println"
+      k = 1 if t.name == "println" else 0
+      s = text_at_(a, k)
+      x = obj_at(a, k + 1)
+      line = "android: " + upper(t.name[:1]) + "/" + (s if s != null else "") + ": " + (any_text(t, x) if x != null else "")
+      if len(t.m.short) > k + 2 and slot(a, k + 2) != 0: line = line + " " + error_text(t, obj_at(a, k + 2))
+      log(line)
+      ret len(line)
+    case "isLoggable": ret 1
+    case "getStackTraceString": ret give(t, error_text(t, obj_at(a, 0))) if slot(a, 0) != 0 else give(t, "")
+  end
+  ret miss(t)
+end
+fn _text_utils(t JThread, a ptr) i64
+  x = obj_at(a, 0)
+  switch t.name
+    case "isEmpty": ret yes(x == null or len(any_text(t, x)) == 0)
+    case "equals"
+      y = obj_at(a, 1)
+      if x == null or y == null: ret yes(x == y)
+      ret yes(any_text(t, x) == any_text(t, y))
+    case "join"
+      s = ""
+      for i, y in items_of(t, obj_at(a, 1)): s = s + (any_text(t, x) if i > 0 else "") + any_text(t, y)
+      ret give(t, s)
+    case "isDigitsOnly": ret yes(is_digits(any_text(t, x)))
+    case "split": ret call_named(t, x, "split", "(Ljava/lang/String;)[Ljava/lang/String;", [slot(a, 1)])
+    case "htmlEncode": ret give(t, _safe_xml(any_text(t, x)))
+    case "getTrimmedLength": ret len(trim(any_text(t, x)))
+    case "ellipsize"
+      p = paint_of(obj_at(a, 1))
+      ret give(t, text_cut(font_for(p.size, p.bold, p.mono), any_text(t, x), int(float_at(a, 2))))
+    case "concat"
+      s = ""
+      for y in items_of(t, x): s = s + any_text(t, y)
+      ret give(t, s)
+    case "substring": ret give(t, part_of(new_string(t.vm, any_text(t, x)), int_at(a, 1), int_at(a, 2)))
+    case "indexOf": ret call_named(t, new_string(t.vm, any_text(t, x)), "indexOf", "(I)I" if t.m.short[1] != 'L' else "(Ljava/lang/String;)I", [slot(a, 1)])
+    case "stringOrSpannedString", "nullIfEmpty": ret ref(x)
+    case "isGraphic": ret 1
+  end
+  ret miss(t)
+end
+fn _html(t JThread, a ptr) i64
+  if t.name == "fromHtml"
+    n = new_native(t, "android/text/SpannableStringBuilder")
+    q = new_text()
+    q.add(html_text(text_at_(a, 0)))
+    let p ptr = q
+    n.x = p
+    ret ref(n)
+  end
+  if t.name == "escapeHtml" or t.name == "toHtml": ret give(t, _safe_xml(any_text(t, obj_at(a, 0))))
+  ret miss(t)
+end
+fn _clocks(t JThread, a ptr) i64                 # SystemClock
+  switch t.name
+    case "uptimeMillis", "elapsedRealtime", "currentThreadTimeMillis": ret clock_ms()
+    case "elapsedRealtimeNanos": ret clock_ms() * 1000000
+    case "sleep"
+      wait_ms(int(slot(a, 0)))
+      ret 0
+    case "setCurrentTimeMillis": ret 0
+  end
+  ret miss(t)
+end
+fn _process(t JThread, a ptr) i64                # Process, Binder, StrictMode, ...
+  switch t.name
+    case "myPid": ret current.number + 1000
+    case "myTid": ret current.number + 2000
+    case "myUid", "getCallingUid": ret 10001
+    case "getCallingPid": ret current.number + 1000
+    case "killProcess"
+      t.vm.over = true
+      ret 0
+    case "setThreadPriority", "getThreadPriority", "setThreadPolicy", "setVmPolicy", "enableDefaults", "clearCallingIdentity", "restoreCallingIdentity", "attachInterface", "<init>": ret 0
+    case "is64Bit": ret 1
+    case "isMainProcess": ret 1
+    case "getRadioVersion": ret give(t, "")
+    case "getSerial": ret give(t, "unknown")
+    case "allowThreadDiskReads", "allowThreadDiskWrites", "getThreadPolicy", "getVmPolicy": ret 0
+  end
+  ret miss(t)
+end
+fn _dates(t JThread, a ptr) i64                  # android.text.format.DateFormat, DateUtils, Formatter
+  switch t.name
+    case "format"
+      let ms i64 = slot(a, 1)
+      if t.m.short[1] == 'L': ms = call_named(t, obj_at(a, 1), "getTime", "()J", new i64[0]) if is_named(obj_at(a, 1), "java/util/Date") else call_named(t, obj_at(a, 1), "getTimeInMillis", "()J", new i64[0])
+      ret give(t, date_format(t, replace(any_text(t, obj_at(a, 0)), "kk", "HH"), ms))
+    case "is24HourFormat": ret 1
+    case "getDateFormat", "getMediumDateFormat", "getLongDateFormat", "getTimeFormat"
+      ret ref(make(t, "Ljava/text/SimpleDateFormat;", "(Ljava/lang/String;)V", [give(t, "HH:mm" if t.name == "getTimeFormat" else "dd.MM.yyyy")]))
+    case "formatDateTime": ret give(t, date_format(t, "dd.MM.yyyy" if int_at(a, 3) & 1 == 0 else "HH:mm" if int_at(a, 3) & 16 == 0 else "dd.MM.yyyy HH:mm", slot(a, 1)))
+    case "formatElapsedTime"
+      n = int(slot(a, 0))
+      ret give(t, (str(n / 3600) + ":" if n >= 3600 else "") + pad_zeros(str(n / 60 % 60), 2) + ":" + pad_zeros(str(n % 60), 2))
+    case "getRelativeTimeSpanString"
+      m = int((ms_1970() - slot(a, 0 if t.m.short[0] == 'J' else 1)) / 60000)
+      ret give(t, "жаңа ғана" if m < 1 else f"{m} мин бұрын" if m < 60 else f"{m / 60} сағ бұрын" if m < 1440 else f"{m / 1440} күн бұрын")
+    case "isToday": ret yes(date_format(t, "yyyyMMdd", slot(a, 0)) == date_format(t, "yyyyMMdd", ms_1970()))
+    case "formatFileSize", "formatShortFileSize": ret give(t, size_text(slot(a, 1)))
+  end
+  ret miss(t)
+end
+
+fn _display(t JThread, a ptr) i64
+  g = droid(t)
+  x = obj_at(a, 1) if len(t.m.short) > 0 and t.m.short[0] == 'L' else null
+  switch t.name
+    case "getDefaultDisplay": ret ref(new_native(t, "android/view/Display"))
+    case "getSize", "getRealSize"
+      put_slot(x.f, 0, g.window.width)
+      put_slot(x.f, 1, g.low)
+      ret 0
+    case "getMetrics", "getRealMetrics"
+      _metrics(t, x)
+      ret 0
+    case "getWidth": ret g.window.width
+    case "getHeight": ret g.low
+    case "getRotation", "getDisplayId": ret 0
+    case "getRefreshRate": ret give_real(60.0)
+    case "getRectSize"
+      _put_four(x, 0, 0, g.window.width, g.low)
+      ret 0
+    case "getName": ret give(t, "AIL")
+    case "addView"
+      p = obj_at(a, 2)
+      open_layer(g, null, x, int(field(p, "x")), int(field(p, "y")), int_at(p.f, 0), int_at(p.f, 1), false, false, max(int(field(p, "gravity")), 1))
+      ret 0
+    case "removeView", "removeViewImmediate"
+      for l in g.layers: if l.root == x
+        close_layer(g, l, false)
+        break
+      end
+      ret 0
+    case "updateViewLayout"
+      p = obj_at(a, 2)
+      for l in g.layers
+        if l.root == x
+          l.x = int(field(p, "x"))
+          l.y = int(field(p, "y"))
+        end
+      end
+      relay(t)
+      ret 0
+    case "getCurrentWindowMetrics", "getMaximumWindowMetrics", "getMode": ret ref(new_native(t, "android/view/WindowMetrics"))
+    case "getBounds": ret ref(new_rect(t, 0, 0, g.window.width, g.low))
+  end
+  ret miss(t)
+end
+fn _put_four(o JObj, a, b, c, d): for i, v in [a, b, c, d]: put_slot(o.f, i, v)
+fn _window_params(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  if t.name != "<init>": ret miss(t)
+  put_slot(o.f, 0, MATCH)
+  put_slot(o.f, 1, MATCH)
+  if len(t.m.short) >= 5: for i in 2: put_slot(o.f, i, slot(a, i + 1))
+  ret 0
+end
+
+fn _key_event(t JThread, a ptr) i64              # fields: action code letter
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>"
+      n = len(t.m.short)
+      put_slot(o.f, 0, slot(a, 1 if n == 2 else 3))
+      put_slot(o.f, 1, slot(a, 2 if n == 2 else 4))
+      ret 0
+    case "getAction": ret slot(o.f, 0)
+    case "getKeyCode": ret slot(o.f, 1)
+    case "getUnicodeChar", "getDisplayLabel": ret slot(o.f, 2)
+    case "getNumber": ret slot(o.f, 2)
+    case "getRepeatCount", "getMetaState", "isLongPress", "isCanceled", "getFlags", "getDeviceId", "getScanCode": ret 0
+    case "isShiftPressed", "isCtrlPressed", "isAltPressed": ret 0
+    case "isTracking": ret 0
+    case "startTracking": ret 0
+    case "getEventTime", "getDownTime": ret clock_ms()
+    case "keyCodeToString": ret give(t, "KEYCODE_" + str(int_at(a, 0)))
+    case "dispatch": ret 0
+  end
+  ret miss(t)
+end
+
+fn _view_config(t JThread, a ptr) i64
+  switch t.name
+    case "get": ret ref(new_native(t, "android/view/ViewConfiguration"))
+    case "getScaledTouchSlop", "getScaledPagingTouchSlop", "getTouchSlop": ret 8
+    case "getScaledMinimumFlingVelocity", "getMinimumFlingVelocity": ret 50
+    case "getScaledMaximumFlingVelocity", "getMaximumFlingVelocity": ret 8000
+    case "getLongPressTimeout": ret 500
+    case "getDoubleTapTimeout": ret 300
+    case "getTapTimeout": ret 100
+    case "getPressedStateDuration": ret 64
+    case "getScaledDoubleTapSlop": ret 100
+    case "getScaledEdgeSlop": ret 12
+    case "getScaledOverscrollDistance", "getScaledOverflingDistance": ret 0
+    case "getScaledScrollBarSize": ret 4
+    case "hasPermanentMenuKey": ret 0
+  end
+  ret miss(t)
+end
+struct DSpeed                                    # VelocityTracker, GestureDetector
+  x f64
+  y f64
+  at i64
+  vx f64
+  vy f64
+  down_x f64
+  down_y f64
+  down_at i64
+  last_tap i64
+  far bool
+  held bool
+  down JObj
+end
+fn _speed_of(o JObj) DSpeed
+  if o.x == null
+    s = DSpeed(0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, false, false, null)
+    let p ptr = s
+    o.x = p
+  end
+  let s DSpeed = view(o.x)
+  ret s
+end
+fn _follow_finger(s DSpeed, e DTouch)
+  if e.action == 0
+    s.vx = 0.0
+    s.vy = 0.0
+  elif e.time > s.at
+    d = float(int(e.time - s.at))
+    s.vx = s.vx * 0.4 + (e.x - s.x) * 1000.0 / d * 0.6
+    s.vy = s.vy * 0.4 + (e.y - s.y) * 1000.0 / d * 0.6
+  end
+  s.x = e.x
+  s.y = e.y
+  s.at = e.time
+end
+fn _velocity(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "obtain": ret ref(new_native(t, "android/view/VelocityTracker"))
+    case "addMovement"
+      _follow_finger(_speed_of(o), touch_of(obj_at(a, 1)))
+      ret 0
+    case "computeCurrentVelocity": ret 0
+    case "getXVelocity": ret give_real(_speed_of(o).vx)
+    case "getYVelocity": ret give_real(_speed_of(o).vy)
+    case "clear", "recycle"
+      o.x = null
+      ret 0
+  end
+  ret miss(t)
+end
+fn _gestures(t JThread, a ptr) i64               # fields: listener, for two taps
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>"
+      for i in len(t.m.short): if t.m.short[i] == 'L' and slot(a, i + 1) != 0: if is_named(obj_at(a, i + 1), "android/view/GestureDetector$OnGestureListener"): put_slot(o.f, 0, slot(a, i + 1))
+      f = obj_at(o.f, 0)
+      if f != null and is_named(f, "android/view/GestureDetector$OnDoubleTapListener"): put_slot(o.f, 1, ref(f))
+      ret 0
+    case "setOnDoubleTapListener"
+      put_slot(o.f, 1, slot(a, 1))
+      ret 0
+    case "setIsLongpressEnabled": ret 0
+    case "isLongpressEnabled": ret 1
+    case "onTouchEvent"
+      e = touch_of(obj_at(a, 1))
+      s = _speed_of(o)
+      f = obj_at(o.f, 0)
+      two = obj_at(o.f, 1)
+      if f == null: ret 0
+      old_x = s.x
+      old_y = s.y
+      _follow_finger(s, e)
+      m = "(Landroid/view/MotionEvent;)Z"
+      switch e.action
+        case 0
+          s.far = false
+          s.held = false
+          s.down_x = e.x
+          s.down_y = e.y
+          s.down_at = e.time
+          s.down = new_motion(t, DTouch(0, e.x, e.y, e.raw_x, e.raw_y, e.time, e.down, null))
+          if two != null and e.time - s.last_tap < 300
+            s.last_tap = 0
+            s.held = true
+            call_named(t, two, "onDoubleTap", m, [ref(e.o)])
+          end
+          post_act(droid(t), 500, _still_held, o)
+          ret call_named(t, f, "onDown", m, [ref(e.o)])
+        case 2
+          if not s.far and abs(e.x - s.down_x) + abs(e.y - s.down_y) < 8.0: ret 0
+          s.far = true
+          ret call_named(t, f, "onScroll", "(Landroid/view/MotionEvent;Landroid/view/MotionEvent;FF)Z", [ref(s.down), ref(e.o), float_bits(old_x - e.x), float_bits(old_y - e.y)])
+        case 1
+          down = s.down_at
+          s.down_at = 0
+          if s.held: ret 1
+          if s.far
+            if abs(s.vx) > 50.0 or abs(s.vy) > 50.0: ret call_named(t, f, "onFling", "(Landroid/view/MotionEvent;Landroid/view/MotionEvent;FF)Z", [ref(s.down), ref(e.o), float_bits(s.vx), float_bits(s.vy)])
+            ret 0
+          end
+          s.last_tap = e.time
+          let r i64 = call_named(t, f, "onSingleTapUp", m, [ref(e.o)])
+          if two != null
+            s.down = e.o
+            post_act(droid(t), 300, _one_tap, o)
+          end
+          ret r
+        case 3: s.down_at = 0
+      end
+      ret 0
+  end
+  ret miss(t)
+end
+fn _still_held(g DApp, o JObj)
+  s = _speed_of(o)
+  if s.down_at == 0 or s.far or s.held or clock_ms() - s.down_at < 480: ret
+  s.held = true
+  call_named(g.main, obj_at(o.f, 0), "onLongPress", "(Landroid/view/MotionEvent;)V", [ref(s.down)])
+end
+fn _one_tap(g DApp, o JObj)
+  s = _speed_of(o)
+  if s.last_tap == 0 or clock_ms() - s.last_tap < 280: ret
+  s.last_tap = 0
+  call_named(g.main, obj_at(o.f, 1), "onSingleTapConfirmed", "(Landroid/view/MotionEvent;)Z", [ref(s.down)])
+end
+fn _simple_gestures(t JThread, a ptr) i64 = miss(t) if has_method_of_object(t.name) else 0
+
+fn _scroller(t JThread, a ptr) i64               # fields: x y from_x from_y to_x to_y start time over
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>"
+      put_slot(o.f, 8, 1)
+      ret 0
+    case "startScroll", "fling"
+      put_slot(o.f, 2, slot(a, 1))
+      put_slot(o.f, 3, slot(a, 2))
+      if t.name == "fling"
+        put_slot(o.f, 4, min(max(int_at(a, 1) + int_at(a, 3) / 3, int_at(a, 5)), int_at(a, 6)))
+        put_slot(o.f, 5, min(max(int_at(a, 2) + int_at(a, 4) / 3, int_at(a, 7)), int_at(a, 8)))
+        put_slot(o.f, 7, 700)
+      else
+        put_slot(o.f, 4, int_at(a, 1) + int_at(a, 3))
+        put_slot(o.f, 5, int_at(a, 2) + int_at(a, 4))
+        put_slot(o.f, 7, slot(a, 5) if len(t.m.short) > 4 else 250)
+      end
+      put_slot(o.f, 0, slot(o.f, 2))
+      put_slot(o.f, 1, slot(o.f, 3))
+      put_slot(o.f, 6, clock_ms())
+      put_slot(o.f, 8, 0)
+      ret 0
+    case "computeScrollOffset"
+      if slot(o.f, 8) != 0: ret 0
+      k = float(int(clock_ms() - slot(o.f, 6))) / float(max(int_at(o.f, 7), 1))
+      if k >= 1.0
+        k = 1.0
+        put_slot(o.f, 8, 1)
+      end
+      u = 1.0 - (1.0 - k) * (1.0 - k)
+      for i in 2: put_slot(o.f, i, int_at(o.f, 2 + i) + int(float(int_at(o.f, 4 + i) - int_at(o.f, 2 + i)) * u))
+      ret 1
+    case "getCurrX": ret slot(o.f, 0)
+    case "getCurrY": ret slot(o.f, 1)
+    case "getStartX": ret slot(o.f, 2)
+    case "getStartY": ret slot(o.f, 3)
+    case "getFinalX": ret slot(o.f, 4)
+    case "getFinalY": ret slot(o.f, 5)
+    case "isFinished": ret slot(o.f, 8)
+    case "forceFinished", "abortAnimation"
+      put_slot(o.f, 8, 1)
+      ret 0
+    case "getDuration": ret slot(o.f, 7)
+    case "timePassed": ret clock_ms() - slot(o.f, 6)
+    case "springBack", "setFriction", "getCurrVelocity", "isOverScrolled": ret 0
+  end
+  ret miss(t)
+end
+
+fn _choreographer(t JThread, a ptr) i64
+  g = droid(t)
+  switch t.name
+    case "getInstance": ret ref(constant(t, "android/view/Choreographer", "one"))
+    case "postFrameCallback", "postFrameCallbackDelayed"
+      post_act(g, 16, _frame, obj_at(a, 1))
+      ret 0
+    case "removeFrameCallback"
+      g.looper.list = [m for m in g.looper.list if m.who != obj_at(a, 1)]
+      ret 0
+  end
+  ret miss(t)
+end
+fn _frame(g DApp, o JObj): call_named(g.main, o, "doFrame", "(J)V", [clock_ms() * 1000000])
+
+# --- movements ---
+fn step_moves(g DApp)
+  t = g.main
+  if len(g.moving) == 0: ret
+  now = clock_ms()
+  for a in g.moving[:]
+    if a.over or now < a.start: continue
+    if not a.began
+      a.began = true
+      _tell_move(t, a, "Start")
+      if t.thrown != null: ret
+    end
+    let time i64 = max(a.time, i64(1))
+    end_ = false
+    p = float(int(now - a.start)) / float(int(time))
+    if p >= 1.0 and a.time >= 0
+      if a.turns < 0 or a.round < a.turns
+        let gone i64 = (now - a.start) / time
+        a.start += gone * time
+        a.round += int(gone)
+        p = float(int(now - a.start)) / float(int(time))
+        _tell_move(t, a, "Repeat")
+      else
+        p = 1.0
+        end_ = true
+      end
+    end
+    if a.back and a.round & 1 == 1: p = 1.0 - p
+    f = a.tick
+    if f != null: f(g, a, p)
+    if t.thrown != null: ret
+    if end_: finish_move(g, a)
+    if t.thrown != null: ret
+    g.drawn = false
+  end
+  g.moving = [a for a in g.moving if not a.over]
+end
+fn finish_move(g DApp, a DAnim)
+  if a.over: ret
+  a.over = true
+  f = a.done
+  if f != null: f(g, a)
+  if g.main.thrown == null: _tell_move(g.main, a, "End")
+end
+
+fn interpolated(t JThread, how JObj, k f64) f64
+  if how == null: ret (1.0 - cos(k * 3.14159265)) / 2.0
+  if how.cls.dex != null: ret bits_float(call_named(t, how, "getInterpolation", "(F)F", [float_bits(k)]))
+  n = how.cls.name
+  if find(n, "/LinearInterpolator") >= 0: ret k
+  if find(n, "/AccelerateInterpolator") >= 0: ret k * k
+  if find(n, "/DecelerateInterpolator") >= 0: ret 1.0 - (1.0 - k) * (1.0 - k)
+  if find(n, "Bounce") >= 0
+    x = k * 1.1226
+    if x < 0.3535: ret x * x * 8.0
+    if x < 0.7408: ret (x - 0.54719) * (x - 0.54719) * 8.0 + 0.7
+    if x < 0.9644: ret (x - 0.8526) * (x - 0.8526) * 8.0 + 0.9
+    ret (x - 1.0435) * (x - 1.0435) * 8.0 + 0.95
+  end
+  if find(n, "/OvershootInterpolator") >= 0: ret (k - 1.0) * (k - 1.0) * (3.0 * (k - 1.0) + 2.0) + 1.0
+  if find(n, "/AnticipateInterpolator") >= 0: ret k * k * (3.0 * k - 2.0)
+  if find(n, "Anticipate") >= 0
+    x = k * 2.0
+    if k < 0.5: ret 0.5 * x * x * (4.0 * x - 3.0)
+    x -= 2.0
+    ret 0.5 * (x * x * (4.0 * x + 3.0) + 2.0)
+  end
+  if find(n, "Cycle") >= 0: ret sin(2.0 * 3.14159265 * max(float_at(how.f, 0), 1.0) * k)
+  if find(n, "Path") >= 0 or find(n, "FastOutSlowIn") >= 0: ret k * k * (3.0 - 2.0 * k)
+  ret (1.0 - cos(k * 3.14159265)) / 2.0
+end
+fn _interpolator(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  if t.name == "<init>"
+    if len(t.m.short) > 0 and t.m.short[0] == 'F' and o.cls.count > 0: put_slot(o.f, 0, slot(a, 1))
+    ret 0
+  end
+  if t.name == "getInterpolation": ret give_real(interpolated(t, o, float_at(a, 1)))
+  ret miss(t)
+end
+
+struct DMotion                                   # an Animator, or what view.animate() gives
+  kind i32                                       # 0 whole, 1 real, 2 color, 3 objects
+  vals f64[]
+  objs JObj[]
+  name str
+  target JObj
+  time i64
+  delay i64
+  turns i32
+  back bool
+  how JObj
+  hear JObj[]
+  ticks JObj[]
+  now f64
+  part f64
+  anim DAnim
+  kids JObj[]
+  after bool                                     # the kids one after another
+  names str[]                                    # of view.animate(): what changes, and to what
+  to f64[]
+  from f64[]
+  start_run JObj
+  end_run JObj
+  waits bool
+  judge JObj                                     # a TypeEvaluator
+end
+fn motion_of(o JObj) DMotion
+  if o.x == null
+    m = new DMotion
+    m.vals = new f64[0]
+    m.objs = new JObj[0]
+    m.name = ""
+    m.time = 300
+    m.hear = new JObj[0]
+    m.ticks = new JObj[0]
+    m.kids = new JObj[0]
+    m.names = new str[0]
+    m.to = new f64[0]
+    let p ptr = m
+    o.x = p
+  end
+  let m DMotion = view(o.x)
+  ret m
+end
+fn new_move(o JObj, who JObj, start i64, time i64, turns, back bool, how JObj, tick fn(DApp, DAnim, f64), done fn(DApp, DAnim)) DAnim = DAnim(o, who, start, time, turns, back, 0, how, tick, done, false, null, null, false)
+
+fn _tell_move(t JThread, a DAnim, what str)
+  o = a.o
+  if o == null: ret
+  if is_named(o, "android/view/animation/Animation")
+    f = obj_at(o.f, 0)
+    if f != null: call_named(t, f, "onAnimation" + what, "(Landroid/view/animation/Animation;)V", [ref(o)])
+    ret
+  end
+  m = motion_of(o)
+  if what == "Start" and m.start_run != null: call_named(t, m.start_run, "run", "()V", new i64[0])
+  for f in m.hear[:]: if t.thrown == null: call_named(t, f, "onAnimation" + what, "(Landroid/animation/Animator;)V", [ref(o)])
+  if what == "End" and m.end_run != null and t.thrown == null
+    r = m.end_run
+    m.end_run = null
+    call_named(t, r, "run", "()V", new i64[0])
+  end
+end
+
+fn _motion_value(m DMotion, k f64) f64
+  n = len(m.vals)
+  if n == 0: ret k
+  if n == 1: ret m.vals[0]
+  x = k * float(n - 1)
+  i = min(max(int(floor(x)), 0), n - 2)
+  u = x - float(i)
+  if m.kind == 2: ret float(mix_all(int(m.vals[i]), int(m.vals[i + 1]), min(max(int(u * 255.0), 0), 255)))
+  ret m.vals[i] + (m.vals[i + 1] - m.vals[i]) * u
+end
+fn _tick_motion(g DApp, a DAnim, p f64)
+  t = g.main
+  m = motion_of(a.o)
+  m.part = interpolated(t, m.how, p)
+  m.now = _motion_value(m, m.part)
+  if m.target != null and m.name != ""
+    s = "set" + upper(m.name[:1]) + m.name[1:]
+    if m.kind == 1: call_named(t, m.target, s, "(F)V", [float_bits(m.now)])
+    else: call_named(t, m.target, s, "(I)V", [i64(int(m.now))])
+  end
+  for f in m.ticks[:]: if t.thrown == null: call_named(t, f, "onAnimationUpdate", "(Landroid/animation/ValueAnimator;)V", [ref(a.o)])
+end
+fn _start_motion(t JThread, o JObj, wait i64) i64            # returns how long all of it takes
+  g = droid(t)
+  m = motion_of(o)
+  at = clock_ms() + wait + m.delay
+  if is_named(o, "android/animation/AnimatorSet")
+    let sum i64 = 0
+    for q in m.kids
+      if m.how != null: motion_of(q).how = m.how
+      if m.waits: motion_of(q).time = m.time
+      let long_ i64 = _start_motion(t, q, wait + m.delay + (sum if m.after else i64(0)))
+      sum = sum + long_ if m.after else max(sum, long_)
+    end
+    m.anim = new_move(o, null, at, max(sum, i64(1)), 0, false, null, null, null)
+    push(g.moving, m.anim)
+    dirty(t)
+    ret m.delay + sum
+  end
+  if m.target != null and len(m.vals) == 1       # from where it is now
+    s = "get" + upper(m.name[:1]) + m.name[1:]
+    v = bits_float(call_named(t, m.target, s, "()F", new i64[0])) if m.kind == 1 else float(int(call_named(t, m.target, s, "()I", new i64[0])))
+    m.vals = [v, m.vals[0]]
+  end
+  if m.anim != null: m.anim.over = true
+  m.anim = new_move(o, null, at, m.time, m.turns, m.back, m.how, _tick_motion, null)
+  push(g.moving, m.anim)
+  dirty(t)
+  ret m.delay + m.time * (max(m.turns, 0) + 1)
+end
+fn _stop_motion(t JThread, o JObj, tell str)
+  m = motion_of(o)
+  for q in m.kids: _stop_motion(t, q, tell)
+  if m.anim == null: ret
+  if m.anim.over: ret
+  m.anim.over = true
+  if tell == "Cancel": _tell_move(t, m.anim, "Cancel")
+  elif tell == "End" and len(m.kids) == 0: _tick_motion(droid(t), m.anim, 1.0)
+  _tell_move(t, m.anim, "End")
+end
+fn _reals(o JObj, kind) f64[]
+  if o == null: ret new f64[0]
+  ret [bits_float(load(o.f + i * 4)) if kind == 1 else float(load(o.f + i * 4)) for i in 0..o.n]
+end
+
+fn _animator(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  short = t.m.short
+  n = len(short)
+  if t.m.flags & 8 != 0
+    kind = 0 if t.name == "ofInt" else 1 if t.name == "ofFloat" else 2 if t.name == "ofArgb" else 3
+    if starts(t.name, "of")
+      object = find(t.m.owner.name, "ObjectAnimator") >= 0
+      holder = find(t.m.owner.name, "PropertyValuesHolder") >= 0
+      q = new_native(t, "android/animation/ObjectAnimator" if object else "android/animation/PropertyValuesHolder" if holder else "android/animation/ValueAnimator")
+      m = motion_of(q)
+      m.kind = kind
+      if t.name == "ofPropertyValuesHolder"      # several at once: a set of them
+        s = new_native(t, "android/animation/AnimatorSet")
+        for x in items_of(t, obj_at(a, n - 1))
+          y = new_native(t, "android/animation/ObjectAnimator")
+          c = motion_of(y)
+          c.kind = motion_of(x).kind
+          c.vals = motion_of(x).vals
+          c.name = motion_of(x).name
+          c.target = o if object else null
+          push(motion_of(s).kids, y)
+        end
+        motion_of(s).waits = true
+        ret ref(s)
+      end
+      m.vals = _reals(obj_at(a, n - 1), kind) if kind != 3 else new f64[0]
+      if kind == 3: m.objs = items_of(t, obj_at(a, n - 1))
+      if object
+        m.target = o
+        x = obj_at(a, 1)
+        m.name = x.s if x != null and x.cls == t.vm.text else lower(x.s[:1]) + x.s[1:] if x != null and x.s != null else ""
+        if find(m.name, "_") >= 0                # View.TRANSLATION_X
+          p = split(lower(m.name), "_")
+          m.name = p[0] + upper(p[1][:1]) + p[1][1:]
+        end
+      elif holder: m.name = o.s
+      ret ref(q)
+    end
+    if t.name == "areAnimatorsEnabled": ret 1
+    if t.name == "getFrameDelay": ret 16
+    if t.name == "setFrameDelay": ret 0
+    if t.name == "loadAnimator": ret ref(_animator_from(t, droid(t).apk.xml_of(settled(droid(t).apk, droid(t).theme, RVal(1, int_at(a, 1), null)).text)))
+    ret miss(t)
+  end
+  m = motion_of(o)
+  switch t.name
+    case "<init>": ret 0
+    case "start": _start_motion(t, o, 0)
+    case "cancel": _stop_motion(t, o, "Cancel")
+    case "end": _stop_motion(t, o, "End")
+    case "pause", "resume": ret 0
+    case "reverse"
+      m.vals = [m.vals[len(m.vals) - 1 - i] for i in 0..len(m.vals)]
+      _start_motion(t, o, 0)
+    case "setDuration"
+      m.time = slot(a, 1)
+      if len(m.kids) > 0: m.waits = true
+      ret ref(o)
+    case "getDuration", "getTotalDuration": ret m.time
+    case "setStartDelay": m.delay = slot(a, 1)
+    case "getStartDelay": ret m.delay
+    case "setRepeatCount"
+      m.turns = int_at(a, 1)
+      for q in m.kids: motion_of(q).turns = m.turns
+    case "getRepeatCount": ret m.turns
+    case "setRepeatMode"
+      m.back = int_at(a, 1) == 2
+      for q in m.kids: motion_of(q).back = m.back
+    case "setInterpolator": m.how = obj_at(a, 1) if slot(a, 1) != 0 else new_native(t, "android/view/animation/LinearInterpolator")
+    case "getInterpolator": ret ref(m.how)
+    case "addListener": push(m.hear, obj_at(a, 1))
+    case "removeListener": m.hear = [x for x in m.hear if x != obj_at(a, 1)]
+    case "removeAllListeners": m.hear = new JObj[0]
+    case "addUpdateListener": push(m.ticks, obj_at(a, 1))
+    case "removeAllUpdateListeners": m.ticks = new JObj[0]
+    case "getAnimatedValue"
+      if m.kind == 3 and len(m.objs) > 1 and m.judge != null: ret call_named(t, m.judge, "evaluate", "(FLjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", [float_bits(m.part), ref(m.objs[0]), ref(m.objs[len(m.objs) - 1])])
+      ret ref(boxed(t, "Float", float_bits(m.now)) if m.kind == 1 else boxed(t, "Integer", int(m.now)))
+    case "getAnimatedFraction": ret give_real(m.part)
+    case "isRunning", "isStarted": ret yes(m.anim != null and not m.anim.over)
+    case "isPaused": ret 0
+    case "setFloatValues", "setIntValues"
+      m.kind = 1 if t.name == "setFloatValues" else 0
+      m.vals = _reals(obj_at(a, 1), m.kind)
+    case "setObjectValues": m.objs = items_of(t, obj_at(a, 1))
+    case "setEvaluator"
+      m.judge = obj_at(a, 1)
+      if m.judge != null: if find(m.judge.cls.name, "ArgbEvaluator") >= 0: m.kind = 2
+    case "setTarget"
+      m.target = obj_at(a, 1)
+      for q in m.kids: motion_of(q).target = m.target
+    case "getTarget": ret ref(m.target)
+    case "setPropertyName": m.name = text_at_(a, 1)
+    case "getPropertyName": ret give(t, m.name)
+    case "setCurrentPlayTime", "setAutoCancel": ret 0
+    case "getCurrentPlayTime": ret clock_ms() - m.anim.start if m.anim != null else 0
+    case "playTogether", "playSequentially"
+      m.kids = items_of(t, obj_at(a, 1))
+      m.after = t.name == "playSequentially"
+    case "play"
+      push(m.kids, obj_at(a, 1))
+      ret ref(o)                                 # the set is its own Builder
+    case "with"
+      push(m.kids, obj_at(a, 1))
+      ret ref(o)
+    case "before"                                # what was named first comes before this one
+      x = motion_of(obj_at(a, 1))
+      let long_ i64 = 0
+      for q in m.kids: long_ = max(long_, motion_of(q).delay + motion_of(q).time)
+      x.delay += long_
+      push(m.kids, obj_at(a, 1))
+      ret ref(o)
+    case "after"
+      if short[0] == 'J'
+        d = motion_of(m.kids[len(m.kids) - 1])
+        d.delay += slot(a, 1)
+        ret ref(o)
+      end
+      x = motion_of(obj_at(a, 1))
+      if len(m.kids) > 0
+        d = motion_of(m.kids[0])
+        d.delay += x.delay + x.time
+      end
+      push(m.kids, obj_at(a, 1))
+      ret ref(o)
+    case "getChildAnimations": ret ref(new_list(t, m.kids))
+    case "evaluate": ret ref(boxed(t, "Integer", mix_all(int(number_of(obj_at(a, 2))), int(number_of(obj_at(a, 3))), int(float_at(a, 1) * 255.0))))
+    case "clone": ret ref(o)
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _animator_from(t JThread, x Tag) JObj
+  if x == null: ret null
+  k = droid(t).apk
+  m = droid(t).theme
+  if x.name == "set"
+    s = new_native(t, "android/animation/AnimatorSet")
+    for q in x.kids: push(motion_of(s).kids, _animator_from(t, q))
+    v = attr(x, "ordering")
+    if v != null: motion_of(s).after = v.data == 1
+    ret s
+  end
+  o = new_native(t, "android/animation/ObjectAnimator" if x.name == "objectAnimator" else "android/animation/ValueAnimator")
+  d = motion_of(o)
+  v = attr(x, "propertyName")
+  if v != null: d.name = text_from(k, m, v)
+  v = attr(x, "valueType")
+  d.kind = 0 if v != null and v.data == 1 else 1
+  for n in ["valueFrom", "valueTo"]
+    v = settled(k, m, attr(x, n))
+    if v != null: push(d.vals, size_from(v) if v.kind == 5 else number_in(v))
+    if v != null and is_color(v): d.kind = 2
+  end
+  v = settled(k, m, attr(x, "duration"))
+  if v != null: d.time = v.data
+  v = settled(k, m, attr(x, "startOffset"))
+  if v != null: d.delay = v.data
+  v = attr(x, "repeatCount")
+  if v != null: d.turns = v.data
+  v = attr(x, "repeatMode")
+  if v != null: d.back = v.data == 2
+  ret o
+end
+
+# --- view.animate() ---
+fn view_animator(t JThread, o JObj) JObj
+  v = dv(o)
+  q = v.tags.get(-10, null)
+  if q == null
+    q = new_native(t, "android/view/ViewPropertyAnimator")
+    motion_of(q).target = o
+    v.tags.set(-10, q)
+  end
+  ret q
+end
+fn _view_value(v DView, name str) f64
+  switch name
+    case "alpha": ret v.alpha
+    case "translationX": ret v.tx
+    case "translationY": ret v.ty
+    case "scaleX": ret v.sx
+    case "scaleY": ret v.sy
+    case "rotation": ret v.turn
+    case "x": ret float(v.x) + v.tx
+    case "y": ret float(v.y) + v.ty
+    case "z", "translationZ": ret v.lift
+  end
+  ret 0.0
+end
+fn _set_view_value(v DView, name str, k f64)
+  switch name
+    case "alpha": v.alpha = k
+    case "translationX": v.tx = k
+    case "translationY": v.ty = k
+    case "scaleX": v.sx = k
+    case "scaleY": v.sy = k
+    case "rotation": v.turn = k
+    case "x": v.tx = k - float(v.x)
+    case "y": v.ty = k - float(v.y)
+    case "z", "translationZ": v.lift = k
+  end
+end
+fn _tick_view(g DApp, a DAnim, p f64)
+  m = motion_of(a.o)
+  k = interpolated(g.main, m.how, p)
+  v = dv(m.target)
+  for i, n in m.names: if i < len(a.from): _set_view_value(v, n, a.from[i] + (a.to[i] - a.from[i]) * k)
+  for f in m.ticks[:]: if g.main.thrown == null: call_named(g.main, f, "onAnimationUpdate", "(Landroid/animation/ValueAnimator;)V", [ref(a.o)])
+end
+fn _view_done(g DApp, a DAnim)
+  m = motion_of(a.o)
+  if m.anim == a: m.names = new str[0]
+end
+fn _begin_view(g DApp, o JObj)
+  m = motion_of(o)
+  if not m.waits: ret
+  m.waits = false
+  if m.anim != null: m.anim.over = true
+  a = new_move(o, m.target, clock_ms() + m.delay, m.time, 0, false, m.how, _tick_view, _view_done)
+  a.from = [_view_value(dv(m.target), n) for n in m.names]
+  a.to = m.to[:]
+  m.anim = a
+  push(g.moving, a)
+end
+fn _view_property(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  m = motion_of(o)
+  g = droid(t)
+  name = t.name
+  switch name
+    case "setDuration": m.time = slot(a, 1)
+    case "getDuration": ret m.time
+    case "setStartDelay": m.delay = slot(a, 1)
+    case "setInterpolator": m.how = obj_at(a, 1)
+    case "setListener": m.hear = [obj_at(a, 1)] if slot(a, 1) != 0 else new JObj[0]
+    case "setUpdateListener": m.ticks = [obj_at(a, 1)] if slot(a, 1) != 0 else new JObj[0]
+    case "withEndAction": m.end_run = obj_at(a, 1)
+    case "withStartAction": m.start_run = obj_at(a, 1)
+    case "withLayer", "rotationX", "rotationY", "rotationXBy", "rotationYBy": ret ref(o)
+    case "cancel"
+      if m.anim != null and not m.anim.over
+        m.anim.over = true
+        _tell_move(t, m.anim, "Cancel")
+      end
+      m.waits = false
+      m.names = new str[0]
+      m.to = new f64[0]
+      ret 0
+    case "start"
+      _begin_view(g, o)
+      ret 0
+    case "alpha", "translationX", "translationY", "scaleX", "scaleY", "rotation", "x", "y", "z", "translationZ", "translationXBy", "translationYBy", "scaleXBy", "scaleYBy", "rotationBy", "alphaBy", "xBy", "yBy"
+      let k f64 = float_at(a, 1)
+      if ends(name, "By")
+        name = name[:len(name) - 2]
+        k += _view_value(dv(m.target), name)
+      end
+      if not m.waits                             # a new beginning
+        m.names = new str[0]
+        m.to = new f64[0]
+        m.waits = true
+        post_act(g, 0, _begin_view, o)
+      end
+      found = false
+      for i, n in m.names
+        if n == name
+          m.to[i] = k
+          found = true
+        end
+      end
+      if not found
+        push(m.names, name)
+        push(m.to, k)
+      end
+    else: ret miss(t)
+  end
+  ret ref(o)
+end
+
+# --- android.view.animation: only the drawing moves ---
+struct DTween
+  kind i32                                       # 1 alpha, 2 moves, 3 size, 4 turns, 5 a set
+  v f64[]                                        # from and to: x, x, y, y
+  how_ i32[]                                     # 0 points, 1 parts of itself, 2 parts of its parent
+  px f64
+  py f64
+  px_how i32
+  py_how i32
+  time i64
+  delay i64
+  turns i32
+  back bool
+  stays bool
+  before bool
+  how JObj
+  kids JObj[]
+  over bool
+end
+fn _tween_of(o JObj) DTween
+  if o.x == null
+    d = DTween(0, [0.0, 0.0, 0.0, 0.0], [0, 0, 0, 0], 0.0, 0.0, 0, 0, 0, 0, 0, false, false, true, null, new JObj[0], false)
+    n = o.cls
+    while n.dex != null: n = n.parent
+    d.kind = 1 if find(n.name, "Alpha") >= 0 else 2 if find(n.name, "Translate") >= 0 else 3 if find(n.name, "Scale") >= 0 else 4 if find(n.name, "Rotate") >= 0 else 5 if find(n.name, "Set") >= 0 else 0
+    let p ptr = d
+    o.x = p
+  end
+  let d DTween = view(o.x)
+  ret d
+end
+fn _measured(v f64, how, own, parent) f64 = v if how == 0 else v * float(own if how == 1 else parent)
+
+fn move_as(t JThread, b Board, v DView)
+  a = v.moves
+  if a.over and not _tween_of(a.o).stays: ret
+  _tween_onto(t, b, v, a.o, a.start, a.round, null)
+end
+fn _tween_onto(t JThread, b Board, v DView, o JObj, start i64, round_, how JObj)
+  d = _tween_of(o)
+  if d.kind == 5
+    for q in d.kids: _tween_onto(t, b, v, q, start + _tween_of(q).delay, round_, d.how)
+    ret
+  end
+  now = clock_ms()
+  if now < start and not d.before: ret
+  k = min(max(float(int(now - start)) / float(int(max(d.time, i64(1)))), 0.0), 1.0)
+  if d.back and round_ & 1 == 1: k = 1.0 - k
+  k = interpolated(t, d.how if d.how != null else how, k)
+  up_w = dv(v.up).w if v.up != null else v.w
+  up_h = dv(v.up).h if v.up != null else v.h
+  px_ = _measured(d.px, d.px_how, v.w, up_w)
+  py_ = _measured(d.py, d.py_how, v.h, up_h)
+  switch d.kind
+    case 1: b.solid = int(float(b.solid) * min(max(d.v[0] + (d.v[1] - d.v[0]) * k, 0.0), 1.0))
+    case 2
+      x1 = _measured(d.v[0], d.how_[0], v.w, up_w)
+      x2 = _measured(d.v[1], d.how_[1], v.w, up_w)
+      y1 = _measured(d.v[2], d.how_[2], v.h, up_h)
+      y2 = _measured(d.v[3], d.how_[3], v.h, up_h)
+      b.move_by(x1 + (x2 - x1) * k, y1 + (y2 - y1) * k)
+    case 3
+      b.move_by(px_, py_)
+      b.stretch(max(d.v[0] + (d.v[1] - d.v[0]) * k, 0.001), max(d.v[2] + (d.v[3] - d.v[2]) * k, 0.001))
+      b.move_by(-px_, -py_)
+    case 4
+      b.move_by(px_, py_)
+      b.turn_by(d.v[0] + (d.v[1] - d.v[0]) * k)
+      b.move_by(-px_, -py_)
+  end
+end
+fn _long_of_tween(o JObj) i64
+  d = _tween_of(o)
+  let m i64 = d.time
+  for q in d.kids
+    if _tween_of(q).time == 0: _tween_of(q).time = d.time
+    m = max(m, _long_of_tween(q) + _tween_of(q).delay)
+  end
+  ret m
+end
+fn start_animation(t JThread, o JObj, x JObj)
+  v = dv(o)
+  if x == null
+    v.moves = null
+    ret
+  end
+  d = _tween_of(x)
+  d.over = false
+  if v.moves != null: v.moves.over = true
+  a = new_move(x, o, clock_ms() + d.delay, _long_of_tween(x), d.turns, d.back, d.how, null, _tween_done)
+  if d.kind == 5: for q in d.kids: if _tween_of(q).turns != 0 and d.turns == 0
+    a.turns = _tween_of(q).turns
+    a.back = _tween_of(q).back
+  end
+  v.moves = a
+  push(droid(t).moving, a)
+  dirty(t)
+end
+fn _tween_done(g DApp, a DAnim)
+  d = _tween_of(a.o)
+  d.over = true
+  v = dv(a.who)
+  if v.moves == a and not d.stays: v.moves = null
+end
+fn _tween(t JThread, a ptr) i64                  # field: the listener
+  o = obj_at(a, 0)
+  d = _tween_of(o)
+  short = t.m.short
+  n = len(short)
+  switch t.name
+    case "<init>"
+      if n == 0 or short[0] == 'L' or d.kind == 5: ret 0
+      if short[0] == 'F' and d.kind != 0
+        k = 2 if d.kind == 1 or d.kind == 4 else 4
+        for i in min(k, n): d.v[i] = float_at(a, i + 1)
+        if d.kind >= 3 and n > k
+          if short[k] == 'I'                     # (kind, value, kind, value)
+            d.px_how = int_at(a, k + 1)
+            d.px = float_at(a, k + 2)
+            d.py_how = int_at(a, k + 3)
+            d.py = float_at(a, k + 4)
+          else
+            d.px = float_at(a, k + 1)
+            d.py = float_at(a, k + 2)
+          end
+        end
+      elif d.kind == 2                           # (kind, x1, kind, x2, kind, y1, kind, y2)
+        for i in 4
+          d.how_[i] = int_at(a, i * 2 + 1)
+          d.v[i] = float_at(a, i * 2 + 2)
+        end
+      end
+    case "setDuration": d.time = slot(a, 1)
+    case "getDuration": ret d.time
+    case "setStartOffset": d.delay = slot(a, 1)
+    case "getStartOffset": ret d.delay
+    case "setRepeatCount": d.turns = int_at(a, 1)
+    case "setRepeatMode": d.back = int_at(a, 1) == 2
+    case "setFillAfter": d.stays = int_at(a, 1) != 0
+    case "setFillBefore": d.before = int_at(a, 1) != 0
+    case "setFillEnabled", "setZAdjustment", "setDetachWallpaper", "setBackgroundColor", "initialize", "restrictDuration", "setStartTime": ret 0
+    case "setInterpolator": d.how = obj_at(a, 1) if short[0] == 'L' and slot(a, n) != 0 and n == 1 else _interpolator_from(t, int_at(a, n))
+    case "getInterpolator": ret ref(d.how)
+    case "setAnimationListener": put_slot(o.f, 0, slot(a, 1))
+    case "addAnimation": push(d.kids, obj_at(a, 1))
+    case "getAnimations": ret ref(new_list(t, d.kids))
+    case "hasEnded": ret yes(d.over)
+    case "hasStarted": ret yes(not d.over)
+    case "start", "startNow": ret 0
+    case "cancel": for x in droid(t).moving: if x.o == o: finish_move(droid(t), x)
+    case "reset": d.over = false
+    case "applyTransformation": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _interpolator_from(t JThread, id) JObj
+  n = system_name(id) if id >> 24 & 255 == 1 else resource_name(droid(t).apk, id)
+  for x in ["linear Linear", "accelerate_decelerate AccelerateDecelerate", "decelerate_ Decelerate", "accelerate_ Accelerate", "bounce Bounce", "overshoot Overshoot", "anticipate Anticipate", "cycle Cycle"]
+    p = split(x, " ")
+    if find(n, p[0]) >= 0: ret new_native(t, "android/view/animation/" + p[1] + "Interpolator")
+  end
+  ret null
+end
+fn _tween_from(t JThread, x Tag) JObj
+  k = droid(t).apk
+  m = droid(t).theme
+  kind = "Alpha" if x.name == "alpha" else "Translate" if x.name == "translate" else "Scale" if x.name == "scale" else "Rotate" if x.name == "rotate" else "" if x.name != "set" else "Set"
+  o = new_native(t, "android/view/animation/" + ("AnimationSet" if kind == "Set" else kind + "Animation"))
+  d = _tween_of(o)
+  names = ["fromAlpha", "toAlpha"] if d.kind == 1 else ["fromXDelta", "toXDelta", "fromYDelta", "toYDelta"] if d.kind == 2 else ["fromXScale", "toXScale", "fromYScale", "toYScale"] if d.kind == 3 else ["fromDegrees", "toDegrees"] if d.kind == 4 else new str[0]
+  if d.kind == 3: d.v = [1.0, 1.0, 1.0, 1.0]
+  for i, n in names
+    v = settled(k, m, attr(x, n))
+    if v == null: continue
+    d.how_[i] = 0 if v.kind != 6 else 1 if v.data & 15 == 0 else 2
+    d.v[i] = complex(v.data) if v.kind == 6 else size_from(v) if v.kind == 5 else number_in(v)
+  end
+  for i, n in ["pivotX", "pivotY"]
+    v = settled(k, m, attr(x, n))
+    if v == null: continue
+    how = 0 if v.kind != 6 else 1 if v.data & 15 == 0 else 2
+    p = complex(v.data) if v.kind == 6 else size_from(v) if v.kind == 5 else number_in(v)
+    if i == 0
+      d.px = p
+      d.px_how = how
+    else
+      d.py = p
+      d.py_how = how
+    end
+  end
+  v = settled(k, m, attr(x, "duration"))
+  if v != null: d.time = v.data
+  v = settled(k, m, attr(x, "startOffset"))
+  if v != null: d.delay = v.data
+  v = attr(x, "repeatCount")
+  if v != null: d.turns = v.data
+  v = attr(x, "repeatMode")
+  if v != null: d.back = v.data == 2
+  v = attr(x, "fillAfter")
+  if v != null: d.stays = v.data != 0
+  v = attr(x, "interpolator")
+  if v != null: d.how = _interpolator_from(t, v.data)
+  for q in x.kids: push(d.kids, _tween_from(t, q))
+  ret o
+end
+fn _animation_utils(t JThread, a ptr) i64
+  switch t.name
+    case "loadAnimation"
+      id = int_at(a, 1)
+      if id >> 24 & 255 == 1
+        n = system_name(id)
+        o = new_native(t, "android/view/animation/AlphaAnimation")
+        d = _tween_of(o)
+        d.v = [1.0, 0.0, 0.0, 0.0] if find(n, "out") >= 0 else [0.0, 1.0, 0.0, 0.0]
+        d.time = 400
+        ret ref(o)
+      end
+      v = settled(droid(t).apk, droid(t).theme, RVal(1, id, null))
+      x = droid(t).apk.xml_of(v.text) if v != null else null
+      if x == null: ret _no_resource(t, id)
+      ret ref(_tween_from(t, x))
+    case "loadInterpolator": ret ref(_interpolator_from(t, int_at(a, 1)))
+    case "loadLayoutAnimation": ret 0
+    case "currentAnimationTimeMillis": ret clock_ms()
+  end
+  ret miss(t)
+end
+
+fn start_flow(t JThread, v DView)                # a list goes on for a while after the finger has left it
+  a = new_move(null, v.o, clock_ms(), -1, 0, false, null, _tick_flow, null)
+  a.from = [v.speed, 0.0]
+  v.flow = a
+  v.last_ms = clock_ms()
+  push(droid(t).moving, a)
+end
+fn _tick_flow(g DApp, a DAnim, p f64)
+  v = dv(a.who)
+  now = clock_ms()
+  d = float(int(now - v.last_ms))
+  a.from[1] += a.from[0] * d
+  k = int(a.from[1])
+  a.from[1] -= float(k)
+  first = v.first * 100000 - v.offset if v.kind == LIST else v.scroll_x + v.scroll_y
+  scroll_view(g.main, v, k)
+  v.last_ms = now
+  a.from[0] = a.from[0] * pow(0.997, d)
+  if abs(a.from[0]) < 0.03 or k != 0 and first == (v.first * 100000 - v.offset if v.kind == LIST else v.scroll_x + v.scroll_y): a.over = true
+end
+
+# --- sparse arrays, pairs, caches ---
+fn _sparse(t JThread, a ptr) i64                 # SparseArray, SparseIntArray, SparseBooleanArray, LongSparseArray: a sorted map
+  o = obj_at(a, 0)
+  if o.x == null
+    n = new_table(true, null)
+    let p ptr = n
+    o.x = p
+  end
+  m = table_of(o)
+  short = t.m.short
+  kind = "Long" if find(o.cls.name, "LongSparse") >= 0 else "Integer"
+  letter = 'I' if find(o.cls.name, "SparseInt") >= 0 else 'Z' if find(o.cls.name, "SparseBoolean") >= 0 else 'J' if find(o.cls.name, "SparseLong") >= 0 else 'L'
+  switch t.name
+    case "<init>": ret 0
+    case "put", "append", "set"
+      table_put(t, m, boxed(t, kind, slot(a, 1)), obj_of(box_for(t, letter, slot(a, 2))))
+      ret 0
+    case "get", "valueAt"
+      i = int_at(a, 1) if t.name == "valueAt" else table_find(t, m, boxed(t, kind, slot(a, 1)))
+      if i < 0 or i >= len(m.values): ret slot(a, 2) if len(short) > 1 else 0
+      ret ref(m.values[i]) if letter == 'L' else number_of(m.values[i])
+    case "keyAt": ret number_of(m.keys[int_at(a, 1)])
+    case "size": ret m.size
+    case "indexOfKey": ret max(table_find(t, m, boxed(t, kind, slot(a, 1))), -1)
+    case "indexOfValue"
+      for i, v in m.values: if (v == obj_at(a, 1) if letter == 'L' else number_of(v) == slot(a, 1)): ret i
+      ret -1
+    case "delete", "remove"
+      table_remove(t, m, boxed(t, kind, slot(a, 1)))
+      ret 0
+    case "removeAt"
+      table_remove(t, m, m.keys[int_at(a, 1)])
+      ret 0
+    case "setValueAt"
+      m.values[int_at(a, 1)] = obj_of(box_for(t, letter, slot(a, 2)))
+      ret 0
+    case "clear"
+      table_clear(m)
+      ret 0
+    case "contains": ret yes(table_find(t, m, boxed(t, kind, slot(a, 1))) >= 0)
+    case "clone": ret ref(o)
+  end
+  ret miss(t)
+end
+fn _pair(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>", "create"
+      n = new_native(t, "android/util/Pair") if t.name == "create" else o
+      k = 0 if t.name == "create" else 1
+      put_slot(n.f, 0, slot(a, k))
+      put_slot(n.f, 1, slot(a, k + 1))
+      ret ref(n)
+    case "equals"
+      x = obj_at(a, 1)
+      if x == null or x.cls != o.cls: ret 0
+      ret yes(same(t, obj_at(o.f, 0), obj_at(x.f, 0)) and same(t, obj_at(o.f, 1), obj_at(x.f, 1)))
+    case "hashCode": ret hash_obj(t, obj_at(o.f, 0)) ^ hash_obj(t, obj_at(o.f, 1))
+    case "toString": ret give(t, "Pair{" + any_text(t, obj_at(o.f, 0)) + " " + any_text(t, obj_at(o.f, 1)) + "}")
+  end
+  ret miss(t)
+end
+fn _cache(t JThread, a ptr) i64                  # LruCache
+  o = obj_at(a, 0)
+  m = table_of(o)
+  key = obj_at(a, 1) if len(t.m.short) > 0 and t.m.short[0] == 'L' else null
+  switch t.name
+    case "<init>": put_slot(o.f, 0, slot(a, 1))
+    case "entryRemoved", "create": ret 0
+    case "sizeOf": ret 1
+    case "resize", "trimToSize"
+      if t.name == "resize": put_slot(o.f, 0, slot(a, 1))
+      _drop_old(t, o, m, int_at(a, 1))
+    case "get"
+      i = table_find(t, m, key)
+      if i >= 0
+        x = m.values[i]
+        table_remove(t, m, key)
+        table_put(t, m, key, x)
+        ret ref(x)
+      end
+      let v i64 = call_named(t, o, "create", "(Ljava/lang/Object;)Ljava/lang/Object;", [ref(key)])
+      if v != 0 and t.thrown == null: call_named(t, o, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", [ref(key), v])
+      ret v
+    case "put"
+      x = obj_at(a, 2)
+      old = table_remove(t, m, key)
+      put_slot(o.f, 1, slot(o.f, 1) + _part_size(t, o, key, x) - (_part_size(t, o, key, old) if old != null else 0))
+      table_put(t, m, key, x)
+      _drop_old(t, o, m, int_at(o.f, 0))
+      ret ref(old)
+    case "remove"
+      old = table_remove(t, m, key)
+      if old != null: put_slot(o.f, 1, slot(o.f, 1) - _part_size(t, o, key, old))
+      ret ref(old)
+    case "evictAll": _drop_old(t, o, m, -1)
+    case "size": ret slot(o.f, 1)
+    case "maxSize": ret slot(o.f, 0)
+    case "snapshot"
+      n = new_native(t, "java/util/LinkedHashMap")
+      for k in live_keys(m): table_put(t, table_of(n), k, m.values[table_find(t, m, k)])
+      ret ref(n)
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _part_size(t JThread, o JObj, key JObj, x JObj) i32 = int(call_named(t, o, "sizeOf", "(Ljava/lang/Object;Ljava/lang/Object;)I", [ref(key), ref(x)])) if o.cls.dex != null else 1
+fn _drop_old(t JThread, o JObj, m JTable, most)
+  while int_at(o.f, 1) > most and m.size > 0 and t.thrown == null
+    k = live_keys(m)[0]
+    x = table_remove(t, m, k)
+    put_slot(o.f, 1, slot(o.f, 1) - _part_size(t, o, k, x))
+    if o.cls.dex != null: call_named(t, o, "entryRemoved", "(ZLjava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", [i64(1), ref(k), ref(x), 0])
+  end
+end
+fn _length_filter(t JThread, a ptr) i64
+  if t.name == "<init>" and len(t.m.short) == 1: put_slot(obj_at(a, 0).f, 0, slot(a, 1))
+  ret 0
+end
+fn _password(t JThread, a ptr) i64
+  if t.name == "getInstance"
+    o = new_native(t, "android/text/method/PasswordTransformationMethod" if find(t.m.owner.name, "Password") >= 0 else "android/text/method/HideReturnsTransformationMethod")
+    if find(t.m.owner.name, "Password") >= 0: o.s = "password"
+    ret ref(o)
+  end
+  ret miss(t)
+end
+fn _observer(t JThread, a ptr) i64               # ViewTreeObserver
+  o = obj_at(obj_at(a, 0).f, 0)
+  g = droid(t)
+  switch t.name
+    case "addOnGlobalLayoutListener", "addOnPreDrawListener"
+      q = new_native(t, "android/content/Bound")
+      put_slot(q.f, 0, slot(a, 1))
+      put_slot(q.f, 1, i64(t.name == "addOnPreDrawListener"))
+      put_slot(q.f, 2, ref(o))
+      dv(o).tags.set(-11, q)
+      post_act(g, 30, _laid_out, q)
+      ret 0
+    case "removeOnGlobalLayoutListener", "removeGlobalOnLayoutListener", "removeOnPreDrawListener"
+      dv(o).tags.set(-11, null)
+      ret 0
+    case "isAlive": ret 1
+    case "addOnScrollChangedListener", "removeOnScrollChangedListener", "addOnDrawListener", "removeOnDrawListener", "addOnWindowFocusChangeListener", "addOnGlobalFocusChangeListener", "addOnTouchModeChangeListener": ret 0
+  end
+  ret miss(t)
+end
+fn _laid_out(g DApp, q JObj)
+  v = dv(obj_at(q.f, 2))
+  if v.tags.get(-11, null) != q: ret
+  if not g.laid or v.w == 0 and v.shown != GONE and is_attached(g.main, v.o)
+    post_act(g, 30, _laid_out, q)
+    ret
+  end
+  f = obj_at(q.f, 0)
+  if slot(q.f, 1) != 0: call_named(g.main, f, "onPreDraw", "()Z", new i64[0])
+  else: call_named(g.main, f, "onGlobalLayout", "()V", new i64[0])
+end
+fn _content(t JThread, a ptr) i64                # ContentResolver
+  switch t.name
+    case "openInputStream"
+      d = uri_data(t, obj_at(a, 1))
+      if d == null
+        throw_new(t, "java/io/FileNotFoundException", obj_at(a, 1).s)
+        ret 0
+      end
+      ret ref(new_input(t, d))
+    case "query", "insert", "getType", "registerContentObserver", "unregisterContentObserver", "delete", "update", "takePersistableUriPermission", "notifyChange", "openFileDescriptor", "acquireContentProviderClient": ret 0
+  end
+  ret miss(t)
+end
+fn _pref_manager(t JThread, a ptr) i64
+  switch t.name
+    case "getDefaultSharedPreferences": ret ref(preferences(t, droid(t).apk.package + "_preferences"))
+    case "setDefaultValues": ret 0
+  end
+  ret miss(t)
+end
+
+# --- the values that programs read ---
+fn droid_static(t JThread, c JClass, name str, kind str) i64
+  g = droid(t)
+  what = c.name[1:len(c.name) - 1]
+  switch what
+    case "android/os/Build$VERSION"
+      switch name
+        case "SDK_INT": ret 29
+        case "RELEASE", "RELEASE_OR_CODENAME": ret give(t, "10")
+        case "SDK": ret give(t, "29")
+        case "CODENAME": ret give(t, "REL")
+        case "INCREMENTAL": ret give(t, "1")
+        case "SECURITY_PATCH": ret give(t, "2026-12-01")
+      end
+      ret give(t, "") if kind[0] == 'L' else 0
+    case "android/os/Build"
+      switch name
+        case "MODEL": ret give(t, "AIL Phone")
+        case "MANUFACTURER", "BRAND": ret give(t, "AIL")
+        case "DEVICE", "PRODUCT", "BOARD", "HARDWARE": ret give(t, "ail")
+        case "ID", "DISPLAY": ret give(t, "AIL.1")
+        case "FINGERPRINT": ret give(t, "AIL/ail/ail:10/AIL.1/1:user/release-keys")
+        case "CPU_ABI": ret give(t, "arm64-v8a")
+        case "SUPPORTED_ABIS", "SUPPORTED_64_BIT_ABIS": ret ref(new_items(t.vm, [new_string(t.vm, "arm64-v8a")], "Ljava/lang/String;"))
+        case "SUPPORTED_32_BIT_ABIS": ret ref(new_items(t.vm, new JObj[0], "Ljava/lang/String;"))
+        case "TIME": ret ms_1970()
+        case "TYPE": ret give(t, "user")
+        case "TAGS": ret give(t, "release-keys")
+        case "SERIAL", "BOOTLOADER", "HOST", "USER", "RADIO": ret give(t, "unknown")
+      end
+      ret give(t, "") if kind[0] == 'L' else 0
+    case "android/net/Uri"
+      n = new_native(t, "android/net/Uri")
+      n.s = ""
+      ret ref(n)
+    case "android/view/Gravity", "android/graphics/Color": ret 0
+    case "android/util/TypedValue": ret 0
+  end
+  if starts(kind, "Landroid/util/Property;") or starts(kind, "Landroid/os/Parcelable$Creator;")
+    o = new_native(t, "android/util/Property")
+    o.s = name
+    ret ref(o)
+  end
+  if starts(kind, "Landroid/provider/")
+    n = new_native(t, "android/net/Uri")
+    n.s = "content://none"
+    ret ref(n)
+  end
+  if starts(kind, "Landroid/text/TextUtils$TruncateAt;") or starts(kind, "Landroid/") : ret ref(_named(t, kind, name))
+  ret java_static(t, c, name, kind)
+end
+fn _named(t JThread, kind str, name str) JObj
+  o = new_object(find_class(t.vm, kind))
+  o.s = name
+  ret o
+end
+fn _enum_like(t JThread, a ptr) i64              # Paint.Style and others: they know their name
+  o = obj_at(a, 0)
+  switch t.name
+    case "name", "toString": ret give(t, o.s)
+    case "valueOf": ret ref(constant(t, t.m.owner.name[1:len(t.m.owner.name) - 1], text_at_(a, 0)))
+    case "equals": ret yes(o == obj_at(a, 1))
+    case "hashCode": ret hash_text(o)
+    case "ordinal"
+      for i, x in _order_of(o.cls.name): if x == o.s: ret i
+      ret 0
+    case "values": ret ref(new_items(t.vm, [constant(t, t.m.owner.name[1:len(t.m.owner.name) - 1], x) for x in _order_of(t.m.owner.name)], t.m.owner.name))
+  end
+  ret miss(t)
+end
+fn _order_of(kind str) str[]
+  switch kind[find_last(kind, "/") + 1:len(kind) - 1]
+    case "ImageView$ScaleType": ret ["MATRIX", "FIT_XY", "FIT_START", "FIT_CENTER", "FIT_END", "CENTER", "CENTER_CROP", "CENTER_INSIDE"]
+    case "Paint$Style": ret ["FILL", "STROKE", "FILL_AND_STROKE"]
+    case "Paint$Align": ret ["LEFT", "CENTER", "RIGHT"]
+    case "Paint$Cap": ret ["BUTT", "ROUND", "SQUARE"]
+    case "Paint$Join": ret ["MITER", "ROUND", "BEVEL"]
+    case "PorterDuff$Mode": ret ["CLEAR", "SRC", "DST", "SRC_OVER", "DST_OVER", "SRC_IN", "DST_IN", "SRC_OUT", "DST_OUT", "SRC_ATOP", "DST_ATOP", "XOR", "DARKEN", "LIGHTEN", "MULTIPLY", "SCREEN", "ADD", "OVERLAY"]
+    case "GradientDrawable$Orientation": ret ["TOP_BOTTOM", "TR_BL", "RIGHT_LEFT", "BR_TL", "BOTTOM_TOP", "BL_TR", "LEFT_RIGHT", "TL_BR"]
+    case "Bitmap$Config": ret ["ALPHA_8", "RGB_565", "ARGB_4444", "ARGB_8888"]
+    case "AsyncTask$Status": ret ["PENDING", "RUNNING", "FINISHED"]
+  end
+  ret new str[0]
+end
+
+fn _content_values(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  m = table_of(o)
+  switch t.name
+    case "<init>": ret 0
+    case "put"
+      table_put(t, m, obj_at(a, 1), obj_at(a, 2))
+      ret 0
+    case "putNull"
+      table_put(t, m, obj_at(a, 1), null)
+      ret 0
+    case "get", "getAsString", "getAsInteger", "getAsLong", "getAsBoolean", "getAsDouble", "getAsFloat"
+      i = table_find(t, m, obj_at(a, 1))
+      if i < 0: ret 0
+      ret ref(m.values[i]) if t.name != "getAsString" or m.values[i] == null else give(t, any_text(t, m.values[i]))
+    case "containsKey": ret yes(table_find(t, m, obj_at(a, 1)) >= 0)
+    case "remove"
+      table_remove(t, m, obj_at(a, 1))
+      ret 0
+    case "clear"
+      table_clear(m)
+      ret 0
+    case "size": ret m.size
+    case "keySet": ret ref(new_list(t, live_keys(m), "java/util/Collections$View"))
+  end
+  ret miss(t)
+end
+
+fn start_droidmore()
+  j = java_class
+  j("android/content/Context", "java/lang/Object", "", "", _context)
+  j("android/content/ContextWrapper", "android/content/Context", "", "", _context)
+  j("android/view/ContextThemeWrapper", "android/content/ContextWrapper", "", "", _context)
+  j("android/app/Application", "android/content/ContextWrapper", "", "", _context)
+  j("android/app/Service", "android/content/ContextWrapper", "", "", _context)
+  j("android/app/IntentService", "android/app/Service", "", "", _context)
+  j("android/app/IntentService$Work", "java/lang/Object", "java/lang/Runnable", "service intent", _intent_work)
+  j("android/content/Bound", "java/lang/Object", "", "a b c", null)
+  j("android/content/Intent", "java/lang/Object", "android/os/Parcelable", "a b c", _intent)
+  j("android/content/IntentFilter", "java/lang/Object", "", "", _intent_filter)
+  j("android/content/ComponentName", "java/lang/Object", "android/os/Parcelable", "package class", _component)
+  j("android/content/BroadcastReceiver", "java/lang/Object", "", "", _receiver)
+  j("android/os/BaseBundle", "java/lang/Object", "", "", _bundle)
+  j("android/os/Bundle", "android/os/BaseBundle", "android/os/Parcelable", "", _bundle)
+  j("android/os/PersistableBundle", "android/os/BaseBundle", "", "", _bundle)
+  j("android/net/Uri", "java/lang/Object", "android/os/Parcelable java/lang/Comparable", "", _uri)
+  j("android/net/Uri$Builder", "java/lang/Object", "", "", _uri_builder)
+  j("android/content/res/Resources", "java/lang/Object", "", "", _resources)
+  j("android/content/res/Resources$Theme", "java/lang/Object", "", "", _theme)
+  j("android/content/res/Resources$NotFoundException", "java/lang/RuntimeException", "", "", null)
+  j("android/content/ActivityNotFoundException", "java/lang/RuntimeException", "", "", null)
+  j("android/content/pm/PackageManager$NameNotFoundException", "android/util/AndroidException", "", "", null)
+  j("android/provider/Settings$SettingNotFoundException", "android/util/AndroidException", "", "", null)
+  j("android/util/AndroidException", "java/lang/Exception", "", "", null)
+  j("android/os/RemoteException", "android/util/AndroidException", "", "", null)
+  j("android/content/res/TypedArray", "java/lang/Object", "", "", _typed_get)
+  j("android/content/res/AssetManager", "java/lang/Object", "", "", _assets)
+  j("android/content/res/Configuration", "java/lang/Object", "android/os/Parcelable", "orientation screenWidthDp screenHeightDp smallestScreenWidthDp densityDpi fontScale screenLayout uiMode locale", null)
+  j("android/util/DisplayMetrics", "java/lang/Object", "", "widthPixels heightPixels density scaledDensity densityDpi xdpi ydpi", null)
+  j("android/util/TypedValue", "java/lang/Object", "", "type data string resourceId assetCookie density", _typed_value)
+  j("android/content/SharedPreferences", "java/lang/Object", "", "", null)
+  j("android/content/SharedPreferences$Editor", "java/lang/Object", "", "", null)
+  j("android/content/SharedPreferences$Of", "java/lang/Object", "android/content/SharedPreferences", "listener", _prefs)
+  j("android/content/SharedPreferences$Edit", "java/lang/Object", "android/content/SharedPreferences$Editor", "of clear", _prefs_edit)
+  j("android/preference/PreferenceManager", "java/lang/Object", "", "", _pref_manager)
+  j("android/os/Looper", "java/lang/Object", "", "", _looper)
+  j("android/os/Handler", "java/lang/Object", "", "looper callback", _handler)
+  j("android/os/Handler$Executor", "java/lang/Object", "java/util/concurrent/Executor", "looper callback", _handler)
+  j("android/os/Message", "java/lang/Object", "android/os/Parcelable", "what arg1 arg2 obj target callback data replyTo when", _message)
+  j("android/os/HandlerThread", "java/lang/Thread", "", "", _handler_thread)
+  j("android/os/AsyncTask", "java/lang/Object", "", "state stopped result given", _async)
+  j("android/os/AsyncTask$Work", "java/lang/Object", "java/lang/Runnable", "task given", _async_work)
+  j("android/os/CountDownTimer", "java/lang/Object", "", "time step until stopped", _count_down)
+  j("android/widget/Toast", "java/lang/Object", "", "view", _toast)
+  j("android/app/Notification", "java/lang/Object", "android/os/Parcelable", "title text icon_ intent flags contentIntent icon when defaults number contentView", null)
+  j("android/app/Notification$Builder", "java/lang/Object", "", "title text icon intent", _note_builder)
+  j("android/app/NotificationManager", "java/lang/Object", "", "", _notes)
+  j("android/app/PendingIntent", "java/lang/Object", "android/os/Parcelable", "intent kind", _pending)
+  j("android/app/AlarmManager", "java/lang/Object", "", "", _alarm)
+  j("android/content/pm/ApplicationInfo", "android/content/pm/PackageItemInfo", "", "processName dataDir sourceDir publicSourceDir nativeLibraryDir targetSdkVersion uid enabled flags minSdkVersion", _packages)
+  j("android/content/pm/PackageItemInfo", "java/lang/Object", "", "packageName name metaData icon labelRes", _packages)
+  j("android/content/pm/PackageInfo", "java/lang/Object", "", "packageName versionName versionCode firstInstallTime lastUpdateTime applicationInfo permissions requestedPermissions signatures activities services", null)
+  j("android/content/pm/PackageManager", "java/lang/Object", "", "", _packages)
+  j("android/app/ActivityManager", "java/lang/Object", "", "", _activity_manager)
+  j("android/app/ActivityManager$MemoryInfo", "java/lang/Object", "", "availMem totalMem threshold lowMemory", null)
+  j("android/app/ActivityManager$RunningAppProcessInfo", "java/lang/Object", "", "processName pid uid importance pkgList lru", null)
+  j("android/os/Environment", "java/lang/Object", "", "", _environment)
+  j("android/os/StatFs", "java/lang/Object", "", "", _stat_fs)
+  for x in ["System", "Secure", "Global"]: j("android/provider/Settings$" + x, "java/lang/Object", "", "", _settings)
+  j("android/provider/Settings", "java/lang/Object", "", "", _settings)
+  j("android/content/ClipboardManager", "java/lang/Object", "", "", _clipboard)
+  j("android/text/ClipboardManager", "android/content/ClipboardManager", "", "", _clipboard)
+  for x in ["ClipData", "ClipData$Item"]: j("android/content/" + x, "java/lang/Object", "", "text", _clip)
+  j("android/content/ContentResolver", "java/lang/Object", "", "", _content)
+  j("android/content/ContentValues", "java/lang/Object", "", "", _content_values)
+  for x in ["os/Vibrator", "os/VibrationEffect", "os/PowerManager", "os/PowerManager$WakeLock", "os/BatteryManager", "os/storage/StorageManager", "view/inputmethod/InputMethodManager", "media/AudioManager", "media/SoundPool", "media/SoundPool$Builder", "media/AudioAttributes$Builder", "media/AudioAttributes", "media/ToneGenerator", "media/MediaPlayer",
+            "media/RingtoneManager", "media/Ringtone", "hardware/SensorManager", "net/ConnectivityManager", "net/wifi/WifiManager", "location/LocationManager", "telephony/TelephonyManager", "app/KeyguardManager", "app/job/JobScheduler", "hardware/display/DisplayManager", "app/UiModeManager", "app/usage/UsageStatsManager",
+            "app/admin/DevicePolicyManager", "bluetooth/BluetoothManager", "bluetooth/BluetoothAdapter", "hardware/camera2/CameraManager", "app/DownloadManager", "view/accessibility/AccessibilityManager", "app/NotificationChannel", "webkit/WebSettings", "webkit/WebViewClient", "webkit/WebChromeClient", "webkit/CookieManager", "speech/tts/TextToSpeech",
+            "text/style/ForegroundColorSpan", "text/style/StyleSpan", "text/style/RelativeSizeSpan", "text/style/UnderlineSpan", "text/style/AbsoluteSizeSpan", "text/style/BackgroundColorSpan", "text/style/TypefaceSpan", "text/style/ImageSpan", "text/style/ClickableSpan", "text/style/URLSpan", "text/method/LinkMovementMethod", "text/method/ScrollingMovementMethod"]
+    j("android/" + x, "java/lang/Object", "", "", _nothing_there)
+  end
+  j("android/util/Log", "java/lang/Object", "", "", _log)
+  j("android/text/TextUtils", "java/lang/Object", "", "", _text_utils)
+  j("android/text/Html", "java/lang/Object", "", "", _html)
+  j("android/text/InputFilter$LengthFilter", "java/lang/Object", "android/text/InputFilter", "most", _length_filter)
+  j("android/text/method/PasswordTransformationMethod", "java/lang/Object", "android/text/method/TransformationMethod", "", _password)
+  j("android/text/method/HideReturnsTransformationMethod", "java/lang/Object", "android/text/method/TransformationMethod", "", _password)
+  j("android/os/SystemClock", "java/lang/Object", "", "", _clocks)
+  for x in ["Process", "Binder", "StrictMode", "Build"]: j("android/os/" + x, "java/lang/Object", "android/os/IBinder" if x == "Binder" else "", "", _process)
+  for x in ["DateFormat", "DateUtils", "Formatter"]: j("android/text/format/" + x, "java/lang/Object", "", "", _dates)
+  j("android/view/Display", "java/lang/Object", "", "", _display)
+  j("android/view/WindowManager", "java/lang/Object", "android/view/ViewManager", "", _display)
+  j("android/view/WindowMetrics", "java/lang/Object", "", "", _display)
+  j("android/view/WindowManager$LayoutParams", "android/view/ViewGroup$LayoutParams", "", "x y gravity flags type format alpha dimAmount softInputMode windowAnimations screenBrightness token horizontalMargin verticalMargin", _window_params)
+  j("android/view/KeyEvent", "android/view/InputEvent", "", "action code letter", _key_event)
+  j("android/view/ViewConfiguration", "java/lang/Object", "", "", _view_config)
+  j("android/view/VelocityTracker", "java/lang/Object", "", "", _velocity)
+  j("android/view/GestureDetector", "java/lang/Object", "", "listener two", _gestures)
+  j("android/view/GestureDetector$SimpleOnGestureListener", "java/lang/Object", "android/view/GestureDetector$OnGestureListener android/view/GestureDetector$OnDoubleTapListener", "", _simple_gestures)
+  for x in ["Scroller", "OverScroller"]: j("android/widget/" + x, "java/lang/Object", "", "x y from_x from_y to_x to_y start time over", _scroller)
+  j("android/view/Choreographer", "java/lang/Object", "", "", _choreographer)
+  j("android/view/ViewTreeObserver", "java/lang/Object", "", "view", _observer)
+  j("android/animation/Animator", "java/lang/Object", "", "", _animator)
+  j("android/animation/ValueAnimator", "android/animation/Animator", "", "", _animator)
+  j("android/animation/ObjectAnimator", "android/animation/ValueAnimator", "", "", _animator)
+  j("android/animation/AnimatorSet", "android/animation/Animator", "", "", _animator)
+  j("android/animation/AnimatorSet$Builder", "android/animation/AnimatorSet", "", "", _animator)
+  j("android/animation/PropertyValuesHolder", "java/lang/Object", "", "", _animator)
+  j("android/animation/AnimatorInflater", "java/lang/Object", "", "", _animator)
+  for x in ["ArgbEvaluator", "IntEvaluator", "FloatEvaluator"]: j("android/animation/" + x, "java/lang/Object", "android/animation/TypeEvaluator", "", _animator)
+  j("android/animation/AnimatorListenerAdapter", "java/lang/Object", "android/animation/Animator$AnimatorListener", "", _simple_gestures)
+  j("android/view/ViewPropertyAnimator", "java/lang/Object", "", "", _view_property)
+  j("android/view/animation/Animation", "java/lang/Object", "", "listener", _tween)
+  for x in ["Alpha", "Translate", "Scale", "Rotate"]: j("android/view/animation/" + x + "Animation", "android/view/animation/Animation", "", "", _tween)
+  j("android/view/animation/AnimationSet", "android/view/animation/Animation", "", "", _tween)
+  j("android/view/animation/AnimationUtils", "java/lang/Object", "", "", _animation_utils)
+  j("android/view/animation/Interpolator", "java/lang/Object", "android/animation/TimeInterpolator", "", null)
+  for x in ["Linear", "Accelerate", "Decelerate", "AccelerateDecelerate", "Bounce", "Overshoot", "Anticipate", "AnticipateOvershoot", "Cycle", "Path"]: j("android/view/animation/" + x + "Interpolator", "java/lang/Object", "android/view/animation/Interpolator", "how", _interpolator)
+  for x in ["SparseArray", "SparseIntArray", "SparseBooleanArray", "SparseLongArray", "LongSparseArray"]: j("android/util/" + x, "java/lang/Object", "", "", _sparse)
+  j("android/util/ArrayMap", "java/util/HashMap", "", "", null)
+  j("android/util/ArraySet", "java/util/HashSet", "", "", null)
+  j("android/util/Pair", "java/lang/Object", "", "first second", _pair)
+  j("android/util/LruCache", "java/lang/Object", "", "most size", _cache)
+  for x in ["graphics/Paint$Style", "graphics/Paint$Align", "graphics/Paint$Cap", "graphics/Paint$Join", "graphics/PorterDuff$Mode", "graphics/Bitmap$Config", "graphics/Bitmap$CompressFormat", "graphics/Shader$TileMode", "graphics/Path$Direction", "graphics/Path$FillType", "graphics/Region$Op", "graphics/Matrix$ScaleToFit", "widget/ImageView$ScaleType", "graphics/drawable/GradientDrawable$Orientation", "text/TextUtils$TruncateAt", "os/AsyncTask$Status", "text/Layout$Alignment"]
+    j("android/" + x, "java/lang/Object", "", "", _enum_like)
+  end
+end

@@ -1,0 +1,2838 @@
+# The controls that every program of Windows expects: buttons, lines to type in, lists, bars. Their window is in winui.ail.
+use "std/text" "std/map" "gfx" "icons" "input" "disk" "desk" "edit" "win" "wingdi" "winui"
+
+fn control(w Wnd, what, a i64, b i64, wide_ bool) i64
+  switch what
+    case 0x14: ret 1
+    case 0x0F:
+      _paint_control(w)
+      ret 0
+    case 0x317, 0x318:                           # drawn somewhere else
+      d = dc_of(a)
+      if d != null: _paint_on(w, d)
+      ret 0
+    case 0x30:
+      w.font = gdi_of(a)
+      if w.edit != null: w.edit.font = _font(w)
+      if w.kind == "combobox": combo_high(w)
+      paint_again(w)
+      ret 0
+    case 0x0A, 0xF4:
+      if what == 0xF4: w.style = w.style & ~0xFFFF | int(a) & 0xFFFF
+      paint_again(w)
+      ret 0
+    case 0x0B: ret 0
+    case 0x200:
+      if not w.hot
+        w.hot = true
+        if w.kind != "static" and w.kind != "edit": paint_again(w)
+      end
+  end
+  switch w.kind
+    case "button": ret _button(w, what, a, b, wide_)
+    case "static": ret _static(w, what, a, b, wide_)
+    case "edit": ret _edit(w, what, a, b, wide_)
+    case "listbox": ret _listbox(w, what, a, b, wide_)
+    case "combobox": ret _combobox(w, what, a, b, wide_)
+    case "scrollbar": ret _scrollbar(w, what, a, b, wide_)
+    case "progress": ret _progress(w, what, a, b, wide_)
+    case "trackbar": ret _trackbar(w, what, a, b, wide_)
+    case "status": ret _status(w, what, a, b, wide_)
+    case "tabs": ret _tabs(w, what, a, b, wide_)
+    case "updown": ret _updown(w, what, a, b, wide_)
+    case "listview": ret _listview(w, what, a, b, wide_)
+    case "tools": ret _tools(w, what, a, b, wide_)
+    case "rebar": ret _rebar(w, what, a, b, wide_)
+    case "tree": ret _tree(w, what, a, b, wide_)
+  end
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn control_left(w Wnd)                           # the mouse is somewhere else
+  if not w.hot: ret
+  w.hot = false
+  w.low = w.low
+  if w.kind == "listview" or w.kind == "tabs" or w.kind == "tools" or w.kind == "tree": w.step = -1
+  if w.kind != "static" and w.kind != "edit": paint_again(w)
+end
+
+fn _font(w Wnd) i32 = w.font.font if w.font != null else NORMAL
+fn _has_focus(w Wnd) bool = gui_of(w.p).focus == w
+fn _ax(b i64) i32 = int(b) << 16 >> 16
+fn _ay(b i64) i32 = int(b) >> 16
+fn _text_from(b i64, wide_ bool) str = "" if b == 0 else from_wide(pointer(b)) if wide_ else text_at(pointer(b))
+fn _count_of(t str, wide_ bool) i32 = wide_size(wide(t)) if wide_ else len(t)
+
+fn _give_text(b i64, t str, wide_ bool) i64      # all of it: there is room, says the program
+  n = _count_of(t, wide_)
+  if wide_: put_wide(pointer(b), t, n + 1)
+  else: put_text(pointer(b), t, n + 1)
+  ret n
+end
+
+fn _paint_control(w Wnd)
+  at = scratch(w.p, 72)
+  begin_paint(w, pointer(at))
+  d = dc_of(get64(pointer(at)))
+  if d != null: _paint_on(w, d)
+  end_paint(pointer(at))
+end
+
+fn _ground(w Wnd, d Dc, what) Gdi                # the parent says which color lies behind
+  d.ink = look.text
+  d.back = system_color(15)
+  if w.parent == null: ret system_brush(15)
+  h = send_to(w.parent, what, d.h, w.h)
+  ret brush_at(h) if h != 0 else system_brush(15)
+end
+
+fn _paint_on(w Wnd, d Dc)
+  k = inside_of(w)
+  let b Gdi = null
+  switch w.kind
+    case "button":
+      if w.style & 15 == 11
+        _ask_draw(w, d, 4, 0, [0, 0, k[2], k[3]], (1 if w.pressed else 0) | (4 if w.off else 0) | (0x10 if _has_focus(w) else 0), 0)
+        ret
+      end
+      b = _ground(w, d, 0x138 if w.style & 15 > 1 else 0x135)
+    case "static":
+      if w.style & 31 == 13
+        _ask_draw(w, d, 5, 0, [0, 0, k[2], k[3]], 0, 0)
+        ret
+      end
+      b = _ground(w, d, 0x138)
+    case "edit": b = _ground(w, d, 0x138 if w.off or w.edit.locked else 0x133)
+    case "listbox": b = _ground(w, d, 0x134)
+    case "scrollbar": b = system_brush(15)
+    case "tabs", "trackbar": b = _ground(w, d, 0x138)
+    case "listview", "tree": b = system_brush(5)
+    else b = system_brush(15)
+  end
+  if not (w.kind == "button" and w.style & 15 == 7): fill_box(d, b, d.x0, d.y0, k[2], k[3])
+  begin_drawing(d, d.y0, k[3])
+  for i in parts_of(d)
+    part_of(d, i)
+    switch w.kind
+      case "button": _draw_button(w, d.s, d.x0, d.y0, k[2], k[3], d, b)
+      case "static": _draw_static(w, d.s, d.x0, d.y0, k[2], k[3], d)
+      case "edit": _draw_edit(w, d.s, d.x0, d.y0, k[2], k[3], d)
+      case "listbox": if w.style & 0x30 == 0: _draw_list(w, d.s, d.x0, d.y0, k[2], k[3], d)
+      case "combobox": _draw_combo(w, d.s, d.x0, d.y0, k[2], k[3])
+      case "scrollbar": draw_bar(w, d.s, w.style & 1, d.x0, d.y0, k[2], k[3])
+      case "progress": _draw_progress(w, d.s, d.x0, d.y0, k[2], k[3])
+      case "trackbar": _draw_track(w, d.s, d.x0, d.y0, k[2], k[3])
+      case "status": _draw_status(w, d.s, d.x0, d.y0, k[2], k[3])
+      case "tabs": _draw_tabs(w, d.s, d.x0, d.y0, k[2], k[3])
+      case "updown": _draw_updown(w, d.s, d.x0, d.y0, k[2], k[3])
+      case "listview": _draw_table(w, d.s, d.x0, d.y0, k[2], k[3])
+      case "tools": _draw_tools(w, d.s, d.x0, d.y0, k[2], k[3])
+      case "tree": _draw_tree(w, d.s, d.x0, d.y0, k[2], k[3])
+    end
+  end
+  d.s.no_clip()
+  end_drawing(d, d.x0, d.y0, k[2], k[3])
+  if w.kind == "listbox" and w.style & 0x30 != 0: _list_by_program(w, d)
+end
+
+fn _ask_draw(w Wnd, d Dc, kind, i, r i32[], state, data i64)           # WM_DRAWITEM
+  at = scratch(w.p, 64)
+  q = pointer(at)
+  store(q, kind)
+  store(q + 4, int(w.id))
+  store(q + 8, i)
+  store(q + 12, 1)
+  store(q + 16, state)
+  put64(q + 24, w.h)
+  put64(q + 32, d.h)
+  put_rect(q + 40, r[0], r[1], r[2], r[3])
+  put64(q + 56, data)
+  if w.parent != null: send_to(w.parent, 0x2B, w.id, at)
+end
+
+# --- buttons ---
+fn draw_check(s Picture, x, y, size, round_ bool, on, hot bool, off bool)                       # on: 0, 1, 2 neither
+  c = look.faint if off else look.accent
+  if round_
+    if on == 1
+      s.disc(x, y, size, c)
+      s.disc(x + size * 3 / 10, y + size * 3 / 10, size - size * 3 / 10 * 2, 0xFFFFFF)
+    else
+      s.disc(x, y, size, look.faint)
+      s.disc(x + 1, y + 1, size - 2, look.hover if hot else look.field)
+    end
+    ret
+  end
+  if on == 0
+    s.round(x, y, size, size, 3, look.hover if hot else look.field)
+    s.ring(x, y, size, size, 3, look.faint)
+    ret
+  end
+  s.round(x, y, size, size, 3, c)
+  if on == 2: s.fill(x + size / 4, y + size / 2 - 1, size - size / 4 * 2, 2, 0xFFFFFF)
+  else
+    s.stroke((x * 16 + size * 4), (y * 16 + size * 8), (x * 16 + size * 7), (y * 16 + size * 11), 24, 0xFFFFFF)
+    s.stroke((x * 16 + size * 7), (y * 16 + size * 11), (x * 16 + size * 12), (y * 16 + size * 5), 24, 0xFFFFFF)
+  end
+end
+
+fn _button_picture(w Wnd) Picture
+  g = w.picture
+  ret g
+end
+
+fn _draw_button(w Wnd, s Picture, x, y, width, high, d Dc, b Gdi)
+  kind = w.style & 15
+  f = _font(w)
+  t = plain_name(w.title)
+  ink = look.faint if w.off else d.ink
+  if kind == 7                                   # a frame with a name
+    top = text_high(f) / 2
+    wide_ = text_wide(f, t)
+    s.ring(x, y + top, width, high - top, 5, look.line)
+    if t != ""
+      s.fill(x + 8, y + top, wide_ + 6, 1, b.color)
+      s.text(x + 11, y, f, t, ink)
+    end
+    ret
+  end
+  if kind >= 2 and kind != 8 and w.style & 0x1000 == 0
+    size = 15
+    top = y + (high - size) / 2
+    if w.style & 0xC00 == 0x400: top = y + 2
+    left_text = w.style & 0x20 != 0
+    draw_check(s, x + width - size - 1 if left_text else x, top, size, kind == 4 or kind == 9, w.state, w.hot, w.off)
+    room = width - size - 6
+    tx = x if left_text else x + size + 6
+    if w.style & 0x2000 != 0 and text_wide(f, t) > room: text_wrap(s, tx, y, room, f, t, ink)
+    else: s.text_in(tx, y + (0 if w.style & 0xC00 != 0x400 else 1), room, high if w.style & 0xC00 != 0x400 else text_high(f) + 2, f, t, ink)
+    if _has_focus(w): s.fill(tx, y + (high + text_high(f)) / 2, min(text_wide(f, t), room), 1, look.accent)
+    ret
+  end
+  down = w.pressed or w.state == 1 and kind >= 2 or w.low == 1
+  main_ = kind == 1 and not w.off
+  c = look.accent if main_ else look.card
+  if w.hot and not w.off: c = mix(c, look.text, 18)
+  if down: c = mix(c, look.text, 44)
+  s.round(x, y, width, high, 5, c)
+  if not main_: s.ring(x, y, width, high, 5, look.accent if _has_focus(w) else look.line)
+  p = w.picture
+  if p != null
+    tw = text_wide(f, t) + 6 if t != "" and w.style & 0xC0 == 0 else 0
+    s.put(p, x + (width - p.width - tw) / 2, y + (high - p.height) / 2)
+    if tw > 0: s.text_in(x + (width - p.width - tw) / 2 + p.width + 6, y, tw, high, f, t, ink)
+    ret
+  end
+  if main_: ink = 0xFFFFFF
+  if w.style & 0x2000 != 0 and (text_wide(f, t) > width - 8 or find(t, "\n") >= 0)
+    probe = new_picture(1, 1)
+    tall = text_wrap(probe, 0, 0, width - 8, f, t, -1)
+    text_wrap(s, x + 4, y + (high - tall) / 2, width - 8, f, t, ink, 1)
+    ret
+  end
+  align = 0 if w.style & 0x300 == 0x100 else 2 if w.style & 0x300 == 0x200 else 1
+  s.text_in(x + 5, y, width - 10, high, f, t, ink, align)
+end
+
+fn _picture_of(h i64) Picture                    # an icon or a bitmap
+  g = gdi_of(h)
+  if g == null: ret null
+  if g.kind == "bitmap": load_lines(g, 0, g.s.height)
+  ret g.s
+end
+
+fn _click(w Wnd)
+  kind = w.style & 15
+  if kind == 3: w.state = 0 if w.state == 1 else 1
+  elif kind == 6: w.state = (w.state + 1) % 3
+  elif kind == 9 and w.parent != null
+    list = w.parent.children
+    at = 0
+    for i, c in list
+      if c == w: at = i
+    end
+    first = at
+    while first > 0 and list[first].style & 0x20000 == 0: first -= 1
+    for i in first..len(list)
+      c = list[i]
+      if i > first and c.style & 0x20000 != 0: break
+      if c != w and c.kind == "button" and c.style & 15 == 9 and c.state != 0
+        c.state = 0
+        paint_again(c)
+      end
+    end
+    w.state = 1
+  end
+  paint_again(w)
+  tell_parent(w, 0)
+end
+
+fn _button(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  kind = w.style & 15
+  switch what
+    case 0x87: ret 0x2000 | (0x10 if kind == 1 else 0x20 if kind == 0 else 0x40 if kind == 4 or kind == 9 else 0x100 if kind == 7 else 0)
+    case 0x84: ret -1 if kind == 7 else 1
+    case 0x201, 0x203:
+      if what == 0x203 and w.style & 0x4000 != 0: tell_parent(w, 5)
+      g.capture = w
+      w.pressed = true
+      if g.focus != w: set_focus(g, w)
+      paint_again(w)
+      ret 0
+    case 0x200:
+      if g.capture == w
+        k = inside_of(w)
+        in_ = _ax(b) >= 0 and _ay(b) >= 0 and _ax(b) < k[2] and _ay(b) < k[3]
+        if in_ != w.pressed
+          w.pressed = in_
+          paint_again(w)
+        end
+      end
+      ret 0
+    case 0x202:
+      if g.capture != w: ret 0
+      g.capture = null
+      hit = w.pressed
+      w.pressed = false
+      paint_again(w)
+      if hit: _click(w)
+      ret 0
+    case 0x215:
+      w.pressed = false
+      paint_again(w)
+      ret 0
+    case 0x100:
+      if a == 32 and not w.pressed
+        w.pressed = true
+        paint_again(w)
+      end
+      ret 0
+    case 0x101:
+      if a == 32 and w.pressed
+        w.pressed = false
+        _click(w)
+      end
+      ret 0
+    case 0x07, 0x08:
+      if what == 0x08: w.pressed = false
+      paint_again(w)
+      if w.style & 0x4000 != 0: tell_parent(w, 6 if what == 0x07 else 7)
+      ret 0
+    case 0xF0: ret w.state
+    case 0xF1:
+      if w.state != a
+        w.state = int(a)
+        paint_again(w)
+      end
+      ret 0
+    case 0xF2: ret w.state | (4 if w.pressed else 0) | (8 if _has_focus(w) else 0)
+    case 0xF3:
+      w.low = int(a)
+      paint_again(w)
+      ret 0
+    case 0xF5:
+      _click(w)
+      ret 0
+    case 0xF7:
+      w.picture = _picture_of(b)
+      paint_again(w)
+      ret 0
+    case 0x0C:
+      default_of(w, what, a, b, wide_)
+      if kind == 7: paint_part(w.parent, 0, 0, 0, 0)
+      paint_again(w)
+      ret 1
+    case 0x1601:                                 # BCM_GETIDEALSIZE
+      store(pointer(b), text_wide(_font(w), w.title) + 24)
+      store(pointer(b) + 4, 30)
+      ret 1
+  end
+  ret default_of(w, what, a, b, wide_)
+end
+
+# --- texts that only show ---
+fn _draw_static(w Wnd, s Picture, x, y, width, high, d Dc)
+  f = _font(w)
+  kind = w.style & 31
+  ink = look.faint if w.off else d.ink
+  switch kind
+    case 3, 14:
+      p = w.picture
+      if p == null: ret
+      if w.style & 0x200 != 0: s.put(p, x + (width - p.width) / 2, y + (high - p.height) / 2)
+      elif w.style & 0x40 != 0: s.put_sized(p, x, y, width, high)
+      else: s.put(p, x, y)
+    case 4: s.fill(x, y, width, high, look.text)
+    case 5: s.fill(x, y, width, high, look.faint)
+    case 6: s.fill(x, y, width, high, look.field)
+    case 7, 8, 9, 18: s.ring(x, y, width, high, 0, look.line)
+    case 16: s.fill(x, y, width, 1, look.line)
+    case 17: s.fill(x, y, 1, high, look.line)
+    else
+      t = w.title if w.style & 0x80 != 0 else plain_name(w.title)
+      align = 1 if kind == 1 else 2 if kind == 2 else 0
+      if w.style & 0x200 != 0 or kind == 11 or kind == 12
+        s.text_in(x, y, width, high if w.style & 0x200 != 0 else text_high(f), f, t, ink, align)
+      else: text_wrap(s, x, y, width + 1, f, t, ink, align)
+  end
+end
+
+fn _static(w Wnd, what, a i64, b i64, wide_ bool) i64
+  switch what
+    case 0x01:
+      kind = w.style & 31
+      if (kind == 3 or kind == 14) and len(w.title) > 1 and w.title[0] == '#'
+        id = i64(int(w.title[1:]))
+        m = module_at(w.p, w.p.main.at)
+        if kind == 3: w.picture = icon_resource(m, id, true, 32)
+        else
+          r = resource_at(m, 2, id, true)
+          if r != null
+            h = head_of(r.at)
+            w.picture = picture_from(h, r.at + h.size)
+          end
+        end
+        w.title = ""
+        if w.picture != null: _fit_picture(w)
+      elif kind == 3 and w.title != ""
+        at = keep_wide(w.p, w.title)
+        w.picture = icon_resource(w.p.main, at, true, 32)
+        take_memory(w.p, at)
+        w.title = ""
+      end
+      ret 0
+    case 0x0C:
+      old = w.title
+      default_of(w, what, a, b, wide_)
+      if w.title != old: paint_again(w)
+      ret 1
+    case 0x170, 0x172:
+      old = w.data[0] if len(w.data) > 0 else i64(0)
+      h = a if what == 0x170 else b
+      w.data = [h]
+      w.picture = _picture_of(h)
+      if w.picture != null and w.style & 0x240 == 0: _fit_picture(w)
+      paint_again(w)
+      ret old
+    case 0x171, 0x173: ret w.data[0] if len(w.data) > 0 else i64(0)
+    case 0x201, 0x203:
+      if w.style & 0x100 != 0: tell_parent(w, 1 if what == 0x203 else 0)
+      ret 0
+    case 0x87: ret 0x100
+  end
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn _fit_picture(w Wnd)
+  w.width = w.picture.width
+  w.height = w.picture.height
+end
+
+# --- lines to type in ---
+fn _offset(w Wnd, line, at, wide_ bool) i32      # how many letters before this place, as Windows counts: \r\n after every line
+  n = 0
+  for i in line: n += _count_of(w.edit.lines[i], wide_) + 2
+  ret n + _count_of(w.edit.lines[line][:at], wide_)
+end
+
+fn _place_at(w Wnd, n_, wide_ bool) i32[]        # line and byte
+  n = n_
+  e = w.edit
+  for i, t in e.lines
+    k = _count_of(t, wide_)
+    if n <= k + 1 or i == len(e.lines) - 1
+      if not wide_: ret [i, min(n, len(t))]
+      at = 0
+      while n > 0 and at < len(t)
+        c = letter_from(t, at)
+        at += letter_long()
+        n -= 2 if c > 0xFFFF else 1
+      end
+      ret [i, at]
+    end
+    n -= k + 2
+  end
+  ret [0, 0]
+end
+
+fn _edit_rows(w Wnd) i32 = max((inside_of(w)[3] - (0 if w.edit.single else 4)) / text_high(w.edit.font), 1)
+
+fn _edit_bar(w Wnd) bool = not w.edit.single and w.style & 0x200000 != 0
+
+fn _bar_to(w Wnd)                                # the bar shows where the text is
+  w.bar_low[1] = 0
+  w.bar_high[1] = len(w.edit.lines) - 1
+  w.bar_page[1] = _edit_rows(w)
+  w.bar_pos[1] = w.edit.top
+end
+
+fn _edit_shift(w Wnd, width) i32                 # text in the middle or at the right
+  e = w.edit
+  if w.style & 3 == 0 or not e.single: ret 0
+  room = width - text_wide(e.font, e.lines[0]) - 1
+  if room <= 0: ret 0
+  ret room / 2 if w.style & 3 == 1 else room
+end
+
+fn _draw_edit(w Wnd, s Picture, x, y, width, high, d Dc)
+  e = w.edit
+  bar = BAR if _edit_bar(w) else 0
+  ink = look.faint if w.off else d.ink
+  if e.single
+    tall = text_high(e.font)
+    top = y + max((high - tall) / 2, 0)
+    if e.lines[0] == "" and len(w.columns) > 1 and w.columns[1] != "": s.text(x + 4, top, e.font, w.columns[1], look.faint)
+    e.draw(s, x + 3 + _edit_shift(w, width - 6), top, width - 6, tall, _has_focus(w), ink)
+  else
+    e.draw(s, x + 4, y + 2, width - 8 - bar, high - 4, _has_focus(w), ink)
+    if bar > 0
+      _bar_to(w)
+      draw_bar(w, s, 1, x + width - BAR, y, BAR, high)
+    end
+  end
+  if _has_focus(w) and border_of(w) != 0: s.fill(x, y + high - 2, width, 2, look.accent)
+end
+
+fn _changed(w Wnd, before str)                   # the text is another one now
+  w.columns[0] = before
+  w.edit.changed = true
+  w.edit.show_cursor()
+  paint_again(w)
+  tell_parent(w, 0x400)
+  if not w.gone: tell_parent(w, 0x300)
+end
+
+fn _typed(w Wnd, k Key)
+  e = w.edit
+  before = e.value()
+  if e.key(k): _changed(w, before)
+  else
+    e.show_cursor()
+    paint_again(w)
+  end
+end
+
+fn _edit_keys(w Wnd, code) Key = Key(code, 0, true, key_is_down(16), key_is_down(17), key_is_down(18), false)
+
+fn _put_letters(w Wnd, t str)
+  e = w.edit
+  if e.locked or t == "": ret
+  before = e.value()
+  e.insert_text(t)
+  _changed(w, before)
+end
+
+fn _edit(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  e = w.edit
+  if e == null
+    e = new_edit("", w.style & 4 == 0)
+    w.edit = e
+    e.hidden = w.style & 0x20 != 0
+    e.locked = w.style & 0x800 != 0
+    e.digits = w.style & 0x2000 != 0
+    e.font = _font(w)
+    w.columns = ["", ""]
+    if w.cls.name != "edit" and w.style & 4 != 0: w.style = w.style | 0x200000
+  end
+  k = inside_of(w)
+  e.wide = max(k[2] - (6 if e.single else 8 + (BAR if _edit_bar(w) else 0)), 1)
+  e.high = text_high(e.font) if e.single else max(k[3] - 4, 1)
+  switch what
+    case 0x81:
+      at = get64(pointer(b) + 56) if b != 0 else i64(0)
+      if w.title == "" and at > 65535: w.title = _text_from(at, wide_)
+      e.set_value(w.title)
+      w.title = ""
+      ret 1
+    case 0x0C:
+      t = _text_from(b, wide_)
+      if e.value() == replace(t, "\r", ""): ret 1
+      e.set_value(t)
+      paint_again(w)
+      tell_parent(w, 0x400)
+      if not w.gone and e.single: tell_parent(w, 0x300)
+      ret 1
+    case 0x0D:
+      if a <= 0: ret 0
+      t = replace(e.value(), "\n", "\r\n")
+      ret put_wide(pointer(b), t, int(a)) if wide_ else put_text(pointer(b), t, int(a))
+    case 0x0E: ret _offset(w, len(e.lines) - 1, len(e.lines[len(e.lines) - 1]), wide_)
+    case 0x87:
+      want = 0x89
+      if not e.single: want = want | 4
+      ret want
+    case 0x201:
+      if g.focus != w: set_focus(g, w)
+      if _edit_bar(w) and _ax(b) >= k[2] - BAR
+        _bar_to(w)
+        drag_bar(g, w.t, w, 1, k[3], _ay(b), window_of(w), place_of(w)[1], w)
+        ret 0
+      end
+      g.capture = w
+      e.press(_ax(b) - 4 - _edit_shift(w, k[2] - 6), 0 if e.single else _ay(b) - 2, key_is_down(16))
+      paint_again(w)
+      ret 0
+    case 0x203:
+      e.choose_word()
+      paint_again(w)
+      ret 0
+    case 0x200:
+      if g.capture == w
+        e.pull(_ax(b) - 4 - _edit_shift(w, k[2] - 6), 0 if e.single else _ay(b) - 2)
+        e.show_cursor()
+        paint_again(w)
+      end
+      ret 0
+    case 0x202:
+      if g.capture == w: g.capture = null
+      ret 0
+    case 0x205:
+      _edit_menu(g, w)
+      ret 0
+    case 0x20:
+      if int(b) & 0xFFFF == 1
+        set_pointer(g, w, 32512 if _edit_bar(w) and mouse_x >= screen_of(w)[0] + k[2] - BAR else 32513)
+        ret 1
+      end
+    case 0x20A:
+      if e.single: ret default_of(w, what, a, b, wide_)
+      e.turn(-(int(a) >> 16) / 40)
+      paint_again(w)
+      ret 0
+    case 0x115:
+      code = int(a) & 0xFFFF
+      if code == 4 or code == 5: e.top = w.bar_pos[1]
+      elif code == 2 or code == 3: e.turn((_edit_rows(w) - 1) * (1 if code == 3 else -1))
+      elif code == 0 or code == 1: e.turn(1 if code == 1 else -1)
+      elif code == 6: e.top = 0
+      elif code == 7: e.top = max(len(e.lines) - _edit_rows(w), 0)
+      paint_again(w)
+      ret 0
+    case 0x100:
+      code = int(a)
+      if code == 'Z' and key_is_down(17)
+        _undo(w)
+        ret 0
+      end
+      if code == 8 or code == 13 or code == 9 or code == 27 or code == 16 or code == 17 or code == 18 or code == 32: ret 0
+      if key_is_down(17) or code >= 33 and code <= 46: _typed(w, _edit_keys(w, code))
+      ret 0
+    case 0x102:
+      v = int(a)
+      if v == 8 and not key_is_down(17)
+        _typed(w, _edit_keys(w, 8))
+        ret 0
+      end
+      if v == 13 or v == 10
+        if not e.single and not e.locked: _put_letters(w, "\n")
+        ret 0
+      end
+      if v == 9 and not e.single and not e.locked: _put_letters(w, "    ")
+      if v < 32: ret 0
+      if e.digits and (v < '0' or v > '9'): ret 0
+      if not wide_ and v >= 128                  # one byte of a letter
+        v = v & 255
+        if v & 0xC0 != 0x80: w.numbers = new i32[0]
+        if w.numbers == null: w.numbers = new i32[0]
+        push(w.numbers, v)
+        first = w.numbers[0]
+        need = 2 if first < 0xE0 else 3 if first < 0xF0 else 4
+        if len(w.numbers) < need: ret 0
+        q = new_text()
+        for x in w.numbers: q.add_byte(x)
+        w.numbers = new i32[0]
+        _put_letters(w, q.text_str())
+        ret 0
+      end
+      if v >= 0xD800 and v < 0xDC00
+        w.numbers = [v]
+        ret 0
+      end
+      if v >= 0xDC00 and v < 0xE000
+        if w.numbers == null or len(w.numbers) == 0: ret 0
+        v = 0x10000 + (w.numbers[0] - 0xD800 << 10) + v - 0xDC00
+        w.numbers = new i32[0]
+      end
+      if w.style & 8 != 0: v = letter_case(v, true)
+      elif w.style & 16 != 0: v = letter_case(v, false)
+      _put_letters(w, letter_text(v))
+      ret 0
+    case 0x07, 0x08:
+      paint_again(w)
+      tell_parent(w, 0x100 if what == 0x07 else 0x200)
+      ret 0
+    case 0x300:
+      _typed(w, Key('X', 0, true, false, true, false, false))
+      ret 0
+    case 0x301:
+      if e.has_choice(): clipboard = e.chosen_text()
+      ret 0
+    case 0x302:
+      _put_letters(w, clipboard)
+      ret 0
+    case 0x303:
+      before = e.value()
+      if e.drop_choice(): _changed(w, before)
+      ret 0
+    case 0x304, 0xC7:
+      _undo(w)
+      ret 1
+    case 0xC6: ret yes(w.columns[0] != "")
+    case 0xB0:
+      c1 = _offset(w, e.line, e.at, wide_)
+      c2 = _offset(w, e.line2, e.at2, wide_)
+      if a != 0: store(pointer(a), min(c1, c2))
+      if b != 0: store(pointer(b), max(c1, c2))
+      ret min(c1, 65535) if c1 == c2 else (min(c1, c2) & 0xFFFF) | max(c1, c2) << 16
+    case 0xB1: _choose(w, int(a), int(b), wide_)
+    case 0x434:
+      store(pointer(b), min(_offset(w, e.line, e.at, wide_), _offset(w, e.line2, e.at2, wide_)))
+      store(pointer(b) + 4, max(_offset(w, e.line, e.at, wide_), _offset(w, e.line2, e.at2, wide_)))
+      ret 0
+    case 0x437: _choose(w, load(pointer(b)), load(pointer(b) + 4), wide_)
+    case 0xB2:
+      put_rect(pointer(b), 3, 2, k[2] - 3, k[3] - 2)
+      ret 0
+    case 0xB6:
+      e.turn(int(b))
+      paint_again(w)
+      ret 1
+    case 0xB7:
+      e.show_cursor()
+      paint_again(w)
+      ret 0
+    case 0xB8: ret yes(e.changed)
+    case 0xB9:
+      e.changed = a != 0
+      ret 0
+    case 0xBA: ret len(e.lines)
+    case 0xBB:
+      l = int(a) if int(a) >= 0 else e.line
+      ret _offset(w, l, 0, wide_) if l < len(e.lines) else -1
+    case 0xC1:
+      p = _place_at(w, int(a), wide_) if int(a) >= 0 else [e.line, 0]
+      ret _count_of(e.lines[p[0]], wide_)
+    case 0xC2:
+      before = e.value()
+      e.insert_text(_text_from(b, wide_))
+      _changed(w, before)
+      ret 0
+    case 0xC4:
+      if a >= len(e.lines): ret 0
+      t = e.lines[int(a)]
+      room = get16(pointer(b))
+      n = min(_count_of(t, wide_), room)
+      if wide_: copy_bytes(pointer(b), wide(t), i64(n) * 2)
+      else: copy_bytes(pointer(b), t, i64(n))
+      ret n
+    case 0xC5:
+      e.most = int(a)
+      ret 0
+    case 0xC9, 0x436:
+      n = int(b) if what == 0x436 else int(a)
+      ret _place_at(w, n, wide_)[0] if n >= 0 else e.line
+    case 0xCC:
+      e.hidden = a != 0
+      paint_again(w)
+      ret 0
+    case 0xCD:
+      w.columns[0] = ""
+      ret 0
+    case 0xCE: ret e.top
+    case 0xCF:
+      e.locked = a != 0
+      if a != 0: w.style = w.style | 0x800
+      else: w.style = w.style & ~0x800
+      paint_again(w)
+      ret 1
+    case 0xD2: ret 0x2022 if e.hidden else 0
+    case 0xD5: ret e.most if e.most > 0 else 0x7FFFFFFF
+    case 0x1501:
+      w.columns[1] = from_wide(pointer(b))
+      paint_again(w)
+      ret 1
+    case 0x45F, 0x45E: ret _offset(w, len(e.lines) - 1, len(e.lines[len(e.lines) - 1]), true)
+    case 0x461:
+      t = _text_from(b, load(pointer(a) + 4) == 1200)
+      if load(pointer(a)) & 2 != 0: e.insert_text(t)
+      else: e.set_value(t)
+      paint_again(w)
+      ret 1
+    case 0x05: paint_again(w)
+  end
+  if what >= 0xB0 and what <= 0xD9 or what > 0x400: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn _choose(w Wnd, from, to, wide_ bool)          # EM_SETSEL
+  e = w.edit
+  if from < 0
+    e.line2 = e.line
+    e.at2 = e.at
+  else
+    p = _place_at(w, from, wide_)
+    q = [len(e.lines) - 1, len(e.lines[len(e.lines) - 1])] if to < 0 else _place_at(w, to, wide_)
+    e.line2 = p[0]
+    e.at2 = p[1]
+    e.line = q[0]
+    e.at = q[1]
+  end
+  if w.edit.single: e.show_cursor()
+  paint_again(w)
+end
+
+fn _undo(w Wnd)
+  before = w.edit.value()
+  if w.columns[0] == before or w.edit.locked: ret
+  old = w.columns[0]
+  w.edit.set_value(old)
+  l = len(w.edit.lines) - 1
+  w.edit.line = l
+  w.edit.at = len(w.edit.lines[l])
+  w.edit.line2 = l
+  w.edit.at2 = w.edit.at
+  _changed(w, before)
+end
+
+fn _edit_menu(g Gui, w Wnd)
+  e = w.edit
+  m = new_menu(w.p, true)
+  some = e.has_choice()
+  for i, t in ["Болдырмау\tCtrl+Z", "", "Қиып алу\tCtrl+X", "Көшіру\tCtrl+C", "Қою\tCtrl+V", "", "Бәрін белгілеу\tCtrl+A"]
+    on = [w.columns[0] != "" and not e.locked, true, some and not e.locked, some, clipboard != "" and not e.locked, true, true][i]
+    push(m.items, MItem(i + 1, t, 0x800 if t == "" else 0 if on else 1, null, 0))
+  end
+  set_focus(g, w)
+  r = run_menu(g, w.t, null, m, mouse_x, mouse_y, false)
+  if w.gone: ret
+  switch int(r)
+    case 1: _undo(w)
+    case 3: send_to(w, 0x300, 0, 0)
+    case 4: send_to(w, 0x301, 0, 0)
+    case 5: send_to(w, 0x302, 0, 0)
+    case 7: send_to(w, 0xB1, 0, -1)
+  end
+end
+
+# --- lists ---
+fn _row_high(w Wnd) i32 = w.step if w.step > 0 and w.kind == "listbox" and w.style & 0x30 != 0 or w.kind == "combobox" and w.step > 10 else text_high(_font(w)) + 2
+fn _rows(w Wnd) i32 = max(inside_of(w)[3] / _row_high(w), 1)
+
+fn _list_bar(w Wnd)
+  w.bar_low[1] = 0
+  w.bar_high[1] = len(w.items) - 1
+  w.bar_page[1] = _rows(w)
+  w.first = max(min(w.first, len(w.items) - _rows(w)), 0)
+  w.bar_pos[1] = w.first
+end
+
+fn _draw_list(w Wnd, s Picture, x, y, width_, high, d Dc)
+  _list_bar(w)
+  width = width_
+  if len(w.items) > _rows(w)
+    width -= BAR
+    draw_bar(w, s, 1, x + width, y, BAR, high)
+  end
+  f = _font(w)
+  tall = _row_high(w)
+  many = w.style & 0x808 != 0
+  for i in w.first..len(w.items)
+    top = y + (i - w.first) * tall
+    if top >= y + high: break
+    on = w.marks[i] if many else i == w.sel
+    if on: s.fill(x, top, width, tall, look.accent if _has_focus(w) else mix(look.field, look.accent, 90))
+    s.text_in(x + 4, top, width - 6, tall, f, replace(w.items[i], "\t", "    "), 0xFFFFFF if on and _has_focus(w) else look.faint if w.off else d.ink)
+  end
+end
+
+fn _list_by_program(w Wnd, d Dc)
+  _list_bar(w)
+  k = inside_of(w)
+  tall = _row_high(w)
+  for i in w.first..len(w.items)
+    top = (i - w.first) * tall
+    if top >= k[3]: break
+    on = w.marks[i] if w.style & 0x808 != 0 else i == w.sel
+    d.ink = 0xFFFFFF if on else look.text
+    d.back = look.accent if on else look.field
+    _ask_draw(w, d, 2, i, [0, top, k[2], top + tall], (1 if on else 0) | (0x10 if on and _has_focus(w) else 0), w.data[i])
+  end
+end
+
+fn _put_line(w Wnd, at_, t str, data i64) i32    # into a list; at -1: at the end, or by the alphabet
+  at = at_
+  if at == -1
+    at = len(w.items)
+    if w.kind == "listbox" and w.style & 2 != 0 or w.kind == "combobox" and w.style & 0x100 != 0
+      at = 0
+      while at < len(w.items) and compare_texts(w.items[at], t) <= 0: at += 1
+    end
+  end
+  at = min(max(at, 0), len(w.items))
+  if at == len(w.items)
+    push(w.items, t)
+    push(w.data, data)
+    push(w.marks, false)
+  else
+    w.items = w.items[:at] + [t] + w.items[at:]
+    w.data = w.data[:at] + [data] + w.data[at:]
+    w.marks = w.marks[:at] + [false] + w.marks[at:]
+    if w.sel >= at: w.sel += 1
+  end
+  ret at
+end
+
+fn compare_texts(a str, b str) i32
+  x = lower(a)
+  y = lower(b)
+  ret 0 if x == y else -1 if x < y else 1
+end
+
+fn _drop_line(w Wnd, at) i32
+  if at < 0 or at >= len(w.items): ret -1
+  w.items = w.items[:at] + w.items[at + 1:]
+  w.data = w.data[:at] + w.data[at + 1:]
+  w.marks = w.marks[:at] + w.marks[at + 1:]
+  if w.sel == at: w.sel = -1
+  elif w.sel > at: w.sel -= 1
+  ret len(w.items)
+end
+
+fn _find_line(w Wnd, from, t_ str, whole bool) i32
+  t = lower(t_)
+  n = len(w.items)
+  for k in n
+    i = (from + 1 + k) % n
+    x = lower(w.items[i])
+    if x == t or not whole and starts(x, t): ret i
+  end
+  ret -1
+end
+
+fn _line_shown(w Wnd, i)
+  if i < 0: ret
+  if i < w.first: w.first = i
+  if i >= w.first + _rows(w): w.first = i - _rows(w) + 1
+end
+
+fn _is_text_list(w Wnd) bool                     # else the program draws, and the text is only a number
+  if w.kind == "combobox": ret w.style & 0x30 == 0 or w.style & 0x200 != 0
+  ret w.style & 0x30 == 0 or w.style & 0x40 != 0
+end
+
+fn _chose(w Wnd, i, twice bool)                  # by hand
+  many = w.style & 0x808 != 0
+  if w.style & 8 != 0 and not twice
+    w.marks[i] = not w.marks[i]
+    w.sel = i
+  elif many
+    if key_is_down(17): w.marks[i] = not w.marks[i]
+    else
+      from = min(w.sel, i) if key_is_down(16) and w.sel >= 0 else i
+      to = max(w.sel, i) if key_is_down(16) else i
+      for k in len(w.marks): w.marks[k] = k >= from and k <= to
+      if key_is_down(16)
+        _line_shown(w, i)
+        paint_again(w)
+        if w.style & 1 != 0: tell_parent(w, 1)
+        ret
+      end
+    end
+    w.sel = i
+  elif w.sel == i and not twice: ret
+  w.sel = i
+  _line_shown(w, i)
+  paint_again(w)
+  if w.style & 1 != 0: tell_parent(w, 2 if twice else 1)
+end
+
+fn _listbox(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  k = inside_of(w)
+  switch what
+    case 0x01:
+      w.step = 0
+      if w.style & 0x30 != 0
+        at = scratch(w.p, 48)                    # WM_MEASUREITEM
+        store(pointer(at), 2)
+        store(pointer(at) + 4, int(w.id))
+        store(pointer(at) + 16, 16)
+        send_to(w.parent, 0x2C, w.id, at)
+        w.step = max(load(pointer(at) + 16), 8)
+      end
+      ret 0
+    case 0x180, 0x181:
+      text_ = _is_text_list(w)
+      i = _put_line(w, -1 if what == 0x180 else int(a), _text_from(b, wide_) if text_ else "", 0 if text_ else b)
+      paint_again(w)
+      ret i
+    case 0x182:
+      r = _drop_line(w, int(a))
+      paint_again(w)
+      ret r
+    case 0x184:
+      w.items = new str[0]
+      w.data = new i64[0]
+      w.marks = new bool[0]
+      w.sel = -1
+      w.first = 0
+      paint_again(w)
+      ret 0
+    case 0x185:
+      if int(b) < 0
+        for i in len(w.marks): w.marks[i] = a != 0
+      elif b < len(w.marks): w.marks[int(b)] = a != 0
+      paint_again(w)
+      ret 0
+    case 0x186:
+      w.sel = int(a) if int(a) < len(w.items) else -1
+      _line_shown(w, w.sel)
+      paint_again(w)
+      ret w.sel
+    case 0x187: ret -1 if a >= len(w.items) else yes(w.marks[int(a)] if w.style & 0x808 != 0 else a == w.sel)
+    case 0x188, 0x19F: ret w.sel
+    case 0x189:
+      if a < 0 or a >= len(w.items): ret -1
+      if not _is_text_list(w)
+        put64(pointer(b), w.data[int(a)])
+        ret 8
+      end
+      ret _give_text(b, w.items[int(a)], wide_)
+    case 0x18A: ret _count_of(w.items[int(a)], wide_) if a >= 0 and a < len(w.items) else -1
+    case 0x18B: ret len(w.items)
+    case 0x18C:
+      i = _find_line(w, int(a), _text_from(b, wide_), false)
+      if i >= 0
+        w.sel = i
+        _line_shown(w, i)
+        paint_again(w)
+      end
+      ret i
+    case 0x18E: ret w.first
+    case 0x18F: ret _find_line(w, int(a), _text_from(b, wide_), false)
+    case 0x1A2: ret _find_line(w, int(a), _text_from(b, wide_), true)
+    case 0x190, 0x191:
+      n = 0
+      for i, on in w.marks
+        if on
+          if what == 0x191 and n < a: store(pointer(b) + n * 4, i)
+          n += 1
+        end
+      end
+      ret n
+    case 0x197:
+      w.first = int(a)
+      paint_again(w)
+      ret 0
+    case 0x198:
+      top = (int(a) - w.first) * _row_high(w)
+      put_rect(pointer(b), 0, top, k[2], top + _row_high(w))
+      ret 1
+    case 0x199: ret w.data[int(a)] if a >= 0 and a < len(w.data) else -1
+    case 0x19A:
+      if a >= 0 and a < len(w.data): w.data[int(a)] = b
+      ret 0
+    case 0x19E:
+      _line_shown(w, int(a))
+      ret 0
+    case 0x1A0:
+      w.step = int(b)
+      paint_again(w)
+      ret 0
+    case 0x1A1: ret _row_high(w)
+    case 0x1A9:
+      i = w.first + _ay(b) / _row_high(w)
+      ret i if i < len(w.items) else max(len(w.items) - 1, 0) | 0x10000
+    case 0x201, 0x203:
+      if g.focus != w: set_focus(g, w)
+      if _ax(b) >= k[2] - BAR and len(w.items) > _rows(w)
+        _list_bar(w)
+        drag_bar(g, w.t, w, 1, k[3], _ay(b), window_of(w), place_of(w)[1], w)
+        ret 0
+      end
+      i = w.first + _ay(b) / _row_high(w)
+      if i >= 0 and i < len(w.items): _chose(w, i, what == 0x203)
+      if what == 0x201 and not w.gone: g.capture = w
+      ret 0
+    case 0x200:
+      if g.capture == w and w.style & 8 == 0
+        i = w.first + _ay(b) / _row_high(w)
+        if i >= 0 and i < len(w.items) and i != w.sel and w.style & 0x808 == 0: _chose(w, i, false)
+      end
+      ret 0
+    case 0x202:
+      if g.capture == w: g.capture = null
+      ret 0
+    case 0x20A:
+      w.first -= (int(a) >> 16) / 40
+      _list_bar(w)
+      paint_again(w)
+      ret 0
+    case 0x115:
+      code = int(a) & 0xFFFF
+      if code == 4 or code == 5: w.first = w.bar_pos[1]
+      elif code == 2 or code == 3: w.first += _rows(w) * (1 if code == 3 else -1)
+      _list_bar(w)
+      paint_again(w)
+      ret 0
+    case 0x87: ret 0x81
+    case 0x100:
+      n = len(w.items)
+      i = w.sel
+      switch int(a)
+        case 38: i = max(i - 1, 0)
+        case 40: i = min(i + 1, n - 1)
+        case 33: i = max(i - _rows(w), 0)
+        case 34: i = min(i + _rows(w), n - 1)
+        case 36: i = 0
+        case 35: i = n - 1
+        case 32: if w.style & 8 != 0 and i >= 0: _chose(w, i, false)
+        else ret 0
+      end
+      if i != w.sel and i >= 0 and i < n: _chose(w, i, false)
+      ret 0
+    case 0x102:
+      i = _find_line(w, w.sel, letter_text(int(a)), false)
+      if i >= 0: _chose(w, i, false)
+      ret 0
+    case 0x07, 0x08:
+      paint_again(w)
+      if w.style & 1 != 0: tell_parent(w, 4 if what == 0x07 else 5)
+      ret 0
+    case 0x05: paint_again(w)
+  end
+  if what >= 0x180 and what < 0x1B0: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+# --- a line with a list below it ---
+fn combo_high(w Wnd)                             # the height that programs give it is that of the open list
+  if w.style & 3 == 1: ret
+  w.height = max(text_high(_font(w)) + 10, w.corner)
+end
+
+fn _combo_text(w Wnd) str
+  if w.edit != null: ret w.edit.value()
+  ret w.items[w.sel] if w.sel >= 0 and w.sel < len(w.items) else ""
+end
+
+fn _draw_combo(w Wnd, s Picture, x, y, width, high)
+  f = _font(w)
+  c = look.field if w.edit != null else look.card
+  if w.hot and not w.off and w.edit == null: c = mix(c, look.text, 14)
+  s.round(x, y, width, high, 4, c)
+  s.ring(x, y, width, high, 4, look.accent if _has_focus(w) else look.line)
+  at = x + width - 18
+  ink = look.faint if w.off else look.text
+  s.stroke(at * 16, (y + high / 2 - 2) * 16, (at + 4) * 16, (y + high / 2 + 2) * 16, 22, ink)
+  s.stroke((at + 4) * 16, (y + high / 2 + 2) * 16, (at + 8) * 16, (y + high / 2 - 2) * 16, 22, ink)
+  if w.edit != null: w.edit.draw(s, x + 6, y + (high - text_high(f)) / 2, width - 28, text_high(f), _has_focus(w), ink)
+  else: s.text_in(x + 8, y, width - 30, high, f, _combo_text(w), ink)
+end
+
+fn _select_line(w Wnd, i)
+  w.sel = i
+  if w.edit != null and i >= 0
+    w.edit.set_value(w.items[i])
+    w.edit.choose_all()
+  end
+  paint_again(w)
+end
+
+fn _open_list(g Gui, w Wnd)
+  if w.pressed: ret
+  tell_parent(w, 7)
+  if len(w.items) == 0 or w.gone: ret
+  w.pressed = true
+  tall = _row_high(w) + 4
+  shown_ = min(len(w.items), 12)
+  s0 = screen_of(w)
+  width = max(w.width, w.hot_wide())
+  f = _font(w)
+  p = new_window("", null, width, shown_ * tall + 8, PLAIN, w.t.box)
+  p.above = true
+  p.data = 2
+  p.x = s0[0]
+  p.y = s0[1] + w.height + 1
+  if p.y + p.height > desk_height - 4: p.y = max(s0[1] - p.height - 1, 2)
+  hot = w.sel
+  top = max(min(w.sel - shown_ / 2, len(w.items) - shown_), 0)
+  show_window(p)
+  answer = -1
+  drawn = false
+  while true
+    if not drawn
+      s = p.face
+      s.fill(0, 0, width, p.height, look.card)
+      for k in shown_
+        i = top + k
+        if i == hot: s.round(4, 4 + k * tall, width - 8, tall, 4, look.hover)
+        if i == w.sel: s.round(4, 4 + k * tall + 5, 3, tall - 10, 1, look.accent)
+        s.text_in(12, 4 + k * tall, width - 20, tall, f, w.items[i], look.text)
+      end
+      if len(w.items) > shown_
+        size = max((p.height - 8) * shown_ / len(w.items), 16)
+        s.round(width - 6, 4 + (p.height - 8 - size) * top / (len(w.items) - shown_), 3, size, 1, look.faint)
+      end
+      p.show()
+      drawn = true
+    end
+    e = next_event(w.t.box, 60)
+    if w.p.over: end_program(w.p, 0)
+    if w.gone: break
+    if e == null: continue
+    if e.window == p
+      if e.kind == MOVE or e.kind == UP
+        i = top + (e.y - 4) / tall
+        if e.x >= 0 and e.y >= 4 and i < len(w.items) and i < top + shown_
+          if i != hot
+            hot = i
+            drawn = false
+          end
+          if e.kind == UP
+            answer = i
+            break
+          end
+        end
+      elif e.kind == WHEEL
+        top = max(min(top + e.button, len(w.items) - shown_), 0)
+        drawn = false
+      elif e.kind == BLUR: break
+      elif e.kind == KEY and e.key.down
+        n = len(w.items)
+        switch e.key.code
+          case 27: break
+          case 13, 9:
+            answer = hot
+            break
+          case 38: hot = max(hot - 1, 0)
+          case 40: hot = min(hot + 1, n - 1)
+          case 33: hot = max(hot - shown_, 0)
+          case 34: hot = min(hot + shown_, n - 1)
+          case 36: hot = 0
+          case 35: hot = n - 1
+          else
+            if e.key.letter > 32
+              i = _find_line(w, hot, letter_text(e.key.letter), false)
+              if i >= 0: hot = i
+            end
+        end
+        if e.key.code == 27 or e.key.code == 13 or e.key.code == 9: break
+        if hot < top: top = hot
+        if hot >= top + shown_: top = hot - shown_ + 1
+        drawn = false
+      end
+    elif e.kind != MOVE and e.kind != UP
+      handle_event(g, w.t, e)
+      if e.kind == BLUR or e.kind == DOWN: break
+    end
+  end
+  close_window(p)
+  w.pressed = false
+  if w.gone: ret
+  if answer >= 0
+    changed_ = answer != w.sel
+    _select_line(w, answer)
+    tell_parent(w, 9)
+    if changed_ and not w.gone: tell_parent(w, 1)
+  else: tell_parent(w, 10)
+  if not w.gone
+    tell_parent(w, 8)
+    paint_again(w)
+  end
+end
+
+fn hot_wide(w Wnd) i32 = w.state                 # the width that the program wants for the list
+
+fn _combobox(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  switch what
+    case 0x01:
+      w.step = 0
+      if w.style & 3 != 3
+        w.edit = new_edit(w.title, true)
+        w.edit.font = _font(w)
+      end
+      combo_high(w)
+      ret 0
+    case 0x0C:
+      t = _text_from(b, wide_)
+      if w.edit != null: w.edit.set_value(t)
+      else: w.sel = _find_line(w, -1, t, true)
+      paint_again(w)
+      ret 1
+    case 0x0D:
+      if a <= 0: ret 0
+      ret put_wide(pointer(b), _combo_text(w), int(a)) if wide_ else put_text(pointer(b), _combo_text(w), int(a))
+    case 0x0E: ret _count_of(_combo_text(w), wide_)
+    case 0x143, 0x14A:
+      text_ = _is_text_list(w)
+      i = _put_line(w, -1 if what == 0x143 else int(a), _text_from(b, wide_) if text_ else "", 0 if text_ else b)
+      ret i
+    case 0x144:
+      r = _drop_line(w, int(a))
+      paint_again(w)
+      ret r
+    case 0x146: ret len(w.items)
+    case 0x147: ret w.sel
+    case 0x148:
+      if a < 0 or a >= len(w.items): ret -1
+      ret _give_text(b, w.items[int(a)], wide_)
+    case 0x149: ret _count_of(w.items[int(a)], wide_) if a >= 0 and a < len(w.items) else -1
+    case 0x14B:
+      w.items = new str[0]
+      w.data = new i64[0]
+      w.marks = new bool[0]
+      w.sel = -1
+      if w.edit != null: w.edit.set_value("")
+      paint_again(w)
+      ret 0
+    case 0x14C: ret _find_line(w, int(a), _text_from(b, wide_), false)
+    case 0x158: ret _find_line(w, int(a), _text_from(b, wide_), true)
+    case 0x14D:
+      i = _find_line(w, int(a), _text_from(b, wide_), false)
+      if i >= 0: _select_line(w, i)
+      ret i
+    case 0x14E:
+      if int(a) >= len(w.items): ret -1
+      _select_line(w, max(int(a), -1))
+      if int(a) < 0 and w.edit != null: w.edit.set_value("")
+      ret w.sel
+    case 0x14F:
+      if a != 0: _open_list(g, w)
+      ret 1
+    case 0x150: ret w.data[int(a)] if a >= 0 and a < len(w.data) else -1
+    case 0x151:
+      if a >= 0 and a < len(w.data): w.data[int(a)] = b
+      ret 0
+    case 0x152:
+      s = screen_of(w)
+      put_rect(pointer(b), s[0], s[1], s[0] + w.width, s[1] + w.height + 200)
+      ret 1
+    case 0x153:
+      if int(a) == -1
+        w.corner = int(b) + 6
+        combo_high(w)
+      else: w.step = int(b)
+      ret 0
+    case 0x154: ret text_high(_font(w)) + 2
+    case 0x157: ret yes(w.pressed)
+    case 0x160:
+      w.state = int(a)
+      ret a
+    case 0x142:
+      if w.edit != null
+        w.edit.choose_all()
+        paint_again(w)
+      end
+      ret 1
+    case 0x87: ret 0x81 | 0x8
+    case 0x201, 0x203:
+      if g.focus != w: set_focus(g, w)
+      if w.edit != null and _ax(b) < w.width - 24
+        w.edit.press(_ax(b) - 6, 0)
+        paint_again(w)
+      else: _open_list(g, w)
+      ret 0
+    case 0x20A:
+      i = w.sel + (1 if int(a) >> 16 < 0 else -1)
+      if i >= 0 and i < len(w.items) and _has_focus(w)
+        _select_line(w, i)
+        tell_parent(w, 1)
+      end
+      ret 0
+    case 0x100:
+      code = int(a)
+      if code == 40 or code == 38
+        if key_is_down(18): _open_list(g, w)
+        else
+          i = w.sel + (1 if code == 40 else -1)
+          if i >= 0 and i < len(w.items)
+            _select_line(w, i)
+            tell_parent(w, 9)
+            tell_parent(w, 1)
+          end
+        end
+      elif code == 115: _open_list(g, w)
+      elif w.edit != null and (key_is_down(17) and code != 17 or code >= 33 and code <= 46)
+        if w.edit.key(_edit_keys(w, code)): tell_parent(w, 5)
+        paint_again(w)
+      end
+      ret 0
+    case 0x102:
+      v = int(a)
+      if w.edit != null
+        if v == 8: w.edit.key(_edit_keys(w, 8))
+        elif v >= 32: w.edit.insert_text(letter_text(v))
+        else: ret 0
+        w.sel = _find_line(w, -1, w.edit.value(), true)
+        paint_again(w)
+        tell_parent(w, 6)
+        tell_parent(w, 5)
+      elif v > 32
+        i = _find_line(w, w.sel, letter_text(v), false)
+        if i >= 0
+          _select_line(w, i)
+          tell_parent(w, 1)
+        end
+      end
+      ret 0
+    case 0x07, 0x08:
+      paint_again(w)
+      tell_parent(w, 3 if what == 0x07 else 4)
+      ret 0
+    case 0x20:
+      if w.edit != null and int(b) & 0xFFFF == 1 and mouse_x < screen_of(w)[0] + w.width - 24
+        set_pointer(g, w, 32513)
+        ret 1
+      end
+  end
+  if what >= 0x140 and what < 0x170: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+# --- bars ---
+fn _scrollbar(w Wnd, what, a i64, b i64, wide_ bool) i64
+  n = w.style & 1
+  k = inside_of(w)
+  switch what
+    case 0x201, 0x203:
+      drag_bar(gui_of(w.p), w.t, w, n, k[3] if n == 1 else k[2], _ay(b) if n == 1 else _ax(b), window_of(w), place_of(w)[n], w.parent)
+      ret 0
+    case 0xE0:
+      old = w.bar_pos[n]
+      w.bar_pos[n] = int(a)
+      set_bar(w, n, b != 0)
+      ret old
+    case 0xE1: ret w.bar_pos[n]
+    case 0xE2, 0xE6:
+      w.bar_low[n] = int(a)
+      w.bar_high[n] = int(b)
+      set_bar(w, n, what == 0xE6)
+      ret 0
+  end
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn _part(v, low, high, size) i32 = int(i64(min(max(v, low), high) - low) * size / max(high - low, 1))
+
+fn _draw_progress(w Wnd, s Picture, x, y, width, high)
+  s.round(x, y, width, high, 3, look.press)
+  if w.style & 8 != 0                            # nobody knows how long
+    at = int(clock_ms() / 8 % i64(width + width / 3)) - width / 3
+    from = max(at, 0)
+    to = min(at + width / 3, width)
+    if to > from: s.round(x + from, y, to - from, high, 3, look.accent)
+    ret
+  end
+  if w.style & 4 != 0
+    n = _part(w.pos, w.low, w.high, high)
+    if n > 0: s.round(x, y + high - n, width, n, 3, look.accent if w.state == 0 else w.state)
+    ret
+  end
+  n = _part(w.pos, w.low, w.high, width)
+  if n > 0: s.round(x, y, n, high, 3, look.accent if w.state == 0 else w.state)
+end
+
+fn _progress(w Wnd, what, a i64, b i64, wide_ bool) i64
+  old = w.pos
+  switch what
+    case 0x01: ret 0
+    case 0x401:
+      w.low = int(b) & 0xFFFF
+      w.high = int(b) >> 16 & 0xFFFF
+    case 0x402: w.pos = int(a)
+    case 0x403: w.pos += int(a)
+    case 0x404:
+      old = w.step
+      w.step = int(a)
+      ret old
+    case 0x405:
+      w.pos += w.step
+      if w.pos > w.high: w.pos = w.low
+    case 0x406:
+      w.low = int(a)
+      w.high = int(b)
+    case 0x407: ret w.low if a != 0 else w.high
+    case 0x408: ret w.pos
+    case 0x409: w.state = swap_color(int(b))
+    case 0x40A:
+      if a != 0: push(gui_of(w.p).ticks, Tick(w, 77, 0, 40, clock_ms() + 40, w.t))
+      else: gui_of(w.p).ticks = [k for k in gui_of(w.p).ticks if k.wnd != w]
+    case 0x113: old = w.pos
+    case 0x410: ret 1
+    else ret default_of(w, what, a, b, wide_)
+  end
+  if w.pos != old or what != 0x402: paint_again(w)
+  ret old
+end
+
+fn _draw_track(w Wnd, s Picture, x, y, width, high)
+  up = w.style & 2 != 0
+  long_ = (high if up else width) - 20
+  at = _part(w.pos, w.low, w.high, long_)
+  c = look.faint if w.off else look.accent
+  if up
+    mid = x + min(width, 30) / 2
+    s.round(mid - 2, y + 10, 4, long_, 2, look.faint)
+    s.round(mid - 2, y + 10, 4, at, 2, c)
+    s.disc(mid - 9, y + at + 1, 18, look.card)
+    s.disc(mid - 6, y + at + 4, 12, c)
+  else
+    mid = y + min(high, 30) / 2
+    s.round(x + 10, mid - 2, long_, 4, 2, look.faint)
+    s.round(x + 10, mid - 2, at, 4, 2, c)
+    s.disc(x + at + 1, mid - 9, 18, look.line)
+    s.disc(x + at + 2, mid - 8, 16, look.card)
+    s.disc(x + at + 5, mid - 5, 10, mix(c, 0xFFFFFF, 40) if w.hot else c)
+  end
+end
+
+fn _track_to(w Wnd, v_, code)
+  v = min(max(v_, w.low), w.high)
+  if v == w.pos and code == 5: ret
+  w.pos = v
+  paint_again(w)
+  send_to(w.parent, 0x115 if w.style & 2 != 0 else 0x114, i64(code) | i64(v & 0xFFFF) << 16, w.h)
+end
+
+fn _trackbar(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  k = inside_of(w)
+  up = w.style & 2 != 0
+  switch what
+    case 0x01:
+      w.step = 0
+      ret 0
+    case 0x400: ret w.pos
+    case 0x401: ret w.low
+    case 0x402: ret w.high
+    case 0x405, 0x406, 0x407, 0x408:
+      if what == 0x405: w.pos = int(b)
+      elif what == 0x406
+        w.low = _ax(b)
+        w.high = _ay(b)
+      elif what == 0x407: w.low = int(b)
+      else: w.high = int(b)
+      w.pos = min(max(w.pos, w.low), w.high)
+      paint_again(w)
+      ret 0
+    case 0x415:
+      w.step = int(b)
+      ret 0
+    case 0x416: ret w.step if w.step > 0 else max((w.high - w.low) / 5, 1)
+    case 0x418: ret 1
+    case 0x201, 0x203, 0x200, 0x202:
+      if what == 0x201 or what == 0x203
+        if g.focus != w: set_focus(g, w)
+        g.capture = w
+      end
+      if g.capture != w: ret 0
+      size = max((k[3] if up else k[2]) - 20, 1)
+      v = w.low + int((i64((_ay(b) if up else _ax(b)) - 10) * (w.high - w.low) * 2 / size + 1) >> 1)
+      _track_to(w, v, 5)
+      if what == 0x202
+        g.capture = null
+        _track_to(w, w.pos, 4)
+        _track_to(w, w.pos, 8)
+      end
+      ret 0
+    case 0x100:
+      v = w.pos
+      page = w.step if w.step > 0 else max((w.high - w.low) / 5, 1)
+      switch int(a)
+        case 37, 38: v -= 1
+        case 39, 40: v += 1
+        case 33: v -= page
+        case 34: v += page
+        case 36: v = w.low
+        case 35: v = w.high
+        else ret 0
+      end
+      _track_to(w, v, 1 if v > w.pos else 0)
+      _track_to(w, w.pos, 8)
+      ret 0
+    case 0x20A:
+      _track_to(w, w.pos + (int(a) >> 16) / 120, 5)
+      ret 0
+    case 0x87: ret 1
+    case 0x07, 0x08:
+      paint_again(w)
+      ret 0
+  end
+  if what > 0x400: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn _status_parts(w Wnd, width) i32[]             # where each ends
+  if w.numbers == null or len(w.numbers) == 0 or w.state == 1: ret [width]
+  ret [width if v < 0 else v for v in w.numbers]
+end
+
+fn _draw_status(w Wnd, s Picture, x, y, width, high)
+  s.fill(x, y, width, 1, look.line)
+  from = 0
+  for i, to in _status_parts(w, width)
+    if i < len(w.items): s.text_in(x + from + 8, y, to - from - 10, high, _font(w), trim(replace(w.items[i], "\t", " ")), look.text)
+    if i > 0: s.fill(x + from, y + 5, 1, high - 10, look.line)
+    from = to
+  end
+end
+
+fn _status_place(w Wnd)
+  if w.parent == null: ret
+  k = inside_of(w.parent)
+  high = max(24, w.corner)
+  put_wnd(w, 0, k[3] - high, k[2], high)
+end
+
+fn _status(w Wnd, what, a i64, b i64, wide_ bool) i64
+  switch what
+    case 0x01:
+      w.items = [w.title]
+      _status_place(w)
+      ret 0
+    case 0x05:
+      if a != 77 and b == 0 or a == 0 and w.parent != null and inside_of(w.parent)[2] != w.width or w.y + w.height != inside_of(w.parent)[3]: _status_place(w)
+      paint_again(w)
+      ret 0
+    case 0x0C, 0x401, 0x40B:
+      i = int(a) & 0xFF if what != 0x0C else 0
+      if i == 255: i = 0
+      while len(w.items) <= i: push(w.items, "")
+      t = _text_from(b, what == 0x40B or what == 0x0C and wide_)
+      if w.items[i] != t
+        w.items[i] = t
+        paint_again(w)
+      end
+      ret 1
+    case 0x402, 0x40D: ret _give_text(b, w.items[int(a)], what == 0x40D) if a < len(w.items) else i64(0)
+    case 0x403, 0x40C: ret _count_of(w.items[int(a)], what == 0x40C) if a < len(w.items) else 0
+    case 0x404:
+      w.numbers = [load(pointer(b) + i * 4) for i in int(a)]
+      paint_again(w)
+      ret 1
+    case 0x406: ret len(w.numbers) if w.numbers != null else 1
+    case 0x408:
+      w.corner = int(a) + 4
+      ret 0
+    case 0x409:
+      w.state = 1 if a != 0 else 0
+      paint_again(w)
+      ret 0
+    case 0x40A:
+      at = _status_parts(w, w.width)
+      if a >= len(at): ret 0
+      put_rect(pointer(b), at[int(a) - 1] if a > 0 else 0, 1, at[int(a)], w.height)
+      ret 1
+  end
+  if what > 0x400: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+# --- tabs ---
+const _TAB_HIGH = 28
+
+fn _tab_places(w Wnd) i32[]
+  out = [2]
+  for t in w.items: push(out, out[len(out) - 1] + max(text_wide(_font(w), plain_name(t)) + 24, 44))
+  ret out
+end
+
+fn _draw_tabs(w Wnd, s Picture, x, y, width, high)
+  at = _tab_places(w)
+  if high > _TAB_HIGH + 4
+    s.round(x, y + _TAB_HIGH, width, high - _TAB_HIGH, 5, look.card)
+    s.ring(x, y + _TAB_HIGH, width, high - _TAB_HIGH, 5, look.line)
+  end
+  for i, t in w.items
+    on = i == w.sel
+    if not on and i == w.step: s.round(x + at[i], y + 2, at[i + 1] - at[i], _TAB_HIGH - 4, 4, look.hover)
+    s.text_in(x + at[i], y, at[i + 1] - at[i], _TAB_HIGH, _font(w), plain_name(t), look.text if on else look.faint, 1)
+    if on: s.round(x + at[i] + 10, y + _TAB_HIGH - 4, at[i + 1] - at[i] - 20, 3, 1, look.accent)
+  end
+end
+
+fn _simple_note(w Wnd, code) i64 = notify_parent(w, code, 24, scratch(w.p, 32))
+
+fn _tabs(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  q = pointer(b)
+  switch what
+    case 0x01:
+      w.step = -1
+      ret 0
+    case 0x1304: ret len(w.items)
+    case 0x1307, 0x133E:
+      t = _text_from(get64(q + 16), what == 0x133E) if load(q) & 1 != 0 else ""
+      i = _put_line(w, int(a), t, get64(q + 32) if load(q) & 8 != 0 else i64(0))
+      if len(w.items) == 1: w.sel = 0
+      paint_again(w)
+      ret i
+    case 0x1306, 0x133D:
+      if a >= len(w.items): ret 0
+      if load(q) & 1 != 0: w.items[int(a)] = _text_from(get64(q + 16), what == 0x133D)
+      if load(q) & 8 != 0: w.data[int(a)] = get64(q + 32)
+      paint_again(w)
+      ret 1
+    case 0x1305, 0x133C:
+      if a >= len(w.items): ret 0
+      if load(q) & 8 != 0: put64(q + 32, w.data[int(a)])
+      if load(q) & 1 != 0
+        if what == 0x133C: put_wide(pointer(get64(q + 16)), w.items[int(a)], load(q + 24))
+        else: put_text(pointer(get64(q + 16)), w.items[int(a)], load(q + 24))
+      end
+      ret 1
+    case 0x1308:
+      _drop_line(w, int(a))
+      paint_again(w)
+      ret 1
+    case 0x1309:
+      while len(w.items) > 0: _drop_line(w, 0)
+      paint_again(w)
+      ret 1
+    case 0x130A:
+      at = _tab_places(w)
+      if a >= len(w.items): ret 0
+      put_rect(q, at[int(a)], 0, at[int(a) + 1], _TAB_HIGH)
+      ret 1
+    case 0x130B: ret w.sel
+    case 0x130C, 0x1330:
+      old = w.sel
+      w.sel = int(a)
+      paint_again(w)
+      ret old
+    case 0x1328:
+      if a != 0: put_rect(q, load(q) - 4, load(q + 4) - _TAB_HIGH - 4, load(q + 8) + 4, load(q + 12) + 4)
+      else: put_rect(q, load(q) + 4, load(q + 4) + _TAB_HIGH + 4, load(q + 8) - 4, load(q + 12) - 4)
+      ret 0
+    case 0x132C: ret 1
+    case 0x201, 0x200, 0x203:
+      at = _tab_places(w)
+      i = -1
+      if _ay(b) < _TAB_HIGH
+        for k in len(w.items)
+          if _ax(b) >= at[k] and _ax(b) < at[k + 1]: i = k
+        end
+      end
+      if what == 0x200
+        if i != w.step
+          w.step = i
+          paint_again(w)
+        end
+        ret 0
+      end
+      if g.focus != w and w.style & 0x8000 == 0: set_focus(g, w)
+      if i >= 0 and i != w.sel: _tab_to(w, i)
+      ret 0
+    case 0x100:
+      i = w.sel + (1 if a == 39 else -1 if a == 37 else 0)
+      if i != w.sel and i >= 0 and i < len(w.items): _tab_to(w, i)
+      ret 0
+    case 0x87: ret 1
+  end
+  if what >= 0x1300 and what < 0x1400: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn _tab_to(w Wnd, i)
+  if _simple_note(w, -552) != 0: ret
+  w.sel = i
+  paint_again(w)
+  _simple_note(w, -551)
+end
+
+# --- a number with arrows ---
+fn _draw_updown(w Wnd, s Picture, x, y, width, high)
+  s.round(x, y, width, high, 3, look.card)
+  s.ring(x, y, width, high, 3, look.line)
+  cx = x + width / 2
+  if w.style & 0x40 != 0
+    cy = y + high / 2
+    for k in 2
+      m = x + width / 4 + k * width / 2
+      z = 3 if k == 0 else -3
+      s.stroke((m + z / 2) * 16, (cy - 3) * 16, (m - z / 2) * 16, cy * 16, 20, look.text)
+      s.stroke((m - z / 2) * 16, cy * 16, (m + z / 2) * 16, (cy + 3) * 16, 20, look.text)
+    end
+    ret
+  end
+  for k in 2
+    m = y + high / 4 + k * high / 2
+    z = 1 if k == 0 else -1
+    s.stroke((cx - 3) * 16, (m + z) * 16, cx * 16, (m - z) * 16, 20, look.text)
+    s.stroke(cx * 16, (m - z) * 16, (cx + 3) * 16, (m + z) * 16, 20, look.text)
+  end
+end
+
+fn _buddy_to(w Wnd)
+  if w.buddy == null or w.style & 0xC == 0: ret
+  x = w.buddy
+  if w.state == 1: ret
+  w.state = 1
+  put_wnd(x, x.x + (18 if w.style & 8 != 0 else 0), x.y, x.width - 18, x.height)
+  put_wnd(w, x.x + x.width if w.style & 4 != 0 else x.x - 18, x.y, 18, x.height)
+end
+
+fn _number_to(w Wnd, v)
+  w.pos = v
+  if w.buddy != null and w.style & 2 != 0
+    at = keep_wide(w.p, str(v))
+    send_to(w.buddy, 0x0C, 0, at, true)
+    take_memory(w.p, at)
+  end
+end
+
+fn _step_by(w Wnd, d)
+  if w.buddy != null and w.style & 2 != 0: w.pos = int(trim(wnd_text(w.buddy)))
+  at = scratch(w.p, 40)
+  store(pointer(at) + 24, w.pos)
+  store(pointer(at) + 28, d)
+  if notify_parent(w, -722, 32, at) != 0: ret
+  low = min(w.low, w.high)
+  high = max(w.low, w.high)
+  v = w.pos + load(pointer(at) + 28)
+  if v > high: v = low if w.style & 1 != 0 else high
+  if v < low: v = high if w.style & 1 != 0 else low
+  _number_to(w, v)
+  if w.parent != null
+    send_to(w.parent, 0x114 if w.style & 0x40 != 0 else 0x115, 4 | i64(v & 0xFFFF) << 16, w.h)
+    send_to(w.parent, 0x114 if w.style & 0x40 != 0 else 0x115, 8, w.h)
+  end
+end
+
+fn _updown(w Wnd, what, a i64, b i64, wide_ bool) i64
+  switch what
+    case 0x01:
+      w.low = 100
+      w.high = 0
+      if w.style & 16 != 0 and w.parent != null
+        list = w.parent.children
+        for i, c in list
+          if c == w and i > 0: w.buddy = list[i - 1]
+        end
+        _buddy_to(w)
+      end
+      ret 0
+    case 0x465:
+      w.high = _ax(b)
+      w.low = _ay(b)
+      ret 0
+    case 0x46F:
+      w.low = int(a)
+      w.high = int(b)
+      ret 0
+    case 0x467, 0x471:
+      old = w.pos
+      _number_to(w, _ax(b) if what == 0x467 else int(b))
+      ret old
+    case 0x468, 0x472:
+      if w.buddy != null and w.style & 2 != 0: w.pos = int(trim(wnd_text(w.buddy)))
+      ret w.pos & 0xFFFF if what == 0x468 else w.pos
+    case 0x469:
+      old = handle_of(w.buddy)
+      w.buddy = wnd_of(a)
+      _buddy_to(w)
+      ret old
+    case 0x46A: ret handle_of(w.buddy)
+    case 0x201, 0x203:
+      k = inside_of(w)
+      up = _ax(b) >= k[2] / 2 if w.style & 0x40 != 0 else _ay(b) < k[3] / 2
+      dir = 1 if w.high >= w.low else -1
+      _step_by(w, dir if up else -dir)
+      ret 0
+  end
+  if what > 0x400: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+# --- a table ---
+fn _head_high(w Wnd) i32 = 0 if w.style & 3 != 1 or w.style & 0x4000 != 0 else 26
+fn _table_rows(w Wnd) i32 = max((inside_of(w)[3] - _head_high(w)) / 22, 1)
+
+fn _cell(w Wnd, row, column) str
+  if row >= len(w.cells) and w.style & 0x1000 == 0: ret ""
+  t = "\x01"
+  if w.style & 0x1000 == 0
+    line = w.cells[row]
+    if column < len(line): t = line[column]
+    elif len(line) == 0 or line[0] != "\x01": ret ""                     # else it was never told: ask
+  end
+  if t != "\x01": ret t
+  at = scratch(w.p, 720)                         # the program tells the text when it is needed
+  q = pointer(at)
+  store(q + 24, 1)
+  store(q + 28, row)
+  store(q + 32, column)
+  put64(q + 48, at + 200)
+  store(q + 56, 255)
+  if row < len(w.data): put64(q + 64, w.data[row])
+  notify_parent(w, -177 if w.parent != null and w.parent.wide else -150, 120, at)
+  p = get64(q + 48)
+  ret "" if p == 0 else from_wide(pointer(p)) if w.parent != null and w.parent.wide else text_at(pointer(p))
+end
+
+fn _table_many(w Wnd) i32 = w.state if w.style & 0x1000 != 0 else len(w.cells)
+
+fn _table_bar(w Wnd)
+  n = _table_many(w)
+  w.bar_low[1] = 0
+  w.bar_high[1] = n - 1
+  w.bar_page[1] = _table_rows(w)
+  w.first = max(min(w.first, n - _table_rows(w)), 0)
+  w.bar_pos[1] = w.first
+end
+
+fn _draw_table(w Wnd, s Picture, x, y, width_, high)
+  _table_bar(w)
+  width = width_
+  n = _table_many(w)
+  f = _font(w)
+  top = y + _head_high(w)
+  if n > _table_rows(w)
+    width -= BAR
+    draw_bar(w, s, 1, x + width, top, BAR, high - _head_high(w))
+  end
+  report = w.style & 3 == 1
+  if _head_high(w) > 0
+    s.fill(x, y, width_, 26, look.card)
+    s.fill(x, y + 25, width_, 1, look.line)
+    at = x
+    for i, t in w.columns
+      s.text_in(at + 6, y, w.numbers[i] - 10, 25, f, t, look.text)
+      at += w.numbers[i]
+      s.fill(at - 1, y + 5, 1, 16, look.line)
+    end
+  end
+  for i in w.first..n
+    row = top + (i - w.first) * 22
+    if row >= y + high: break
+    on = w.marks[i] if i < len(w.marks) else i == w.sel
+    if on: s.fill(x, row, width, 22, mix(look.field, look.accent, 90 if _has_focus(w) else 45))
+    elif i == w.step and w.hot: s.fill(x, row, width, 22, look.hover)
+    if not report
+      s.text_in(x + 6, row, width - 8, 22, f, _cell(w, i, 0), look.text)
+      continue
+    end
+    at = x
+    for k in len(w.columns)
+      s.text_in(at + 6, row, w.numbers[k] - 10, 22, f, _cell(w, i, k), look.text)
+      at += w.numbers[k]
+    end
+  end
+end
+
+fn _table_note(w Wnd, code, row, column, now, before) i64
+  at = scratch(w.p, 72)
+  q = pointer(at)
+  store(q + 24, row)
+  store(q + 28, column)
+  store(q + 32, now)
+  store(q + 36, before)
+  store(q + 40, 8 if code == -101 else 0)
+  if row >= 0 and row < len(w.data): put64(q + 56, w.data[row])
+  ret notify_parent(w, code, 72, at)
+end
+
+fn _mark_row(w Wnd, i, on bool)
+  while len(w.marks) <= i: push(w.marks, false)
+  if w.marks[i] == on: ret
+  w.marks[i] = on
+  if on: w.sel = i
+  elif w.sel == i: w.sel = -1
+  paint_again(w)
+  _table_note(w, -101, i, 0, 3 if on else 0, 0 if on else 3)
+end
+
+fn _choose_row(w Wnd, i)                         # by hand
+  more = w.style & 4 == 0
+  if more and key_is_down(17)
+    _mark_row(w, i, not (i < len(w.marks) and w.marks[i]))
+    ret
+  end
+  from = i
+  to = i
+  if more and key_is_down(16) and w.sel >= 0
+    from = min(i, w.sel)
+    to = max(i, w.sel)
+  end
+  for k in len(w.marks)
+    if w.marks[k] and (k < from or k > to): _mark_row(w, k, false)
+  end
+  if i >= 0
+    for k in from..to + 1: _mark_row(w, k, true)
+    w.sel = i
+    if i < w.first: w.first = i
+    if i >= w.first + _table_rows(w): w.first = i - _table_rows(w) + 1
+  end
+  paint_again(w)
+end
+
+fn _drop_row(w Wnd, i)
+  w.cells = w.cells[:i] + w.cells[i + 1:]
+  w.data = w.data[:i] + w.data[i + 1:]
+  if i < len(w.marks): w.marks = w.marks[:i] + w.marks[i + 1:]
+  if w.sel == i: w.sel = -1
+  elif w.sel > i: w.sel -= 1
+end
+
+fn _sort_rows(w Wnd, proc i64, extra i64)        # the program compares
+  n = len(w.cells)
+  order = [i for i in n]
+  step = 1
+  while step < n                                 # merging: few comparisons, and equal ones stay in order
+    out = new i32[0]
+    for from in range(0, n, step * 2)
+      i = from
+      j = min(from + step, n)
+      mid = j
+      to = min(from + step * 2, n)
+      while i < mid or j < to
+        first = j >= to
+        if not first and i < mid: first = int(call_user(proc, w.data[order[i]], w.data[order[j]], extra, 0)) <= 0
+        if first
+          push(out, order[i])
+          i += 1
+        else
+          push(out, order[j])
+          j += 1
+        end
+      end
+    end
+    order = out
+    step *= 2
+  end
+  w.cells = [w.cells[i] for i in order]
+  w.data = [w.data[i] for i in order]
+  w.marks = [w.marks[i] if i < len(w.marks) else false for i in order]
+  w.sel = -1
+  for i, on in w.marks
+    if on: w.sel = i
+  end
+  paint_again(w)
+end
+
+fn _table_text(p i64, wide_ bool) str = "\x01" if p == -1 else _text_from(p, wide_)
+
+fn _put_cell(w Wnd, row, column, t str)
+  if row < 0 or row >= len(w.cells): ret
+  while len(w.cells[row]) <= column: push(w.cells[row], "\x01" if len(w.cells[row]) > 0 and w.cells[row][0] == "\x01" else "")
+  w.cells[row][column] = t
+end
+
+fn _listview(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  q = pointer(b)
+  k = inside_of(w)
+  if w.cells == null
+    w.cells = new str[][0]
+    w.numbers = new i32[0]
+    w.step = -1
+  end
+  switch what
+    case 0x1004: ret _table_many(w)
+    case 0x1007, 0x104D:                         # LVM_INSERTITEM
+      i = min(max(load(q + 4), 0), len(w.cells))
+      t = _table_text(get64(q + 24), what == 0x104D) if load(q) & 1 != 0 else ""
+      v = get64(q + 40) if load(q) & 4 != 0 else i64(0)
+      while len(w.marks) < len(w.cells): push(w.marks, false)
+      if i == len(w.cells)
+        push(w.cells, [t])
+        push(w.data, v)
+        push(w.marks, false)
+      else
+        w.cells = w.cells[:i] + [[t]] + w.cells[i:]
+        w.data = w.data[:i] + [v] + w.data[i:]
+        w.marks = w.marks[:i] + [false] + w.marks[i:]
+        if w.sel >= i: w.sel += 1
+      end
+      paint_again(w)
+      ret i
+    case 0x1006, 0x104C, 0x102E, 0x1074:         # LVM_SETITEM, LVM_SETITEMTEXT
+      whole = what == 0x1006 or what == 0x104C
+      row = load(q + 4) if whole else int(a)
+      if not whole or load(q) & 1 != 0: _put_cell(w, row, load(q + 8), _table_text(get64(q + 24), what == 0x104C or what == 0x1074))
+      if whole and load(q) & 4 != 0 and row < len(w.data): w.data[row] = get64(q + 40)
+      if whole and load(q) & 8 != 0 and load(q + 16) & 2 != 0: _mark_row(w, row, load(q + 12) & 2 != 0)
+      paint_again(w)
+      ret 1
+    case 0x1005, 0x104B, 0x102D, 0x1073:         # LVM_GETITEM, LVM_GETITEMTEXT
+      whole = what == 0x1005 or what == 0x104B
+      row = load(q + 4) if whole else int(a)
+      if row < 0 or row >= _table_many(w): ret 0
+      n = 1
+      if not whole or load(q) & 1 != 0
+        t = _cell(w, row, load(q + 8))
+        room = load(q + 32)
+        if what == 0x104B or what == 0x1073: put_wide(pointer(get64(q + 24)), t, room)
+        else: put_text(pointer(get64(q + 24)), t, room)
+        n = min(_count_of(t, what == 0x104B or what == 0x1073), room - 1)
+      end
+      if whole and load(q) & 4 != 0 and row < len(w.data): put64(q + 40, w.data[row])
+      if whole and load(q) & 8 != 0: store(q + 12, 3 if row < len(w.marks) and w.marks[row] else 0)
+      ret 1 if whole else n
+    case 0x1008:
+      if a < 0 or a >= len(w.cells): ret 0
+      _drop_row(w, int(a))
+      _table_note(w, -103, int(a), 0, 0, 0)
+      paint_again(w)
+      ret 1
+    case 0x1009:
+      w.cells = new str[][0]
+      w.data = new i64[0]
+      w.marks = new bool[0]
+      w.sel = -1
+      w.first = 0
+      paint_again(w)
+      ret 1
+    case 0x100C:                                 # LVM_GETNEXTITEM
+      if int(b) & 0xF == 0: ret a + 1 if a + 1 < _table_many(w) else -1
+      for i in int(a) + 1.._table_many(w)
+        if i < len(w.marks) and w.marks[i]: ret i
+      end
+      ret -1
+    case 0x100D, 0x1053:                         # LVM_FINDITEM: flags, text, parameter
+      for i in int(a) + 1..len(w.cells)
+        if load(q) & 1 != 0
+          if w.data[i] == get64(q + 16): ret i
+        elif lower(w.cells[i][0]) == lower(_text_from(get64(q + 8), what == 0x1053)): ret i
+      end
+      ret -1
+    case 0x100E:
+      top = _head_high(w) + (int(a) - w.first) * 22
+      put_rect(q, 0, top, k[2], top + 22)
+      ret 1
+    case 0x1013:
+      i = int(a)
+      if i < w.first: w.first = i
+      if i >= w.first + _table_rows(w): w.first = i - _table_rows(w) + 1
+      paint_again(w)
+      ret 1
+    case 0x1015, 0x102A:
+      paint_again(w)
+      ret 1
+    case 0x101B, 0x1061:                         # LVM_INSERTCOLUMN
+      i = min(max(int(a), 0), len(w.columns))
+      w.columns = w.columns[:i] + [_text_from(get64(q + 16), what == 0x1061) if load(q) & 4 != 0 else ""] + w.columns[i:]
+      w.numbers = w.numbers[:i] + [load(q + 8) if load(q) & 2 != 0 else 100] + w.numbers[i:]
+      paint_again(w)
+      ret i
+    case 0x101A, 0x1060:
+      if a >= len(w.columns): ret 0
+      if load(q) & 4 != 0: w.columns[int(a)] = _text_from(get64(q + 16), what == 0x1060)
+      if load(q) & 2 != 0: w.numbers[int(a)] = load(q + 8)
+      paint_again(w)
+      ret 1
+    case 0x1019, 0x105F:
+      if a >= len(w.columns): ret 0
+      if load(q) & 2 != 0: store(q + 8, w.numbers[int(a)])
+      if load(q) & 4 != 0
+        if what == 0x105F: put_wide(pointer(get64(q + 16)), w.columns[int(a)], load(q + 24))
+        else: put_text(pointer(get64(q + 16)), w.columns[int(a)], load(q + 24))
+      end
+      ret 1
+    case 0x101C:
+      if a >= len(w.columns): ret 0
+      w.columns = w.columns[:int(a)] + w.columns[int(a) + 1:]
+      w.numbers = w.numbers[:int(a)] + w.numbers[int(a) + 1:]
+      paint_again(w)
+      ret 1
+    case 0x101D: ret w.numbers[int(a)] if a < len(w.numbers) else 0
+    case 0x101E:
+      if a >= len(w.numbers): ret 0
+      v = int(b)
+      if v < 0                                   # as wide as what is in it
+        v = text_wide(_font(w), w.columns[int(a)]) + 16
+        for i in min(_table_many(w), 300): v = max(v, text_wide(_font(w), _cell(w, i, int(a))) + 14)
+      end
+      w.numbers[int(a)] = v
+      paint_again(w)
+      ret 1
+    case 0x102B:                                 # LVM_SETITEMSTATE
+      if load(q + 16) & 2 == 0: ret 1
+      on = load(q + 12) & 2 != 0
+      if int(a) < 0
+        for i in _table_many(w): _mark_row(w, i, on)
+      else
+        if on and w.style & 4 != 0 and w.sel >= 0 and w.sel != a: _mark_row(w, w.sel, false)
+        _mark_row(w, int(a), on)
+      end
+      ret 1
+    case 0x102C: ret 3 & int(b) if a < len(w.marks) and w.marks[int(a)] else 0
+    case 0x102F:
+      w.state = int(a)
+      paint_again(w)
+      ret 1
+    case 0x1030, 0x1051:
+      _sort_rows(w, b, a)
+      ret 1
+    case 0x1032: ret len([1 for on in w.marks if on])
+    case 0x1000 + 40: ret _table_rows(w)
+    case 0x1000 + 39: ret w.first
+    case 0x201, 0x203, 0x204:
+      if g.focus != w: set_focus(g, w)
+      if _ax(b) >= k[2] - BAR and _table_many(w) > _table_rows(w)
+        _table_bar(w)
+        h = _head_high(w)
+        drag_bar(g, w.t, w, 1, k[3] - h, _ay(b) - h, window_of(w), place_of(w)[1] + h, w)
+        ret 0
+      end
+      if _ay(b) < _head_high(w)
+        at = 0
+        for i, v in w.numbers
+          if _ax(b) >= at and _ax(b) < at + v
+            _table_note(w, -108, -1, i, 0, 0)
+            ret 0
+          end
+          at += v
+        end
+        ret 0
+      end
+      i = w.first + (_ay(b) - _head_high(w)) / 22
+      if i >= _table_many(w): i = -1
+      if what != 0x204 or i < 0 or i >= len(w.marks) or not w.marks[i]: _choose_row(w, i)
+      if w.gone: ret 0
+      _table_note(w, -3 if what == 0x203 else -5 if what == 0x204 else -2, i, 0, 0, 0)
+      if what == 0x203 and i >= 0 and not w.gone: _table_note(w, -114, i, 0, 0, 0)
+      ret 0
+    case 0x200:
+      i = w.first + (_ay(b) - _head_high(w)) / 22 if _ay(b) >= _head_high(w) else -1
+      if i != w.step
+        w.step = i
+        paint_again(w)
+      end
+      ret 0
+    case 0x20A:
+      w.first -= (int(a) >> 16) / 40
+      paint_again(w)
+      ret 0
+    case 0x115:
+      code = int(a) & 0xFFFF
+      if code == 4 or code == 5: w.first = w.bar_pos[1]
+      elif code == 2 or code == 3: w.first += _table_rows(w) * (1 if code == 3 else -1)
+      paint_again(w)
+      ret 0
+    case 0x100:
+      i = w.sel
+      switch int(a)
+        case 38: i = max(i - 1, 0)
+        case 40: i = min(i + 1, _table_many(w) - 1)
+        case 33: i = max(i - _table_rows(w), 0)
+        case 34: i = min(i + _table_rows(w), _table_many(w) - 1)
+        case 36: i = 0
+        case 35: i = _table_many(w) - 1
+        case 13:
+          _simple_note(w, -4)
+          _table_note(w, -114, i, 0, 0, 0)
+        else ret 0
+      end
+      if i != w.sel and i >= 0: _choose_row(w, i)
+      ret 0
+    case 0x87: ret 1
+    case 0x07, 0x08:
+      paint_again(w)
+      ret 0
+    case 0x05: paint_again(w)
+  end
+  if what >= 0x1000 and what < 0x1100: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+# --- a row of buttons with pictures (ToolbarWindow32) ---
+# Of a button: items its text, data what the program keeps with it, numbers: picture, command, state, style.
+fn _tool_picture(w Wnd, i) Picture
+  s = shelf_of(w.user2())
+  k = w.numbers[i * 4] & 0xFFFF
+  if s == null: ret null
+  ret s.list[k] if k < len(s.list) else null
+end
+
+fn user2(w Wnd) i64 = w.props.get("shelf", 0)
+
+fn _tool_width(w Wnd, i) i32
+  if w.numbers[i * 4 + 2] & 8 != 0: ret 0        # hidden
+  if w.numbers[i * 4 + 3] & 1 != 0: ret max(w.numbers[i * 4], 8) if w.numbers[i * 4] < 100 else 8
+  p = _tool_picture(w, i)
+  wide_ = (p.width if p != null else 0) + 10
+  t = w.items[i]
+  if t != ""
+    long_ = text_wide(_font(w), t)
+    wide_ = wide_ + long_ + 4 if w.style & 0x1000 != 0 else max(wide_, long_ + 10)
+  end
+  if w.numbers[i * 4 + 3] & 0x88 == 8 or w.numbers[i * 4 + 3] & 0x80 != 0: wide_ += 14
+  ret max(wide_, w.low)
+end
+
+fn _tool_high(w Wnd) i32
+  s = shelf_of(w.user2())
+  high = (s.height if s != null else 16) + 10
+  if w.style & 0x1000 == 0
+    for t in w.items
+      if t != "": ret high + text_high(_font(w))
+    end
+  end
+  ret max(high, 26)
+end
+
+fn _tool_place(w Wnd, i) i32
+  x = 2
+  for k in i: x += _tool_width(w, k)
+  ret x
+end
+
+fn _tool_at(w Wnd, x) i32
+  at = 2
+  for i in len(w.items)
+    n = _tool_width(w, i)
+    if x >= at and x < at + n: ret i if w.numbers[i * 4 + 3] & 1 == 0 else -1
+    at += n
+  end
+  ret -1
+end
+
+fn _draw_tools(w Wnd, s Picture, x, y, width, high)
+  at = x + 2
+  tall = _tool_high(w)
+  for i, t in w.items
+    n = _tool_width(w, i)
+    if w.numbers[i * 4 + 3] & 1 != 0
+      if n > 0: s.fill(at + n / 2, y + 4, 1, tall - 8, look.line)
+      at += n
+      continue
+    end
+    if n == 0: continue
+    on = w.numbers[i * 4 + 2] & 4 != 0
+    if w.numbers[i * 4 + 2] & 1 != 0 or w.pressed and w.sel == i: s.round(at, y + 1, n, tall - 2, 4, look.press)
+    elif i == w.step and w.hot and on: s.round(at, y + 1, n, tall - 2, 4, look.hover)
+    p = _tool_picture(w, i)
+    ink = look.text if on else look.faint
+    px_ = at + 5
+    if p != null
+      if w.style & 0x1000 == 0: px_ = at + (n - p.width) / 2
+      s.put(p, px_, y + 5, 255 if on else 90)
+      px_ += p.width + 4
+    end
+    if t != ""
+      if w.style & 0x1000 != 0: s.text_in(px_, y, at + n - px_, tall, _font(w), t, ink)
+      else: s.text_in(at, y + tall - text_high(_font(w)) - 3, n, text_high(_font(w)), _font(w), t, ink, 1)
+    end
+    if i == w.step and w.hot and on: s.ring(at, y + 1, n, tall - 2, 4, look.line)
+    at += n
+  end
+end
+
+fn _tool_of(w Wnd, id) i32
+  for i in len(w.items)
+    if w.numbers[i * 4 + 1] == id: ret i
+  end
+  ret -1
+end
+
+fn _put_tool(w Wnd, at_, q ptr, wide_ bool)      # a TBBUTTON
+  at = min(max(at_, 0), len(w.items))
+  h = get64(q + 24)
+  t = ""
+  if h > 65535: t = from_wide(pointer(h)) if wide_ else text_at(pointer(h))
+  elif h >= 0 and h < len(w.columns) and q[9] & 1 == 0 and len(w.columns) > 0: t = w.columns[int(h)]
+  w.items = w.items[:at] + [t] + w.items[at:]
+  w.data = w.data[:at] + [get64(q + 16)] + w.data[at:]
+  w.numbers = w.numbers[:at * 4] + [load(q), load(q + 4), int(q[8]), int(q[9])] + w.numbers[at * 4:]
+end
+
+fn _tools(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  if w.numbers == null
+    w.numbers = new i32[0]
+    w.columns = new str[0]
+    w.step = -1
+    w.low = 0
+  end
+  i = _tool_of(w, int(a))
+  switch what
+    case 0x01:
+      _tools_place(w)
+      ret 0
+    case 0x05, 0x421:
+      _tools_place(w)
+      paint_again(w)
+      ret 0
+    case 0x414, 0x444:
+      for k in int(a): _put_tool(w, len(w.items), pointer(b) + k * 32, what == 0x444)
+      _tools_place(w)
+      paint_again(w)
+      ret 1
+    case 0x415, 0x443:
+      _put_tool(w, int(a), pointer(b), what == 0x443)
+      paint_again(w)
+      ret 1
+    case 0x416:
+      k = int(a)
+      if k < 0 or k >= len(w.items): ret 0
+      w.items = w.items[:k] + w.items[k + 1:]
+      w.data = w.data[:k] + w.data[k + 1:]
+      w.numbers = w.numbers[:k * 4] + w.numbers[k * 4 + 4:]
+      paint_again(w)
+      ret 1
+    case 0x418: ret len(w.items)
+    case 0x419: ret i
+    case 0x401, 0x402, 0x403, 0x404:             # enable, check, press, hide
+      if i < 0: ret 0
+      bit = [4, 1, 2, 8][what - 0x401]
+      w.numbers[i * 4 + 2] = w.numbers[i * 4 + 2] & ~bit | (bit if b & 0xFFFF != 0 else 0)
+      paint_again(w)
+      ret 1
+    case 0x409, 0x40A, 0x40B, 0x40C: ret yes(i >= 0 and w.numbers[i * 4 + 2] & [4, 1, 2, 8][what - 0x409] != 0)
+    case 0x411:
+      if i < 0: ret 0
+      w.numbers[i * 4 + 2] = int(b) & 0xFF
+      paint_again(w)
+      ret 1
+    case 0x412: ret w.numbers[i * 4 + 2] if i >= 0 else -1
+    case 0x41D, 0x433:
+      k = int(a) if what == 0x41D else i
+      if k < 0 or k >= len(w.items): ret 0
+      x = _tool_place(w, k)
+      put_rect(pointer(b), x, 0, x + _tool_width(w, k), _tool_high(w))
+      ret 1
+    case 0x41F:
+      w.low = _ax(b)
+      ret 1
+    case 0x43A: ret pair(max(w.low, 24), _tool_high(w))
+    case 0x430:
+      old = w.user2()
+      w.props.set("shelf", b)
+      paint_again(w)
+      ret old
+    case 0x431: ret w.user2()
+    case 0x44D, 0x41C:                           # TB_ADDSTRING: texts with a zero after each
+      first = len(w.columns)
+      if a != 0: ret -1
+      at = pointer(b)
+      while true
+        n = wide_size(at) if what == 0x44D else text_size(at)
+        if n == 0: break
+        push(w.columns, from_wide(at) if what == 0x44D else text_at(at))
+        at = at + (n * 2 + 2 if what == 0x44D else n + 1)
+      end
+      ret first
+    case 0x201, 0x203:
+      k = _tool_at(w, _ax(b))
+      if k < 0 or w.numbers[k * 4 + 2] & 4 == 0: ret 0
+      if w.numbers[k * 4 + 3] & 0x88 != 0 and (w.numbers[k * 4 + 3] & 0x80 != 0 or _ax(b) >= _tool_place(w, k) + _tool_width(w, k) - 14)
+        at = scratch(w.p, 96)
+        store(pointer(at) + 24, w.numbers[k * 4 + 1])
+        notify_parent(w, -710, 80, at)
+        ret 0
+      end
+      w.pressed = true
+      w.sel = k
+      g.capture = w
+      paint_again(w)
+      ret 0
+    case 0x202:
+      if g.capture == w: g.capture = null
+      if not w.pressed: ret 0
+      w.pressed = false
+      paint_again(w)
+      k = _tool_at(w, _ax(b))
+      if k == w.sel and k >= 0
+        if w.numbers[k * 4 + 3] & 2 != 0: w.numbers[k * 4 + 2] = w.numbers[k * 4 + 2] ^ 1
+        send_to(w.parent, 0x111, w.numbers[k * 4 + 1] & 0xFFFF, w.h)
+      end
+      ret 0
+    case 0x200:
+      k = _tool_at(w, _ax(b))
+      if k != w.step
+        w.step = k
+        paint_again(w)
+      end
+      ret 0
+  end
+  if what > 0x400: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn _tools_place(w Wnd)                           # at the top, unless the program wants to place it
+  if w.parent == null or w.parent.kind == "rebar": ret
+  if w.style & 0xC != 0: ret                     # CCS_NORESIZE, CCS_NOPARENTALIGN
+  put_wnd(w, 0, 0, inside_of(w.parent)[2], _tool_high(w) + 2)
+end
+
+# --- rows with other windows in them (ReBarWindow32) ---
+fn _rebar(w Wnd, what, a i64, b i64, wide_ bool) i64
+  if w.numbers == null: w.numbers = new i32[0]   # style, least height, wide
+  switch what
+    case 0x401, 0x40A, 0x406, 0x40B:             # RB_INSERTBAND, RB_SETBANDINFO
+      q = pointer(b)
+      set_ = what == 0x406 or what == 0x40B
+      k = int(a) if set_ else len(w.data)
+      if not set_
+        push(w.data, i64(0))
+        w.numbers = w.numbers + [0, 24, 0]
+      end
+      if k < 0 or k >= len(w.data): ret 0
+      mask = load(q + 4)
+      if mask & 1 != 0: w.numbers[k * 3] = load(q + 8)
+      if mask & 0x10 != 0: w.data[k] = get64(q + 40)
+      if mask & 0x20 != 0: w.numbers[k * 3 + 1] = load(q + 52)
+      if mask & 0x40 != 0: w.numbers[k * 3 + 2] = load(q + 56)
+      c = wnd_of(w.data[k])
+      if c != null and c.parent != w
+        if c.parent != null: c.parent.children = [x for x in c.parent.children if x != c]
+        c.parent = w
+        push(w.children, c)
+        c.shown = true
+      end
+      _rebar_place(w)
+      ret 1
+    case 0x402:
+      k = int(a)
+      if k < 0 or k >= len(w.data): ret 0
+      c = wnd_of(w.data[k])
+      if c != null: show_wnd(gui_of(w.p), c, 0)
+      w.data = w.data[:k] + w.data[k + 1:]
+      w.numbers = w.numbers[:k * 3] + w.numbers[k * 3 + 3:]
+      _rebar_place(w)
+      ret 1
+    case 0x40C: ret len(w.data)
+    case 0x41B: ret w.height
+    case 0x05:
+      _rebar_place(w)
+      ret 0
+  end
+  if what > 0x400: ret 0
+  if what == 0x111 or what == 0x4E or what == 0x2B: ret send_to(w.parent, what, a, b)             # what its windows tell is for the program
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn _rebar_place(w Wnd)
+  y = 0
+  width = inside_of(w.parent)[2] if w.parent != null else w.width
+  for k, h in w.data
+    c = wnd_of(h)
+    if c == null: continue
+    high = max(w.numbers[k * 3 + 1], 22)
+    if c.kind == "combobox": high = max(high, c.height)
+    put_wnd(c, 2, y + 1, width - 4, high)
+    y += high + 2
+  end
+  if w.width != width or w.height != y: put_wnd(w, w.x, w.y, width, y)
+end
+
+# --- a tree ---
+struct Leaf
+  h i64
+  text str
+  data i64
+  image i32
+  above_ Leaf
+  below Leaf[]
+  open bool
+  more bool                                      # says it has some, though they are not there yet
+  state i32
+end
+
+fn _tree_root(w Wnd) Leaf
+  if w.leaves == null
+    w.leaves = new Leaf[0]
+    push(w.leaves, Leaf(0, "", 0, 0, null, new Leaf[0], true, false, 0))
+    w.step = -1
+  end
+  ret w.leaves[0]
+end
+
+fn _leaf(w Wnd, h i64) Leaf
+  _tree_root(w)
+  if h == -0x10000 or h == 0: ret w.leaves[0]
+  i = int(h - 0x100) >> 4
+  ret w.leaves[i] if i > 0 and i < len(w.leaves) else null
+end
+
+fn _open_leaves(at Leaf, deep, out Leaf[], depth i32[])
+  for x in at.below
+    push(out, x)
+    push(depth, deep)
+    if x.open: _open_leaves(x, deep + 1, out, depth)
+  end
+end
+
+fn _draw_tree(w Wnd, s Picture, x, y, width_, high)
+  list = new Leaf[0]
+  depth = new i32[0]
+  _open_leaves(_tree_root(w), 0, list, depth)
+  rows = high / 22
+  width = width_
+  w.bar_low[1] = 0
+  w.bar_high[1] = len(list) - 1
+  w.bar_page[1] = rows
+  w.first = max(min(w.first, len(list) - rows), 0)
+  w.bar_pos[1] = w.first
+  if len(list) > rows
+    width -= BAR
+    draw_bar(w, s, 1, x + width, y, BAR, high)
+  end
+  f = _font(w)
+  shelf = shelf_of(w.user2())
+  for i in w.first..len(list)
+    row = y + (i - w.first) * 22
+    if row > y + high: break
+    k = list[i]
+    left = x + 4 + depth[i] * 18
+    if k == w.leaf: s.fill(x, row, width, 22, mix(look.field, look.accent, 90 if _has_focus(w) else 45))
+    elif i == w.step and w.hot: s.fill(x, row, width, 22, look.hover)
+    if len(k.below) > 0 or k.more
+      if k.open
+        s.stroke((left + 4) * 16, (row + 9) * 16, (left + 8) * 16, (row + 13) * 16, 20, look.faint)
+        s.stroke((left + 8) * 16, (row + 13) * 16, (left + 12) * 16, (row + 9) * 16, 20, look.faint)
+      else
+        s.stroke((left + 6) * 16, (row + 7) * 16, (left + 10) * 16, (row + 11) * 16, 20, look.faint)
+        s.stroke((left + 10) * 16, (row + 11) * 16, (left + 6) * 16, (row + 15) * 16, 20, look.faint)
+      end
+    end
+    left += 18
+    if w.style & 0x100 != 0
+      draw_check(s, left, row + 4, 14, false, 1 if k.state >> 12 & 15 == 2 else 0, false, false)
+      left += 20
+    end
+    if shelf != null
+      if k.image >= 0 and k.image < len(shelf.list): s.put(shelf.list[k.image], left, row + (22 - shelf.height) / 2)
+      left += shelf.width + 4
+    end
+    s.text_in(left, row, x + width - left, 22, f, k.text, look.text)
+  end
+end
+
+fn _tree_note(w Wnd, code, action, before Leaf, now Leaf) i64          # NMTREEVIEW: header, action, old item, new item, place
+  at = scratch(w.p, 160)
+  q = pointer(at)
+  store(q + 24, action)
+  for i, k in [before, now]
+    z = q + 32 + i * 56
+    if k == null: continue
+    store(z, 0x1C)
+    put64(z + 8, k.h)
+    store(z + 16, k.state | (2 if k == w.leaf else 0) | (0x20 if k.open else 0))
+    put64(z + 48, k.data)
+  end
+  store(q + 144, mouse_x - screen_of(w)[0])
+  store(q + 148, mouse_y - screen_of(w)[1])
+  ret notify_parent(w, code + (-49 if w.parent != null and w.parent.wide else 0), 160, at)
+end
+
+fn _open_leaf(w Wnd, k Leaf, on bool)
+  if k == null or k.open == on: ret
+  if len(k.below) == 0 and not k.more: ret
+  if _tree_note(w, -405, 2 if on else 1, null, k) != 0: ret
+  k.open = on
+  paint_again(w)
+  _tree_note(w, -406, 2 if on else 1, null, k)
+end
+
+fn _choose_leaf(w Wnd, k Leaf, by)
+  if k == w.leaf: ret
+  old = w.leaf
+  if _tree_note(w, -401, by, old, k) != 0: ret
+  w.leaf = k
+  paint_again(w)
+  _tree_note(w, -402, by, old, k)
+end
+
+fn _forget_leaf(w Wnd, k Leaf)
+  for x in k.below: _forget_leaf(w, x)
+  if w.leaf == k: w.leaf = null
+  if k.h != 0: w.leaves[int(k.h - 0x100) >> 4] = null
+end
+
+fn _tree(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  root = _tree_root(w)
+  q = pointer(b)
+  switch what
+    case 0x1100, 0x1132:                         # TVM_INSERTITEM: parent, after, TVITEM
+      up = _leaf(w, get64(q))
+      if up == null: ret 0
+      mask = load(q + 16)
+      k = Leaf(0x100 + i64(len(w.leaves)) * 16, "", 0, -1, up, new Leaf[0], false, false, 0)
+      push(w.leaves, k)
+      _put_leaf(w, k, q + 16, what == 0x1132)
+      after = get64(q + 8)
+      at = len(up.below)
+      if after == -0xFFFF: at = 0
+      elif after == -0xFFFD
+        at = 0
+        while at < len(up.below) and compare_texts(up.below[at].text, k.text) <= 0: at += 1
+      elif after > 0
+        for i, x in up.below
+          if x.h == after: at = i + 1
+        end
+      end
+      up.below = up.below[:at] + [k] + up.below[at:]
+      paint_again(w)
+      ret k.h
+    case 0x1101:
+      if b == -0x10000 or b == 0
+        w.leaves = null
+        w.leaf = null
+        paint_again(w)
+        ret 1
+      end
+      k = _leaf(w, b)
+      if k == null: ret 0
+      k.above_.below = [x for x in k.above_.below if x != k]
+      _forget_leaf(w, k)
+      paint_again(w)
+      ret 1
+    case 0x1102:
+      _open_leaf(w, _leaf(w, b), a & 3 == 2 or a & 3 == 3 and not _leaf(w, b).open)
+      ret 1
+    case 0x1104:
+      k = _leaf(w, load64_of(q))
+      list = new Leaf[0]
+      depth = new i32[0]
+      _open_leaves(root, 0, list, depth)
+      for i, x in list
+        if x == k
+          put_rect(q, 0, (i - w.first) * 22, inside_of(w)[2], (i - w.first) * 22 + 22)
+          ret 1
+        end
+      end
+      ret 0
+    case 0x1105: ret len([1 for x in w.leaves if x != null]) - 1
+    case 0x1109:
+      old = w.user2()
+      if a == 0: w.props.set("shelf", b)
+      ret old
+    case 0x1108: ret w.user2()
+    case 0x110A:                                 # TVM_GETNEXTITEM: root, next, before, parent, child, first seen, ... 9 the chosen one
+      k = _leaf(w, b)
+      switch int(a)
+        case 0: ret root.below[0].h if len(root.below) > 0 else i64(0)
+        case 1, 2:
+          if k == null or k == root: ret 0
+          list = k.above_.below
+          for i, x in list
+            if x == k
+              z = i + (1 if a == 1 else -1)
+              ret list[z].h if z >= 0 and z < len(list) else i64(0)
+            end
+          end
+        case 3: ret k.above_.h if k != null and k.above_ != null else i64(0)
+        case 4: ret k.below[0].h if k != null and len(k.below) > 0 else i64(0)
+        case 9: ret w.leaf.h if w.leaf != null else i64(0)
+      end
+      ret 0
+    case 0x110B:
+      k = _leaf(w, b) if b != 0 else null
+      x = k.above_ if k != null else null
+      while x != null
+        x.open = true
+        x = x.above_
+      end
+      _choose_leaf(w, k, 0)
+      ret 1
+    case 0x110C, 0x113E:
+      k = _leaf(w, get64(q + 8))
+      if k == null: ret 0
+      mask = load(q)
+      if mask & 1 != 0
+        if what == 0x113E: put_wide(pointer(get64(q + 24)), k.text, load(q + 32))
+        else: put_text(pointer(get64(q + 24)), k.text, load(q + 32))
+      end
+      if mask & 2 != 0: store(q + 36, k.image)
+      if mask & 4 != 0: put64(q + 48, k.data)
+      if mask & 8 != 0: store(q + 16, k.state | (2 if k == w.leaf else 0) | (0x20 if k.open else 0))
+      if mask & 0x40 != 0: store(q + 44, 1 if k.more or len(k.below) > 0 else 0)
+      ret 1
+    case 0x110D, 0x113F:
+      k = _leaf(w, get64(q + 8))
+      if k == null: ret 0
+      _put_leaf(w, k, q, what == 0x113F)
+      paint_again(w)
+      ret 1
+    case 0x1111:
+      list = new Leaf[0]
+      depth = new i32[0]
+      _open_leaves(root, 0, list, depth)
+      i = w.first + load(q + 4) / 22
+      store(q + 8, 4 if i < len(list) else 1)
+      put64(q + 16, list[i].h if i >= 0 and i < len(list) else i64(0))
+      ret get64(q + 16)
+    case 0x1127: ret (_leaf(w, a).state if _leaf(w, a) != null else 0) | (2 if _leaf(w, a) == w.leaf else 0)
+    case 0x201, 0x203, 0x204:
+      if g.focus != w: set_focus(g, w)
+      list = new Leaf[0]
+      depth = new i32[0]
+      _open_leaves(root, 0, list, depth)
+      high = inside_of(w)[3]
+      if _ax(b) >= inside_of(w)[2] - BAR and len(list) > high / 22
+        drag_bar(g, w.t, w, 1, high, _ay(b), window_of(w), place_of(w)[1], w)
+        ret 0
+      end
+      i = w.first + _ay(b) / 22
+      if i >= len(list): ret 0
+      k = list[i]
+      left = 4 + depth[i] * 18
+      if _ax(b) < left + 18 and _ax(b) >= left and what != 0x204 or what == 0x203: _open_leaf(w, k, not k.open)
+      elif w.style & 0x100 != 0 and _ax(b) >= left + 18 and _ax(b) < left + 36: k.state = k.state & 0xFFF | (0x1000 if k.state >> 12 == 2 else 0x2000)
+      if _ax(b) >= left + 18: _choose_leaf(w, k, 1)
+      if not w.gone: _simple_note(w, -5 if what == 0x204 else -3 if what == 0x203 else -2)
+      paint_again(w)
+      ret 0
+    case 0x200:
+      i = w.first + _ay(b) / 22
+      if i != w.step
+        w.step = i
+        paint_again(w)
+      end
+      ret 0
+    case 0x20A:
+      w.first -= (int(a) >> 16) / 40
+      paint_again(w)
+      ret 0
+    case 0x115:
+      code = int(a) & 0xFFFF
+      if code == 4 or code == 5: w.first = w.bar_pos[1]
+      elif code == 2 or code == 3: w.first += w.bar_page[1] * (1 if code == 3 else -1)
+      paint_again(w)
+      ret 0
+    case 0x100:
+      list = new Leaf[0]
+      depth = new i32[0]
+      _open_leaves(root, 0, list, depth)
+      at = -1
+      for i, x in list
+        if x == w.leaf: at = i
+      end
+      switch int(a)
+        case 38: if at > 0: _choose_leaf(w, list[at - 1], 2)
+        case 40: if at + 1 < len(list): _choose_leaf(w, list[at + 1], 2)
+        case 39: _open_leaf(w, w.leaf, true)
+        case 37: _open_leaf(w, w.leaf, false)
+      end
+      if at < w.first: w.first = max(at - 1, 0)
+      if at >= w.first + w.bar_page[1] - 1: w.first = at - w.bar_page[1] + 2
+      ret 0
+    case 0x87: ret 1
+    case 0x07, 0x08, 0x05:
+      paint_again(w)
+      ret 0
+  end
+  if what >= 0x1100 and what < 0x1200: ret 0
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn load64_of(q ptr) i64 = get64(q)
+
+fn _put_leaf(w Wnd, k Leaf, q ptr, wide_ bool)   # a TVITEM
+  mask = load(q)
+  if mask & 1 != 0: k.text = _text_from(get64(q + 24), wide_) if get64(q + 24) != -1 else ""
+  if mask & 2 != 0: k.image = load(q + 36)
+  if mask & 4 != 0: k.data = get64(q + 48)
+  if mask & 8 != 0
+    k.state = k.state & ~load(q + 20) | load(q + 16) & load(q + 20)
+    if load(q + 20) & 0x20 != 0: k.open = load(q + 16) & 0x20 != 0
+  end
+  if mask & 0x40 != 0: k.more = load(q + 44) != 0
+end

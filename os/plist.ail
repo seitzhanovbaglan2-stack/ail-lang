@@ -1,0 +1,249 @@
+# Property lists of Apple, written as XML or in bytes:  j = read_plist(data)   json_get(j, "CFBundleName").text   plist_text(j)
+# They become a Json (std/json); two kinds more: PDATA, bytes in text, and PDATE, seconds since 2001 in num.
+use "std/text" "std/json" "std/math" "dex" "java" "javamore" "real"
+
+const PDATA = 20
+const PDATE = 21
+const FROM_2001 = 978307200000                   # in ms since 1970
+
+fn read_plist(data str) Json
+  if starts(data, "bplist0"): ret _from_bytes(data)
+  p = _Xml(data, 0)
+  at = find(data, "<plist")
+  if at < 0: ret null
+  p.at = at
+  _tag(p)
+  ret _value(p, _tag(p), 0)
+end
+
+struct _Xml
+  s str
+  at i32
+end
+fn _tag(p _Xml) str                              # the next <...>, without what stands before it
+  while p.at < len(p.s)
+    a = find_from(p.s, "<", p.at)
+    if a < 0: break
+    b = find_from(p.s, "-->" if starts_at(p.s, "<!--", a) else ">", a)
+    if b < 0: break
+    p.at = b + (3 if starts_at(p.s, "<!--", a) else 1)
+    if p.s[a + 1] == '!' or p.s[a + 1] == '?': continue
+    ret p.s[a + 1:b]
+  end
+  p.at = len(p.s)
+  ret ""
+end
+fn _inner(p _Xml) str                            # up to the end tag
+  b = find_from(p.s, "</", p.at)
+  if b < 0: ret ""
+  s = p.s[p.at:b]
+  p.at = b
+  _tag(p)
+  if find(s, "&") < 0: ret s
+  for x in [["&lt;", "<"], ["&gt;", ">"], ["&quot;", "\""], ["&apos;", "'"]]: s = replace(s, x[0], x[1])
+  ret replace(s, "&amp;", "&")
+end
+fn _value(p _Xml, tag str, depth) Json
+  if depth > 60 or tag == "": ret null
+  switch tag
+    case "dict"
+      j = json_new(JOBJ)
+      while true
+        t = _tag(p)
+        if t == "/dict" or t == "": ret j
+        if t != "key": continue
+        k = _inner(p)
+        v = _value(p, _tag(p), depth + 1)
+        if v == null: ret j
+        push(j.keys, k)
+        push(j.items, v)
+      end
+    case "array"
+      j = json_new(JARR)
+      while true
+        t = _tag(p)
+        if t == "/array" or t == "": ret j
+        v = _value(p, t, depth + 1)
+        if v == null: ret j
+        push(j.items, v)
+      end
+    case "string": ret json_str(_inner(p))
+    case "string/", "string /": ret json_str("")
+    case "dict/", "dict /": ret json_new(JOBJ)
+    case "array/", "array /": ret json_new(JARR)
+    case "true/", "true /", "false/", "false /"
+      j = json_new(JBOOL)
+      j.num = 1.0 if tag[0] == 't' else 0.0
+      ret j
+    case "integer", "real": ret json_num(float(trim(_inner(p))))
+    case "data"
+      j = json_new(PDATA)
+      j.text = from_base64(_inner(p))
+      ret j
+    case "date"
+      j = json_new(PDATE)
+      j.num = float(date_parse("yyyy-MM-dd'T'HH:mm:ss'Z'", trim(_inner(p)), 0) - FROM_2001) / 1000.0
+      ret j
+  end
+  ret null
+end
+fn from_base64(s str) str
+  out = new_text()
+  bits = 0
+  n = 0
+  for c in s
+    v = c - 'A' if c >= 'A' and c <= 'Z' else c - 'a' + 26 if c >= 'a' and c <= 'z' else c - '0' + 52 if c >= '0' and c <= '9' else 62 if c == '+' or c == '-' else 63 if c == '/' or c == '_' else -1
+    if v < 0: continue
+    bits = bits << 6 | v
+    n += 6
+    if n >= 8
+      n -= 8
+      out.add_byte(bits >> n & 255)
+      bits = bits & (1 << n) - 1
+    end
+  end
+  ret out.text_str()
+end
+fn to_base64(s str) str
+  t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  out = new_text()
+  i = 0
+  while i < len(s)
+    a = s[i] << 16 | (s[i + 1] if i + 1 < len(s) else 0) << 8 | (s[i + 2] if i + 2 < len(s) else 0)
+    out.add_byte(t[a >> 18])
+    out.add_byte(t[a >> 12 & 63])
+    out.add_byte(t[a >> 6 & 63] if i + 1 < len(s) else '=')
+    out.add_byte(t[a & 63] if i + 2 < len(s) else '=')
+    i += 3
+  end
+  ret out.text_str()
+end
+
+fn _big(s str, at, n) i64
+  v = i64(0)
+  for i in n: v = v << 8 | (s[at + i] if at + i < len(s) else 0)
+  ret v
+end
+fn _from_bytes(s str) Json
+  if len(s) < 40: ret null
+  e = len(s) - 32
+  size = s[e + 6]
+  ref_ = s[e + 7]
+  top_ = int(_big(s, e + 16, 8))
+  table = int(_big(s, e + 24, 8))
+  ret _piece(s, top_, table, size, ref_, 0)
+end
+fn _piece(s str, i, table, size, ref_, depth) Json
+  at = int(_big(s, table + i * size, size))
+  if at <= 0 or at >= len(s) or depth > 60: ret null
+  k = s[at] >> 4
+  n = s[at] & 15
+  at += 1
+  switch k
+    case 0
+      if n == 0: ret json_new(JNULL)
+      j = json_new(JBOOL)
+      j.num = 1.0 if n == 9 else 0.0
+      ret j
+    case 1: ret json_num(float(_big(s, at, 1 << n)))
+    case 2
+      let b i64[1]
+      if n == 2
+        b[0] = _big(s, at, 4)
+        ret json_num(bits_float(b[0]))
+      end
+      ret json_num(bits_double(_big(s, at, 8)))
+    case 3
+      j = json_new(PDATE)
+      j.num = bits_double(_big(s, at, 8))
+      ret j
+    case 8: ret json_num(float(_big(s, at, n + 1)))          # a UID of NSKeyedArchiver
+  end
+  if n == 15
+    w = 1 << (s[at] & 15)
+    n = int(_big(s, at + 1, w))
+    at += 1 + w
+  end
+  switch k
+    case 4
+      j = json_new(PDATA)
+      j.text = s[at:at + n]
+      ret j
+    case 5: ret json_str(s[at:at + n])
+    case 6
+      p = pixels(n * 2 + 2)
+      for q in n * 2: p[q ^ 1] = s[at + q]
+      ret json_str(units_text(p, n))
+    case 10, 11, 12
+      j = json_new(JARR)
+      for q in n: push(j.items, _piece(s, int(_big(s, at + q * ref_, ref_)), table, size, ref_, depth + 1))
+      ret j
+    case 13
+      j = json_new(JOBJ)
+      for q in n
+        name = _piece(s, int(_big(s, at + q * ref_, ref_)), table, size, ref_, depth + 1)
+        v = _piece(s, int(_big(s, at + (n + q) * ref_, ref_)), table, size, ref_, depth + 1)
+        if name == null or v == null: continue
+        push(j.keys, name.text)
+        push(j.items, v)
+      end
+      ret j
+  end
+  ret null
+end
+
+fn plist_text(j Json) str
+  t = new_text()
+  t.add("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n")
+  _write_piece(t, j, 0)
+  t.add("</plist>\n")
+  ret t.text_str()
+end
+fn _safe(s str) str = replace(replace(replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+fn _write_piece(t Text, j Json, depth)
+  t.add(times("\t", depth))
+  switch j.kind
+    case JBOOL: t.add("<true/>\n" if j.num != 0.0 else "<false/>\n")
+    case JNUM: t.add(f"<integer>{i64(j.num)}</integer>\n" if j.num == floor(j.num) and abs(j.num) < 1.0e15 else f"<real>{shortest_text(j.num)}</real>\n")
+    case JSTR: t.add("<string>" + _safe(j.text) + "</string>\n")
+    case PDATA: t.add("<data>" + to_base64(j.text) + "</data>\n")
+    case PDATE: t.add("<date>" + date_format(null, "yyyy-MM-dd'T'HH:mm:ss'Z'", i64(j.num * 1000.0) + FROM_2001, 0) + "</date>\n")
+    case JARR
+      t.add("<array>\n")
+      for x in j.items: _write_piece(t, x, depth + 1)
+      t.add(times("\t", depth) + "</array>\n")
+    case JOBJ
+      t.add("<dict>\n")
+      for i, x in j.items
+        t.add(times("\t", depth + 1) + "<key>" + _safe(j.keys[i]) + "</key>\n")
+        _write_piece(t, x, depth + 1)
+      end
+      t.add(times("\t", depth) + "</dict>\n")
+    else: t.add("<string></string>\n")
+  end
+end
+fn shortest_text(x f64) str                      # 0.1, 3.0E20 as 3e+20
+  if x != x: ret "nan"
+  if x - x != 0.0: ret "inf" if x > 0.0 else "-inf"
+  if x == floor(x) and abs(x) < 1.0e15: ret str(i64(x))
+  r = shortest_of(abs(x), false)
+  n = len(r.s)
+  s = ""
+  if r.point > -4 and r.point < 17
+    if r.point <= 0: s = "0." + times("0", -r.point) + r.s
+    elif r.point >= n: s = r.s + times("0", r.point - n)
+    else: s = r.s[:r.point] + "." + r.s[r.point:]
+  else: s = r.s[:1] + ("." + r.s[1:] if n > 1 else "") + ("e-" if r.point < 1 else "e+") + pad_zeros(str(abs(r.point - 1)), 2)
+  ret "-" + s if x < 0.0 else s
+end
+
+# Dates for foundmore.ail, which cannot use java.ail by itself: both have functions with the same names.
+fn date_words(f str, ms i64, zone i64) str = date_format(null, f, ms, zone)
+fn date_from(f str, s str, zone i64) i64 = date_parse(f, s, zone)
+fn date_pieces(ms i64, zone i64) i32[] = date_parts(ms, zone)
+fn ms_of_pieces(p i32[], zone i64) i64 = ms_from(p, zone)
+fn days_of(year, month, day) i64 = days_from(year, month, day)
+fn system_ms() i64 = ms_1970()
+fn sha_256(s str) str = sha256_of(s)
+fn md_5(s str) str = md5_of(s)
+fn sha_1(s str) str = sha1_of(s)

@@ -1,0 +1,3114 @@
+# Foundation for the programs of iOS, the second part: files, dates, settings, timers, notes between objects, JSON, forms of numbers.
+use "std/text" "std/map" "std/math" "std/json" "cpu" "gfx" "arm" "macho" "objc" "found" "plist" "winc" "regex"
+
+# How the files are reached: ios.ail puts the functions of the disk here, a test on another system its own.
+struct Outside
+  read fn(str) str                               # null: not there
+  write fn(str, str) bool
+  names fn(str) str[]                            # what is in a folder, folders with \ at the end; null: no such folder
+  what fn(str) i64[]                             # [1 for a folder, size, ms since 1970]; null: not there
+  folder fn(str) bool
+  remove fn(str) bool
+  inside fn(Phone, str) str                      # a file of the .ipa that was not unpacked yet
+  wait fn(Phone, i32)                            # lets the system work for so many ms
+  now fn() i64                                   # ms since 1970
+end
+global outside Outside
+const ZONE = 18000000                            # the clock of this computer: +5
+const YEAR_2001 = 978307200000
+
+fn now_1970() i64
+  f = outside.now
+  ret f()
+end
+
+# --- files ---
+const APP_FOLDER = "/var/containers/Bundle/Application/1"
+const DATA_FOLDER = "/var/mobile/Containers/Data/Application/1"
+fn bundle_path(k Phone) str = APP_FOLDER + "/" + k.bundle
+fn inner_name(k Phone, path_ str) str            # the name inside of the .ipa; null: it is somewhere else
+  path = path_
+  if starts(path, "/private/"): path = path[8:]
+  b = bundle_path(k)
+  if path == b: ret ""
+  if starts(path, b + "/"): ret tidy(path[len(b) + 1:])
+  if len(path) > 0 and path[0] != '/': ret tidy(path)
+  ret null
+end
+fn tidy(path str) str                            # without //, . and ..
+  l = new str[0]
+  for p in split(path, "/")
+    if p == ".." and len(l) > 0: pop(l)
+    elif p != "" and p != "." and p != "..": push(l, p)
+  end
+  ret join(l, "/")
+end
+fn real_path(k Phone, path_ str) str             # on the disk of this computer; null: not to be reached
+  path = path_
+  if starts(path, "/private/"): path = path[8:]
+  if path != DATA_FOLDER and not starts(path, DATA_FOLDER + "/"): ret null
+  p = tidy(path[len(DATA_FOLDER):])
+  ret k.home + ("\\" + replace(p, "/", "\\") if p != "" else "")
+end
+fn file_text(k Phone, path str) str
+  if path == null: ret null
+  n = inner_name(k, path)
+  if n != null
+    if not (n in k.files): ret null
+    if k.files[n] == null
+      f = outside.inside
+      k.files.set(n, f(k, n))
+    end
+    ret k.files[n]
+  end
+  r = real_path(k, path)
+  if r == null: ret null
+  f = outside.read
+  ret f(r)
+end
+fn put_file(k Phone, path str, s str) bool
+  if path == null: ret false
+  r = real_path(k, path)
+  if r == null: ret false
+  f = outside.write
+  ret f(r, s)
+end
+fn about_file(k Phone, path str) i64[]           # [folder, size, ms]
+  if path == null: ret null
+  n = inner_name(k, path)
+  if n != null
+    if n in k.files
+      s = file_text(k, path)
+      ret [i64(0), len(s) if s != null else 0, 0]
+    end
+    if n == "": ret [i64(1), 0, 0]
+    for x in k.files.keys: if starts(x, n + "/"): ret [i64(1), 0, 0]
+    ret null
+  end
+  r = real_path(k, path)
+  if r == null: ret null
+  f = outside.what
+  ret f(r)
+end
+fn _in_folder(k Phone, path str) str[]
+  n = inner_name(k, path)
+  if n != null
+    l = new str[0]
+    from = n + "/" if n != "" else ""
+    for x in k.files.keys
+      if not starts(x, from): continue
+      rest = x[len(from):]
+      i = find(rest, "/")
+      if i >= 0: rest = rest[:i]
+      if not (rest in l): push(l, rest)
+    end
+    ret l
+  end
+  r = real_path(k, path)
+  if r == null: ret null
+  f = outside.names
+  l = f(r)
+  ret [replace(x, "\\", "") for x in l] if l != null else null
+end
+fn _make_folder(k Phone, path str) bool
+  r = real_path(k, path)
+  if r == null: ret false
+  at_ = k.home
+  g = outside.what
+  f = outside.folder
+  for p in split(r[len(k.home):], "\\")
+    if p == "": continue
+    at_ = at_ + "\\" + p
+    if g(at_) == null: if not f(at_): ret false
+  end
+  ret true
+end
+fn make_error(k Phone, domain str, code i64, words str) i64
+  o = make(k, "NSError")
+  o.s = domain
+  o.n = code
+  d = new_table(k)
+  if words != "": table_put(k, d, fixed_string(k, "NSLocalizedDescription"), string(k, words))
+  keep(k, o, "userInfo", d.at)
+  drop(k, d.at)
+  ret give(k, o)
+end
+fn set_error(k Phone, place i64, domain str, code i64, words str)
+  if place != 0: put_id(k, place, make_error(k, domain, code, words))
+end
+fn file_error(k Phone, place i64, code i64)
+  set_error(k, place, "NSCocoaErrorDomain", code, "The file couldn’t be opened because there is no such file." if code == 260 or code == 4 else "The file couldn’t be saved." if code >= 512 else "The data couldn’t be read because it isn’t in the correct format.")
+end
+fn path_of_url(k Phone, a i64) str
+  o = obj_of(k, a)
+  if o == null: ret null
+  if isa(o, "NSString"): ret o.s
+  ret _unescaped(o.s[7:]) if starts(o.s, "file://") else null
+end
+fn _unescaped(s str) str
+  if find(s, "%") < 0: ret s
+  t = new_text()
+  i = 0
+  while i < len(s)
+    if s[i] == '%' and i + 2 < len(s) + 0
+      t.add_byte(int(whole_from(s[i + 1:i + 3], 16)))
+      i += 3
+    else
+      t.add_byte(s[i])
+      i += 1
+    end
+  end
+  ret t.text_str()
+end
+fn _escaped(s str) str
+  t = new_text()
+  for b in s
+    if b > 32 and b < 127 and b != '%' and b != '"' and b != '<' and b != '>' and b != '#' and b != '?': t.add_byte(b)
+    else: t.add("%" + pad_zeros(digits_of(b, 16, true), 2))
+  end
+  ret t.text_str()
+end
+fn url_id(k Phone, s str) i64
+  o = make(k, "NSURL")
+  o.s = s
+  ret give(k, o)
+end
+fn _file_url(k Phone, path str) i64 = url_id(k, "file://" + _escaped(path)) if path != null else 0
+fn _folder_of(which i64) str                     # NSSearchPathDirectory
+  switch which
+    case 9: ret DATA_FOLDER + "/Documents"
+    case 5: ret DATA_FOLDER + "/Library"
+    case 13: ret DATA_FOLDER + "/Library/Caches"
+    case 14: ret DATA_FOLDER + "/Library/Application Support"
+  end
+  ret DATA_FOLDER + "/Documents"
+end
+
+fn _files(k Phone, o Obj, s str) i64             # NSFileManager
+  urls = find(s, "URL") >= 0
+  a = path_of_url(k, arg(k, 0)) if urls else ""
+  switch s
+    case "fileExistsAtPath:": ret yes(about_file(k, sarg(k, 0)) != null)
+    case "fileExistsAtPath:isDirectory:"
+      w = about_file(k, sarg(k, 0))
+      if arg(k, 1) != 0: at(k.arm, arg(k, 1))[0] = int(w[0]) if w != null else 0
+      ret yes(w != null)
+    case "isReadableFileAtPath:": ret yes(about_file(k, sarg(k, 0)) != null)
+    case "isWritableFileAtPath:", "isDeletableFileAtPath:": ret yes(real_path(k, sarg(k, 0)) != null)
+    case "contentsAtPath:"
+      d = file_text(k, sarg(k, 0))
+      ret data_id(k, d) if d != null else 0
+    case "createFileAtPath:contents:attributes:": ret yes(put_file(k, sarg(k, 0), data_text(k, oarg(k, 1))))
+    case "contentsOfDirectoryAtPath:error:", "subpathsOfDirectoryAtPath:error:", "subpathsAtPath:", "enumeratorAtPath:"
+      deep = s != "contentsOfDirectoryAtPath:error:"
+      l = _in_folder(k, sarg(k, 0))
+      if l == null
+        if len(s) > 20: file_error(k, arg(k, 1), 260)
+        ret 0
+      end
+      if deep: l = _all_below(k, sarg(k, 0), "")
+      if s == "enumeratorAtPath:": ret give(k, new_list(k, [new_str(k, x).at for x in l], "NSDirectoryEnumerator"))
+      ret strings_id(k, l)
+    case "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:"
+      l = _in_folder(k, a) if a != null else null
+      if l == null
+        file_error(k, arg(k, 3), 260)
+        ret 0
+      end
+      ret list_id(k, [_file_url(k, path_plus(a, x)) for x in l if iarg(k, 2) & 4 == 0 or not starts(x, ".")])
+    case "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", "createDirectoryAtURL:withIntermediateDirectories:attributes:error:"
+      if _make_folder(k, a if urls else sarg(k, 0)): ret 1
+      file_error(k, arg(k, 3), 513)
+      ret 0
+    case "removeItemAtPath:error:", "removeItemAtURL:error:"
+      p = a if urls else sarg(k, 0)
+      f = outside.remove
+      if about_file(k, p) != null and real_path(k, p) != null: if f(real_path(k, p)): ret 1
+      file_error(k, arg(k, 1), 4)
+      ret 0
+    case "copyItemAtPath:toPath:error:", "moveItemAtPath:toPath:error:", "copyItemAtURL:toURL:error:", "moveItemAtURL:toURL:error:"
+      p = a if urls else sarg(k, 0)
+      q = path_of_url(k, arg(k, 1)) if urls else sarg(k, 1)
+      w = about_file(k, p)
+      if w == null
+        file_error(k, arg(k, 2), 260)
+        ret 0
+      end
+      if about_file(k, q) != null
+        set_error(k, arg(k, 2), "NSCocoaErrorDomain", 516, "The file couldn’t be saved because a file with the same name already exists.")
+        ret 0
+      end
+      if not _copy_tree(k, p, q, w[0] != 0): ret 0
+      f = outside.remove
+      if starts(s, "move"): f(real_path(k, p))
+      ret 1
+    case "attributesOfItemAtPath:error:"
+      w = about_file(k, sarg(k, 0))
+      if w == null
+        file_error(k, arg(k, 1), 260)
+        ret 0
+      end
+      d = new_table(k)
+      table_put(k, d, fixed_string(k, "NSFileSize"), number_id(k, w[1], 'q'))
+      table_put(k, d, fixed_string(k, "NSFileType"), fixed_string(k, "NSFileTypeDirectory" if w[0] != 0 else "NSFileTypeRegular"))
+      table_put(k, d, fixed_string(k, "NSFileModificationDate"), date_id(k, float(w[2] - YEAR_2001) / 1000.0))
+      table_put(k, d, fixed_string(k, "NSFileCreationDate"), date_id(k, float(w[2] - YEAR_2001) / 1000.0))
+      ret give(k, d)
+    case "attributesOfFileSystemForPath:error:"
+      d = new_table(k)
+      table_put(k, d, fixed_string(k, "NSFileSystemSize"), number_id(k, 0x400000000, 'q'))
+      table_put(k, d, fixed_string(k, "NSFileSystemFreeSize"), number_id(k, 0x200000000, 'q'))
+      ret give(k, d)
+    case "setAttributes:ofItemAtPath:error:", "changeCurrentDirectoryPath:": ret 1
+    case "URLsForDirectory:inDomains:": ret list_id(k, [_file_url(k, _folder_of(arg(k, 0)))])
+    case "URLForDirectory:inDomain:appropriateForURL:create:error:": ret _file_url(k, _folder_of(arg(k, 0)))
+    case "temporaryDirectory": ret _file_url(k, DATA_FOLDER + "/tmp")
+    case "contentsEqualAtPath:andPath:": ret yes(file_text(k, sarg(k, 0)) != null and file_text(k, sarg(k, 0)) == file_text(k, sarg(k, 1)))
+    case "displayNameAtPath:": ret string(k, path_last(sarg(k, 0)))
+    case "currentDirectoryPath": ret string(k, "/")
+    case "containerURLForSecurityApplicationGroupIdentifier:": ret _file_url(k, DATA_FOLDER + "/Library")
+    case "ubiquityIdentityToken", "URLForUbiquityContainerIdentifier:": ret 0
+  end
+  ret miss(k)
+end
+fn _all_below(k Phone, path str, name str) str[]
+  l = new str[0]
+  for x in _in_folder(k, path)
+    push(l, name + x)
+    w = about_file(k, path_plus(path, x))
+    if w != null: if w[0] != 0: l = l + _all_below(k, path_plus(path, x), name + x + "/")
+  end
+  ret l
+end
+fn _copy_tree(k Phone, p str, q str, folder bool) bool
+  if not folder: ret put_file(k, q, file_text(k, p))
+  if not _make_folder(k, q): ret false
+  for x in _in_folder(k, p)
+    w = about_file(k, path_plus(p, x))
+    if not _copy_tree(k, path_plus(p, x), path_plus(q, x), w[0] != 0): ret false
+  end
+  ret true
+end
+fn one_of(k Phone, name str) i64                 # the only object of this class
+  a = k.names.get("one " + name, 0)
+  if a == 0
+    a = make(k, name).at
+    k.names.set("one " + name, a)
+  end
+  ret a
+end
+
+# --- bytes ---
+fn data_text(k Phone, o Obj) str
+  if o == null: ret ""
+  if o.kind == 1: o.s = bytes_at(k, o.raw[0], len(o.s))       # the program may have written there
+  ret o.s
+end
+fn _bytes_of(k Phone, o Obj) i64
+  if o.raw == null
+    a = new_piece(k, len(o.s) + 16, false)
+    put_bytes(k, a, o.s)
+    o.raw = [a]
+  end
+  ret o.raw[0]
+end
+fn _new_bytes(k Phone, o Obj, s str) i64
+  if o.raw != null
+    if len(s) + 16 <= piece_size(o.raw[0]): put_bytes(k, o.raw[0], s)
+    else
+      drop_piece(k, o.raw[0])
+      o.raw = null
+      o.kind = 0
+    end
+  end
+  o.s = s
+  ret 0
+end
+fn _data(k Phone, o Obj, s str) i64
+  me = data_text(k, o)
+  switch s
+    case "length": ret len(me)
+    case "bytes": ret _bytes_of(k, o)
+    case "mutableBytes"
+      a = _bytes_of(k, o)
+      o.kind = 1
+      ret a
+    case "init", "initWithCapacity:": ret o.at
+    case "initWithBytes:length:", "initWithBytesNoCopy:length:", "initWithBytesNoCopy:length:freeWhenDone:"
+      o.s = bytes_at(k, arg(k, 0), iarg(k, 1))
+      if s == "initWithBytesNoCopy:length:" or len(s) > 30 and arg(k, 2) & 255 != 0: drop_piece(k, arg(k, 0))
+      ret o.at
+    case "initWithData:"
+      o.s = data_text(k, oarg(k, 0))
+      ret o.at
+    case "initWithLength:"
+      o.s = zeros_text(iarg(k, 0))
+      ret o.at
+    case "initWithContentsOfFile:", "initWithContentsOfURL:", "initWithContentsOfFile:options:error:", "initWithContentsOfURL:options:error:"
+      d = file_text(k, path_of_url(k, arg(k, 0)))
+      if d == null
+        if ends(s, "error:"): file_error(k, arg(k, 2), 260)
+        ret 0
+      end
+      o.s = d
+      ret o.at
+    case "initWithBase64EncodedString:options:", "initWithBase64EncodedData:options:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      o.s = from_base64(q.s)
+      ret o.at if o.s != null else 0
+    case "base64EncodedStringWithOptions:": ret string(k, to_base64(me))
+    case "base64EncodedDataWithOptions:": ret data_id(k, to_base64(me))
+    case "subdataWithRange:": ret data_id(k, me[iarg(k, 0):min(iarg(k, 0) + iarg(k, 1), len(me))])
+    case "getBytes:length:", "getBytes:", "getBytes:range:"
+      from = iarg(k, 1) if s == "getBytes:range:" else 0
+      n = iarg(k, 2) if s == "getBytes:range:" else iarg(k, 1) if s == "getBytes:length:" else len(me)
+      put_bytes(k, arg(k, 0), me[from:min(from + n, len(me))])
+      ret 0
+    case "isEqualToData:", "isEqual:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      ret yes(isa(q, "NSData") and data_text(k, q) == me)
+    case "hash": ret len(me)
+    case "description"
+      t = new_text()
+      for i, b in me
+        if i & 3 == 0 and i > 0: t.add(" ")
+        t.add(pad_zeros(digits_of(b, 16, false), 2))
+      end
+      ret string(k, "<" + t.text_str() + ">")
+    case "copyWithZone:", "mutableCopyWithZone:"
+      q = make(k, "NSMutableData" if s[0] == 'm' else "NSData")
+      q.s = me
+      ret q.at
+    case "writeToFile:atomically:", "writeToURL:atomically:", "writeToFile:options:error:", "writeToURL:options:error:"
+      if put_file(k, path_of_url(k, arg(k, 0)), me): ret 1
+      if ends(s, "error:"): file_error(k, arg(k, 2), 512)
+      ret 0
+    case "rangeOfData:options:range:"
+      i = find_in(me, data_text(k, oarg(k, 0)), iarg(k, 2), iarg(k, 2) + iarg(k, 3), iarg(k, 1) * 4 & 12)
+      ret span_back(k, i, len(oarg(k, 0).s)) if i >= 0 else span_back(k, NOT_FOUND, 0)
+    case "enumerateByteRangesUsingBlock:"
+      stop_ = new_piece(k, 16)
+      call_block(k, arg(k, 0), [_bytes_of(k, o), i64(0), i64(len(me)), stop_])
+      drop_piece(k, stop_)
+      ret 0
+    # what can be changed
+    case "appendData:": ret _new_bytes(k, o, me + data_text(k, oarg(k, 0)))
+    case "appendBytes:length:": ret _new_bytes(k, o, me + bytes_at(k, arg(k, 0), iarg(k, 1)))
+    case "setData:": ret _new_bytes(k, o, data_text(k, oarg(k, 0)))
+    case "setLength:": ret _new_bytes(k, o, me[:iarg(k, 0)] if iarg(k, 0) <= len(me) else me + zeros_text(iarg(k, 0) - len(me)))
+    case "increaseLengthBy:": ret _new_bytes(k, o, me + zeros_text(iarg(k, 0)))
+    case "resetBytesInRange:": ret _new_bytes(k, o, me[:iarg(k, 0)] + zeros_text(iarg(k, 1)) + me[min(iarg(k, 0) + iarg(k, 1), len(me)):])
+    case "replaceBytesInRange:withBytes:": ret _new_bytes(k, o, me[:iarg(k, 0)] + bytes_at(k, arg(k, 2), iarg(k, 1)) + me[min(iarg(k, 0) + iarg(k, 1), len(me)):])
+    case "replaceBytesInRange:withBytes:length:": ret _new_bytes(k, o, me[:iarg(k, 0)] + bytes_at(k, arg(k, 2), iarg(k, 3)) + me[min(iarg(k, 0) + iarg(k, 1), len(me)):])
+  end
+  ret miss(k)
+end
+fn zeros_text(n) str
+  t = new_text()
+  for i in n: t.add_byte(0)
+  ret t.text_str()
+end
+fn _data_plain(k Phone, c OClass, s str) i64
+  name = "NSMutableData" if is_kind(c, "NSMutableData") else "NSData"
+  d = ""
+  switch s
+    case "data", "dataWithCapacity:"
+    case "dataWithBytes:length:": d = bytes_at(k, arg(k, 0), iarg(k, 1))
+    case "dataWithBytesNoCopy:length:", "dataWithBytesNoCopy:length:freeWhenDone:"
+      d = bytes_at(k, arg(k, 0), iarg(k, 1))
+      if len(s) < 30 or arg(k, 2) & 255 != 0: drop_piece(k, arg(k, 0))
+    case "dataWithData:": d = data_text(k, oarg(k, 0))
+    case "dataWithLength:": d = zeros_text(iarg(k, 0))
+    case "dataWithContentsOfFile:", "dataWithContentsOfURL:", "dataWithContentsOfFile:options:error:", "dataWithContentsOfURL:options:error:"
+      d = file_text(k, path_of_url(k, arg(k, 0)))
+      if d == null
+        if ends(s, "error:"): file_error(k, arg(k, 2), 260)
+        ret 0
+      end
+    else: ret miss(k)
+  end
+  o = make(k, name)
+  o.s = d
+  ret give(k, o)
+end
+
+# --- the program itself: NSBundle ---
+fn info(k Phone) Obj                             # Info.plist as a table
+  a = k.names.get("info", 0)
+  if a == 0
+    s = file_text(k, "Info.plist")
+    j = read_plist(s) if s != null else null
+    a = id_of_json(k, j) if j != null else give(k, new_table(k))
+    hold(k, a)
+    k.names.set("info", a)
+  end
+  ret obj_of(k, a)
+end
+fn info_text(k Phone, name str) str
+  o = obj_of(k, text_get(k, info(k), name))
+  ret o.s if isa(o, "NSString") else ""
+end
+fn languages(k Phone) str[]                      # the folders to look into, the best first
+  l = new str[0]
+  for x in ["en", "Base", "English", "ru", "kk"]
+    for f in k.files.keys
+      if starts(f, x + ".lproj/")
+        push(l, x + ".lproj/")
+        break
+      end
+    end
+  end
+  ret l
+end
+fn resource(k Phone, name_ str, kind_ str, folder str = "") str     # the path inside of the .ipa; null
+  name = name_ + ("." + (kind_[1:] if starts(kind_, ".") else kind_) if kind_ != "" else "")
+  if folder != "": name = path_plus(folder, name)
+  if name in k.files: ret name
+  for l in languages(k): if l + name in k.files: ret l + name
+  ret null
+end
+fn read_strings(s str) Json                      # "key" = "value";
+  t = s
+  if len(s) > 1 and (s[0] == 255 and s[1] == 254 or s[0] == 254 and s[1] == 255)
+    n = len(s) / 2 - 1
+    p = pixels(n * 2 + 2)
+    for i in n * 2: p[i ^ 1 if s[0] == 254 else i] = s[2 + i]
+    t = wide_letters(p, n)
+  end
+  j = json_new(JOBJ)
+  l = new str[0]
+  i = 0
+  while i < len(t)
+    c = int(t[i])
+    if starts_at(t, "/*", i)
+      i = find_from(t, "*/", i)
+      if i < 0: break
+      i += 2
+    elif starts_at(t, "//", i): while i < len(t) and t[i] != 10: i += 1
+    elif c == '"'
+      out = new_text()
+      i += 1
+      while i < len(t) and t[i] != '"'
+        if t[i] == '\\' and i + 1 < len(t)
+          i += 1
+          e = int(t[i])
+          if e == 'n': out.add_byte(10)
+          elif e == 't': out.add_byte(9)
+          elif e == 'U' or e == 'u'
+            out.add(letter_text(int(whole_from(t[i + 1:i + 5], 16))))
+            i += 4
+          else: out.add_byte(e)
+        else: out.add_byte(t[i])
+        i += 1
+      end
+      i += 1
+      push(l, out.text_str())
+    elif c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c == '_'
+      from = i
+      while i < len(t) and t[i] > 32 and t[i] != '=' and t[i] != ';': i += 1
+      push(l, t[from:i])
+    else
+      if c == ';'
+        if len(l) == 2: json_set(j, l[0], json_str(l[1]))
+        l = new str[0]
+      end
+      i += 1
+    end
+  end
+  ret j
+end
+fn local_text(k Phone, key_ str, other str, table_ str) str
+  name = "strings " + table_
+  a = k.names.get(name, 0)
+  if a == 0
+    p = resource(k, table_, "strings")
+    d = new_table(k)
+    if p != null
+      s = file_text(k, p)
+      j = read_plist(s) if starts(s, "bplist") or find(s[:200], "<?xml") >= 0 else read_strings(s)
+      if j != null: drop(k, d.at)
+      if j != null: d = obj_of(k, hold(k, id_of_json(k, j)))
+    end
+    a = d.at
+    k.names.set(name, a)
+  end
+  v = obj_of(k, text_get(k, obj_of(k, a), key_))
+  ret v.s if v != null else other if other != "" else key_
+end
+fn _bundle(k Phone, o Obj, s str) i64
+  switch s
+    case "pathForResource:ofType:", "pathForResource:ofType:inDirectory:", "URLForResource:withExtension:", "URLForResource:withExtension:subdirectory:"
+      r = resource(k, sarg(k, 0), sarg(k, 1), sarg(k, 2) if len(s) > 30 else "") if arg(k, 0) != 0 else null
+      if r == null: ret 0
+      ret string(k, bundle_path(k) + "/" + r) if s[0] == 'p' else _file_url(k, bundle_path(k) + "/" + r)
+    case "pathsForResourcesOfType:inDirectory:", "URLsForResourcesWithExtension:subdirectory:"
+      e = sarg(k, 0)
+      from = sarg(k, 1)
+      l = new str[0]
+      for x in k.files.keys: if path_above(x) == from and (e == "" or end_of_path(x) == e): push(l, bundle_path(k) + "/" + x)
+      ret strings_id(k, l) if s[0] == 'p' else list_id(k, [_file_url(k, x) for x in l])
+    case "infoDictionary", "localizedInfoDictionary": ret info(k).at
+    case "objectForInfoDictionaryKey:": ret table_get(k, info(k), arg(k, 0))
+    case "bundleIdentifier": ret text_get(k, info(k), "CFBundleIdentifier")
+    case "bundlePath", "resourcePath", "executablePath": ret string(k, bundle_path(k) + ("/" + info_text(k, "CFBundleExecutable") if s[0] == 'e' else ""))
+    case "bundleURL", "resourceURL": ret _file_url(k, bundle_path(k))
+    case "localizedStringForKey:value:table:": ret string(k, local_text(k, sarg(k, 0), sarg(k, 1), sarg(k, 2) if sarg(k, 2) != "" else "Localizable"))
+    case "preferredLocalizations", "localizations": ret strings_id(k, [split(x, ".")[0] for x in languages(k)] + (["en"] if len(languages(k)) == 0 else new str[0]))
+    case "developmentLocalization": ret string(k, "en")
+    case "load", "isLoaded": ret 1
+    case "classNamed:"
+      c = k.by_name.get(sarg(k, 0), null)
+      ret c.at if c != null else 0
+    case "principalClass", "builtInPlugInsPath", "appStoreReceiptURL": ret 0
+  end
+  f = more_of_bundle
+  if f != null: ret f(k, o, s)
+  ret miss(k)
+end
+global more_of_bundle fn(Phone, Obj, str) i64
+
+# --- settings ---
+fn _settings_file(k Phone, o Obj) str = DATA_FOLDER + "/Library/Preferences/" + (o.s if o.s != "" else info_text(k, "CFBundleIdentifier")) + ".plist"
+fn _settings(k Phone, o Obj, s str) i64          # NSUserDefaults: its table is the file, kept "registered" what counts if nothing was set
+  if o.table == null
+    t = new_table(k)
+    d = file_text(k, _settings_file(k, o))
+    j = read_plist(d) if d != null else null
+    if j != null
+      q = obj_of(k, id_of_json(k, j))
+      if q.table != null: for i, x in q.table.keys: table_put(k, t, x, q.table.values[i])
+    end
+    o.table = t.table
+    t.table = null
+    drop(k, t.at)
+  end
+  v = null
+  if ends(s, "ForKey:") and not starts(s, "set") and not starts(s, "remove")
+    a = table_get(k, o, arg(k, 0))
+    if a == 0: a = table_get(k, obj_of(k, kept(o, "registered")), arg(k, 0))
+    if s == "objectForKey:" or s == "valueForKey:": ret a
+    v = obj_of(k, a)
+    switch s
+      case "stringForKey:": ret a if isa(v, "NSString") else string(k, number_words(v)) if isa(v, "NSNumber") else 0
+      case "arrayForKey:", "stringArrayForKey:": ret a if isa(v, "NSArray") else 0
+      case "dictionaryForKey:": ret a if isa(v, "NSDictionary") else 0
+      case "dataForKey:": ret a if isa(v, "NSData") else 0
+      case "URLForKey:": ret url_id(k, v.s) if v != null else 0
+      case "integerForKey:": ret send(k, a, "integerValue") if a != 0 else 0
+      case "boolForKey:": ret send(k, a, "boolValue") if a != 0 else 0
+      case "doubleForKey:": ret real(k, real_of(v))
+      case "floatForKey:"
+        set_s(k.arm, 0, real_of(v))
+        ret 0
+    end
+  end
+  switch s
+    case "init": ret o.at
+    case "initWithSuiteName:"
+      o.s = sarg(k, 0)
+      ret o.at
+    case "registerDefaults:"
+      q = kept(o, "registered")
+      if q == 0
+        n = new_table(k)
+        keep(k, o, "registered", n.at)
+        drop(k, n.at)
+        q = n.at
+      end
+      send(k, q, "addEntriesFromDictionary:", [arg(k, 0)])
+      ret 0
+    case "setObject:forKey:", "setValue:forKey:"
+      if arg(k, 0) == 0: table_drop(k, o, arg(k, 1))
+      else
+        if json_of_id(k, arg(k, 0)) == null
+          raise(k, "NSInvalidArgumentException", f"Attempt to insert non-property list object {describe(k, arg(k, 0))} for key {sarg(k, 1)}")
+          ret 0
+        end
+        table_put(k, o, arg(k, 1), arg(k, 0))
+      end
+    case "setInteger:forKey:": table_put(k, o, arg(k, 1), number_id(k, arg(k, 0), 'q'))
+    case "setBool:forKey:": table_put(k, o, arg(k, 1), number_id(k, yes(arg(k, 0) & 255 != 0), 'B'))
+    case "setDouble:forKey:": table_put(k, o, arg(k, 0), number_real(k, pd(k, 0), 'd'))
+    case "setFloat:forKey:": table_put(k, o, arg(k, 0), number_real(k, s_of(k.arm, 0), 'f'))
+    case "setURL:forKey:": table_put(k, o, arg(k, 1), string(k, oarg(k, 0).s))
+    case "removeObjectForKey:": table_drop(k, o, arg(k, 0))
+    case "removePersistentDomainForName:"
+      for x in o.table.keys[:]: table_drop(k, o, x)
+    case "synchronize"
+      if o.kind == 1: _write_settings(k, o)
+      ret 1
+    case "dictionaryRepresentation", "persistentDomainForName:"
+      d = new_table(k)
+      r = obj_of(k, kept(o, "registered"))
+      if r != null: for i, x in r.table.keys: table_put(k, d, x, r.table.values[i])
+      for i, x in o.table.keys: table_put(k, d, x, o.table.values[i])
+      ret give(k, d)
+    else: ret miss(k)
+  end
+  if o.kind == 0                                 # written a moment later, all changes at once
+    o.kind = 1
+    p = post_act(k, 300, _settings_later)
+    p.what = hold(k, o.at)
+  end
+  post_note(k, "NSUserDefaultsDidChangeNotification", o.at, 0)
+  ret 0
+end
+fn _settings_later(k Phone, p Post)
+  o = obj_of(k, p.what)
+  if o != null: if o.kind == 1: _write_settings(k, o)
+end
+fn _write_settings(k Phone, o Obj)
+  o.kind = 0
+  j = json_new(JOBJ)
+  for i, x in o.table.keys
+    v = json_of_id(k, o.table.values[i])
+    if v != null: json_set(j, text_of_id(k, x), v)
+  end
+  _make_folder(k, DATA_FOLDER + "/Library/Preferences")
+  put_file(k, _settings_file(k, o), plist_text(j))
+end
+fn save_settings(k Phone)                        # before the program ends
+  for o in k.objs: if o != null: if o.kind == 1 and o.table != null: if is_kind(o.cls, "NSUserDefaults"): _write_settings(k, o)
+end
+
+# --- notes between objects ---
+struct Note_
+  who i64                                        # an observer with a selector, not held
+  sel str
+  block i64
+  name str                                       # "" every one
+  from i64
+  token i64
+end
+struct Notes
+  list Note_[]
+end
+fn _notes(o Obj) Notes
+  if o.own == null
+    n = Notes(new Note_[0])
+    o.own = view_of(n)
+  end
+  let n Notes = view(o.own)
+  ret n
+end
+fn view_of(n Notes) ptr = n
+fn post_note(k Phone, name str, from i64, more i64)
+  a = k.names.get("one NSNotificationCenter", 0)
+  if a == 0: ret
+  o = make(k, "NSNotification")
+  o.s = name
+  keep(k, o, "object", from)
+  keep(k, o, "userInfo", more)
+  _post_note(k, obj_of(k, a), give(k, o))
+end
+fn _post_note(k Phone, o Obj, note i64)
+  q = obj_of(k, note)
+  hold(k, note)
+  from = kept(q, "object")
+  for n in _notes(o).list[:]
+    if n.name != "" and n.name != q.s or n.from != 0 and n.from != from or n.who == 0 and n.block == 0: continue
+    if n.block != 0: call_block(k, n.block, [note])
+    else: send(k, n.who, n.sel, [note])
+    if k.thrown != 0: break
+  end
+  drop(k, note)
+end
+fn _center(k Phone, o Obj, s str) i64
+  l = _notes(o)
+  switch s
+    case "addObserver:selector:name:object:"
+      push(l.list, Note_(arg(k, 0), c_text(k, arg(k, 1)), 0, sarg(k, 2), arg(k, 3), 0))
+      ret 0
+    case "addObserverForName:object:queue:usingBlock:"
+      t = make(k, "NSObject")
+      push(l.list, Note_(0, "", copy_block(k, arg(k, 3)), sarg(k, 0), arg(k, 1), t.at))
+      ret give(k, t) if hold(k, t.at) != 0 else 0
+    case "removeObserver:", "removeObserver:name:object:"
+      a = arg(k, 0)
+      name = sarg(k, 1) if len(s) > 20 else ""
+      from = arg(k, 2) if len(s) > 20 else 0
+      out = new Note_[0]
+      for n in l.list
+        if (n.who == a or n.token == a and a != 0) and (name == "" or n.name == name) and (from == 0 or n.from == from)
+          if n.block != 0: drop(k, n.block)
+          n.who = 0
+          n.block = 0
+        else: push(out, n)
+      end
+      l.list = out
+      ret 0
+    case "postNotification:"
+      _post_note(k, o, arg(k, 0))
+      ret 0
+    case "postNotificationName:object:", "postNotificationName:object:userInfo:"
+      n = make(k, "NSNotification")
+      n.s = sarg(k, 0)
+      keep(k, n, "object", arg(k, 1))
+      keep(k, n, "userInfo", arg(k, 2) if len(s) > 30 else 0)
+      _post_note(k, o, give(k, n))
+      ret 0
+  end
+  ret miss(k)
+end
+fn _forget_observer(k Phone, a i64)              # an object is gone that did not say so
+  c = k.names.get("one NSNotificationCenter", 0)
+  if c == 0: ret
+  o = obj_of(k, c)
+  if o.own == null: ret
+  l = _notes(o)
+  any = false
+  for n in l.list
+    if n.who == a
+      n.who = 0
+      any = true
+    end
+  end
+  if any: l.list = [n for n in l.list if n.who != 0 or n.block != 0]
+end
+fn _note(k Phone, o Obj, s str) i64
+  switch s
+    case "name": ret string(k, o.s)
+    case "object", "userInfo": ret kept(o, s)
+    case "initWithName:object:userInfo:"
+      o.s = sarg(k, 0)
+      keep(k, o, "object", arg(k, 1))
+      keep(k, o, "userInfo", arg(k, 2))
+      ret o.at
+  end
+  ret miss(k)
+end
+fn _note_plain(k Phone, c OClass, s str) i64
+  if s != "notificationWithName:object:" and s != "notificationWithName:object:userInfo:": ret miss(k)
+  n = make(k, "NSNotification")
+  n.s = sarg(k, 0)
+  keep(k, n, "object", arg(k, 1))
+  if len(s) > 30: keep(k, n, "userInfo", arg(k, 2))
+  ret give(k, n)
+end
+
+# --- timers and work for later ---
+fn new_timer(k Phone, sec f64, target i64, sel str, info_ i64, again bool, block i64, begin bool) i64
+  o = make(k, "NSTimer")
+  ms = max(i64(sec * 1000.0), i64(1))
+  p = Post(0, 0, copy_block(k, block) if block != 0 else 0, hold(k, target), sel, o.at, ms if again else 0, o, null)
+  o.x = sec
+  o.kind = 1                                     # still valid
+  keep(k, o, "userInfo", info_)
+  o.own = _post_ptr(p)
+  p.what = hold(k, o.at)                         # given to the method; the timer is held by the list until it ends
+  if begin: _start_timer(k, o)
+  ret give(k, o)
+end
+fn _post_ptr(p Post) ptr = p
+fn _post_of(o Obj) Post
+  let p Post = view(o.own)
+  ret p
+end
+fn _start_timer(k Phone, o Obj)
+  if o.own == null or o.n == 1: ret
+  o.n = 1
+  hold(k, o.at)
+  p = _post_of(o)
+  post(k, i64(o.x * 1000.0), p)
+end
+fn _timer(k Phone, o Obj, s str) i64
+  switch s
+    case "invalidate"
+      o.kind = 0
+      if o.own != null
+        p = _post_of(o)
+        p.again = 0
+        if o.n == 1: end_post(k, p)
+        o.own = null
+      end
+      ret 0
+    case "isValid": ret yes(o.kind == 1 and o.own != null)
+    case "userInfo": ret kept(o, s)
+    case "timeInterval": ret real(k, o.x)
+    case "fire"
+      if o.own == null: ret 0
+      p = _post_of(o)
+      if p.block != 0: call_block(k, p.block, [o.at])
+      else: send(k, p.target, p.sel, [o.at])
+      if p.again == 0 and o.own != null: _timer(k, o, "invalidate")
+      ret 0
+    case "fireDate": ret date_id(k, now_2001() + (float(_post_of(o).at - clock_ms()) / 1000.0 if o.own != null else 0.0))
+    case "setFireDate:"
+      if o.own != null
+        p = _post_of(o)
+        k.posts = [q for q in k.posts if q != p]
+        post(k, i64((real_of(oarg(k, 0)) - now_2001()) * 1000.0) if real_of(oarg(k, 0)) < 1.0e11 else 0x7FFFFFFFFFF, p)
+      end
+      ret 0
+    case "setTolerance:": ret 0
+    case "initWithFireDate:interval:target:selector:userInfo:repeats:"
+      drop(k, o.at)
+      ret hold(k, new_timer(k, pd(k, 0), arg(k, 1), c_text(k, arg(k, 2)), arg(k, 3), arg(k, 4) & 255 != 0, 0, false))
+  end
+  ret miss(k)
+end
+fn _timer_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", "timerWithTimeInterval:target:selector:userInfo:repeats:": ret new_timer(k, pd(k, 0), arg(k, 0), c_text(k, arg(k, 1)), arg(k, 2), arg(k, 3) & 255 != 0, 0, s[0] == 's')
+    case "scheduledTimerWithTimeInterval:repeats:block:", "timerWithTimeInterval:repeats:block:": ret new_timer(k, pd(k, 0), 0, "", 0, arg(k, 0) & 255 != 0, arg(k, 1), s[0] == 's')
+  end
+  ret miss(k)
+end
+fn wait_for(k Phone, ms_ i64)                    # the program waits; the screen goes on
+  end_ = clock_ms() + ms_
+  f = outside.wait
+  while clock_ms() < end_ and not k.over and k.arm.bad == 0: f(k, int(min(end_ - clock_ms(), i64(20))))
+end
+fn _run_loop(k Phone, o Obj, s str) i64
+  switch s
+    case "addTimer:forMode:"
+      _start_timer(k, oarg(k, 0))
+      ret 0
+    case "runUntilDate:", "runMode:beforeDate:"
+      end_ = clock_ms() + i64(max(real_of(oarg(k, 0 if s == "runUntilDate:" else 1)) - now_2001(), 0.0) * 1000.0)
+      f = outside.wait
+      while clock_ms() < end_ and not k.over and k.arm.bad == 0 and k.thrown == 0
+        n = run_posts(k)
+        if n > 0 and s != "runUntilDate:": break
+        f(k, int(min(end_ - clock_ms(), i64(10))))
+      end
+      ret 1
+    case "run"
+      f = outside.wait
+      while not k.over and k.arm.bad == 0 and k.thrown == 0
+        run_posts(k)
+        f(k, 10)
+      end
+      ret 0
+    case "currentMode": ret fixed_string(k, "kCFRunLoopDefaultMode")
+    case "getCFRunLoop": ret o.at
+    case "performBlock:"
+      post_block(k, 0, arg(k, 0))
+      ret 0
+    case "addPort:forMode:", "removePort:forMode:": ret 0
+  end
+  ret miss(k)
+end
+fn _thread(k Phone, o Obj, s str) i64
+  switch s
+    case "isMainThread", "isExecuting": ret 1
+    case "isCancelled", "isFinished": ret o.kind
+    case "name": ret string(k, o.s)
+    case "setName:"
+      o.s = sarg(k, 0)
+      ret 0
+    case "threadDictionary"
+      if kept(o, s) == 0: keep(k, o, s, give(k, new_table(k)))
+      ret kept(o, s)
+    case "initWithTarget:selector:object:", "initWithBlock:"
+      if s == "initWithBlock:": keep(k, o, "block", copy_block(k, arg(k, 0)))
+      else
+        keep(k, o, "target", arg(k, 0))
+        o.s = c_text(k, arg(k, 1))
+        keep(k, o, "object", arg(k, 2))
+      end
+      ret o.at
+    case "start"
+      if kept(o, "block") != 0: post_block(k, 0, kept(o, "block"))
+      else: post_send(k, 0, kept(o, "target"), o.s, kept(o, "object"))
+      ret 0
+    case "cancel"
+      o.kind = 1
+      ret 0
+    case "threadPriority", "qualityOfService", "stackSize", "setStackSize:", "setThreadPriority:", "setQualityOfService:": ret 0
+  end
+  ret miss(k)
+end
+fn _thread_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "currentThread", "mainThread": ret one_of(k, "NSThread")
+    case "isMainThread": ret 1
+    case "isMultiThreaded": ret 0
+    case "sleepForTimeInterval:"
+      wait_for(k, i64(pd(k, 0) * 1000.0))
+      ret 0
+    case "sleepUntilDate:"
+      wait_for(k, i64((real_of(oarg(k, 0)) - now_2001()) * 1000.0))
+      ret 0
+    case "detachNewThreadSelector:toTarget:withObject:"
+      post_send(k, 0, arg(k, 1), c_text(k, arg(k, 0)), arg(k, 2))
+      ret 0
+    case "detachNewThreadWithBlock:"
+      post_block(k, 0, arg(k, 0))
+      ret 0
+    case "callStackSymbols": ret strings_id(k, new str[0])
+  end
+  ret miss(k)
+end
+fn _queue(k Phone, o Obj, s str) i64             # NSOperationQueue: one thing after the other, between the work of the screen
+  switch s
+    case "addOperationWithBlock:"
+      post_block(k, 0, arg(k, 0))
+      ret 0
+    case "addOperation:"
+      if o.list == null: o.list = new i64[0]
+      push(o.list, hold(k, arg(k, 0)))
+      p = post_act(k, 0, _next_operation)
+      p.what = hold(k, o.at)
+      ret 0
+    case "addOperations:waitUntilFinished:"
+      for x in items(k, arg(k, 0)): send(k, o.at, "addOperation:", [x])
+      if arg(k, 1) & 255 != 0: _finish_queue(k, o)
+      ret 0
+    case "operationCount": ret len(o.list) if o.list != null else 0
+    case "operations": ret list_id(k, o.list[:] if o.list != null else new i64[0])
+    case "cancelAllOperations"
+      if o.list != null: for x in o.list: send(k, x, "cancel")
+      ret 0
+    case "waitUntilAllOperationsAreFinished"
+      _finish_queue(k, o)
+      ret 0
+    case "maxConcurrentOperationCount": ret 1
+    case "underlyingQueue": ret 0
+  end
+  ret miss(k)
+end
+fn _finish_queue(k Phone, o Obj)
+  while o.list != null and len(o.list) > 0 and k.thrown == 0 and k.arm.bad == 0: _do_operation(k, o)
+end
+fn _next_operation(k Phone, p Post)
+  o = obj_of(k, p.what)
+  if o != null: _do_operation(k, o)
+end
+fn _do_operation(k Phone, o Obj)
+  if o.list == null or len(o.list) == 0: ret
+  j = 0                                          # those that wait for others stay behind
+  for i, x in o.list
+    ready = true
+    for y in items(k, kept(obj_of(k, x), "dependencies")): if obj_of(k, y).kind & 2 == 0: ready = false
+    if ready
+      j = i
+      break
+    end
+  end
+  x = o.list[j]
+  o.list = o.list[:j] + o.list[j + 1:]
+  send(k, x, "start")
+  drop(k, x)
+end
+fn _operation(k Phone, o Obj, s str) i64         # kind: 1 cancelled, 2 finished, 4 running
+  switch s
+    case "start"
+      if o.kind & 3 != 0
+        o.kind |= 2
+        ret 0
+      end
+      o.kind |= 4
+      send(k, o.at, "main")
+      o.kind = o.kind & 1 | 2
+      if kept(o, "completionBlock") != 0: call_block(k, kept(o, "completionBlock"))
+      ret 0
+    case "main"
+      for b in items(k, kept(o, "blocks")): call_block(k, b)
+      if kept(o, "target") != 0: send(k, kept(o, "target"), o.s, [kept(o, "object")])
+      ret 0
+    case "cancel"
+      o.kind |= 1
+      ret 0
+    case "isCancelled": ret o.kind & 1
+    case "isFinished": ret o.kind >> 1 & 1
+    case "isExecuting": ret o.kind >> 2 & 1
+    case "isReady": ret 1
+    case "addExecutionBlock:"
+      if kept(o, "blocks") == 0: keep(k, o, "blocks", give(k, new_list(k, new i64[0], "NSMutableArray")))
+      send(k, kept(o, "blocks"), "addObject:", [copy_block(k, arg(k, 0))])
+      ret 0
+    case "addDependency:"
+      if kept(o, "dependencies") == 0: keep(k, o, "dependencies", give(k, new_list(k, new i64[0], "NSMutableArray")))
+      send(k, kept(o, "dependencies"), "addObject:", [arg(k, 0)])
+      ret 0
+    case "setCompletionBlock:"
+      keep(k, o, "completionBlock", copy_block(k, arg(k, 0)))
+      ret 0
+    case "initWithTarget:selector:object:"
+      keep(k, o, "target", arg(k, 0))
+      o.s = c_text(k, arg(k, 1))
+      keep(k, o, "object", arg(k, 2))
+      ret o.at
+    case "waitUntilFinished": ret 0
+  end
+  ret miss(k)
+end
+fn _operation_plain(k Phone, c OClass, s str) i64
+  if s != "blockOperationWithBlock:": ret miss(k)
+  o = make(k, "NSBlockOperation")
+  send(k, o.at, "addExecutionBlock:", [arg(k, 0)])
+  ret give(k, o)
+end
+
+# --- dates: seconds since 2001 ---
+fn now_2001() f64 = float(now_1970() - YEAR_2001) / 1000.0
+fn ms_of_date(x f64) i64 = i64(floor(x * 1000.0 + 0.5)) + YEAR_2001
+fn _date(k Phone, o Obj, s str) i64
+  switch s
+    case "init"
+      o.x = now_2001()
+      ret o.at
+    case "timeIntervalSinceReferenceDate": ret real(k, o.x)
+    case "timeIntervalSince1970": ret real(k, o.x + 978307200.0)
+    case "timeIntervalSinceNow": ret real(k, o.x - now_2001())
+    case "timeIntervalSinceDate:": ret real(k, o.x - real_of(oarg(k, 0)))
+    case "initWithTimeIntervalSinceReferenceDate:", "initWithTimeIntervalSince1970:", "initWithTimeIntervalSinceNow:", "initWithTimeInterval:sinceDate:"
+      o.x = pd(k, 0) + (-978307200.0 if find(s, "1970") > 0 else now_2001() if find(s, "Now") > 0 else real_of(oarg(k, 0)) if ends(s, "sinceDate:") else 0.0)
+      ret o.at
+    case "dateByAddingTimeInterval:", "addTimeInterval:": ret date_id(k, o.x + pd(k, 0))
+    case "compare:": ret -1 if o.x < real_of(oarg(k, 0)) else 1 if o.x > real_of(oarg(k, 0)) else 0
+    case "isEqualToDate:", "isEqual:": ret yes(isa(oarg(k, 0), "NSDate") and o.x == real_of(oarg(k, 0)))
+    case "earlierDate:": ret o.at if o.x <= real_of(oarg(k, 0)) else arg(k, 0)
+    case "laterDate:": ret o.at if o.x >= real_of(oarg(k, 0)) else arg(k, 0)
+    case "hash": ret i64(o.x)
+    case "description", "descriptionWithLocale:": ret string(k, date_words("yyyy-MM-dd HH:mm:ss", ms_of_date(o.x), 0) + " +0000")
+    case "copyWithZone:": ret hold(k, o.at)
+  end
+  ret miss(k)
+end
+fn _date_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "date", "now": ret date_id(k, now_2001())
+    case "dateWithTimeIntervalSinceNow:": ret date_id(k, now_2001() + pd(k, 0))
+    case "dateWithTimeIntervalSince1970:": ret date_id(k, pd(k, 0) - 978307200.0)
+    case "dateWithTimeIntervalSinceReferenceDate:": ret date_id(k, pd(k, 0))
+    case "dateWithTimeInterval:sinceDate:": ret date_id(k, real_of(oarg(k, 0)) + pd(k, 0))
+    case "timeIntervalSinceReferenceDate": ret real(k, now_2001())
+    case "distantFuture": ret date_id(k, 63113904000.0)
+    case "distantPast": ret date_id(k, -63114076800.0)
+  end
+  ret miss(k)
+end
+fn zone_id(k Phone, ms i64) i64
+  o = make(k, "NSTimeZone")
+  o.n = ms
+  ret give(k, o)
+end
+fn _zone_of(o Obj) i64                           # of a formatter or a calendar
+  q = kept(o, "timeZone")
+  ret k_zone(q)
+end
+fn k_zone(a i64) i64 = ZONE if a == 0 else _zone_kept(a)
+global _zones Map<i64, i64>                      # objects of zones -> ms
+fn _zone_kept(a i64) i64 = _zones.get(a, i64(ZONE)) if _zones != null else ZONE
+fn _set_zone(k Phone, o Obj, a i64)
+  keep(k, o, "timeZone", a)
+  if _zones == null: _zones = new Map<i64, i64>
+  if a != 0: _zones.set(a, obj_of(k, a).n)
+end
+fn _zone_name(ms i64) str = "GMT" if ms == 0 else "GMT" + ("-" if ms < 0 else "+") + str(abs(ms) / 3600000) + (":" + pad_zeros(str(abs(ms) / 60000 % 60), 2) if ms / 60000 % 60 != 0 else "")
+fn _time_zone(k Phone, o Obj, s str) i64
+  switch s
+    case "secondsFromGMT", "secondsFromGMTForDate:": ret o.n / 1000
+    case "abbreviation", "abbreviationForDate:": ret string(k, _zone_name(o.n))
+    case "name": ret string(k, "Asia/Almaty" if o.n == ZONE else _zone_name(o.n))
+    case "description": ret string(k, _zone_name(o.n))
+    case "isDaylightSavingTime", "daylightSavingTimeOffset": ret real(k, 0.0)
+    case "isEqualToTimeZone:", "isEqual:": ret yes(oarg(k, 0) != null and oarg(k, 0).n == o.n)
+    case "localizedName:locale:": ret string(k, _zone_name(o.n))
+    case "initWithName:"
+      o.n = _zone_named(sarg(k, 0))
+      ret o.at
+  end
+  ret miss(k)
+end
+fn _zone_named(s str) i64
+  if s == "UTC" or s == "GMT" or s == "Europe/London": ret 0
+  if starts(s, "GMT") or starts(s, "UTC")
+    p = split(s[4:], ":")
+    v = whole_in(p[0]) * 3600000 + (whole_in(p[1]) * 60000 if len(p) > 1 else 0)
+    ret -v if s[3] == '-' else v
+  end
+  let l str[] = ["Europe/Paris 1", "Europe/Berlin 1", "Europe/Moscow 3", "America/New_York -5", "America/Chicago -6", "America/Los_Angeles -8", "Asia/Tokyo 9", "Asia/Shanghai 8", "Asia/Dubai 4", "Asia/Tashkent 5", "EST -5", "PST -8", "MSK 3"]
+  for x in l: if starts(x, s + " "): ret whole_in(split(x, " ")[1]) * 3600000
+  ret ZONE
+end
+fn _time_zone_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "localTimeZone", "systemTimeZone", "defaultTimeZone": ret zone_id(k, ZONE)
+    case "timeZoneForSecondsFromGMT:": ret zone_id(k, arg(k, 0) * 1000)
+    case "timeZoneWithName:", "timeZoneWithAbbreviation:": ret zone_id(k, _zone_named(sarg(k, 0)))
+    case "setDefaultTimeZone:", "resetSystemTimeZone": ret 0
+    case "knownTimeZoneNames": ret strings_id(k, ["Asia/Almaty", "GMT", "Europe/Moscow"])
+  end
+  ret miss(k)
+end
+const _DATE_FORMS = ["", "M/d/yy", "MMM d, yyyy", "MMMM d, yyyy", "EEEE, MMMM d, yyyy"]
+const _TIME_FORMS = ["", "h:mm a", "h:mm:ss a", "h:mm:ss a z", "h:mm:ss a z"]
+fn _date_form(k Phone, o Obj) str
+  if kept(o, "dateFormat") != 0: ret text_of_id(k, kept(o, "dateFormat"))
+  a = _DATE_FORMS[int(kept(o, "dateStyle"))]
+  b = _TIME_FORMS[int(kept(o, "timeStyle"))]
+  ret a + ((" 'at' " if kept(o, "dateStyle") > 2 else ", ") if a != "" and b != "" else "") + b
+end
+fn _date_formatter(k Phone, o Obj, s str) i64    # its place in the file of time zones is `timeZone`
+  switch s
+    case "stringFromDate:", "stringForObjectValue:"
+      if arg(k, 0) == 0: ret 0
+      ret string(k, date_words(_date_form(k, o), ms_of_date(real_of(oarg(k, 0))), _zone_of(o)))
+    case "dateFromString:"
+      f = _date_form(k, o)
+      ms = date_from(f, sarg(k, 0), _zone_of(o))
+      if ms < -99999999999999 or arg(k, 0) == 0 or date_words(f, ms, _zone_of(o)) == "": ret 0
+      if ms < 0 and lower(date_words(f, ms, _zone_of(o))) != lower(sarg(k, 0)): ret 0
+      ret date_id(k, float(ms - YEAR_2001) / 1000.0)
+    case "setDateFormat:"
+      keep(k, o, "dateFormat", send(k, arg(k, 0), "copy"))
+      ret 0
+    case "dateFormat": ret string(k, _date_form(k, o))
+    case "setDateStyle:", "setTimeStyle:"
+      keep(k, o, "dateStyle" if s[3] == 'D' else "timeStyle", arg(k, 0), false)
+      if kept(o, "dateFormat") != 0: keep(k, o, "dateFormat", 0)
+      ret 0
+    case "setLocalizedDateFormatFromTemplate:"
+      keep(k, o, "dateFormat", string(k, _from_template(sarg(k, 0))))
+      ret 0
+    case "setTimeZone:"
+      _set_zone(k, o, arg(k, 0))
+      ret 0
+    case "timeZone": ret kept(o, s) if kept(o, s) != 0 else zone_id(k, ZONE)
+    case "monthSymbols", "standaloneMonthSymbols", "shortMonthSymbols", "shortStandaloneMonthSymbols", "weekdaySymbols", "standaloneWeekdaySymbols", "shortWeekdaySymbols", "shortStandaloneWeekdaySymbols", "veryShortWeekdaySymbols", "veryShortMonthSymbols"
+      months = find(s, "onth") >= 0
+      n = 1 if starts(s, "very") else 3 if starts(s, "short") else 99
+      l = [date_words("MMMM" if months else "EEEE", ms_of_pieces([2001, i if months else 6, 1 if months else 1 + i, 0, 0, 0, 0], 0), 0) for i in (12 if months else 7)]
+      ret strings_id(k, [x[:min(n, len(x))] for x in l])
+    case "AMSymbol", "PMSymbol": ret string(k, s[:2])
+  end
+  ret miss(k)
+end
+fn _from_template(s str) str                     # yMMMd -> MMM d, y
+  day = "d" if find(s, "d") >= 0 else ""
+  month = ""
+  week = ""
+  for c in s
+    if c == 'M' or c == 'L': month = month + "M"
+    if c == 'E': week = week + "E"
+  end
+  a = month + (" " + day if day != "" and month != "" else day) if len(month) > 2 else month + ("/" + day if day != "" and month != "" else day)
+  if find(s, "y") >= 0: a = a + ((", " if day != "" else " ") if len(month) > 2 else "/" if a != "" else "") + "yyyy"
+  if week != "": a = week + (", " + a if a != "" else "")
+  b = ""
+  if find(s, "H") >= 0: b = "HH"
+  if find(s, "h") >= 0 or find(s, "j") >= 0: b = "h"
+  if find(s, "m") >= 0: b = b + (":" if b != "" else "") + "mm"
+  if find(s, "s") >= 0: b = b + ":ss"
+  if starts(b, "h"): b = b + " a"
+  ret a + (", " if a != "" and b != "" else "") + b
+end
+fn _date_formatter_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "localizedStringFromDate:dateStyle:timeStyle:"
+      o = make(k, "NSDateFormatter")
+      keep(k, o, "dateStyle", arg(k, 1), false)
+      keep(k, o, "timeStyle", arg(k, 2), false)
+      ret send(k, give(k, o), "stringFromDate:", [arg(k, 0)])
+    case "dateFormatFromTemplate:options:locale:": ret string(k, _from_template(sarg(k, 0)))
+  end
+  ret miss(k)
+end
+# NSDateComponents: raw holds era year month day hour minute second weekday weekdayOrdinal quarter weekOfMonth weekOfYear yearForWeekOfYear nanosecond
+const _PARTS = ["era", "year", "month", "day", "hour", "minute", "second", "weekday", "weekdayOrdinal", "quarter", "weekOfMonth", "weekOfYear", "yearForWeekOfYear", "nanosecond", "week"]
+const _PART_BITS = [2, 4, 8, 16, 32, 64, 128, 512, 1024, 2048, 4096, 8192, 16384, 32768, 256]
+fn _new_parts(k Phone) Obj
+  o = make(k, "NSDateComponents")
+  o.raw = [i64(NOT_FOUND) for i in 15]
+  ret o
+end
+fn _components(k Phone, o Obj, s str) i64
+  if o.raw == null: o.raw = [i64(NOT_FOUND) for i in 15]
+  for i, n in _PARTS
+    if s == n: ret o.raw[i]
+    if s == "set" + upper(n[:1]) + n[1:] + ":"
+      o.raw[i] = arg(k, 0)
+      ret 0
+    end
+  end
+  switch s
+    case "date": ret _date_from_parts(k, o, ZONE)
+    case "isLeapMonth": ret 0
+    case "isEqual:": ret yes(oarg(k, 0) != null and str(oarg(k, 0).raw) == str(o.raw))
+    case "copyWithZone:"
+      q = _new_parts(k)
+      q.raw = o.raw[:]
+      ret q.at
+    case "setTimeZone:"
+      _set_zone(k, o, arg(k, 0))
+      ret 0
+    case "valueForComponent:"
+      for i, b in _PART_BITS: if arg(k, 0) == b: ret o.raw[i]
+      ret NOT_FOUND
+    case "setValue:forComponent:"
+      for i, b in _PART_BITS: if arg(k, 1) == b: o.raw[i] = arg(k, 0)
+      ret 0
+  end
+  ret miss(k)
+end
+fn _part(o Obj, i, other i64) i64 = o.raw[i] if o.raw[i] != NOT_FOUND else other
+fn _date_from_parts(k Phone, o Obj, zone i64) i64
+  month = _part(o, 2, 1) - 1
+  year = _part(o, 1, 2001 if o.raw[1] == NOT_FOUND and o.raw[2] != NOT_FOUND else 1)
+  y = year + _down(month, 12)
+  m = month - _down(month, 12) * 12
+  day = days_of(int(y), int(m), 1) + _part(o, 3, 1) - 1
+  if o.raw[7] != NOT_FOUND and o.raw[3] == NOT_FOUND       # the weekday of a week
+    day += (o.raw[7] - _weekday(day) + 7) % 7
+    if o.raw[8] != NOT_FOUND: day += (o.raw[8] - 1) * 7
+  end
+  ms = day * 86400000 + _part(o, 4, 0) * 3600000 + _part(o, 5, 0) * 60000 + _part(o, 6, 0) * 1000 - zone
+  ret date_id(k, float(ms - YEAR_2001) / 1000.0)
+end
+fn _down(a i64, b i64) i64 = a / b if a >= 0 else -((-a + b - 1) / b)
+fn _weekday(day i64) i64 = (day % 7 + 11) % 7 + 1          # 1 = Sunday; day 0 was a Thursday
+fn _parts_of(k Phone, x f64, zone i64, bits i64) Obj
+  o = _new_parts(k)
+  ms = ms_of_date(x)
+  p = date_pieces(ms, zone)
+  day = days_of(p[0], p[1], p[2])
+  first = days_of(p[0], 0, 1)
+  jan = _weekday(first)
+  week = (day - first + jan - 1) / 7 + 1
+  l = [i64(1), p[0], p[1] + 1, p[2], p[3], p[4], p[5], p[7], (p[2] - 1) / 7 + 1, p[1] / 3 + 1, (p[2] - 1 + _weekday(days_of(p[0], p[1], 1)) - 1) / 7 + 1, week, p[0], i64((x - floor(x)) * 1000000000.0), week]
+  for i, b in _PART_BITS: if bits & b != 0: o.raw[i] = l[i]
+  ret o
+end
+fn _add_parts(x f64, zone i64, year i64, month i64, day i64, sec f64) f64
+  p = date_pieces(ms_of_date(x), zone)
+  m = i64(p[1]) + month
+  y = i64(p[0]) + year + _down(m, 12)
+  m = m - _down(m, 12) * 12
+  long_ = days_of(int(y + (m + 1) / 12), int((m + 1) % 12), 1) - days_of(int(y), int(m), 1)
+  d = days_of(int(y), int(m), 1) + min(i64(p[2]), long_) - 1 + day
+  before = days_of(p[0], p[1], p[2])
+  ret x + float(d - before) * 86400.0 + sec
+end
+fn _start_of(x f64, zone i64, unit i64) f64
+  p = date_pieces(ms_of_date(x), zone)
+  day = days_of(p[0], p[1], p[2])
+  if unit == 8192 or unit == 4096: day -= _weekday(day) - 1
+  q = [p[0], p[1], p[2], 0, 0, 0, 0]
+  if unit == 4: q = [p[0], 0, 1, 0, 0, 0, 0]
+  if unit == 8: q = [p[0], p[1], 1, 0, 0, 0, 0]
+  if unit == 32: q[3] = p[3]
+  if unit == 64: q = [p[0], p[1], p[2], p[3], p[4], 0, 0]
+  if unit == 128: q = [p[0], p[1], p[2], p[3], p[4], p[5], 0]
+  ms = day * 86400000 - zone if unit == 8192 or unit == 4096 else ms_of_pieces(q, zone)
+  ret float(ms - YEAR_2001) / 1000.0
+end
+fn _calendar(k Phone, o Obj, s str) i64
+  zone = _zone_of(o)
+  switch s
+    case "initWithCalendarIdentifier:": ret o.at
+    case "calendarIdentifier": ret string(k, "gregorian")
+    case "components:fromDate:": ret give(k, _parts_of(k, real_of(oarg(k, 1)), zone, arg(k, 0)))
+    case "componentsInTimeZone:fromDate:": ret give(k, _parts_of(k, real_of(oarg(k, 1)), oarg(k, 0).n, 0xFFFFFF))
+    case "component:fromDate:"
+      q = _parts_of(k, real_of(oarg(k, 1)), zone, arg(k, 0))
+      for i, b in _PART_BITS: if arg(k, 0) == b: ret q.raw[i]
+      ret 0
+    case "dateFromComponents:": ret _date_from_parts(k, oarg(k, 0), zone)
+    case "startOfDayForDate:": ret date_id(k, _start_of(real_of(oarg(k, 0)), zone, 16))
+    case "dateByAddingUnit:value:toDate:options:"
+      x = real_of(oarg(k, 2))
+      n = arg(k, 1)
+      u = arg(k, 0)
+      ret date_id(k, _add_parts(x, zone, n if u == 4 or u == 16384 else 0, n if u == 8 else n * 3 if u == 2048 else 0, n if u == 16 or u == 512 else n * 7 if u == 4096 or u == 8192 or u == 256 else 0, float(n) * (3600.0 if u == 32 else 60.0 if u == 64 else 1.0 if u == 128 else 0.0)))
+    case "dateByAddingComponents:toDate:options:"
+      q = oarg(k, 0)
+      ret date_id(k, _add_parts(real_of(oarg(k, 1)), zone, _part(q, 1, 0), _part(q, 2, 0), _part(q, 3, 0) + (_part(q, 11, 0) + _part(q, 10, 0) + _part(q, 14, 0)) * 7, float(_part(q, 4, 0) * 3600 + _part(q, 5, 0) * 60 + _part(q, 6, 0))))
+    case "components:fromDate:toDate:options:"
+      a = real_of(oarg(k, 1))
+      b = real_of(oarg(k, 2))
+      q = _new_parts(k)
+      sign = 1 if b >= a else -1
+      bits = arg(k, 0)
+      for i in [1, 2, 11, 3, 4, 5, 6]
+        if bits & _PART_BITS[i] == 0 and not (i == 11 and bits & 4096 != 0): continue
+        n = i64(0)
+        step = 31557600.0 if i == 1 else 2629800.0 if i == 2 else 604800.0 if i == 11 else 86400.0 if i == 3 else 3600.0 if i == 4 else 60.0 if i == 5 else 1.0
+        n = max(i64(abs(b - a) / step) - 1, i64(0))
+        while true
+          m = (n + 1) * sign
+          x = _add_parts(a, zone, m if i == 1 else 0, m if i == 2 else 0, m if i == 3 else m * 7 if i == 11 else 0, float(m) * step if i > 3 and i != 11 else 0.0)
+          if sign > 0 and x > b + 0.0000001 or sign < 0 and x < b - 0.0000001: break
+          n += 1
+        end
+        m = n * sign
+        a = _add_parts(a, zone, m if i == 1 else 0, m if i == 2 else 0, m if i == 3 else m * 7 if i == 11 else 0, float(m) * step if i > 3 and i != 11 else 0.0)
+        q.raw[i] = m
+        if i == 11: q.raw[10] = m
+      end
+      ret give(k, q)
+    case "isDateInToday:", "isDateInYesterday:", "isDateInTomorrow:"
+      d = _start_of(real_of(oarg(k, 0)), zone, 16) - _start_of(now_2001(), zone, 16)
+      ret yes(d == (0.0 if s == "isDateInToday:" else -86400.0 if s == "isDateInYesterday:" else 86400.0))
+    case "isDateInWeekend:"
+      w = _parts_of(k, real_of(oarg(k, 0)), zone, 512).raw[7]
+      ret yes(w == 1 or w == 7)
+    case "isDate:inSameDayAsDate:": ret yes(_start_of(real_of(oarg(k, 0)), zone, 16) == _start_of(real_of(oarg(k, 1)), zone, 16))
+    case "isDate:equalToDate:toUnitGranularity:": ret yes(_start_of(real_of(oarg(k, 0)), zone, arg(k, 2)) == _start_of(real_of(oarg(k, 1)), zone, arg(k, 2)))
+    case "compareDate:toDate:toUnitGranularity:"
+      d = _start_of(real_of(oarg(k, 0)), zone, arg(k, 2)) - _start_of(real_of(oarg(k, 1)), zone, arg(k, 2))
+      ret -1 if d < 0.0 else 1 if d > 0.0 else 0
+    case "rangeOfUnit:inUnit:forDate:"
+      u = arg(k, 0)
+      x = real_of(oarg(k, 2))
+      if u == 16 and arg(k, 1) == 8
+        from = _start_of(x, zone, 8)
+        ret span_back(k, 1, i64((_add_parts(from, zone, 0, 1, 0, 0.0) - from) / 86400.0 + 0.5))
+      end
+      if u == 16 and arg(k, 1) == 4
+        from = _start_of(x, zone, 4)
+        ret span_back(k, 1, i64((_add_parts(from, zone, 1, 0, 0, 0.0) - from) / 86400.0 + 0.5))
+      end
+      ret span_back(k, 0 if u == 32 or u == 64 or u == 128 else 1, 12 if u == 8 else 7 if u == 512 else 24 if u == 32 else 60 if u == 64 or u == 128 else 5)
+    case "rangeOfUnit:startDate:interval:forDate:"
+      from = _start_of(real_of(oarg(k, 3)), zone, arg(k, 0))
+      if arg(k, 1) != 0: put_id(k, arg(k, 1), date_id(k, from))
+      u = arg(k, 0)
+      if arg(k, 2) != 0: put_id(k, arg(k, 2), real_bits(_add_parts(from, zone, 1 if u == 4 else 0, 1 if u == 8 else 0, 1 if u == 16 else 7 if u == 8192 or u == 4096 else 0, 3600.0 if u == 32 else 60.0 if u == 64 else 0.0) - from))
+      ret 1
+    case "maximumRangeOfUnit:": ret span_back(k, 1, 31 if arg(k, 0) == 16 else 12)
+    case "minimumRangeOfUnit:": ret span_back(k, 1, 28 if arg(k, 0) == 16 else 12)
+    case "dateBySettingHour:minute:second:ofDate:options:": ret date_id(k, _start_of(real_of(oarg(k, 3)), zone, 16) + float(arg(k, 0) * 3600 + arg(k, 1) * 60 + arg(k, 2)))
+    case "firstWeekday": ret kept(o, s) if kept(o, s) != 0 else 1
+    case "minimumDaysInFirstWeek": ret 1
+    case "setFirstWeekday:"
+      keep(k, o, "firstWeekday", arg(k, 0), false)
+      ret 0
+    case "setTimeZone:"
+      _set_zone(k, o, arg(k, 0))
+      ret 0
+    case "timeZone": ret kept(o, s) if kept(o, s) != 0 else zone_id(k, ZONE)
+    case "monthSymbols", "standaloneMonthSymbols", "shortMonthSymbols", "shortStandaloneMonthSymbols", "weekdaySymbols", "standaloneWeekdaySymbols", "shortWeekdaySymbols", "shortStandaloneWeekdaySymbols", "veryShortWeekdaySymbols", "veryShortStandaloneWeekdaySymbols", "veryShortMonthSymbols", "AMSymbol", "PMSymbol": ret _date_formatter(k, o, s)
+    case "copyWithZone:": ret hold(k, o.at)
+  end
+  ret miss(k)
+end
+fn _calendar_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "currentCalendar", "autoupdatingCurrentCalendar", "calendarWithIdentifier:": ret give(k, make(k, "NSCalendar"))
+  end
+  ret miss(k)
+end
+fn _locale(k Phone, o Obj, s str) i64
+  switch s
+    case "initWithLocaleIdentifier:"
+      o.s = sarg(k, 0)
+      ret o.at
+    case "localeIdentifier": ret string(k, o.s)
+    case "languageCode": ret string(k, o.s[:2])
+    case "countryCode": ret string(k, o.s[3:])
+    case "objectForKey:"
+      q = sarg(k, 0)
+      ret string(k, o.s[:2] if find(q, "anguageCode") >= 0 else o.s[3:] if find(q, "ountryCode") >= 0 else "$" if find(q, "urrencySymbol") >= 0 else "USD" if find(q, "urrencyCode") >= 0 else "." if find(q, "ecimalSeparator") >= 0 else "," if find(q, "roupingSeparator") >= 0 else o.s) if find(q, "Metric") < 0 else number_id(k, 1, 'B')
+    case "decimalSeparator": ret string(k, ".")
+    case "groupingSeparator": ret string(k, ",")
+    case "currencySymbol": ret string(k, "$")
+    case "currencyCode": ret string(k, "USD")
+    case "usesMetricSystem": ret 1
+    case "displayNameForKey:value:", "localizedStringForLanguageCode:", "localizedStringForCountryCode:": ret arg(k, 1 if s[0] == 'd' else 0)
+    case "copyWithZone:": ret hold(k, o.at)
+  end
+  ret miss(k)
+end
+fn _locale_plain(k Phone, c OClass, s str) i64
+  o = make(k, "NSLocale")
+  o.s = "en_US"
+  give(k, o)
+  switch s
+    case "currentLocale", "systemLocale", "autoupdatingCurrentLocale": ret o.at
+    case "localeWithLocaleIdentifier:"
+      o.s = sarg(k, 0)
+      ret o.at
+    case "preferredLanguages": ret strings_id(k, ["en-US", "kk-KZ", "ru-KZ"])
+    case "availableLocaleIdentifiers": ret strings_id(k, ["en_US", "kk_KZ", "ru_KZ"])
+  end
+  ret miss(k)
+end
+
+# --- numbers as people read them ---
+fn grouped(s str, sep str) str
+  out = ""
+  for i, b in s
+    if i > 0 and (len(s) - i) % 3 == 0: out = out + sep
+    out = out + letter_text(b)
+  end
+  ret out
+end
+fn _with_places(x f64, least, most) str          # half to even, as the formatter does
+  t = fixed_even(x, most)
+  p = find(t, ".")
+  if p >= 0
+    while ends(t, "0") and len(t) - p - 1 > least: t = t[:len(t) - 1]
+    if ends(t, "."): t = t[:len(t) - 1]
+  end
+  ret t
+end
+fn fixed_even(x f64, places) str
+  t = number_text(x, 'f', places, false)
+  if places < 15
+    u = shortest_text(x)
+    p = find(u, ".")
+    if p >= 0 and len(u) - p - 2 == places and ends(u, "5") and find(u, "e") < 0      # exactly between two as written
+      d = u[:len(u) - 1]
+      if ends(d, "."): d = d[:len(d) - 1]
+      ret d if (d[len(d) - 1] - '0') % 2 == 0 else number_text(x + pow(10.0, float(-places)) * 0.25, 'f', places, false)
+    end
+  end
+  ret t
+end
+fn _number_form(k Phone, o Obj, v f64) str
+  style = int(kept(o, "numberStyle"))
+  least = kept_or(o, "minimumFractionDigits", 2 if style == 2 else 0)
+  most = kept_or(o, "maximumFractionDigits", 3 if style == 1 else 2 if style == 2 else 0)
+  whole_ = kept_or(o, "minimumIntegerDigits", 1)
+  group = kept_or(o, "usesGroupingSeparator", 1 if style == 1 or style == 2 or style == 3 else 0) != 0
+  before = ""
+  behind = ""
+  x = abs(v)
+  if v - v != 0.0: ret "NaN" if v != v else "+∞" if v > 0.0 else "-∞"
+  f = text_of_id(k, kept(o, "positiveFormat")) if kept(o, "positiveFormat") != 0 else ""
+  if f != ""                                     # "#,##0.00 'kg'"
+    a = 0
+    while a < len(f) and f[a] != '#' and f[a] != '0' and f[a] != ',' and f[a] != '.': a += 1
+    b = a
+    while b < len(f) and (f[b] == '#' or f[b] == '0' or f[b] == ',' or f[b] == '.'): b += 1
+    before = replace(f[:a], "'", "")
+    behind = replace(f[b:], "'", "")
+    p = find(f[a:b], ".")
+    r = f[a + p + 1:b] if p >= 0 else ""
+    w = f[a:a + p] if p >= 0 else f[a:b]
+    group = find(w, ",") >= 0
+    least = count_text(r, "0")
+    most = len(r)
+    whole_ = count_text(w, "0")
+    if find(behind, "%") >= 0: x *= 100.0
+  end
+  if least > most: most = least
+  if style == 3
+    x *= 100.0
+    behind = "%"
+  end
+  if style == 4
+    t = number_text(x, 'e', 15, false)
+    e = find(t, "e")
+    m = t[:e]
+    while ends(m, "0"): m = m[:len(m) - 1]
+    if ends(m, "."): m = m[:len(m) - 1]
+    ret ("-" if v < 0.0 else "") + m + "E" + str(whole_in(t[e + 1:]))
+  end
+  if kept(o, "multiplier") != 0: x *= real_of(obj_of(k, kept(o, "multiplier")))
+  if style == 5: ret _spelled(i64(v))
+  if style == 6: ret grouped(str(i64(v)), ",") + ("th" if i64(x) % 100 / 10 == 1 or i64(x) % 10 == 0 or i64(x) % 10 > 3 else ["st", "nd", "rd"][int(i64(x) % 10) - 1])
+  mode = kept_or(o, "roundingMode", 4)           # 0 up, 1 down, 2 to 0, 3 away from 0, 4 half even, 5 half down, 6 half up
+  if mode < 4
+    q = pow(10.0, float(most))
+    y = x * q
+    down = mode == 2 or mode == 1 and v >= 0.0 or mode == 0 and v < 0.0
+    x = (floor(y + 0.0000001) if down else ceil(y - 0.0000001)) / q
+  end
+  t = number_text(x, 'f', most, false) if mode == 6 else _with_places(x, most, most)
+  if kept_or(o, "usesSignificantDigits", 0) != 0 or kept_or(o, "maximumSignificantDigits", 0) != 0
+    n = kept_or(o, "maximumSignificantDigits", 6)
+    t = number_text(x, 'g', n, false)
+    if find(t, "e") >= 0: t = str(i64(real_in(t)))
+  end
+  p = find(t, ".")
+  if p >= 0
+    while ends(t, "0") and len(t) - p - 1 > least: t = t[:len(t) - 1]
+    if ends(t, "."): t = t[:len(t) - 1]
+  end
+  p = find(t, ".")
+  a = t[:p] if p >= 0 else t
+  b = t[p + 1:] if p >= 0 else ""
+  a = pad_zeros(a, whole_)
+  if whole_ == 0 and a == "0" and b != "": a = ""
+  if group: a = grouped(a, text_of_id(k, kept(o, "groupingSeparator")) if kept(o, "groupingSeparator") != 0 else ",")
+  t = a + ((text_of_id(k, kept(o, "decimalSeparator")) if kept(o, "decimalSeparator") != 0 else ".") + b if b != "" else "")
+  if style == 2
+    code = text_of_id(k, kept(o, "currencyCode")) if kept(o, "currencyCode") != 0 else "USD"
+    before = text_of_id(k, kept(o, "currencySymbol")) if kept(o, "currencySymbol") != 0 else "$" if code == "USD" else "€" if code == "EUR" else "£" if code == "GBP" else "₽" if code == "RUB" and false else code + " "
+  end
+  minus = v < 0.0 and real_in(replace(t, ",", "")) != 0.0
+  if kept(o, "positivePrefix") != 0 and not minus: before = text_of_id(k, kept(o, "positivePrefix"))
+  if kept(o, "positiveSuffix") != 0 and not minus: behind = text_of_id(k, kept(o, "positiveSuffix"))
+  if kept(o, "negativePrefix") != 0 and minus: ret text_of_id(k, kept(o, "negativePrefix")) + t + behind
+  ret ("-" if minus else "") + before + t + behind
+end
+fn kept_or(o Obj, name str, other) i32
+  if o.kept == null: ret other
+  q = o.kept.get(name, null)
+  ret int(q.v) if q != null else other
+end
+fn _spelled(v i64) str
+  let small str[] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+  let tens str[] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+  if v < 0: ret "minus " + _spelled(-v)
+  if v < 20: ret small[int(v)]
+  if v < 100: ret tens[int(v / 10)] + ("-" + small[int(v % 10)] if v % 10 > 0 else "")
+  if v < 1000: ret small[int(v / 100)] + " hundred" + (" " + _spelled(v % 100) if v % 100 > 0 else "")
+  let n i64 = 1000
+  let w str[] = ["thousand", "million", "billion", "trillion"]
+  i = 0
+  while i < 3 and v >= n * 1000
+    n *= 1000
+    i += 1
+  end
+  ret _spelled(v / n) + " " + w[i] + (" " + _spelled(v % n) if v % n > 0 else "")
+end
+fn _number_formatter(k Phone, o Obj, s str) i64
+  switch s
+    case "stringFromNumber:", "stringForObjectValue:": ret string(k, _number_form(k, o, real_of(oarg(k, 0)))) if arg(k, 0) != 0 else 0
+    case "numberFromString:"
+      t = replace(replace(replace(trim(sarg(k, 0)), ",", ""), "$", ""), " ", "")
+      hundred = ends(t, "%")
+      if hundred: t = t[:len(t) - 1]
+      if t == "" or not _is_number(t): ret 0
+      v = real_in(t) / (100.0 if hundred else 1.0)
+      ret number_id(k, i64(v), 'q') if v == floor(v) and find(t, ".") < 0 and abs(v) < 9.0e15 else number_real(k, v, 'd')
+  end
+  if starts(s, "set") and ends(s, ":")           # numbers are kept as such, texts are held
+    name = lower(s[3:4]) + s[4:len(s) - 1]
+    keep(k, o, name, arg(k, 0), ends(name, "Symbol") or ends(name, "Separator") or ends(name, "Format") or ends(name, "fix") or name == "locale" or name == "currencyCode" or name == "multiplier")
+    if o.kept[name].held == false: o.kept[name].v = iarg(k, 0) & (255 if starts(name, "uses") else -1)
+    ret 0
+  end
+  switch s
+    case "currencySymbol", "currencyCode", "groupingSeparator", "decimalSeparator": ret kept(o, s) if kept(o, s) != 0 else string(k, "$" if s == "currencySymbol" else "USD" if s == "currencyCode" else "," if s[0] == 'g' else ".")
+  end
+  ret miss(k)
+end
+fn _is_number(s str) bool
+  t = s[1:] if starts(s, "-") or starts(s, "+") else s
+  points = 0
+  for b in t
+    if b == '.': points += 1
+    elif b < '0' or b > '9': ret false
+  end
+  ret points < 2 and len(t) > points
+end
+fn _number_formatter_plain(k Phone, c OClass, s str) i64
+  if s == "localizedStringFromNumber:numberStyle:"
+    o = make(k, "NSNumberFormatter")
+    keep(k, o, "numberStyle", arg(k, 1), false)
+    ret send(k, give(k, o), "stringFromNumber:", [arg(k, 0)])
+  end
+  ret miss(k)
+end
+fn _byte_words(n i64, base f64) str
+  if n < i64(base): ret "Zero KB" if n == 0 else str(n) + (" byte" if n == 1 else " bytes")
+  x = float(n) / base
+  i = 0
+  while x >= base and i < 3
+    x /= base
+    i += 1
+  end
+  ret _with_places(x, 0, 0 if i == 0 else 1 if i == 1 else 2) + " " + ["KB", "MB", "GB", "TB"][i]
+end
+fn _byte_formatter(k Phone, o Obj, s str) i64 = string(k, _byte_words(arg(k, 0), 1024.0 if kept(o, "countStyle") == 1 or kept(o, "countStyle") == 3 else 1000.0)) if s == "stringFromByteCount:" else miss(k)
+fn _byte_formatter_plain(k Phone, c OClass, s str) i64 = string(k, _byte_words(arg(k, 0), 1024.0 if arg(k, 1) == 1 or arg(k, 1) == 3 else 1000.0)) if s == "stringFromByteCount:countStyle:" else miss(k)
+fn _parts_formatter(k Phone, o Obj, s str) i64   # NSDateComponentsFormatter: 1:05:09 or 1h 5m
+  if s != "stringFromTimeInterval:": ret miss(k)
+  sec = i64(pd(k, 0) + 0.5)
+  units_ = kept(o, "allowedUnits")
+  if units_ == 0: units_ = 32 + 64 + 128
+  style = kept(o, "unitsStyle")
+  let l str[] = new str[0]
+  let n i64[] = [604800, 86400, 3600, 60, 1]
+  let b i64[] = [8192, 16, 32, 64, 128]
+  let w str[] = ["week", "day", "hour", "minute", "second"]
+  for i in 5
+    if units_ & b[i] == 0: continue
+    v = sec / n[i]
+    sec %= n[i]
+    if style == 0
+      if v == 0 and len(l) == 0 and kept(o, "zeroFormattingBehavior") != 0x10000 and i < 3: continue
+      push(l, pad_zeros(str(v), 2) if len(l) > 0 or kept(o, "zeroFormattingBehavior") == 0x10000 else str(v))
+    elif v > 0: push(l, str(v) + ([" ", "w", "d", "h", "m", "s"][i + 1] if style == 1 else " " + ["wk", "day", "hr", "min", "sec"][i] if style == 2 else " " + w[i] + ("s" if v != 1 else "")))
+  end
+  ret string(k, join(l, ":" if style == 0 else " " if style == 1 else ", ") if len(l) > 0 else "0")
+end
+
+# --- addresses ---
+struct Address
+  scheme str
+  host str
+  port str
+  path str
+  query str                                      # null: there is none
+  part str
+  user str
+end
+fn _address(s str) Address
+  a = Address("", "", "", "", null, null, "")
+  t = s
+  i = find(t, "#")
+  if i >= 0
+    a.part = t[i + 1:]
+    t = t[:i]
+  end
+  i = find(t, "?")
+  if i >= 0
+    a.query = t[i + 1:]
+    t = t[:i]
+  end
+  i = find(t, ":")
+  j = find(t, "/")
+  if i > 0 and (j < 0 or i < j)
+    a.scheme = t[:i]
+    t = t[i + 1:]
+  end
+  if starts(t, "//")
+    t = t[2:]
+    j = find(t, "/")
+    h = t if j < 0 else t[:j]
+    t = "" if j < 0 else t[j:]
+    j = find_last(h, "@")
+    if j >= 0
+      a.user = h[:j]
+      h = h[j + 1:]
+    end
+    j = find_last(h, ":")
+    if j >= 0
+      a.port = h[j + 1:]
+      h = h[:j]
+    end
+    a.host = h
+  end
+  a.path = t
+  ret a
+end
+fn _joined(a Address) str = (a.scheme + ":" if a.scheme != "" else "") + ("//" + (a.user + "@" if a.user != "" else "") + a.host + (":" + a.port if a.port != "" else "") if a.host != "" or a.scheme == "file" else "") + a.path + ("?" + a.query if a.query != null else "") + ("#" + a.part if a.part != null else "")
+fn _good_url(s str) bool
+  for b in s: if b <= 32 or b == '"' or b == '<' or b == '>' or b == '\\' or b == '^' or b == '`' or b == '{' or b == '|' or b == '}' or b >= 127: ret false
+  ret s != ""
+end
+fn _relative(base str, s str) str
+  if find(s, "://") > 0 or base == "": ret s
+  a = _address(base)
+  b = _address(s)
+  b.scheme = a.scheme
+  b.host = a.host
+  b.port = a.port
+  if not starts(b.path, "/")
+    i = find_last(a.path, "/")
+    b.path = (a.path[:i + 1] if i >= 0 else "/") + b.path
+  end
+  ret _joined(b)
+end
+fn _url(k Phone, o Obj, s str) i64
+  a = _address(o.s)
+  switch s
+    case "initWithString:", "initWithString:relativeToURL:"
+      if not _good_url(sarg(k, 0)): ret 0
+      o.s = _relative(oarg(k, 1).s, sarg(k, 0)) if len(s) > 20 and oarg(k, 1) != null else sarg(k, 0)
+      ret o.at
+    case "initFileURLWithPath:", "initFileURLWithPath:isDirectory:"
+      o.s = "file://" + _escaped(sarg(k, 0))
+      ret o.at
+    case "absoluteString", "relativeString", "description": ret string(k, o.s)
+    case "path", "relativePath"
+      p = _unescaped(a.path)
+      ret string(k, p[:len(p) - 1] if len(p) > 1 and ends(p, "/") else p)
+    case "scheme": ret string(k, a.scheme) if a.scheme != "" else 0
+    case "host": ret string(k, a.host) if a.host != "" else 0
+    case "port": ret number_id(k, whole_in(a.port), 'q') if a.port != "" else 0
+    case "query": ret string(k, a.query)
+    case "fragment": ret string(k, a.part)
+    case "user": ret string(k, a.user) if a.user != "" else 0
+    case "lastPathComponent": ret string(k, path_last(_unescaped(a.path)))
+    case "pathExtension": ret string(k, end_of_path(_unescaped(a.path)))
+    case "pathComponents": ret send(k, string(k, _unescaped(a.path)), "pathComponents")
+    case "isFileURL": ret yes(a.scheme == "file")
+    case "absoluteURL", "standardizedURL", "URLByStandardizingPath", "URLByResolvingSymlinksInPath", "filePathURL": ret o.at
+    case "URLByAppendingPathComponent:", "URLByAppendingPathComponent:isDirectory:", "URLByAppendingPathExtension:", "URLByDeletingLastPathComponent", "URLByDeletingPathExtension"
+      p = a.path
+      if s == "URLByAppendingPathExtension:": a.path = p + "." + sarg(k, 0)
+      elif s == "URLByDeletingLastPathComponent": a.path = path_above(p) + ("/" if path_above(p) != "/" else "")
+      elif s == "URLByDeletingPathExtension": a.path = p[:len(p) - len(end_of_path(p)) - 1] if end_of_path(p) != "" else p
+      else: a.path = path_plus(p, _escaped(sarg(k, 0)))
+      ret url_id(k, _joined(a))
+    case "isEqual:": ret yes(oarg(k, 0) != null and oarg(k, 0).s == o.s and isa(oarg(k, 0), "NSURL"))
+    case "hash": ret len(o.s)
+    case "copyWithZone:": ret hold(k, o.at)
+    case "checkResourceIsReachableAndReturnError:": ret yes(about_file(k, path_of_url(k, o.at)) != null)
+    case "getResourceValue:forKey:error:"
+      w = about_file(k, path_of_url(k, o.at))
+      if w == null: ret 0
+      n = sarg(k, 1)
+      if arg(k, 0) != 0: put_id(k, arg(k, 0), number_id(k, w[1], 'q') if find(n, "Size") >= 0 else number_id(k, w[0], 'B') if find(n, "Directory") >= 0 else date_id(k, float(w[2] - YEAR_2001) / 1000.0) if find(n, "Date") >= 0 else 0)
+      ret 1
+    case "setResourceValue:forKey:error:", "startAccessingSecurityScopedResource": ret 1
+    case "stopAccessingSecurityScopedResource": ret 0
+    case "fileSystemRepresentation": ret send(k, string(k, _unescaped(a.path)), "UTF8String")
+  end
+  ret miss(k)
+end
+fn _url_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "URLWithString:": ret url_id(k, sarg(k, 0)) if _good_url(sarg(k, 0)) else 0
+    case "URLWithString:relativeToURL:": ret url_id(k, _relative(oarg(k, 1).s if arg(k, 1) != 0 else "", sarg(k, 0)))
+    case "fileURLWithPath:", "fileURLWithPath:isDirectory:": ret _file_url(k, sarg(k, 0))
+  end
+  ret miss(k)
+end
+fn _url_parts(k Phone, o Obj, s str) i64         # NSURLComponents: the text is taken apart and put together every time
+  a = _address(o.s)
+  switch s
+    case "initWithString:", "initWithURL:resolvingAgainstBaseURL:"
+      o.s = oarg(k, 0).s if arg(k, 0) != 0 else ""
+      ret o.at
+    case "init": ret o.at
+    case "URL": ret url_id(k, o.s) if _good_url(o.s) else 0
+    case "string": ret string(k, o.s)
+    case "scheme": ret string(k, a.scheme)
+    case "host": ret string(k, a.host)
+    case "path", "percentEncodedPath": ret string(k, _unescaped(a.path))
+    case "query", "percentEncodedQuery": ret string(k, a.query)
+    case "fragment": ret string(k, a.part)
+    case "port": ret number_id(k, whole_in(a.port), 'q') if a.port != "" else 0
+    case "queryItems"
+      if a.query == null: ret 0
+      l = new i64[0]
+      for p in split(a.query, "&")
+        i = find(p, "=")
+        q = make(k, "NSURLQueryItem")
+        q.s = _unescaped(p[:i] if i >= 0 else p)
+        if i >= 0: keep(k, q, "value", string(k, _unescaped(p[i + 1:])))
+        push(l, give(k, q))
+      end
+      ret list_id(k, l)
+    case "setQueryItems:"
+      a.query = join([_escaped_part(obj_of(k, x).s) + ("=" + _escaped_part(text_of_id(k, kept(obj_of(k, x), "value"))) if kept(obj_of(k, x), "value") != 0 else "") for x in items(k, arg(k, 0))], "&") if arg(k, 0) != 0 else null
+    case "setScheme:": a.scheme = sarg(k, 0)
+    case "setHost:": a.host = sarg(k, 0)
+    case "setPath:": a.path = _escaped(sarg(k, 0))
+    case "setPercentEncodedPath:": a.path = sarg(k, 0)
+    case "setQuery:": a.query = replace(sarg(k, 0), " ", "%20") if arg(k, 0) != 0 else null
+    case "setPercentEncodedQuery:": a.query = sarg(k, 0)
+    case "setFragment:": a.part = sarg(k, 0)
+    case "setPort:": a.port = number_words(oarg(k, 0)) if arg(k, 0) != 0 else ""
+    else: ret miss(k)
+  end
+  o.s = _joined(a)
+  ret 0
+end
+fn _escaped_part(s str) str = replace(replace(replace(_escaped(s), "&", "%26"), "=", "%3D"), "+", "%2B")
+fn _url_parts_plain(k Phone, c OClass, s str) i64
+  if s != "componentsWithString:" and s != "componentsWithURL:resolvingAgainstBaseURL:": ret miss(k)
+  o = make(k, "NSURLComponents")
+  o.s = oarg(k, 0).s if arg(k, 0) != 0 else ""
+  ret give(k, o)
+end
+fn _query_item(k Phone, o Obj, s str) i64
+  switch s
+    case "name": ret string(k, o.s)
+    case "value": ret kept(o, s)
+    case "initWithName:value:"
+      o.s = sarg(k, 0)
+      keep(k, o, "value", arg(k, 1))
+      ret o.at
+  end
+  ret miss(k)
+end
+fn _query_item_plain(k Phone, c OClass, s str) i64 = send(k, give(k, make(k, "NSURLQueryItem")), "initWithName:value:", [arg(k, 0), arg(k, 1)]) if s == "queryItemWithName:value:" else miss(k)
+
+# There is no network for programs: whoever asks hears that the computer is offline.
+fn _offline(k Phone) i64 = make_error(k, "NSURLErrorDomain", -1009, "The Internet connection appears to be offline.")
+fn _session(k Phone, o Obj, s str) i64
+  if find(s, "TaskWithRequest:") >= 0 or find(s, "TaskWithURL:") >= 0 or starts(s, "uploadTask")
+    t = make(k, "NSURLSessionDataTask")
+    r = obj_of(k, arg(k, 0))
+    keep(k, t, "originalRequest", arg(k, 0))
+    if ends(s, "completionHandler:"): keep(k, t, "handler", copy_block(k, arg(k, 1 if s[0] != 'u' else 2)))
+    ret give(k, t)
+  end
+  switch s
+    case "configuration", "delegate": ret kept(o, s)
+    case "invalidateAndCancel", "finishTasksAndInvalidate": ret 0
+  end
+  ret miss(k)
+end
+fn _session_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "sharedSession": ret one_of(k, "NSURLSession")
+    case "sessionWithConfiguration:", "sessionWithConfiguration:delegate:delegateQueue:"
+      o = make(k, "NSURLSession")
+      keep(k, o, "configuration", arg(k, 0))
+      if len(s) > 30: keep(k, o, "delegate", arg(k, 1))
+      ret give(k, o)
+  end
+  ret miss(k)
+end
+fn _task(k Phone, o Obj, s str) i64
+  switch s
+    case "resume"
+      if kept(o, "handler") != 0 and o.kind == 0
+        o.kind = 1
+        p = post_act(k, 150, _task_failed)
+        p.what = hold(k, o.at)
+      end
+      ret 0
+    case "cancel", "suspend"
+      o.kind = 2
+      ret 0
+    case "state": ret o.kind
+    case "originalRequest", "currentRequest": ret kept(o, "originalRequest")
+  end
+  ret miss(k)
+end
+fn _task_failed(k Phone, p Post)
+  o = obj_of(k, p.what)
+  if o.kind == 1: call_block(k, kept(o, "handler"), [i64(0), i64(0), _offline(k)])
+  o.kind = 3
+end
+fn _connection_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "sendAsynchronousRequest:queue:completionHandler:"
+      o = make(k, "NSURLSessionDataTask")
+      keep(k, o, "handler", copy_block(k, arg(k, 2)))
+      o.kind = 1
+      p = post_act(k, 150, _task_failed)
+      p.what = o.at
+      ret 0
+    case "sendSynchronousRequest:returningResponse:error:"
+      if arg(k, 2) != 0: put_id(k, arg(k, 2), _offline(k))
+      ret 0
+    case "canHandleRequest:": ret 1
+  end
+  ret miss(k)
+end
+fn _request(k Phone, o Obj, s str) i64
+  switch s
+    case "initWithURL:", "initWithURL:cachePolicy:timeoutInterval:"
+      keep(k, o, "URL", arg(k, 0))
+      ret o.at
+    case "setValue:forHTTPHeaderField:", "addValue:forHTTPHeaderField:"
+      if kept(o, "allHTTPHeaderFields") == 0: keep(k, o, "allHTTPHeaderFields", give(k, new_table(k)))
+      if arg(k, 0) != 0: table_put(k, obj_of(k, kept(o, "allHTTPHeaderFields")), arg(k, 1), arg(k, 0))
+      ret 0
+    case "valueForHTTPHeaderField:": ret table_get(k, obj_of(k, kept(o, "allHTTPHeaderFields")), arg(k, 0))
+    case "HTTPMethod": ret kept(o, s) if kept(o, s) != 0 else string(k, "GET")
+    case "URL": ret kept(o, s)
+  end
+  ret miss(k)
+end
+fn _request_plain(k Phone, c OClass, s str) i64
+  if s != "requestWithURL:" and s != "requestWithURL:cachePolicy:timeoutInterval:": ret miss(k)
+  o = new_obj(k, c)
+  keep(k, o, "URL", arg(k, 0))
+  ret give(k, o)
+end
+
+# --- errors and exceptions ---
+fn _error(k Phone, o Obj, s str) i64
+  switch s
+    case "initWithDomain:code:userInfo:"
+      o.s = sarg(k, 0)
+      o.n = arg(k, 1)
+      keep(k, o, "userInfo", arg(k, 2))
+      ret o.at
+    case "domain": ret string(k, o.s)
+    case "code": ret o.n
+    case "userInfo": ret kept(o, s) if kept(o, s) != 0 else give(k, new_table(k, "NSDictionary"))
+    case "localizedDescription", "localizedFailureReason", "localizedRecoverySuggestion"
+      v = text_get(k, obj_of(k, kept(o, "userInfo")), "NSL" + s[1:])
+      ret v if v != 0 or s != "localizedDescription" else string(k, f"The operation couldn’t be completed. ({o.s} error {o.n}.)")
+    case "description"
+      v = text_get(k, obj_of(k, kept(o, "userInfo")), "NSLocalizedDescription")
+      u = obj_of(k, kept(o, "userInfo"))
+      ret string(k, f"Error Domain={o.s} Code={o.n} \"{describe(k, v)}\"" + (" UserInfo={" + join([describe(k, x) + "=" + describe(k, u.table.values[i]) for i, x in u.table.keys], ", ") + "}" if u != null and u.table != null else ""))
+  end
+  ret miss(k)
+end
+fn _error_plain(k Phone, c OClass, s str) i64 = send(k, give(k, make(k, "NSError")), "initWithDomain:code:userInfo:", [arg(k, 0), arg(k, 1), arg(k, 2)]) if s == "errorWithDomain:code:userInfo:" else miss(k)
+fn _exception(k Phone, o Obj, s str) i64
+  switch s
+    case "name", "userInfo": ret kept(o, s)
+    case "reason", "description": ret string(k, o.s)
+    case "initWithName:reason:userInfo:"
+      keep(k, o, "name", arg(k, 0))
+      o.s = sarg(k, 1)
+      keep(k, o, "userInfo", arg(k, 2))
+      ret o.at
+    case "raise"
+      k.thrown = hold(k, o.at)
+      ret 0
+    case "callStackSymbols", "callStackReturnAddresses": ret strings_id(k, new str[0])
+  end
+  ret miss(k)
+end
+fn _exception_plain(k Phone, c OClass, s str) i64
+  o = make(k, "NSException")
+  keep(k, o, "name", arg(k, 0))
+  switch s
+    case "exceptionWithName:reason:userInfo:"
+      o.s = sarg(k, 1)
+      keep(k, o, "userInfo", arg(k, 2))
+      ret give(k, o)
+    case "raise:format:", "raise:format:arguments:"
+      o.s = formatted(k, sarg(k, 1), px(k, 31) if s == "raise:format:" else arg(k, 2))
+      k.thrown = o.at
+      ret 0
+  end
+  ret miss(k)
+end
+fn _assertion(k Phone, o Obj, s str) i64         # NSAssert
+  if s == "handleFailureInMethod:object:file:lineNumber:description:": raise(k, "NSInternalInconsistencyException", formatted(k, sarg(k, 4), px(k, 31)))
+  elif s == "handleFailureInFunction:file:lineNumber:description:": raise(k, "NSInternalInconsistencyException", formatted(k, sarg(k, 3), px(k, 31)))
+  else: ret miss(k)
+  ret 0
+end
+
+# --- JSON ---
+fn _json_quote(t Text, s str)
+  t.add_byte('"')
+  for b in s
+    if b == '"' or b == '\\' or b == '/'
+      t.add_byte('\\')
+      t.add_byte(b)
+    elif b == 10: t.add("\\n")
+    elif b == 13: t.add("\\r")
+    elif b == 9: t.add("\\t")
+    elif b < 32: t.add("\\u" + pad_zeros(digits_of(b, 16, false), 4))
+    else: t.add_byte(b)
+  end
+  t.add_byte('"')
+end
+fn _json_write(t Text, j Json, nice bool, depth, sorted_ bool)
+  switch j.kind
+    case JNULL: t.add("null")
+    case JBOOL: t.add("true" if j.num != 0.0 else "false")
+    case JNUM: t.add(str(i64(j.num)) if j.num == floor(j.num) and abs(j.num) < 9.0e15 else shortest_text(j.num))
+    case JSTR: _json_quote(t, j.text)
+    case JARR, JOBJ
+      open_ = "[" if j.kind == JARR else "{"
+      t.add(open_)
+      order = [i for i in len(j.items)]
+      if sorted_ and j.kind == JOBJ
+        for i in 1..len(order)
+          x = order[i]
+          q = i
+          while q > 0
+            if compare(j.keys[order[q - 1]], j.keys[x]) <= 0: break
+            order[q] = order[q - 1]
+            q -= 1
+          end
+          order[q] = x
+        end
+      end
+      for n, i in order
+        if n > 0: t.add(",")
+        if nice: t.add("\n" + times("  ", depth + 1))
+        if j.kind == JOBJ
+          _json_quote(t, j.keys[i])
+          t.add(" : " if nice else ":")
+        end
+        _json_write(t, j.items[i], nice, depth + 1, sorted_)
+      end
+      if nice: t.add("\n" + ("" if len(order) > 0 else "\n") + times("  ", depth))
+      t.add("]" if j.kind == JARR else "}")
+  end
+end
+fn _only_json(j Json) bool                       # no bytes and dates
+  if j == null or j.kind == PDATA or j.kind == PDATE: ret false
+  if j.kind == JNUM: if j.num - j.num != 0.0: ret false
+  if j.items != null: for x in j.items: if not _only_json(x): ret false
+  ret true
+end
+fn _json_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "JSONObjectWithData:options:error:"
+      q = oarg(k, 0)
+      if q == null
+        raise(k, "NSInvalidArgumentException", "data parameter is nil")
+        ret 0
+      end
+      j = json_parse(data_text(k, q))
+      if j == null or iarg(k, 1) & 4 == 0 and j.kind != JOBJ and j.kind != JARR
+        set_error(k, arg(k, 2), "NSCocoaErrorDomain", 3840, "The data couldn’t be read because it isn’t in the correct format.")
+        ret 0
+      end
+      ret id_of_json(k, j)
+    case "dataWithJSONObject:options:error:"
+      j = json_of_id(k, arg(k, 0))
+      if not _only_json(j) or j.kind != JOBJ and j.kind != JARR
+        raise(k, "NSInvalidArgumentException", "Invalid type in JSON write")
+        ret 0
+      end
+      t = new_text()
+      _json_write(t, j, iarg(k, 1) & 1 != 0, 0, iarg(k, 1) & 2 != 0)
+      ret data_id(k, t.text_str() if iarg(k, 1) & 8 == 0 else replace(t.text_str(), "\\/", "/"))
+    case "isValidJSONObject:"
+      j = json_of_id(k, arg(k, 0))
+      ret yes(_only_json(j) and (j.kind == JOBJ or j.kind == JARR))
+  end
+  ret miss(k)
+end
+fn _plists(k Phone, c OClass, s str) i64         # NSPropertyListSerialization
+  switch s
+    case "propertyListWithData:options:format:error:", "propertyListFromData:mutabilityOption:format:errorDescription:"
+      j = read_plist(data_text(k, oarg(k, 0)))
+      if j == null: file_error(k, arg(k, 3), 3840)
+      ret id_of_json(k, j)
+    case "dataWithPropertyList:format:options:error:": ret data_id(k, plist_text(json_of_id(k, arg(k, 0))))
+  end
+  ret miss(k)
+end
+
+# --- patterns ---
+fn _regex_of(k Phone, o Obj) Regex
+  if o.own == null
+    r = regex(o.s, o.kind & 1 | (8 if o.kind & 16 != 0 else 0) | (32 if o.kind & 8 != 0 else 0))
+    o.own = _regex_ptr(r)
+  end
+  let r Regex = view(o.own)
+  ret r
+end
+fn _regex_ptr(r Regex) ptr = r
+fn _found_in(k Phone, r Regex, s str, from, to, most) i64[]      # NSTextCheckingResults
+  l = new i64[0]
+  i = from
+  while i <= to and len(l) < most
+    m = look(r, s, i)
+    if m == null: break
+    if m[1] > to: break
+    q = make(k, "NSTextCheckingResult")
+    q.raw = new i64[0]
+    for g in len(m) / 2
+      push(q.raw, units_of_text(s[:m[g * 2]]) if m[g * 2] >= 0 else NOT_FOUND)
+      push(q.raw, units_of_text(s[m[g * 2]:m[g * 2 + 1]]) if m[g * 2] >= 0 else 0)
+    end
+    push(l, give(k, q))
+    i = m[1] if m[1] > m[0] else m[1] + 1
+  end
+  ret l
+end
+fn _expression(k Phone, o Obj, s str) i64
+  switch s
+    case "initWithPattern:options:error:"
+      o.s = sarg(k, 0)
+      o.kind = iarg(k, 1)
+      if regex(o.s, 0).bad != ""
+        set_error(k, arg(k, 2), "NSCocoaErrorDomain", 2048, f"The value “{o.s}” is invalid.")
+        ret 0
+      end
+      ret o.at
+    case "pattern": ret string(k, o.s)
+    case "options": ret o.kind
+    case "numberOfCaptureGroups": ret _regex_of(k, o).groups
+  end
+  t = oarg(k, 0)
+  if t == null: ret 0
+  i = iarg(k, 2)
+  from = byte_place(t.s, i)
+  to = byte_place(t.s, i + iarg(k, 3))
+  r = _regex_of(k, o)
+  switch s
+    case "matchesInString:options:range:": ret list_id(k, _found_in(k, r, t.s, from, to, 1000000))
+    case "numberOfMatchesInString:options:range:": ret len(_found_in(k, r, t.s, from, to, 1000000))
+    case "firstMatchInString:options:range:", "rangeOfFirstMatchInString:options:range:"
+      l = _found_in(k, r, t.s, from, to, 1)
+      if s[0] == 'f': ret l[0] if len(l) > 0 else 0
+      ret span_back(k, obj_of(k, l[0]).raw[0], obj_of(k, l[0]).raw[1]) if len(l) > 0 else span_back(k, NOT_FOUND, 0)
+    case "enumerateMatchesInString:options:range:usingBlock:"
+      stop_ = new_piece(k, 16)
+      for x in _found_in(k, r, t.s, from, to, 1000000)
+        call_block(k, arg(k, 4), [x, i64(0), stop_])
+        if at(k.arm, stop_)[0] != 0 or k.thrown != 0: break
+      end
+      drop_piece(k, stop_)
+      ret 0
+    case "stringByReplacingMatchesInString:options:range:withTemplate:", "replaceMatchesInString:options:range:withTemplate:"
+      out = t.s[:from]
+      at_ = from
+      n = 0
+      while at_ <= to
+        m = look(r, t.s, at_)
+        if m == null: break
+        if m[1] > to: break
+        out = out + t.s[at_:m[0]] + with_groups(sarg(k, 4), t.s, m)
+        n += 1
+        if m[1] == m[0] and m[0] < len(t.s): out = out + t.s[m[0]:m[0] + 1]
+        at_ = m[1] if m[1] > m[0] else m[1] + 1
+      end
+      out = out + t.s[min(at_, len(t.s)):]
+      if s[0] == 's': ret string(k, out)
+      t.s = out
+      t.n = -1
+      ret n
+  end
+  ret miss(k)
+end
+fn _expression_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "regularExpressionWithPattern:options:error:": ret send(k, give(k, make(k, "NSRegularExpression")), "initWithPattern:options:error:", [arg(k, 0), arg(k, 1), arg(k, 2)])
+    case "escapedPatternForString:", "escapedTemplateForString:"
+      t = new_text()
+      for b in sarg(k, 0)
+        if find("\\*?+[](){}^$|./" if s == "escapedPatternForString:" else "\\$", letter_text(b)) >= 0 and b < 128: t.add_byte('\\')
+        t.add_byte(b)
+      end
+      ret string(k, t.text_str())
+  end
+  ret miss(k)
+end
+fn _match(k Phone, o Obj, s str) i64
+  switch s
+    case "range": ret span_back(k, o.raw[0], o.raw[1])
+    case "rangeAtIndex:": ret span_back(k, o.raw[iarg(k, 0) * 2], o.raw[iarg(k, 0) * 2 + 1])
+    case "numberOfRanges": ret len(o.raw) / 2
+    case "resultType": ret 1024
+  end
+  ret miss(k)
+end
+
+# --- conditions: NSPredicate ---
+struct Test
+  op str                                         # and or not, == < contains ..., value key self
+  a Test
+  b Test
+  s str
+  v i64                                          # a value
+  small bool                                     # [c]
+end
+struct Tests_
+  s str
+  at i32
+  k Phone
+  values i64[]                                   # for %@ one after the other
+  list i64                                       # or from here in the memory of the program
+end
+fn _word_next(r Tests_) str                      # looks only
+  i = r.at
+  while i < len(r.s) and r.s[i] <= 32: i += 1
+  r.at = i
+  if i >= len(r.s): ret ""
+  c = int(r.s[i])
+  j = i
+  if c == '"' or c == '\''
+    j += 1
+    while j < len(r.s) and r.s[j] != c: j += 2 if r.s[j] == '\\' else 1
+    ret r.s[i:min(j + 1, len(r.s))]
+  end
+  if c == '%': ret r.s[i:i + 2] if i + 2 >= len(r.s) or r.s[i + 1] != 'l' else r.s[i:i + 3]
+  while j < len(r.s) and (_name_letter(r.s[j]) or j > i and r.s[j] == '.' or j == i and r.s[j] == '-' and j + 1 < len(r.s) and r.s[j + 1] >= '0' and r.s[j + 1] <= '9'): j += 1
+  if j > i: ret r.s[i:j]
+  for w in ["==", "!=", "<=", ">=", "=<", "=>", "<>", "&&", "||"]: if starts_at(r.s, w, i): ret w
+  ret r.s[i:i + 1]
+end
+fn _name_letter(b) bool = b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_' or b == '@' or b == '$' or b >= 128
+fn _word_take(r Tests_) str
+  w = _word_next(r)
+  r.at += len(w)
+  ret w
+end
+fn _test_or(r Tests_) Test
+  a = _test_and(r)
+  while upper(_word_next(r)) == "OR" or _word_next(r) == "||"
+    _word_take(r)
+    a = Test("or", a, _test_and(r), "", 0, false)
+  end
+  ret a
+end
+fn _test_and(r Tests_) Test
+  a = _test_not(r)
+  while upper(_word_next(r)) == "AND" or _word_next(r) == "&&"
+    _word_take(r)
+    a = Test("and", a, _test_not(r), "", 0, false)
+  end
+  ret a
+end
+fn _test_not(r Tests_) Test
+  w = _word_next(r)
+  if upper(w) == "NOT" or w == "!"
+    _word_take(r)
+    ret Test("not", _test_not(r), null, "", 0, false)
+  end
+  if w == "("
+    _word_take(r)
+    a = _test_or(r)
+    _word_take(r)
+    ret a
+  end
+  if upper(w) == "TRUEPREDICATE" or upper(w) == "FALSEPREDICATE"
+    _word_take(r)
+    ret Test("true" if upper(w)[0] == 'T' else "false", null, null, "", 0, false)
+  end
+  a = _test_value(r)
+  op = upper(_word_take(r))
+  small = false
+  if _word_next(r) == "["
+    _word_take(r)
+    small = find(lower(_word_take(r)), "c") >= 0
+    _word_take(r)
+  end
+  if op == "=": op = "=="
+  if op == "<>": op = "!="
+  if op == "=<": op = "<="
+  if op == "=>": op = ">="
+  ret Test(op, a, _test_value(r), "", 0, small)
+end
+fn _next_value(r Tests_, form str) i64
+  k = r.k
+  if r.values != null
+    if r.at < 0 or len(r.values) == 0: ret 0
+    v = r.values[0]
+    r.values = r.values[1:]
+    ret v
+  end
+  v = get_id(k, r.list)
+  r.list += 8
+  c = form[len(form) - 1]
+  ret v if c == '@' or c == 'K' else number_real(k, bits_real(v), 'd') if c == 'f' or c == 'g' else number_id(k, int(v) if len(form) == 2 and c != 'u' else v, 'q')
+end
+fn _test_value(r Tests_) Test
+  k = r.k
+  w = _word_take(r)
+  if w == "": ret Test("value", null, null, "", 0, false)
+  if w[0] == '"' or w[0] == '\'': ret Test("value", null, null, "", hold(k, string(k, w[1:len(w) - 1])), false)
+  if w == "%K": ret Test("key", null, null, text_of_id(k, _next_value(r, w)), 0, false)
+  if w[0] == '%': ret Test("value", null, null, "", hold(k, _next_value(r, w)), false)
+  if w[0] >= '0' and w[0] <= '9' or w[0] == '-': ret Test("value", null, null, "", hold(k, number_real(k, real_in(w), 'd') if find(w, ".") >= 0 else number_id(k, whole_in(w), 'q')), false)
+  if w == "{"
+    l = new_list(k, new i64[0], "NSMutableArray")
+    while _word_next(r) != "}" and _word_next(r) != ""
+      if _word_next(r) == ",": _word_take(r)
+      else: push(l.list, hold(k, _test_value(r).v))
+    end
+    _word_take(r)
+    ret Test("value", null, null, "", l.at, false)
+  end
+  switch upper(w)
+    case "YES", "TRUE": ret Test("value", null, null, "", hold(k, number_id(k, 1, 'B')), false)
+    case "NO", "FALSE": ret Test("value", null, null, "", hold(k, number_id(k, 0, 'B')), false)
+    case "NIL", "NULL": ret Test("value", null, null, "", 0, false)
+    case "SELF": ret Test("self", null, null, "", 0, false)
+    case "ANY", "SOME": ret _test_value(r)
+  end
+  if starts(w, "SELF."): w = w[5:]
+  ret Test("key", null, null, w, 0, false)
+end
+fn _value_in(k Phone, t Test, x i64) i64 = t.v if t.op == "value" else x if t.op == "self" else send(k, x, "valueForKeyPath:", [string(k, t.s)])
+fn _holds(k Phone, t Test, x i64) bool
+  switch t.op
+    case "true": ret true
+    case "false": ret false
+    case "and": ret _holds(k, t.a, x) and _holds(k, t.b, x)
+    case "or": ret _holds(k, t.a, x) or _holds(k, t.b, x)
+    case "not": ret not _holds(k, t.a, x)
+  end
+  a = _value_in(k, t.a, x)
+  b = _value_in(k, t.b, x)
+  p = obj_of(k, a)
+  q = obj_of(k, b)
+  if t.op == "IN": ret place_in(k, items(k, b), a) >= 0 if not isa(q, "NSString") else find(q.s, text_of_id(k, a)) >= 0
+  if t.op == "BETWEEN"
+    l = items(k, b)
+    ret len(l) == 2 and real_of(p) >= real_of(obj_of(k, l[0])) and real_of(p) <= real_of(obj_of(k, l[1]))
+  end
+  if isa(p, "NSString") and isa(q, "NSString")
+    s = lower(p.s) if t.small else p.s
+    u = lower(q.s) if t.small else q.s
+    switch t.op
+      case "==": ret s == u
+      case "!=": ret s != u
+      case "<": ret compare(s, u) < 0
+      case ">": ret compare(s, u) > 0
+      case "<=": ret compare(s, u) <= 0
+      case ">=": ret compare(s, u) >= 0
+      case "CONTAINS": ret find(s, u) >= 0
+      case "BEGINSWITH": ret starts(s, u)
+      case "ENDSWITH": ret ends(s, u)
+      case "LIKE", "MATCHES"
+        r = regex(replace(replace(u, "*", ".*"), "?", ".") if t.op == "LIKE" else u, 0)
+        ret match_at(r, s, 0, true) != null
+    end
+    ret false
+  end
+  if t.op == "CONTAINS": ret place_in(k, items(k, a), b) >= 0
+  if t.op == "==": ret same(k, a, b)
+  if t.op == "!=": ret not same(k, a, b)
+  if p == null or q == null: ret false
+  c = int(send(k, a, "compare:", [b]))
+  ret c < 0 if t.op == "<" else c > 0 if t.op == ">" else c <= 0 if t.op == "<=" else c >= 0
+end
+fn _test_ptr(t Test) ptr = t
+fn passes(k Phone, pred i64, x i64) bool
+  o = obj_of(k, pred)
+  if o == null: ret true
+  if kept(o, "block") != 0: ret call_block(k, kept(o, "block"), [x, i64(0)]) & 255 != 0
+  if o.list != null                              # NSCompoundPredicate: kind 0 not, 1 and, 2 or
+    if o.kind == 0: ret not passes(k, o.list[0], x)
+    for q in o.list: if passes(k, q, x) != (o.kind == 1): ret o.kind != 1
+    ret o.kind == 1
+  end
+  if o.own == null: ret true
+  let t Test = view(o.own)
+  ret _holds(k, t, x)
+end
+fn _predicate(k Phone, o Obj, s str) i64
+  switch s
+    case "evaluateWithObject:", "evaluateWithObject:substitutionVariables:": ret yes(passes(k, o.at, arg(k, 0)))
+    case "predicateFormat", "description": ret string(k, o.s)
+  end
+  ret miss(k)
+end
+fn _predicate_plain(k Phone, c OClass, s str) i64
+  o = make(k, "NSPredicate")
+  give(k, o)
+  switch s
+    case "predicateWithBlock:": keep(k, o, "block", copy_block(k, arg(k, 0)))
+    case "predicateWithFormat:", "predicateWithFormat:argumentArray:", "predicateWithFormat:arguments:"
+      o.s = sarg(k, 0)
+      r = Tests_(o.s, 0, k, items(k, arg(k, 1))[:] if ends(s, "Array:") else null, px(k, 31) if s == "predicateWithFormat:" else arg(k, 1))
+      o.own = _test_ptr(_test_or(r))
+    case "predicateWithValue:": o.own = _test_ptr(Test("true" if arg(k, 0) & 255 != 0 else "false", null, null, "", 0, false))
+    case "andPredicateWithSubpredicates:", "orPredicateWithSubpredicates:", "notPredicateWithSubpredicate:"
+      o.kind = 1 if s[0] == 'a' else 2 if s[0] == 'o' else 0
+      o.list = [hold(k, x) for x in ([arg(k, 0)] if o.kind == 0 else items(k, arg(k, 0)))]
+    else: ret miss(k)
+  end
+  ret o.at
+end
+fn _sorter(k Phone, o Obj, s str) i64            # NSSortDescriptor
+  switch s
+    case "initWithKey:ascending:", "initWithKey:ascending:selector:", "initWithKey:ascending:comparator:"
+      o.s = sarg(k, 0)
+      o.kind = iarg(k, 1) & 1
+      if ends(s, "selector:") and arg(k, 2) != 0
+        o.x = 1.0
+        keep(k, o, "sel", string(k, c_text(k, arg(k, 2))))
+      end
+      if ends(s, "comparator:"): keep(k, o, "block", copy_block(k, arg(k, 2)))
+      ret o.at
+    case "key": ret string(k, o.s)
+    case "ascending": ret o.kind
+    case "reversedSortDescriptor"
+      q = make(k, "NSSortDescriptor")
+      q.s = o.s
+      q.kind = 1 - o.kind
+      q.x = o.x
+      keep(k, q, "sel", kept(o, "sel"))
+      keep(k, q, "block", kept(o, "block"))
+      ret give(k, q)
+    case "compareObject:toObject:"
+      a = send(k, arg(k, 0), "valueForKeyPath:", [string(k, o.s)])
+      r = send(k, a, "compare:", [send(k, arg(k, 1), "valueForKeyPath:", [string(k, o.s)])])
+      ret r if o.kind == 1 else -r
+  end
+  ret miss(k)
+end
+fn _sorter_plain(k Phone, c OClass, s str) i64 = send(k, give(k, make(k, "NSSortDescriptor")), "initWithKey:" + s[22:], [arg(k, 0), arg(k, 1), arg(k, 2)]) if starts(s, "sortDescriptorWithKey:") else miss(k)
+
+# --- texts with looks: NSAttributedString. raw: where every run begins (units), list: its attributes, a table for each ---
+fn runs_of(k Phone, o Obj)
+  if o.list == null or len(o.list) == 0
+    o.list = [new_table(k).at]
+    o.raw = [i64(0)]
+  end
+end
+fn _run_at(o Obj, i i64) i32
+  n = len(o.raw) - 1
+  while n > 0 and o.raw[n] > i: n -= 1
+  ret n
+end
+fn _cut_run(k Phone, o Obj, i i64)               # a run begins at i
+  if i <= 0 or i >= units(o): ret
+  n = _run_at(o, i)
+  if o.raw[n] == i: ret
+  d = send(k, o.list[n], "mutableCopy")
+  o.raw = o.raw[:n + 1] + [i] + o.raw[n + 1:]
+  o.list = o.list[:n + 1] + [d] + o.list[n + 1:]
+end
+fn new_runs(k Phone, name str, s str, attributes i64) Obj
+  o = make(k, name)
+  o.s = s
+  o.n = -1
+  d = new_table(k)
+  a = obj_of(k, attributes)
+  if a != null: for i, x in a.table.keys: table_put(k, d, x, a.table.values[i])
+  o.list = [d.at]
+  o.raw = [i64(0)]
+  ret o
+end
+fn _part_of_runs(k Phone, o Obj, from i64, to i64, name str) Obj
+  q = make(k, name)
+  q.s = piece(o, int(from), int(to))
+  q.n = -1
+  q.list = new i64[0]
+  q.raw = new i64[0]
+  for n in len(o.raw)
+    a = max(o.raw[n], from)
+    b = min(o.raw[n + 1] if n + 1 < len(o.raw) else i64(units(o)), to)
+    if a < b or from == to and n == _run_at(o, from)
+      push(q.raw, a - from)
+      push(q.list, send(k, o.list[n], "mutableCopy"))
+    end
+  end
+  runs_of(k, q)
+  ret q
+end
+fn _join_runs(k Phone, a Obj, b Obj)             # puts b behind a
+  n = units(a)
+  if b.s == "": ret
+  if n == 0
+    for x in a.list: drop(k, x)
+    a.list = new i64[0]
+    a.raw = new i64[0]
+  end
+  for i, x in b.list
+    push(a.raw, b.raw[i] + n)
+    push(a.list, send(k, x, "mutableCopy"))
+  end
+  a.s = a.s + b.s
+  a.n = -1
+end
+fn _attributed(k Phone, o Obj, s str) i64
+  runs_of(k, o)
+  switch s
+    case "init": ret o.at
+    case "initWithString:", "initWithString:attributes:", "initWithAttributedString:"
+      q = _part_of_runs(k, oarg(k, 0), 0, units(oarg(k, 0)), "NSObject") if s == "initWithAttributedString:" and arg(k, 0) != 0 else new_runs(k, "NSObject", sarg(k, 0), arg(k, 1) if len(s) > 20 else 0)
+      for x in o.list: drop(k, x)
+      o.s = q.s
+      o.n = -1
+      o.list = q.list
+      o.raw = q.raw
+      q.list = null
+      drop(k, q.at)
+      ret o.at
+    case "string", "mutableString": ret string(k, o.s)
+    case "length": ret units(o)
+    case "attributesAtIndex:effectiveRange:", "attributesAtIndex:longestEffectiveRange:inRange:", "attribute:atIndex:effectiveRange:", "attribute:atIndex:longestEffectiveRange:inRange:"
+      one = s[9] == ':'
+      i = arg(k, 1 if one else 0)
+      if i >= units(o)
+        raise(k, "NSRangeException", "NSMutableRLEArray objectAtIndex:effectiveRange:: Out of bounds")
+        ret 0
+      end
+      n = _run_at(o, i)
+      a = arg(k, 2 if one else 1)
+      if a != 0
+        put_id(k, a, o.raw[n])
+        put_id(k, a + 8, (o.raw[n + 1] if n + 1 < len(o.raw) else units(o)) - o.raw[n])
+      end
+      ret table_get(k, obj_of(k, o.list[n]), arg(k, 0)) if one else o.list[n]
+    case "enumerateAttribute:inRange:options:usingBlock:", "enumerateAttributesInRange:options:usingBlock:"
+      one = s[18] == ':'
+      from = arg(k, 1 if one else 0)
+      to = from + arg(k, 2 if one else 1)
+      b = arg(k, 4 if one else 3)
+      stop_ = new_piece(k, 16)
+      n = _run_at(o, from)
+      while n < len(o.raw) and o.raw[n] < to
+        a = max(o.raw[n], from)
+        e = n + 1
+        v = table_get(k, obj_of(k, o.list[n]), arg(k, 0)) if one else o.list[n]
+        while one and e < len(o.raw) and table_get(k, obj_of(k, o.list[e]), arg(k, 0)) == v: e += 1
+        z = min(o.raw[e] if e < len(o.raw) else i64(units(o)), to)
+        call_block(k, b, [v, a, z - a, stop_])
+        if at(k.arm, stop_)[0] != 0 or k.thrown != 0: break
+        n = e
+      end
+      drop_piece(k, stop_)
+      ret 0
+    case "attributedSubstringFromRange:": ret give(k, _part_of_runs(k, o, arg(k, 0), arg(k, 0) + arg(k, 1), "NSAttributedString"))
+    case "copyWithZone:", "mutableCopyWithZone:": ret _part_of_runs(k, o, 0, units(o), "NSMutableAttributedString" if s[0] == 'm' else "NSAttributedString").at
+    case "isEqualToAttributedString:", "isEqual:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      if not isa(q, "NSAttributedString") or q.s != o.s: ret 0
+      runs_of(k, q)
+      if str(q.raw) != str(o.raw): ret 0
+      for i, x in o.list: if not same(k, x, q.list[i]): ret 0
+      ret 1
+    case "description": ret string(k, join([piece(o, int(o.raw[i]), int(o.raw[i + 1]) if i + 1 < len(o.raw) else units(o)) + words_of(k, x, 0) for i, x in o.list], ""))
+    # what can be changed
+    case "beginEditing", "endEditing", "fixAttributesInRange:": ret 0
+    case "addAttribute:value:range:", "addAttributes:range:", "setAttributes:range:", "removeAttribute:range:"
+      i = 2 if s == "addAttribute:value:range:" else 1
+      from = arg(k, i)
+      to = from + arg(k, i + 1)
+      if to > units(o)
+        raise(k, "NSRangeException", "NSMutableRLEArray replaceObjectsInRange:withObject:length:: Out of bounds")
+        ret 0
+      end
+      if from >= to: ret 0
+      _cut_run(k, o, from)
+      _cut_run(k, o, to)
+      for n, x in o.list
+        if o.raw[n] < from or o.raw[n] >= to: continue
+        d = obj_of(k, x)
+        if s == "addAttribute:value:range:": table_put(k, d, arg(k, 0), arg(k, 1))
+        elif s == "removeAttribute:range:": table_drop(k, d, arg(k, 0))
+        else
+          if s == "setAttributes:range:": for y in d.table.keys[:]: table_drop(k, d, y)
+          q = oarg(k, 0)
+          if q != null: for j, y in q.table.keys: table_put(k, d, y, q.table.values[j])
+        end
+      end
+      ret 0
+    case "appendAttributedString:"
+      if arg(k, 0) == 0: ret 0
+      runs_of(k, oarg(k, 0))
+      _join_runs(k, o, oarg(k, 0))
+      ret 0
+    case "insertAttributedString:atIndex:", "replaceCharactersInRange:withString:", "replaceCharactersInRange:withAttributedString:", "deleteCharactersInRange:", "setAttributedString:"
+      from = arg(k, 1) if s[0] == 'i' else 0 if s[0] == 's' else arg(k, 0)
+      to = from if s[0] == 'i' else units(o) if s[0] == 's' else from + arg(k, 1)
+      if to > units(o)
+        raise(k, "NSRangeException", f"NSMutableAttributedString {s}: Out of bounds")
+        ret 0
+      end
+      m = null
+      if s == "replaceCharactersInRange:withString:": m = new_runs(k, "NSAttributedString", sarg(k, 2), o.list[_run_at(o, from)])
+      elif s[0] != 'd': m = oarg(k, 0 if s[0] == 'i' or s[0] == 's' else 2)
+      if m != null: runs_of(k, m)
+      a = _part_of_runs(k, o, 0, from, "NSAttributedString")
+      c = _part_of_runs(k, o, to, units(o), "NSAttributedString")
+      if m != null: _join_runs(k, a, m)
+      _join_runs(k, a, c)
+      for x in o.list: later(k, x)
+      o.list = a.list
+      o.raw = a.raw
+      o.s = a.s
+      o.n = -1
+      a.list = null
+      drop(k, a.at)
+      drop(k, c.at)
+      if s == "replaceCharactersInRange:withString:": drop(k, m.at)
+      ret 0
+  end
+  f = more_of_attributed
+  if f != null: ret f(k, o, s)
+  ret miss(k)
+end
+global more_of_attributed fn(Phone, Obj, str) i64
+
+# --- keeping objects in a file: NSKeyedArchiver. Written as a property list with a list of objects; only this system reads it ---
+struct Archive
+  k Phone
+  objects Json                                   # a list of tables: {"c": class, fields}
+  seen Map<i64, i32>
+  now Json                                       # the object that is being written or read
+  back Map<i32, i64>
+  place i32
+end
+fn _archive_ptr(a Archive) ptr = a
+fn _archive_of(o Obj) Archive
+  let a Archive = view(o.own)
+  ret a
+end
+fn _put_object(a Archive, coder Obj, v i64) Json # its number, -1: nil
+  k = a.k
+  if v == 0: ret json_num(-1.0)
+  n = a.seen.get(v, -1)
+  if n >= 0: ret json_num(float(n))
+  o = obj_of(k, v)
+  c = class_of(k, v)
+  t = json_new(JOBJ)
+  n = len(a.objects.items)
+  push(a.objects.items, t)
+  a.seen.set(v, n)
+  own_ = method_of(k, c, "encodeWithCoder:") != 0
+  if own_
+    json_set(t, "c", json_str(c.name))
+    before = a.now
+    a.now = t
+    send(k, v, "encodeWithCoder:", [coder.at])
+    a.now = before
+    ret json_num(float(n))
+  end
+  if isa(o, "NSArray") or isa(o, "NSSet")
+    json_set(t, "c", json_str(o.cls.name))
+    l = json_new(JARR)
+    for x in items(k, v): push(l.items, _put_object(a, coder, x))
+    json_set(t, "l", l)
+  elif isa(o, "NSDictionary")
+    json_set(t, "c", json_str(o.cls.name))
+    l = json_new(JARR)
+    if o.table != null
+      for i, x in o.table.keys
+        push(l.items, _put_object(a, coder, x))
+        push(l.items, _put_object(a, coder, o.table.values[i]))
+      end
+    end
+    json_set(t, "l", l)
+  elif isa(o, "NSString")
+    json_set(t, "c", json_str("NSMutableString" if isa(o, "NSMutableString") else "NSString"))
+    json_set(t, "s", json_str(o.s))
+  elif isa(o, "NSNumber")
+    json_set(t, "c", json_str("NSNumber"))
+    json_set(t, "k", json_num(float(o.kind)))
+    json_set(t, "n", json_str(str(o.n)))
+    json_set(t, "x", json_num(o.x))
+  elif o != null                                 # dates, addresses, colours, numbers of places...
+    json_set(t, "c", json_str(o.cls.name))
+    json_set(t, "s", json_str(to_base64(data_text(k, o) if isa(o, "NSData") else o.s)))
+    json_set(t, "n", json_str(str(o.n)))
+    json_set(t, "x", json_num(o.x))
+    json_set(t, "k", json_num(float(o.kind)))
+    if o.raw != null and not isa(o, "NSData")
+      l = json_new(JARR)
+      for x in o.raw: push(l.items, json_str(str(x)))
+      json_set(t, "r", l)
+    end
+    if o.f != null
+      l = json_new(JARR)
+      for x in o.f: push(l.items, json_num(x))
+      json_set(t, "f", l)
+    end
+  end
+  ret json_num(float(n))
+end
+fn _get_object(a Archive, coder Obj, n) i64
+  k = a.k
+  if n < 0 or n >= len(a.objects.items): ret 0
+  v = a.back.get(n, i64(0))
+  if v != 0: ret v
+  t = a.objects.items[n]
+  name = json_get(t, "c").text
+  l = json_get(t, "l")
+  c = class_named(k, name)
+  if method_of(k, c, "initWithCoder:") != 0
+    before = a.now
+    a.now = t
+    v = send(k, c.at, "alloc")
+    a.back.set(n, v)
+    v = send(k, v, "initWithCoder:", [coder.at])
+    a.now = before
+    if v != 0: later(k, v)
+    a.back.set(n, v)
+    ret v
+  end
+  if l != null
+    m = [_get_object(a, coder, int(x.num)) for x in l.items]
+    if is_kind(c, "NSArray"): v = give(k, new_list(k, m, name))
+    elif is_kind(c, "NSDictionary")
+      o = new_table(k, name)
+      for i in len(m) / 2: table_put(k, o, m[i * 2], m[i * 2 + 1])
+      v = give(k, o)
+    else
+      o = new_table(k, name)
+      for x in m: table_put(k, o, x, 0)
+      v = give(k, o)
+    end
+    a.back.set(n, v)
+    ret v
+  end
+  o = make(k, name)
+  if is_kind(c, "NSString")
+    o.s = json_get(t, "s").text
+    o.n = -1
+  else
+    if json_get(t, "s") != null: o.s = from_base64(json_get(t, "s").text)
+    if json_get(t, "n") != null: o.n = whole_in(json_get(t, "n").text)
+    if json_get(t, "x") != null: o.x = json_get(t, "x").num
+    if json_get(t, "k") != null: o.kind = int(json_get(t, "k").num)
+    if json_get(t, "r") != null: o.raw = [whole_in(x.text) for x in json_get(t, "r").items]
+    if json_get(t, "f") != null: o.f = [x.num for x in json_get(t, "f").items]
+  end
+  v = give(k, o)
+  a.back.set(n, v)
+  ret v
+end
+fn _new_archiver(k Phone, o Obj)
+  l = json_new(JARR)
+  t = json_new(JOBJ)
+  push(l.items, t)
+  o.own = _archive_ptr(Archive(k, l, new Map<i64, i32>, t, new Map<i32, i64>, 0))
+end
+fn _open_archive(k Phone, o Obj, s str) bool
+  j = read_plist(s)
+  if j == null: ret false
+  if j.kind != JARR or len(j.items) == 0: ret false
+  o.own = _archive_ptr(Archive(k, j, new Map<i64, i32>, j.items[0], new Map<i32, i64>, 0))
+  ret true
+end
+fn _coder(k Phone, o Obj, s str) i64             # both ways
+  if s == "initForWritingWithMutableData:" or s == "initRequiringSecureCoding:" or s == "init"
+    _new_archiver(k, o)
+    if s == "initForWritingWithMutableData:": keep(k, o, "to", arg(k, 0))
+    ret o.at
+  end
+  if s == "initForReadingWithData:" or s == "initForReadingFromData:error:": ret o.at if _open_archive(k, o, data_text(k, oarg(k, 0))) else 0
+  if o.own == null: ret miss(k)
+  a = _archive_of(o)
+  name = "." + sarg(k, 0 if ends(s, "ForKey:") and (starts(s, "decode") or s == "containsValueForKey:" or s == "encodeDouble:forKey:" or s == "encodeFloat:forKey:") else 1)
+  if s == "encodeDouble:forKey:" or s == "encodeFloat:forKey:" or starts(s, "encodeCG") or starts(s, "encodeUI"): name = "." + sarg(k, 0)
+  if starts(s, "decode") and find(s, "Class") > 0: name = "." + sarg(k, 1)
+  v = json_get(a.now, name) if starts(s, "decode") or s == "containsValueForKey:" else null
+  switch s
+    case "encodeObject:forKey:", "encodeConditionalObject:forKey:", "encodeRootObject:"
+      json_set(a.now, name if s != "encodeRootObject:" else ".root", _put_object(a, o, arg(k, 0)))
+      ret 0
+    case "encodeObject:"
+      json_set(a.now, "#" + str(len(a.now.items)), _put_object(a, o, arg(k, 0)))
+      ret 0
+    case "encodeInteger:forKey:", "encodeInt:forKey:", "encodeInt64:forKey:", "encodeInt32:forKey:", "encodeBool:forKey:"
+      json_set(a.now, name, json_str(str(arg(k, 0) & 255 if s == "encodeBool:forKey:" else i64(iarg(k, 0)) if s == "encodeInt:forKey:" or s == "encodeInt32:forKey:" else arg(k, 0))))
+      ret 0
+    case "encodeDouble:forKey:", "encodeFloat:forKey:"
+      json_set(a.now, name, json_num(pd(k, 0) if s[6] == 'D' else s_of(k.arm, 0)))
+      ret 0
+    case "encodeCGPoint:forKey:", "encodeCGSize:forKey:", "encodeCGRect:forKey:"
+      l = json_new(JARR)
+      for i in (4 if s[8] == 'R' else 2): push(l.items, json_num(pd(k, i)))
+      json_set(a.now, name, l)
+      ret 0
+    case "encodeBytes:length:forKey:"
+      json_set(a.now, "." + sarg(k, 2), json_str(to_base64(bytes_at(k, arg(k, 0), iarg(k, 1)))))
+      ret 0
+    case "finishEncoding"
+      q = obj_of(k, kept(o, "to"))
+      if q != null: _new_bytes(k, q, plist_text(a.objects))
+      ret 0
+    case "encodedData": ret data_id(k, plist_text(a.objects))
+    case "decodeObjectForKey:", "decodeObjectOfClass:forKey:", "decodeObjectOfClasses:forKey:", "decodePropertyListForKey:": ret _get_object(a, o, int(v.num)) if v != null else 0
+    case "decodeIntegerForKey:", "decodeIntForKey:", "decodeInt64ForKey:", "decodeInt32ForKey:", "decodeBoolForKey:": ret whole_in(v.text) if v != null else 0
+    case "decodeDoubleForKey:": ret real(k, v.num if v != null else 0.0)
+    case "decodeFloatForKey:"
+      set_s(k.arm, 0, v.num if v != null else 0.0)
+      ret 0
+    case "decodeCGPointForKey:", "decodeCGSizeForKey:", "decodeCGRectForKey:"
+      for i in 4: set_d(k.arm, i, v.items[i].num if v != null and i < len(v.items) else 0.0)
+      ret 0
+    case "containsValueForKey:": ret yes(v != null)
+    case "allowsKeyedCoding", "requiresSecureCoding": ret 1
+    case "finishDecoding", "setRequiresSecureCoding:", "setOutputFormat:", "setDecodingFailurePolicy:": ret 0
+  end
+  ret miss(k)
+end
+fn _archived(k Phone, v i64) str
+  o = make(k, "NSKeyedArchiver")
+  give(k, o)
+  _new_archiver(k, o)
+  a = _archive_of(o)
+  json_set(a.now, ".root", _put_object(a, o, v))
+  ret plist_text(a.objects)
+end
+fn _unarchived(k Phone, s str) i64
+  if s == null: ret 0
+  o = make(k, "NSKeyedUnarchiver")
+  give(k, o)
+  if not _open_archive(k, o, s): ret 0
+  a = _archive_of(o)
+  v = json_get(a.now, ".root")
+  ret _get_object(a, o, int(v.num)) if v != null else 0
+end
+fn _archiver_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "archivedDataWithRootObject:", "archivedDataWithRootObject:requiringSecureCoding:error:": ret data_id(k, _archived(k, arg(k, 0)))
+    case "archiveRootObject:toFile:": ret yes(put_file(k, sarg(k, 1), _archived(k, arg(k, 0))))
+    case "unarchiveObjectWithData:": ret _unarchived(k, data_text(k, oarg(k, 0)))
+    case "unarchiveObjectWithFile:": ret _unarchived(k, file_text(k, sarg(k, 0)))
+    case "unarchivedObjectOfClass:fromData:error:", "unarchivedObjectOfClasses:fromData:error:": ret _unarchived(k, data_text(k, oarg(k, 1)))
+    case "unarchiveTopLevelObjectWithData:error:": ret _unarchived(k, data_text(k, oarg(k, 0)))
+  end
+  ret miss(k)
+end
+
+# --- reading a text from left to right: NSScanner. n: the place in bytes ---
+fn _scan_blank(k Phone, o Obj)
+  if o.kind == 1: ret
+  while o.n < len(o.s) and (o.s[int(o.n)] == ' ' or o.s[int(o.n)] >= 9 and o.s[int(o.n)] <= 13): o.n += 1
+end
+fn _scanner(k Phone, o Obj, s str) i64
+  i = int(o.n)
+  switch s
+    case "initWithString:"
+      o.s = sarg(k, 0)
+      ret o.at
+    case "string": ret string(k, o.s)
+    case "scanLocation": ret units_of_text(o.s[:i])
+    case "setScanLocation:"
+      o.n = byte_place(o.s, iarg(k, 0))
+      ret 0
+    case "isAtEnd"
+      while i < len(o.s) and o.s[i] <= 32 and o.kind == 0: i += 1
+      ret yes(i >= len(o.s))
+    case "setCharactersToBeSkipped:"
+      o.kind = 1 if arg(k, 0) == 0 else 0
+      ret 0
+    case "setCaseSensitive:", "setLocale:": ret 0
+    case "scanInt:", "scanInteger:", "scanLongLong:", "scanUnsignedLongLong:", "scanHexInt:", "scanHexLongLong:"
+      _scan_blank(k, o)
+      i = int(o.n)
+      j = i
+      hex_ = starts(s, "scanHex")
+      if hex_ and (starts_at(o.s, "0x", j) or starts_at(o.s, "0X", j)): j += 2
+      if not hex_ and j < len(o.s) and (o.s[j] == '-' or o.s[j] == '+'): j += 1
+      from = j
+      while j < len(o.s) and (o.s[j] >= '0' and o.s[j] <= '9' or hex_ and (o.s[j] >= 'a' and o.s[j] <= 'f' or o.s[j] >= 'A' and o.s[j] <= 'F')): j += 1
+      if j == from: ret 0
+      v = whole_from(o.s[from:j], 16) if hex_ else whole_in(o.s[i:j])
+      if arg(k, 0) != 0
+        if s == "scanInt:" or s == "scanHexInt:": store(at(k.arm, arg(k, 0)), int(v))
+        else: put_id(k, arg(k, 0), v)
+      end
+      o.n = j
+      ret 1
+    case "scanDouble:", "scanFloat:"
+      _scan_blank(k, o)
+      i = int(o.n)
+      j = i
+      while j < len(o.s) and (o.s[j] >= '0' and o.s[j] <= '9' or o.s[j] == '.' or o.s[j] == 'e' or o.s[j] == 'E' or o.s[j] == '-' or o.s[j] == '+'): j += 1
+      while j > i and not _is_number(o.s[i:j]) and find(lower(o.s[i:j]), "e") < 0: j -= 1
+      if j == i: ret 0
+      if arg(k, 0) != 0
+        if s == "scanDouble:": put_id(k, arg(k, 0), real_bits(real_in(o.s[i:j])))
+        else
+          let q RegS = view(at(k.arm, arg(k, 0)))
+          q.v = real_in(o.s[i:j])
+        end
+      end
+      o.n = j
+      ret 1
+    case "scanString:intoString:", "scanUpToString:intoString:", "scanCharactersFromSet:intoString:", "scanUpToCharactersFromSet:intoString:"
+      _scan_blank(k, o)
+      i = int(o.n)
+      j = i
+      if s == "scanString:intoString:": j += len(sarg(k, 0)) if starts_at(o.s, sarg(k, 0), i) else 0
+      elif s == "scanUpToString:intoString:"
+        j = find_from(o.s, sarg(k, 0), i)
+        if j < 0: j = len(o.s)
+      else
+        q = oarg(k, 0)
+        while j < len(o.s)
+          if in_set(q, letter_from(o.s, j)) != (s[4] == 'C'): break
+          j += letter_long()
+        end
+      end
+      if j == i: ret 0
+      if arg(k, 1) != 0: put_id(k, arg(k, 1), string(k, o.s[i:j]))
+      o.n = j
+      ret 1
+  end
+  ret miss(k)
+end
+
+# --- small things ---
+fn new_uuid() str
+  t = ""
+  for i in 32
+    if i == 8 or i == 12 or i == 16 or i == 20: t = t + "-"
+    t = t + digits_of(4 if i == 12 else random(4) + 8 if i == 16 else random(16), 16, true)
+  end
+  ret t
+end
+fn _uuid(k Phone, o Obj, s str) i64
+  switch s
+    case "init"
+      o.s = new_uuid()
+      ret o.at
+    case "initWithUUIDString:"
+      o.s = upper(sarg(k, 0))
+      ret o.at if len(o.s) == 36 else 0
+    case "UUIDString", "description": ret string(k, o.s)
+    case "isEqual:": ret yes(oarg(k, 0) != null and oarg(k, 0).s == o.s)
+    case "hash": ret whole_from(o.s[:8], 16)
+    case "copyWithZone:": ret hold(k, o.at)
+  end
+  ret miss(k)
+end
+fn _uuid_plain(k Phone, c OClass, s str) i64
+  if s != "UUID": ret miss(k)
+  o = make(k, "NSUUID")
+  o.s = new_uuid()
+  ret give(k, o)
+end
+fn _process(k Phone, o Obj, s str) i64
+  switch s
+    case "systemUptime": ret real(k, float(clock_ms()) / 1000.0)
+    case "processName": ret string(k, info_text(k, "CFBundleExecutable"))
+    case "processIdentifier": ret 100
+    case "operatingSystemVersionString": ret string(k, "Version 12.5 (Build 16H5)")
+    case "operatingSystemVersion"
+      to = px(k, 8)
+      put_id(k, to, 12)
+      put_id(k, to + 8, 5)
+      put_id(k, to + 16, 0)
+      ret 0
+    case "isOperatingSystemAtLeastVersion:"
+      a = arg(k, 0)                              # three numbers, given by their place
+      v = get_id(k, a) * 1000 + get_id(k, a + 8)
+      ret yes(v <= 12005)
+    case "environment": ret give(k, new_table(k, "NSDictionary"))
+    case "arguments": ret strings_id(k, [bundle_path(k)])
+    case "processorCount", "activeProcessorCount": ret 2
+    case "physicalMemory": ret 0x40000000
+    case "globallyUniqueString": ret string(k, new_uuid())
+    case "hostName": ret string(k, "iPhone")
+    case "thermalState", "isLowPowerModeEnabled": ret 0
+    case "beginActivityWithOptions:reason:": ret o.at
+    case "endActivity:", "disableAutomaticTermination:", "enableAutomaticTermination:": ret 0
+  end
+  ret miss(k)
+end
+fn _lock(k Phone, o Obj, s str) i64
+  switch s
+    case "lock", "unlock", "signal", "broadcast", "unlockWithCondition:", "lockWhenCondition:", "wait": ret 0
+    case "tryLock", "lockBeforeDate:", "waitUntilDate:": ret 1
+    case "initWithCondition:": ret o.at
+  end
+  ret miss(k)
+end
+fn _single_plain(k Phone, c OClass, s str) i64   # classes with one object for all
+  switch s
+    case "defaultManager", "mainBundle", "standardUserDefaults", "defaultCenter", "processInfo", "mainRunLoop", "currentRunLoop", "mainQueue", "currentQueue", "currentHandler", "sharedHTTPCookieStorage", "sharedURLCache", "defaultStore", "defaultSessionConfiguration", "ephemeralSessionConfiguration": ret one_of(k, c.name)
+    case "bundleForClass:", "bundleWithIdentifier:", "bundleWithPath:", "bundleWithURL:": ret one_of(k, c.name)
+    case "allBundles": ret list_id(k, [one_of(k, c.name)])
+    case "resetStandardUserDefaults", "setSharedURLCache:": ret 0
+    case "backgroundSessionConfigurationWithIdentifier:": ret one_of(k, c.name)
+  end
+  ret miss(k)
+end
+fn _cache(k Phone, o Obj, s str) i64             # NSCache and NSMapTable are tables with other names
+  switch s
+    case "setObject:forKey:cost:": ret send(k, o.at, "setObject:forKey:", [arg(k, 0), arg(k, 1)])
+    case "objectForKey:", "setObject:forKey:", "removeObjectForKey:", "removeAllObjects", "count", "keyEnumerator", "objectEnumerator", "countByEnumeratingWithState:objects:count:", "dictionaryRepresentation"
+      f = _systems_run(k, "NSMutableDictionary")
+      ret f(k, o, s) if s != "dictionaryRepresentation" else send(k, o.at, "copy")
+    case "initWithKeyOptions:valueOptions:capacity:": ret o.at
+  end
+  ret miss(k)
+end
+fn _systems_run(k Phone, name str) fn(Phone, Obj, str) i64
+  c = class_named(k, name)
+  while c.run == null: c = c.parent
+  ret c.run
+end
+fn _cache_plain(k Phone, c OClass, s str) i64 = give(k, new_table(k, "NSMapTable")) if starts(s, "strongTo") or starts(s, "weakTo") or starts(s, "mapTable") else miss(k)
+fn _hash_table_plain(k Phone, c OClass, s str) i64 = give(k, new_table(k, "NSMutableSet")) if s == "weakObjectsHashTable" or s == "hashTableWithOptions:" else miss(k)
+fn _progress(k Phone, o Obj, s str) i64
+  if s == "fractionCompleted": ret real(k, float(kept(o, "completedUnitCount")) / float(max(kept(o, "totalUnitCount"), i64(1))))
+  ret miss(k)
+end
+fn _progress_plain(k Phone, c OClass, s str) i64
+  if s != "progressWithTotalUnitCount:": ret miss(k)
+  o = make(k, "NSProgress")
+  keep(k, o, "totalUnitCount", arg(k, 0), false)
+  ret give(k, o)
+end
+struct Undo
+  back Post[]
+  again_ Post[]
+  going i32                                      # 1 while it takes back, 2 while it does again
+end
+fn _undo_ptr(u Undo) ptr = u
+fn _undo(k Phone, o Obj, s str) i64
+  if o.own == null: o.own = _undo_ptr(Undo(new Post[0], new Post[0], 0))
+  let u Undo = view(o.own)
+  switch s
+    case "registerUndoWithTarget:selector:object:", "registerUndoWithTarget:handler:"
+      p = Post(0, 0, copy_block(k, arg(k, 1)), hold(k, arg(k, 0)), "", 0, 0, null, null) if ends(s, "handler:") else Post(0, 0, 0, hold(k, arg(k, 0)), c_text(k, arg(k, 1)), hold(k, arg(k, 2)), 0, null, null)
+      if u.going == 1: push(u.again_, p)
+      else: push(u.back, p)
+      if u.going == 0: u.again_ = new Post[0]
+      ret 0
+    case "canUndo": ret yes(len(u.back) > 0)
+    case "canRedo": ret yes(len(u.again_) > 0)
+    case "undo", "redo"
+      l = u.back if s == "undo" else u.again_
+      if len(l) == 0: ret 0
+      p = pop(l)
+      u.going = 1 if s == "undo" else 2
+      if p.block != 0: call_block(k, p.block, [p.target])
+      else: send(k, p.target, p.sel, [p.what])
+      u.going = 0
+      ret 0
+    case "removeAllActions", "removeAllActionsWithTarget:"
+      u.back = new Post[0]
+      u.again_ = new Post[0]
+      ret 0
+    case "isUndoing": ret yes(u.going == 1)
+    case "isRedoing": ret yes(u.going == 2)
+    case "beginUndoGrouping", "endUndoGrouping", "disableUndoRegistration", "enableUndoRegistration": ret 0
+  end
+  ret miss(k)
+end
+
+fn _gone(k Phone, o Obj)                         # an object ends: what it holds outside of itself
+  if o.raw != null and is_kind(o.cls, "NSData"): drop_piece(k, o.raw[0])
+  if o.own != null and is_kind(o.cls, "NSTimer"): o.own = null
+  if _zones != null: if o.at in _zones: _zones.remove(o.at)
+  _forget_observer(k, o.at)
+  f = on_gone_more
+  if f != null: f(k, o)
+end
+global on_gone_more fn(Phone, Obj)
+
+fn start_foundmore()
+  system_texts("NSKeyValueChangeNewKey new,NSKeyValueChangeOldKey old,NSKeyValueChangeKindKey kind,NSLocalizedDescriptionKey NSLocalizedDescription,NSLocalizedFailureReasonErrorKey NSLocalizedFailureReason,NSLocalizedRecoverySuggestionErrorKey NSLocalizedRecoverySuggestion,NSUnderlyingErrorKey NSUnderlyingError,kCFBundleVersionKey CFBundleVersion,kCFBundleIdentifierKey CFBundleIdentifier,kCFBundleNameKey CFBundleName,kCFBundleExecutableKey CFBundleExecutable,NSKeyedArchiveRootObjectKey root,NSCalendarIdentifierGregorian gregorian,NSGregorianCalendar gregorian")
+  on_gone = _gone
+  system_class("NSFileManager", "NSObject", _files, _single_plain)
+  system_class("NSDirectoryEnumerator", "NSEnumerator", null, null)
+  system_class("NSData", "NSObject", _data, _data_plain)
+  system_class("NSMutableData", "NSData", null, null)
+  system_class("NSBundle", "NSObject", _bundle, _single_plain)
+  system_class("NSUserDefaults", "NSObject", _settings, _single_plain)
+  system_class("NSNotificationCenter", "NSObject", _center, _single_plain)
+  system_class("NSNotification", "NSObject", _note, _note_plain)
+  system_class("NSTimer", "NSObject", _timer, _timer_plain)
+  system_class("NSRunLoop", "NSObject", _run_loop, _single_plain)
+  system_class("NSThread", "NSObject", _thread, _thread_plain)
+  system_class("NSOperationQueue", "NSObject", _queue, _single_plain)
+  system_class("NSOperation", "NSObject", _operation, _operation_plain)
+  system_class("NSBlockOperation", "NSOperation", null, null)
+  system_class("NSInvocationOperation", "NSOperation", null, null)
+  system_class("NSDate", "NSObject", _date, _date_plain)
+  system_class("NSTimeZone", "NSObject", _time_zone, _time_zone_plain)
+  system_class("NSFormatter", "NSObject", null, null)
+  system_class("NSDateFormatter", "NSFormatter", _date_formatter, _date_formatter_plain)
+  system_class("NSDateComponentsFormatter", "NSFormatter", _parts_formatter, null)
+  system_class("NSNumberFormatter", "NSFormatter", _number_formatter, _number_formatter_plain)
+  system_class("NSByteCountFormatter", "NSFormatter", _byte_formatter, _byte_formatter_plain)
+  system_class("NSDateComponents", "NSObject", _components, null)
+  system_class("NSCalendar", "NSObject", _calendar, _calendar_plain)
+  system_class("NSLocale", "NSObject", _locale, _locale_plain)
+  system_class("NSURL", "NSObject", _url, _url_plain)
+  system_class("NSURLComponents", "NSObject", _url_parts, _url_parts_plain)
+  system_class("NSURLQueryItem", "NSObject", _query_item, _query_item_plain)
+  system_class("NSURLSession", "NSObject", _session, _session_plain)
+  system_class("NSURLSessionConfiguration", "NSObject", null, _single_plain)
+  system_class("NSURLSessionTask", "NSObject", _task, null)
+  system_class("NSURLSessionDataTask", "NSURLSessionTask", null, null)
+  system_class("NSURLConnection", "NSObject", null, _connection_plain)
+  system_class("NSURLCache", "NSObject", null, _single_plain)
+  system_class("NSURLRequest", "NSObject", _request, _request_plain)
+  system_class("NSMutableURLRequest", "NSURLRequest", null, null)
+  system_class("NSError", "NSObject", _error, _error_plain)
+  system_class("NSException", "NSObject", _exception, _exception_plain)
+  system_class("NSAssertionHandler", "NSObject", _assertion, _single_plain)
+  system_class("NSJSONSerialization", "NSObject", null, _json_plain)
+  system_class("NSPropertyListSerialization", "NSObject", null, _plists)
+  system_class("NSRegularExpression", "NSObject", _expression, _expression_plain)
+  system_class("NSTextCheckingResult", "NSObject", _match, null)
+  system_class("NSPredicate", "NSObject", _predicate, _predicate_plain)
+  system_class("NSCompoundPredicate", "NSPredicate", null, null)
+  system_class("NSSortDescriptor", "NSObject", _sorter, _sorter_plain)
+  system_class("NSAttributedString", "NSObject", _attributed, null)
+  system_class("NSMutableAttributedString", "NSAttributedString", null, null)
+  system_class("NSCoder", "NSObject", _coder, null)
+  system_class("NSKeyedArchiver", "NSCoder", null, _archiver_plain)
+  system_class("NSKeyedUnarchiver", "NSCoder", null, _archiver_plain)
+  system_class("NSScanner", "NSObject", _scanner, _scanner_plain)
+  system_class("NSUUID", "NSObject", _uuid, _uuid_plain)
+  system_class("NSProcessInfo", "NSObject", _process, _single_plain)
+  for n in ["NSLock", "NSRecursiveLock", "NSCondition", "NSConditionLock"]: system_class(n, "NSObject", _lock)
+  system_class("NSCache", "NSObject", _cache, null)
+  system_class("NSMapTable", "NSObject", _cache, _cache_plain)
+  system_class("NSHashTable", "NSMutableSet", null, _hash_table_plain)
+  system_class("NSProgress", "NSObject", _progress, _progress_plain)
+  system_class("NSUndoManager", "NSObject", _undo, null)
+end
+fn _scanner_plain(k Phone, c OClass, s str) i64
+  if s != "scannerWithString:" and s != "localizedScannerWithString:": ret miss(k)
+  o = make(k, "NSScanner")
+  o.s = sarg(k, 0)
+  ret give(k, o)
+end

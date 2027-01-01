@@ -1,0 +1,1809 @@
+# The running system of Objective-C for the programs of iOS: classes, objects and how many hold them, messages, blocks, exceptions.
+#   k = new_phone(base, size)   load_program(k, data)   send(k, object, "setTitle:", [text])
+# An object of the program is a place in its memory: its class, then its own fields. 16 bytes before it stand its size, how many
+# hold it, and the number of its Obj: what the system keeps about it. Classes of the system are described by system_class().
+use "std/text" "std/map" "std/math" "cpu" "arm" "macho" "real" "winc" "gfx"
+
+struct Obj
+  at i64                                         # where the program sees it; 0: it is gone
+  cls OClass
+  s str                                          # texts, names, bytes
+  n i64
+  x f64
+  kind i32
+  list i64[]                                     # of a list, held by it
+  table OTable
+  kept Map<str, Kept_>                           # what was set and not known here, and properties without a meaning of their own
+  own ptr                                        # a struct of the part of the system that made it
+  raw i64[]                                      # whole numbers, and with a point: NSIndexSet, NSValue
+  f f64[]
+end
+struct Kept_
+  v i64
+  f f64[]
+  held bool
+end
+struct OTable
+  keys i64[]
+  values i64[]
+  places Map<str, i32>                           # what a key means -> its place + 1
+end
+struct OClass
+  at i64
+  name str
+  parent OClass
+  number i32
+  methods Map<str, i64>
+  plain Map<str, i64>                            # of the class itself: +
+  run fn(Phone, Obj, str) i64
+  run_plain fn(Phone, OClass, str) i64
+  system bool
+  size i32
+  faces str[]
+  fields Map<str, i64>                           # where the address of a field stands, for KVC
+  types Map<str, str>
+  begun bool                                     # +initialize was called
+end
+struct System                                    # what the system says about a class
+  parent str
+  run fn(Phone, Obj, str) i64
+  run_plain fn(Phone, OClass, str) i64
+end
+struct Way                                       # how a message is answered by the system
+  run fn(Phone, Obj, str) i64
+  run_plain fn(Phone, OClass, str) i64
+  name str
+  cls OClass
+end
+struct Phone
+  arm Arm
+  m MachO
+  low i64
+  next i64                                       # free part of what never goes away
+  next_end i64
+  const_class i64
+  heap i64
+  heap_next i64
+  heap_end i64
+  bins i64[]                                     # given back pieces, by size
+  objs Obj[]
+  unused i32[]
+  classes OClass[]
+  by_name Map<str, OClass>
+  sels Map<str, i64>
+  ways Way[]
+  table ptr                                      # answers found before: class, selector, address or number of the way
+  pool i64[]
+  marks i32[]
+  weak_ Map<i64, i64[]>
+  thrown i64
+  missed bool
+  rx i64                                         # what the last send() brought
+  ry i64                                         # and its second number
+  rd f64[]
+  names Map<str, i64>                            # addresses of the names of the system
+  texts Map<str, i64>
+  told Map<str, i32>
+  over bool
+  host ptr                                       # what the window belongs to
+  ui ptr                                         # the App of uikit.ail
+  home str                                       # C:\... where it keeps its files
+  bundle str                                     # its name, for the paths
+  files Map<str, str>                            # what is inside of the .ipa
+  crash str
+  words str[]                                    # the last lines of NSLog
+  posts Post[]                                   # what has to be done later, the soonest first
+  post_count i32
+  called str                                     # the function of the system that runs
+end
+struct Post
+  at i64                                         # in ms of clock_ms
+  number i32
+  block i64
+  target i64
+  sel str
+  what i64                                       # given along
+  again i64                                      # ms until the next time, 0: once
+  timer Obj
+  act fn(Phone, Post)
+end
+
+global _systems Map<str, System>
+global _functions Map<str, fn(Phone) i64>
+global _values Map<str, fn(Phone, str) i64>      # names that are data
+
+fn system_class(name str, parent str, run fn(Phone, Obj, str) i64, run_plain fn(Phone, OClass, str) i64 = null)
+  if _systems == null: _systems = new Map<str, System>
+  _systems.set(name, System(parent, run, run_plain))
+end
+fn system_function(names_ str, f fn(Phone) i64)  # several names with spaces between
+  if _functions == null: _functions = new Map<str, fn(Phone) i64>
+  for n in split(names_, " "): _functions.set("_" + n, f)
+end
+fn system_value(names_ str, f fn(Phone, str) i64)
+  if _values == null: _values = new Map<str, fn(Phone, str) i64>
+  for n in split(names_, " "): _values.set("_" + n, f)
+end
+
+global _texts Map<str, str>                      # what stands behind the names of texts, if not the name itself
+fn system_texts(list str)                        # "NSKeyValueChangeNewKey new,..."
+  if _texts == null: _texts = new Map<str, str>
+  for x in split(list, ",")
+    p = split(x, " ")
+    _texts.set(p[0], p[1])
+  end
+end
+fn phone_of(t Arm) Phone
+  let k Phone = view(t.owner)
+  ret k
+end
+
+# --- what a function was given ---
+fn px(k Phone, i) i64 = x_of(k.arm, i)
+fn pd(k Phone, i) f64 = d_of(k.arm, i)
+fn arg(k Phone, i) i64 = x_of(k.arm, i + 2)      # of a message
+fn iarg(k Phone, i) i32 = int(x_of(k.arm, i + 2))
+fn sarg(k Phone, i) str = text_of_id(k, arg(k, i))
+fn oarg(k Phone, i) Obj = obj_of(k, arg(k, i))
+fn yes(b bool) i64 = 1 if b else 0
+fn real(k Phone, v f64) i64
+  set_d(k.arm, 0, v)
+  ret 0
+end
+fn four(k Phone, a f64, b f64, c f64, d f64) i64
+  set_d(k.arm, 0, a)
+  set_d(k.arm, 1, b)
+  set_d(k.arm, 2, c)
+  set_d(k.arm, 3, d)
+  ret 0
+end
+fn miss(k Phone) i64
+  k.missed = true
+  ret 0
+end
+global on_log fn(str)                            # where the lines go, null: to the serial port
+fn to_log(s str)
+  f = on_log
+  if f != null: f(s)
+  else: log(s)
+end
+fn tell(k Phone, s str)                          # once
+  if k.told.get(s, 0) == 0: to_log("ios: " + s)
+  k.told.set(s, 1)
+end
+
+# --- memory of the program ---
+fn put_id(k Phone, a i64, v i64): put64(at(k.arm, a), v)
+fn get_id(k Phone, a i64) i64 = get64(at(k.arm, a))
+fn c_text(k Phone, a i64) str                    # a text that ends with 0
+  if a == 0: ret ""
+  p = at(k.arm, a)
+  n = 0
+  while p[n] != 0 and a + n < k.arm.high: n += 1
+  ret str_from(p, n)
+end
+fn bytes_at(k Phone, a i64, n) str
+  if n <= 0: ret ""
+  at(k.arm, a + n - 1)
+  ret str_from(at(k.arm, a), n)
+end
+fn put_bytes(k Phone, a i64, s str)
+  if len(s) == 0: ret
+  at(k.arm, a + len(s) - 1)
+  let p ptr = s
+  copy_bytes(at(k.arm, a), p, len(s))
+end
+fn put_c_text(k Phone, a i64, s str)
+  put_bytes(k, a, s)
+  at(k.arm, a + len(s))[0] = 0
+end
+fn fixed_room(k Phone, size i64) i64             # never given back, zeroed
+  a = k.next
+  k.next = a + size + 15 & -16
+  if k.next > k.next_end: stop_arm(k.arm, "no room for the names of the system")
+  ret a
+end
+fn fixed_text(k Phone, s str) i64
+  a = fixed_room(k, len(s) + 1)
+  put_c_text(k, a, s)
+  ret a
+end
+
+fn _bin(size i64) i32                            # sizes: 16 .. 1024 in steps of 16, then 4 steps for every double
+  if size <= 1024: ret int(size >> 4)
+  i = 64
+  s = i64(1024)
+  while true
+    for q in 1..5: if size <= s + s / 4 * q: ret i + q
+    i += 4
+    s = s * 2
+  end
+  ret i
+end
+fn _bin_size(b) i64
+  if b <= 64: ret b * 16
+  s = i64(1024) << (b - 65) / 4
+  ret s + s / 4 * ((b - 65) % 4 + 1)
+end
+fn new_piece(k Phone, size_ i64, clean = true) i64          # with 16 bytes before it
+  size = max(size_, i64(1)) + 15 & -16
+  if size > 0x20000000: ret 0
+  b = _bin(size)
+  a = k.bins[b]
+  if a != 0: k.bins[b] = get64(pointer(a))
+  else
+    size = _bin_size(b)
+    a = k.heap_next + 16
+    if a + size > k.heap_end
+      stop_arm(k.arm, "no more memory")
+      ret k.heap + 16
+    end
+    k.heap_next = a + size
+    put64(pointer(a - 16), size)
+    if clean: ret _fresh(a)                      # new pages are empty
+  end
+  if clean: clear_bytes(pointer(a), get64(pointer(a - 16)))
+  ret _fresh(a)
+end
+fn _fresh(a i64) i64
+  store(pointer(a - 8), 1)
+  store(pointer(a - 4), 0)
+  ret a
+end
+fn piece_size(a i64) i64 = get64(pointer(a - 16))
+fn is_piece(k Phone, a i64) bool = a >= k.heap and a < k.heap_next and a & 15 == 0
+fn drop_piece(k Phone, a i64)
+  if not is_piece(k, a): ret
+  if load(pointer(a - 8)) == -7: ret             # already
+  b = _bin(piece_size(a))
+  put64(pointer(a), k.bins[b])
+  store(pointer(a - 8), -7)
+  store(pointer(a - 4), 0)
+  k.bins[b] = a
+end
+
+# --- objects ---
+fn obj_of(k Phone, a i64) Obj
+  if a == 0: ret null
+  if a >= k.heap and a < k.heap_next
+    i = load(pointer(a - 4))
+    ret k.objs[i] if i > 0 and i < len(k.objs) else null
+  end
+  if a >= k.low and a < k.heap and a & 7 == 0
+    if get64(pointer(a)) == k.const_class: ret k.objs[load(pointer(a + 12))]
+    i = load(pointer(a + 12))
+    if a >= k.next_end - 0x200000 and i > 0 and i < len(k.objs): if k.objs[i].at == a: ret k.objs[i]
+  end
+  ret null
+end
+fn _empty_obj(a i64, c OClass) Obj = Obj(a, c, "", 0, 0.0, 0, null, null, null, null, null, null)
+fn new_obj(k Phone, c OClass) Obj                # held once, by whoever asked
+  a = new_piece(k, max(c.size, 16))
+  put64(pointer(a), c.at)
+  ret _with_obj(k, a, c)
+end
+fn _with_obj(k Phone, a i64, c OClass) Obj
+  o = _empty_obj(a, c)
+  i = 0
+  if len(k.unused) > 0
+    i = pop(k.unused)
+    k.objs[i] = o
+  else
+    i = len(k.objs)
+    push(k.objs, o)
+  end
+  store(pointer(a - 4), i)
+  ret o
+end
+fn make(k Phone, name str) Obj = new_obj(k, class_named(k, name))
+fn fixed_obj(k Phone, name str) Obj              # one that never goes away; also at an address that the program knows by name
+  a = fixed_room(k, 64)
+  c = class_named(k, name)
+  put64(pointer(a), c.at)
+  o = _empty_obj(a, c)
+  store(pointer(a + 12), len(k.objs))
+  push(k.objs, o)
+  ret o
+end
+fn give(k Phone, o Obj) i64                      # it goes away by itself later if nobody holds it
+  if o == null: ret 0
+  push(k.pool, o.at)
+  ret o.at
+end
+fn later(k Phone, a i64) i64
+  if is_piece(k, a): push(k.pool, a)
+  ret a
+end
+fn id_of(o Obj) i64 = o.at if o != null else 0
+
+fn hold(k Phone, a i64) i64
+  if a >= k.heap and a < k.heap_next
+    p = pointer(a - 8)
+    store(p, load(p) + 1)
+  end
+  ret a
+end
+fn drop(k Phone, a i64)
+  if a < k.heap or a >= k.heap_next: ret
+  p = pointer(a - 8)
+  n = load(p)
+  if n == -7 or n >= 0x40000000 or n <= 0: ret   # already gone, or going
+  if n > 1
+    store(p, n - 1)
+    ret
+  end
+  store(p, 0x40000000)
+  i = load(pointer(a - 4))
+  if i == 0
+    _drop_block(k, a)
+    ret
+  end
+  o = k.objs[i]
+  if method_of(k, o.cls, "dealloc") != 0 and not k.over: send(k, a, "dealloc")
+  else: end_obj(k, o)
+end
+fn end_obj(k Phone, o Obj)                       # what -[NSObject dealloc] does
+  if o.at == 0: ret
+  a = o.at
+  c = o.cls
+  while c != null and not c.system
+    f = c.methods.get(".cxx_destruct", 0)
+    if f != 0: call_at(k, f, [a, 0])
+    c = c.parent
+  end
+  l = k.weak_.get(a, null)
+  if l != null
+    for w in l: if get_id(k, w) == a: put_id(k, w, 0)
+    k.weak_.remove(a)
+  end
+  f = on_gone
+  if f != null: f(k, o)
+  if o.list != null
+    old = o.list
+    o.list = null
+    for x in old: drop(k, x)
+  end
+  if o.table != null
+    q = o.table
+    o.table = null
+    for x in q.keys: drop(k, x)
+    for x in q.values: drop(k, x)
+  end
+  if o.kept != null
+    q = o.kept
+    o.kept = null
+    for n, x in q: if x.held: drop(k, x.v)
+  end
+  i = load(pointer(a - 4))
+  o.at = 0
+  k.objs[i] = null
+  push(k.unused, i)
+  drop_piece(k, a)
+end
+global on_gone fn(Phone, Obj)
+
+fn pool_begin(k Phone): push(k.marks, len(k.pool))
+fn pool_end(k Phone)
+  if len(k.marks) == 0: ret
+  n = pop(k.marks)
+  while len(k.pool) > n: drop(k, pop(k.pool))
+end
+
+# --- things kept under a name ---
+fn keep(k Phone, o Obj, name str, v i64, held = true)
+  if o == null: ret
+  if o.kept == null: o.kept = new Map<str, Kept_>
+  old = o.kept.get(name, null)
+  if held: hold(k, v)
+  o.kept.set(name, Kept_(v, null, held))
+  if old != null: if old.held: drop(k, old.v)
+end
+fn kept(o Obj, name str) i64
+  if o == null: ret 0
+  if o.kept == null: ret 0
+  q = o.kept.get(name, null)
+  ret q.v if q != null else 0
+end
+
+# --- classes ---
+fn _new_class(k Phone, name str) OClass
+  c = new OClass
+  c.name = name
+  c.number = len(k.classes)
+  c.methods = new Map<str, i64>
+  c.plain = new Map<str, i64>
+  c.faces = new str[0]
+  c.size = 16
+  push(k.classes, c)
+  ret c
+end
+fn class_named(k Phone, name str) OClass
+  c = k.by_name.get(name, null)
+  if c != null: ret c
+  s = _systems.get(name, null)
+  c = _new_class(k, name)
+  k.by_name.set(name, c)
+  c.system = true
+  c.begun = true
+  a = fixed_room(k, 96)
+  c.at = a
+  root = name == "NSObject" or name == "NSProxy"
+  if s == null: tell(k, "class " + name + " is not known here")
+  if not root: c.parent = class_named(k, s.parent if s != null else "NSObject")
+  if s != null
+    c.run = s.run
+    c.run_plain = s.run_plain
+  end
+  put64(pointer(a), a + 48)                      # its class, 48 bytes further
+  put64(pointer(a + 8), c.parent.at if c.parent != null else 0)
+  put64(pointer(a + 24), c.number * 2)
+  put64(pointer(a + 48), a + 48)
+  put64(pointer(a + 72), c.number * 2 + 1)
+  ret c
+end
+fn class_at(k Phone, a i64) OClass               # null: it is no class
+  if a < k.low or a >= k.heap or a & 7 != 0: ret null
+  v = get64(pointer(a + 24))
+  if v < 0 or v >= len(k.classes) * 2: ret null
+  c = k.classes[int(v >> 1)]
+  ret c if c.at == a else null
+end
+fn class_of(k Phone, a i64) OClass               # of an object; of a class itself
+  if a == 0: ret null
+  v = get64(at(k.arm, get64(at(k.arm, a)) + 24))
+  if v < 0 or v >= len(k.classes) * 2: ret null
+  ret k.classes[int(v >> 1)]
+end
+fn is_kind(c_ OClass, name str) bool
+  c = c_
+  while c != null
+    if c.name == name: ret true
+    c = c.parent
+  end
+  ret false
+end
+fn is_sub(c_ OClass, p OClass) bool
+  c = c_
+  while c != null
+    if c == p: ret true
+    c = c.parent
+  end
+  ret false
+end
+fn isa(o Obj, name str) bool = is_kind(o.cls, name) if o != null else false
+fn method_of(k Phone, c_ OClass, name str) i64   # written by the program itself; 0: none
+  c = c_
+  while c != null
+    f = c.methods.get(name, 0)
+    if f != 0: ret f
+    c = c.parent
+  end
+  ret 0
+end
+fn has(k Phone, o i64, name str) bool            # does the program itself answer this?
+  if o == 0: ret false
+  c = class_of(k, o)
+  if c == null: ret false
+  if class_at(k, o) != null
+    while c != null
+      if c.plain.get(name, 0) != 0: ret true
+      c = c.parent
+    end
+    ret false
+  end
+  ret method_of(k, c, name) != 0
+end
+
+fn sel_of(k Phone, name str) i64
+  a = k.sels.get(name, 0)
+  if a == 0
+    a = fixed_text(k, name)
+    k.sels.set(name, a)
+  end
+  ret a
+end
+
+fn _read_methods(k Phone, a i64, to Map<str, i64>, types Map<str, str>)
+  if a == 0: ret
+  how = load(at(k.arm, a))
+  n = load(at(k.arm, a + 4))
+  size = how & 0xFFFC
+  for i in n
+    p = a + 8 + i64(i) * size
+    if how < 0                                   # near ones
+      name = c_text(k, get_id(k, p + load(at(k.arm, p))))
+      to.set(name, p + 8 + load(at(k.arm, p + 8)))
+      if types != null: types.set(name, c_text(k, p + 4 + load(at(k.arm, p + 4))))
+    else
+      name = c_text(k, get_id(k, p))
+      to.set(name, get_id(k, p + 16))
+      if types != null: types.set(name, c_text(k, get_id(k, p + 8)))
+    end
+  end
+end
+fn _read_faces(k Phone, a i64, to str[])
+  if a == 0: ret
+  for i in int(get_id(k, a))
+    p = get_id(k, a + 8 + i * 8)
+    push(to, c_text(k, get_id(k, p + 8)))
+    if get_id(k, p + 16) != 0: _read_faces(k, get_id(k, p + 16), to)
+  end
+end
+fn _read_class(k Phone, a i64) OClass
+  ro = get_id(k, a + 32) & -8
+  name = c_text(k, get_id(k, ro + 24))
+  c = _new_class(k, name)
+  k.by_name.set(name, c)
+  c.at = a
+  c.types = new Map<str, str>
+  c.fields = new Map<str, i64>
+  c.size = load(at(k.arm, ro + 8))
+  _read_methods(k, get_id(k, ro + 32), c.methods, c.types)
+  _read_faces(k, get_id(k, ro + 40), c.faces)
+  v = get_id(k, ro + 48)
+  if v != 0
+    for i in load(at(k.arm, v + 4))
+      q = v + 8 + i64(i) * load(at(k.arm, v))
+      c.fields.set(c_text(k, get_id(k, q + 8)), get_id(k, q))
+      c.types.set("." + c_text(k, get_id(k, q + 8)), c_text(k, get_id(k, q + 16)))
+    end
+  end
+  meta = get_id(k, a)
+  _read_methods(k, get_id(k, (get_id(k, meta + 32) & -8) + 32), c.plain, null)
+  put_id(k, a + 24, c.number * 2)
+  put_id(k, meta + 24, c.number * 2 + 1)
+  ret c
+end
+
+# --- starting ---
+fn new_phone(base i64, size i64) Phone           # its memory; at least 64 MB
+  t = new_arm()
+  k = new Phone
+  k.arm = t
+  let p ptr = k
+  t.owner = p
+  t.low = base
+  t.high = base + size
+  k.low = base
+  k.heap = base + size
+  k.bins = new i64[160]
+  k.objs = new Obj[0]
+  push(k.objs, null)
+  k.unused = new i32[0]
+  k.classes = new OClass[0]
+  k.by_name = new Map<str, OClass>
+  k.sels = new Map<str, i64>
+  k.ways = new Way[0]
+  k.table = pixels(TABLE * 24)
+  clear_bytes(k.table, TABLE * 24)
+  k.pool = new i64[0]
+  k.marks = new i32[0]
+  k.weak_ = new Map<i64, i64[]>
+  k.rd = new f64[4]
+  k.names = new Map<str, i64>
+  k.texts = new Map<str, i64>
+  k.told = new Map<str, i32>
+  k.words = new str[0]
+  k.crash = ""
+  k.posts = new Post[0]
+  ret k
+end
+const TABLE = 4096
+
+fn load_program(k Phone, m MachO)
+  t = k.arm
+  k.m = m
+  a = k.low + m.size + 0xFFFF & -65536
+  t.gate = a
+  a += 65536
+  t.own = a                                      # what belongs to the thread
+  a += 4096
+  k.next = a
+  k.next_end = a + 0x200000
+  a = k.next_end + 0x200000                      # 2 MB for the stack
+  set_x(t, 31, a - 256)
+  k.heap = a
+  k.heap_next = a
+  k.heap_end = t.high - 65536
+  t.text = k.low
+  t.pages = new ptr[int(m.size + 4095 >> 12)]
+  add_stub(t, "home", _come_home)
+  k.const_class = class_named(k, "__NSCFConstantString").at
+  _loading = k
+  load_macho(m, k.low, _address_of)
+  _loading = null
+  s = section(m, "__cfstring")
+  if s != null
+    for i in int(s.size / 32)
+      a = s.at + i * 32
+      p = pointer(get_id(k, a + 16))
+      n = int(get_id(k, a + 24))
+      wide = load(pointer(a + 8)) & 0x10 != 0    # 2 bytes a letter
+      text = _wide_text(p, n) if wide else str_from(at(t, get_id(k, a + 16)), n)
+      o = _empty_obj(a, class_named(k, "__NSCFConstantString"))
+      o.s = text
+      o.n = -1
+      store(pointer(a + 12), len(k.objs))
+      push(k.objs, o)
+    end
+  end
+  s = section(m, "__objc_selrefs")
+  if s != null
+    for i in int(s.size / 8)
+      a = s.at + i * 8
+      name = c_text(k, get_id(k, a))
+      x = k.sels.get(name, 0)
+      if x == 0: k.sels.set(name, get_id(k, a))
+      else: put_id(k, a, x)
+    end
+  end
+  first = len(k.classes)
+  s = section(m, "__objc_classlist")
+  if s != null: for i in int(s.size / 8): _read_class(k, get_id(k, s.at + i * 8))
+  own_ = k.classes[first:]
+  for c in own_: c.parent = class_at(k, get_id(k, c.at + 8))
+  for c in own_: _settle(k, c, 0)
+  s = section(m, "__objc_catlist")
+  if s != null
+    for i in int(s.size / 8)
+      a = get_id(k, s.at + i * 8)
+      c = class_at(k, get_id(k, a + 8))
+      if c == null: continue
+      _read_methods(k, get_id(k, a + 16), c.methods, c.types)
+      _read_methods(k, get_id(k, a + 24), c.plain, null)
+      _read_faces(k, get_id(k, a + 32), c.faces)
+    end
+  end
+end
+global _loading Phone
+fn run_first(k Phone)                            # what has to run before main(): +load of classes, then of categories, then constructors
+  done = new Map<i64, bool>
+  s = section(k.m, "__objc_nlclslist")
+  if s != null: for i in int(s.size / 8): _load_class(k, class_at(k, get_id(k, s.at + i * 8)), done)
+  s = section(k.m, "__objc_nlcatlist")
+  if s != null
+    for i in int(s.size / 8)
+      a = get_id(k, s.at + i * 8)
+      _call_load(k, class_at(k, get_id(k, a + 8)), get_id(k, a + 24))
+    end
+  end
+  s = section(k.m, "__mod_init_func")
+  if s != null: for i in int(s.size / 8): if k.thrown == 0: call_at(k, get_id(k, s.at + i * 8), [i64(1), i64(0), i64(0), i64(0)])
+  s = section(k.m, "__init_offsets")
+  if s != null: for i in int(s.size / 4): if k.thrown == 0: call_at(k, k.low + load(pointer(s.at + i * 4)), [i64(1), i64(0), i64(0), i64(0)])
+end
+fn _load_class(k Phone, c OClass, done Map<i64, bool>)
+  if c == null: ret
+  if c.system or c.at in done: ret
+  done.set(c.at, true)
+  _load_class(k, c.parent, done)
+  _call_load(k, c, get_id(k, (get_id(k, get_id(k, c.at) + 32) & -8) + 32))
+end
+fn _call_load(k Phone, c OClass, list i64)       # this very method, not the one that covers it
+  if c == null or k.thrown != 0 or k.arm.bad != 0: ret
+  m = new Map<str, i64>
+  _read_methods(k, list, m, null)
+  f = m.get("load", 0)
+  if f != 0: call_at(k, f, [c.at, sel_of(k, "load")])
+end
+fn _come_home(t Arm): t.back = true
+
+fn _settle(k Phone, c OClass, depth)             # the fields begin behind those of the parent
+  if c.system or c.parent == null or c.begun or depth > 60: ret
+  _settle(k, c.parent, depth + 1)
+  ro = get_id(k, c.at + 32) & -8
+  from = load(pointer(ro + 4))
+  above = 8 if c.parent.system else c.parent.size
+  if from < above
+    more = above - from + 7 & -8
+    for n, a in c.fields: if a != 0: store(pointer(a), load(pointer(a)) + more)
+    c.size += more
+    store(pointer(ro + 4), from + more)
+    store(pointer(ro + 8), c.size)
+  end
+end
+
+fn _wide_text(p ptr, n) str
+  s = new_text()
+  i = 0
+  while i < n
+    c = get16(p + i * 2)
+    i += 1
+    if c >= 0xD800 and c < 0xDC00 and i < n
+      c = 0x10000 + (c - 0xD800 << 10) + (get16(p + i * 2) - 0xDC00)
+      i += 1
+    end
+    s.add(letter_text(c))
+  end
+  ret s.text_str()
+end
+fn wide_letters(p ptr, n) str = _wide_text(p, n)
+
+const _DATA_ENDS = "Key Notification Attribute AttributeName Mode Modes Domain Exception Name Identifier Type Version Feature Option Style Trait Category Reason Level Keys Center Space Width Center Fill Forwards Backwards Both Begin Unit Scheme Host"
+fn _address_of(name str) i64                     # what the program finds under this name of the system
+  k = _loading
+  a = k.names.get(name, 0)
+  if a != 0: ret a
+  if starts(name, "_OBJC_CLASS_$_"): a = class_named(k, name[14:]).at
+  elif starts(name, "_OBJC_METACLASS_$_"): a = class_named(k, name[18:]).at + 48
+  elif starts(name, "_OBJC_EHTYPE_$_") or name == "_OBJC_EHTYPE_id"
+    a = fixed_room(k, 32)
+    if name != "_OBJC_EHTYPE_id": put_id(k, a + 16, class_named(k, name[15:]).at)
+  elif name == "___CFConstantStringClassReference": a = class_named(k, "__NSCFConstantString").at
+  elif name == "__NSConcreteStackBlock": a = class_named(k, "__NSStackBlock__").at
+  elif name == "__NSConcreteGlobalBlock": a = class_named(k, "__NSGlobalBlock__").at
+  elif name == "__NSConcreteMallocBlock": a = class_named(k, "__NSMallocBlock__").at
+  elif name in _values
+    f = _values[name]
+    a = f(k, name)
+  elif name in _functions: a = add_stub(k.arm, name, _function)
+  elif name == "_objc_msgSend": a = add_stub(k.arm, name, _message)
+  elif name == "_objc_msgSendSuper2": a = add_stub(k.arm, name, _message_above)
+  elif name == "_objc_retain" or name == "_objc_retainAutoreleasedReturnValue" or name == "_objc_claimAutoreleasedReturnValue": a = add_stub(k.arm, name, _retain)
+  elif name == "_objc_release": a = add_stub(k.arm, name, _release)
+  elif starts(name, "_objc_retain_x"): a = add_stub(k.arm, name, _retain_other)
+  elif starts(name, "_objc_release_x"): a = add_stub(k.arm, name, _release_other)
+  elif starts(name, "_objc_msgSend$"): a = add_stub(k.arm, name, _message_named)
+  elif _texts != null and name[1:] in _texts or _is_data(name)                            # the name of something: a text that says just that
+    a = fixed_room(k, 8)
+    put_id(k, a, fixed_string(k, _texts.get(name[1:], name[1:]) if _texts != null else name[1:]))
+  else
+    tell(k, "function " + name[1:] + " is not known here")
+    a = add_stub(k.arm, name, _unknown)
+  end
+  k.names.set(name, a)
+  ret a
+end
+fn _is_data(name str) bool
+  if len(name) < 4: ret false
+  if name[1] >= 'a' and name[1] != 'k': ret false
+  for e in split(_DATA_ENDS, " "): if ends(name, e): ret true
+  ret starts(name, "_k") or starts(name, "_NSURL") or starts(name, "_UIApplicationLaunch")
+end
+fn fixed_string(k Phone, s str) i64
+  a = k.texts.get(s, 0)
+  if a == 0
+    o = fixed_obj(k, "__NSCFConstantString")
+    o.s = s
+    o.n = -1
+    a = o.at
+    k.texts.set(s, a)
+  end
+  ret a
+end
+fn _unknown(t Arm)
+  k = phone_of(t)
+  let q Op = view(t.pc)
+  tell(k, "function " + t.names[q.x][1:] + " was called and did nothing")
+  set_x(t, 0, 0)
+  set_d(t, 0, 0.0)
+end
+fn _function(t Arm)
+  let q Op = view(t.pc)
+  k = phone_of(t)
+  here = t.pc
+  k.called = t.names[q.x]
+  f = _functions[k.called]
+  v = f(k)
+  if t.pc == here and not t.back
+    set_x(t, 0, v)
+    if k.thrown != 0: throw_on(k)
+  end
+end
+fn _retain(t Arm): hold(phone_of(t), x_of(t, 0))
+fn _release(t Arm)
+  k = phone_of(t)
+  drop(k, x_of(t, 0))
+  if k.thrown != 0: throw_on(k)
+end
+fn _other(t Arm) i32
+  let q Op = view(t.pc)
+  n = t.names[q.x]
+  ret int(n[find(n, "_x") + 2:])
+end
+fn _retain_other(t Arm): hold(phone_of(t), x_of(t, _other(t)))
+fn _release_other(t Arm): drop(phone_of(t), x_of(t, _other(t)))
+
+# --- messages ---
+fn _message(t Arm)
+  o = x_of(t, 0)
+  if o == 0
+    set_d(t, 0, 0.0)
+    set_d(t, 1, 0.0)
+    set_d(t, 2, 0.0)
+    set_d(t, 3, 0.0)
+    ret
+  end
+  k = phone_of(t)
+  _answer(k, o, get64(at(t, o)), x_of(t, 1), false)
+end
+fn _message_named(t Arm)                         # newer programs: the name stands in the function
+  let q Op = view(t.pc)
+  set_x(t, 1, sel_of(phone_of(t), t.names[q.x][14:]))
+  _message(t)
+end
+fn _message_above(t Arm)
+  k = phone_of(t)
+  a = x_of(t, 0)
+  o = get_id(k, a)
+  set_x(t, 0, o)
+  _answer(k, o, get_id(k, a + 8), x_of(t, 1), true)
+end
+
+fn _answer(k Phone, o i64, isa_ i64, sel i64, above bool)
+  t = k.arm
+  key_ = isa_ | 1 if above else isa_
+  p = k.table + ((int(isa_ >> 4) ^ int(sel) ^ int(sel >> 9)) & TABLE - 1) * 24
+  if get64(p) == key_ and get64(p + 8) == sel
+    v = get64(p + 16)
+    if v > 65536
+      go(t, v)
+      ret
+    end
+    w = k.ways[int(v)]
+    k.missed = false
+    here = t.pc
+    r = i64(0)
+    if w.run != null
+      f = w.run
+      r = f(k, obj_of(k, o), w.name)
+    else
+      g = w.run_plain
+      r = g(k, class_at(k, o), w.name)
+    end
+    if k.missed: r = _unknown_message(k, o, w.name)
+    if t.back or t.pc != here: ret
+    set_x(t, 0, r)
+    if k.thrown != 0: throw_on(k)
+    ret
+  end
+  name = c_text(k, sel)
+  here = t.pc
+  r = _find_answer(k, o, isa_, name, above, p, key_, sel)
+  if t.back or t.pc != here: ret
+  set_x(t, 0, r)
+  if k.thrown != 0: throw_on(k)
+end
+fn _keep_way(p ptr, key_ i64, sel i64, v i64)
+  if p == null: ret
+  put64(p, key_)
+  put64(p + 8, sel)
+  put64(p + 16, v)
+end
+# Looks through the classes. A method of the program is started by going there; one of the system is done at once.
+fn _find_answer(k Phone, o i64, isa_ i64, name str, above bool, p ptr, key_ i64, sel i64) i64
+  v = get64(at(k.arm, isa_ + 24))
+  if v < 0 or v >= len(k.classes) * 2
+    stop_arm(k.arm, f"a message to something that is no object: {name}")
+    ret 0
+  end
+  c = k.classes[int(v >> 1)]
+  meta = v & 1 == 1
+  if not c.begun: _begin_class(k, c)
+  if above: c = c.parent
+  while c != null
+    f = c.plain.get(name, 0) if meta else c.methods.get(name, 0)
+    if f != 0
+      _keep_way(p, key_, sel, f)
+      go(k.arm, f)
+      ret 0
+    end
+    if c.system
+      k.missed = false
+      r = i64(0)
+      if meta
+        if c.run_plain != null
+          f2 = c.run_plain
+          me = class_at(k, o)
+          r = f2(k, me, name)
+          if not k.missed
+            if len(k.ways) < 65000
+              push(k.ways, Way(null, f2, name, c))
+              _keep_way(p, key_, sel, len(k.ways) - 1)
+            end
+            ret r
+          end
+        end
+      elif c.run != null
+        f3 = c.run
+        r = f3(k, obj_of(k, o), name)
+        if not k.missed
+          if len(k.ways) < 65000
+            push(k.ways, Way(f3, null, name, c))
+            _keep_way(p, key_, sel, len(k.ways) - 1)
+          end
+          ret r
+        end
+      end
+    end
+    c = c.parent
+  end
+  k.missed = false
+  ret _unknown_message(k, o, name)
+end
+fn _begin_class(k Phone, c OClass)
+  c.begun = true
+  if c.parent != null: if not c.parent.begun: _begin_class(k, c.parent)
+  d = c
+  while d != null
+    f = d.plain.get("initialize", 0)
+    if f != 0
+      call_at(k, f, [c.at, sel_of(k, "initialize")])
+      ret
+    end
+    d = d.parent
+  end
+end
+# Nobody knows this message. Setting and asking a property works anyway: it is only kept.
+fn _unknown_message(k Phone, o i64, name str) i64
+  me = obj_of(k, o)
+  c = class_of(k, o)
+  who = c.name if c != null else "?"
+  t = k.arm
+  if me != null and starts(name, "set") and len(name) > 4 and count_text(name, ":") == 1
+    tell(k, f"-[{who} {name}] is only kept")
+    key_ = lower(name[3:4]) + name[4:len(name) - 1]
+    v = arg(k, 0)
+    held = is_piece(k, v) and not ends(name, "elegate:") and not ends(name, "ource:") and not ends(name, "arget:")
+    if held: held = load(pointer(v - 8)) > 0
+    keep(k, me, key_, v, held)
+    me.kept[key_].f = [d_of(t, 0), d_of(t, 1), d_of(t, 2), d_of(t, 3)]
+    ret 0
+  end
+  if find(name, ":") < 0
+    q = null if me == null else me.kept
+    x = null if q == null else q.get(name, q.get(lower(name[2:3]) + name[3:] if starts(name, "is") and len(name) > 3 else name, null))
+    if x != null
+      if x.f != null: for i in 4: set_d(t, i, x.f[i])
+      ret x.v
+    end
+  end
+  sign_ = "+" if class_at(k, o) != null else "-"
+  tell(k, f"{sign_}[{who} {name}] is not known here")
+  if (me != null or sign_ == "+") and c != null and not c.system and not _maybe_system(c)
+    raise(k, "NSInvalidArgumentException", f"{sign_}[{who} {name}]: unrecognized selector sent to " + ("class" if sign_ == "+" else "instance"))
+    ret 0
+  end
+  four(k, 0.0, 0.0, 0.0, 0.0)
+  ret 0
+end
+fn _maybe_system(c_ OClass) bool                 # does it come from a class of the system other than NSObject?
+  c = c_
+  while c != null
+    if c.system: ret c.name != "NSObject"
+    c = c.parent
+  end
+  ret false
+end
+
+# --- the system calls the program ---
+fn call_at(k Phone, f i64, args i64[], reals f64[] = null) i64
+  t = k.arm
+  if f == 0 or t.bad != 0: ret 0
+  let b i64[56]
+  let p ptr = addr(b)
+  copy_bytes(p, t.r, 152)                        # what the caller still needs of its registers
+  copy_bytes(p + 152, t.r + 272, 128)
+  for i, v in args
+    if i < 8: set_x(t, i, v)
+    else: put_id(k, (x_of(t, 31) - 160 & -16) + (i - 8) * 8, v)
+  end
+  if reals != null: for i, v in reals: set_d(t, i, v)
+  run_at(t, f)
+  k.rx = x_of(t, 0)
+  k.ry = x_of(t, 1)
+  for i in 4: k.rd[i] = d_of(t, i)
+  if t.bad == 0
+    copy_bytes(t.r, p, 152)
+    copy_bytes(t.r + 272, p + 152, 128)
+  end
+  ret k.rx if t.bad == 0 and k.thrown == 0 else 0
+end
+fn send(k Phone, o i64, name str, args i64[] = null, reals f64[] = null) i64
+  if o == 0 or k.arm.bad != 0: ret 0
+  c = class_of(k, o)
+  if c == null: ret 0
+  meta = class_at(k, o) != null
+  if not c.begun: _begin_class(k, c)
+  f = i64(0)
+  if not meta: f = method_of(k, c, name)
+  else
+    d = c
+    while d != null and f == 0
+      f = d.plain.get(name, 0)
+      d = d.parent
+    end
+  end
+  a = [o, sel_of(k, name)]
+  if args != null: a = a + args
+  if f != 0: ret call_at(k, f, a, reals)
+  # one of the system: the same way as from the program, but by hand
+  t = k.arm
+  let b i64[56]
+  let p ptr = addr(b)
+  copy_bytes(p, t.r, 152)
+  copy_bytes(p + 152, t.r + 272, 128)
+  for i, v in a: if i < 8: set_x(t, i, v)
+  if reals != null: for i, v in reals: set_d(t, i, v)
+  r = _find_answer(k, o, get64(at(t, o)), name, false, null, 0, 0)
+  k.rx = r
+  k.ry = x_of(t, 1)
+  for i in 4: k.rd[i] = d_of(t, i)
+  if t.bad == 0
+    copy_bytes(t.r, p, 152)
+    copy_bytes(t.r + 272, p + 152, 128)
+  end
+  ret r
+end
+fn try_send(k Phone, o i64, name str, args i64[] = null) i64 = send(k, o, name, args) if has(k, o, name) else 0
+fn call_block(k Phone, b i64, args i64[] = null, reals f64[] = null) i64
+  if b == 0: ret 0
+  a = [b]
+  if args != null: a = a + args
+  ret call_at(k, get_id(k, b + 16), a, reals)
+end
+
+# --- blocks: functions with what they took along ---
+fn copy_block(k Phone, b i64) i64
+  if b == 0: ret 0
+  kind = get_id(k, b)
+  if kind == class_named(k, "__NSGlobalBlock__").at: ret b
+  if is_piece(k, b): ret hold(k, b)
+  size = get_id(k, get_id(k, b + 24) + 8)
+  a = new_piece(k, size)
+  copy_bytes(pointer(a), at(k.arm, b), size)
+  put_id(k, a, class_named(k, "__NSMallocBlock__").at)
+  if load(at(k.arm, b + 8)) & 0x2000000 != 0: call_at(k, get_id(k, get_id(k, b + 24) + 16), [a, b])
+  ret a
+end
+fn _drop_block(k Phone, a i64)
+  if get64(pointer(a)) == class_named(k, "__NSMallocBlock__").at: if load(pointer(a + 8)) & 0x2000000 != 0: call_at(k, get_id(k, get_id(k, a + 24) + 24), [a])
+  drop_piece(k, a)
+end
+fn _assign_in_block(k Phone) i64                 # _Block_object_assign(place, what, kind)
+  to = px(k, 0)
+  o = px(k, 1)
+  kind = int(px(k, 2))
+  if kind & 128 != 0: put_id(k, to, o)
+  elif kind & 8 != 0: put_id(k, to, _copy_shared(k, o))
+  elif kind & 7 == 7: put_id(k, to, copy_block(k, o))
+  elif kind & 7 == 3: put_id(k, to, hold(k, o))
+  else: put_id(k, to, o)
+  ret 0
+end
+fn _copy_shared(k Phone, a_ i64) i64             # a __block variable: from the stack to the heap when a block wants to keep it
+  a = get_id(k, a_ + 8)
+  if is_piece(k, a): ret hold(k, a)
+  size = load(at(k.arm, a + 20))
+  b = new_piece(k, size)
+  copy_bytes(pointer(b), at(k.arm, a), size)
+  put_id(k, b, 0)
+  put_id(k, b + 8, b)
+  put_id(k, a + 8, b)
+  if load(pointer(b + 16)) & 0x2000000 != 0: call_at(k, get_id(k, b + 24), [b, a])
+  ret b
+end
+fn _drop_from_block(k Phone) i64                 # _Block_object_dispose(what, kind)
+  o = px(k, 0)
+  kind = int(px(k, 1))
+  if kind & 128 != 0: ret 0
+  if kind & 8 != 0
+    o = get_id(k, o + 8)
+    if not is_piece(k, o): ret 0
+    n = load(pointer(o - 8))
+    if n > 1: store(pointer(o - 8), n - 1)
+    else
+      if load(pointer(o + 16)) & 0x2000000 != 0: call_at(k, get_id(k, o + 32), [o])
+      drop_piece(k, o)
+    end
+  elif kind & 3 == 3: drop(k, o)
+  ret 0
+end
+
+# --- what is done later ---
+fn post(k Phone, ms i64, p Post) Post
+  k.post_count += 1
+  p.number = k.post_count
+  p.at = clock_ms() + max(ms, i64(0))
+  _put_post(k, p)
+  ret p
+end
+fn _put_post(k Phone, p Post)
+  i = len(k.posts)
+  while i > 0 and k.posts[i - 1].at > p.at: i -= 1
+  if i == len(k.posts): push(k.posts, p)
+  else: k.posts = k.posts[:i] + [p] + k.posts[i:]
+end
+fn post_block(k Phone, ms i64, b i64) Post = post(k, ms, Post(0, 0, copy_block(k, b), 0, "", 0, 0, null, null))
+fn post_send(k Phone, ms i64, o i64, sel str, what i64) Post = post(k, ms, Post(0, 0, 0, hold(k, o), sel, hold(k, what), 0, null, null))
+fn post_act(k Phone, ms i64, act fn(Phone, Post)) Post = post(k, ms, Post(0, 0, 0, 0, "", 0, 0, null, act))
+fn run_posts(k Phone, most = 50) i32             # does what is due; how many there were
+  n = 0
+  now = clock_ms()
+  while len(k.posts) > 0 and n < most and k.arm.bad == 0 and k.thrown == 0 and not k.over
+    p = k.posts[0]
+    if p.at > now: break
+    k.posts = k.posts[1:]
+    n += 1
+    pool_begin(k)
+    if p.again > 0
+      p.at = max(p.at + p.again, now - 200)
+      _put_post(k, p)
+    end
+    if p.act != null
+      f = p.act
+      f(k, p)
+    elif p.block != 0: call_block(k, p.block, [id_of(p.timer)])
+    else: send(k, p.target, p.sel, [p.what])
+    if p.again == 0: end_post(k, p)
+    pool_end(k)
+  end
+  ret n
+end
+fn end_post(k Phone, p Post)
+  k.posts = [q for q in k.posts if q != p]
+  if p.block != 0: drop(k, p.block)
+  if p.target != 0: drop(k, p.target)
+  if p.what != 0: drop(k, p.what)
+  if p.timer != null
+    o = p.timer
+    p.timer = null
+    o.own = null
+    drop(k, o.at)
+  end
+  p.block = 0
+  p.target = 0
+  p.what = 0
+end
+
+# --- weak places ---
+fn set_weak(k Phone, place i64, o i64)
+  old = get_id(k, place)
+  if old != 0
+    l = k.weak_.get(old, null)
+    if l != null: k.weak_.set(old, [w for w in l if w != place])
+  end
+  put_id(k, place, o)
+  if is_piece(k, o)
+    if load(pointer(o - 8)) >= 0x40000000: put_id(k, place, 0)
+    else
+      l = k.weak_.get(o, null)
+      if l == null
+        l = new i64[0]
+        k.weak_.set(o, l)
+      end
+      push(l, place)
+    end
+  end
+end
+
+# --- exceptions ---
+fn raise(k Phone, name str, why str)             # the running method or function of the system throws; it only has to return
+  if k.thrown != 0: ret
+  o = make(k, "NSException")
+  o.s = why
+  keep(k, o, "name", fixed_string(k, name), false)
+  k.thrown = o.at
+end
+struct Row                                       # what __unwind_info tells about a function
+  from i64
+  how i32
+  table i64                                      # where its places to land stand, 0: none
+end
+fn _row_of(k Phone, pc i64) Row
+  s = section(k.m, "__unwind_info")
+  if s == null: ret null
+  base = k.low
+  off = int(pc - base)
+  p = pointer(s.at)
+  index = p + load(p + 20)
+  n = load(p + 24)
+  i = 0
+  while i + 1 < n - 1 and load(index + (i + 1) * 12) <= off: i += 1
+  q = p + load(index + i * 12 + 4)
+  if load(index + i * 12 + 4) == 0: ret null
+  from = 0
+  how = 0
+  count = get16(q + 6)
+  list_ = q + get16(q + 4)
+  if load(q) == 2
+    for j in count
+      if load(list_ + j * 8) > off: break
+      from = load(list_ + j * 8)
+      how = load(list_ + j * 8 + 4)
+    end
+  else                                           # packed: 24 bits from the beginning of the page, 8 bits the number of the kind
+    first = load(index + i * 12)
+    common = load(p + 8)
+    for j in count
+      v = load(list_ + j * 4)
+      if first + (v & 0xFFFFFF) > off: break
+      from = first + (v & 0xFFFFFF)
+      kind = v >> 24 & 255
+      how = load(p + load(p + 4) + kind * 4) if kind < common else load(q + get16(q + 8) + (kind - common) * 4)
+    end
+  end
+  table = i64(0)
+  if how & 0x40000000 != 0
+    a = p + load(index + i * 12 + 8)
+    b = p + load(index + (i + 1) * 12 + 8)
+    while address(a) < address(b)
+      if load(a) == from: table = base + load(a + 4)
+      a = a + 8
+    end
+  end
+  ret Row(base + from, how, table)
+end
+
+fn throw_on(k Phone)                             # k.thrown looks for somebody who catches it, from the caller of this function on
+  t = k.arm
+  set_x(t, 0, k.thrown)
+  _unwind(k, x_of(t, 30), x_of(t, 29), x_of(t, 31))
+end
+fn _unwind(k Phone, pc_ i64, fp_ i64, sp_ i64)
+  t = k.arm
+  pc = pc_
+  fp = fp_
+  sp = sp_
+  o = k.thrown
+  for i in 2000
+    if pc < t.text or pc >= t.text + k.m.size: break        # back in the system: the function that called the program goes on with this
+    r = _row_of(k, pc - 1)
+    if r == null: break
+    if r.table != 0
+      to = i64(0)
+      kind = i64(0)
+      l = _landing(k, r, pc - 1, o)
+      if l != null
+        k.thrown = 0
+        hold(k, o)
+        set_x(t, 0, o)
+        set_x(t, 1, l[1])
+        set_x(t, 29, fp)
+        set_x(t, 31, sp)
+        go(t, l[0])
+        ret
+      end
+    end
+    mode = r.how >> 24 & 15
+    if mode == 4
+      _saved(k, r.how, fp - 8)
+      sp = fp + 16
+      pc = get_id(k, fp + 8)
+      fp = get_id(k, fp)
+    elif mode == 2
+      size = (r.how >> 12 & 0xFFF) * 16
+      _saved(k, r.how, sp + size - 8)
+      sp += size
+      pc = x_of(t, 30)
+    else: break
+    if t.bad != 0: ret
+  end
+  t.back = true
+end
+fn _saved(k Phone, how, at_ i64)
+  a = at_
+  for i in 5
+    if how >> i & 1 == 1
+      set_x(k.arm, 19 + i * 2, get_id(k, a))
+      set_x(k.arm, 20 + i * 2, get_id(k, a - 8))
+      a -= 16
+    end
+  end
+  for i in 4
+    if how >> 8 + i & 1 == 1
+      put64(k.arm.r + V0 + (8 + i * 2) * 16, get_id(k, a))
+      put64(k.arm.r + V0 + (9 + i * 2) * 16, get_id(k, a - 8))
+      a -= 16
+    end
+  end
+end
+global _lp ptr
+fn _lsda_number() i64
+  v = i64(0)
+  move = 0
+  while true
+    b = _lp[0]
+    _lp = _lp + 1
+    v = v | i64(b & 127) << move
+    move += 7
+    if b < 128: ret v
+  end
+  ret v
+end
+fn _lsda_signed() i64
+  v = i64(0)
+  move = 0
+  while true
+    b = _lp[0]
+    _lp = _lp + 1
+    v = v | i64(b & 127) << move
+    move += 7
+    if b < 128: ret v | i64(-1) << move if b & 64 != 0 else v
+  end
+  ret v
+end
+fn _lsda_value(how) i64                          # as the lowest 4 bits say
+  v = i64(0)
+  switch how & 15
+    case 1: ret _lsda_number()
+    case 2, 10
+      v = get16(_lp)
+      _lp = _lp + 2
+    case 3, 11
+      v = load(_lp)
+      _lp = _lp + 4
+    case 0, 4, 12
+      v = get64(_lp)
+      _lp = _lp + 8
+  end
+  ret v
+end
+fn _landing(k Phone, r Row, pc i64, o i64) i64[] # where to land and with which number; null: this function does not care
+  _lp = at(k.arm, r.table)
+  start = r.from
+  b = _lp[0]
+  _lp = _lp + 1
+  if b != 255: start = _lsda_value(b)
+  types = _lp[0]
+  _lp = _lp + 1
+  let end_ ptr = null
+  if types != 255
+    v = _lsda_number()
+    end_ = _lp + int(v)
+  end
+  how = _lp[0]
+  _lp = _lp + 1
+  size = _lsda_number()
+  actions = _lp + int(size)
+  while address(_lp) < address(actions)
+    from = _lsda_value(how)
+    long_ = _lsda_value(how)
+    pad = _lsda_value(how)
+    act = _lsda_number()
+    if r.from + from > pc: ret null
+    if pc >= r.from + from + long_: continue
+    if pad == 0: ret null
+    if act == 0: ret [start + pad, i64(0)]       # only cleans up
+    _lp = actions + int(act - 1)
+    clean = false
+    for i in 50
+      here = _lp
+      filter = _lsda_signed()
+      place = _lp
+      next = _lsda_signed()
+      if filter == 0: clean = true
+      elif filter > 0 and end_ != null
+        step = 4 if types & 15 == 3 or types & 15 == 11 else 8
+        q = end_ + int(-filter * step)
+        v = i64(load(q)) if step == 4 else get64(q)
+        if types & 0x70 == 0x10 and v != 0: v += address(q)
+        if types & 128 != 0 and v != 0: v = get_id(k, v)
+        if v == 0: ret [start + pad, filter]     # catches everything
+        c = class_at(k, get_id(k, v + 16)) if get_id(k, v + 16) != 0 else null
+        if c == null or is_sub(class_of(k, o), c): ret [start + pad, filter]
+      end
+      if next == 0: break
+      _lp = place + int(next)
+    end
+    ret [start + pad, i64(0)] if clean else null
+  end
+  ret null
+end
+fn _throw(k Phone) i64                           # objc_exception_throw
+  k.thrown = hold(k, px(k, 0))
+  ret 0
+end
+fn _go_on_throwing(k Phone) i64                  # _Unwind_Resume
+  k.thrown = px(k, 0)
+  ret 0
+end
+
+# --- the functions of libobjc ---
+fn start_objc()
+  if _systems == null: _systems = new Map<str, System>
+  if _values == null: _values = new Map<str, fn(Phone, str) i64>
+  system_function("objc_autorelease objc_autoreleaseReturnValue", k => later(k, px(k, 0)))
+  system_function("objc_retainAutorelease objc_retainAutoreleaseReturnValue", k => later(k, hold(k, px(k, 0))))
+  system_function("objc_retainBlock _Block_copy objc_retainedObject", k => copy_block(k, px(k, 0)))
+  system_function("_Block_release", k => _dropped(k))
+  system_function("_Block_object_assign", _assign_in_block)
+  system_function("_Block_object_dispose", _drop_from_block)
+  system_function("objc_storeStrong", _store_strong)
+  system_function("objc_storeWeak objc_initWeak objc_storeWeakOrNil objc_initWeakOrNil", k => _weak(k))
+  system_function("objc_destroyWeak", k => _end_weak(k))
+  system_function("objc_loadWeakRetained", k => hold(k, get_id(k, px(k, 0))))
+  system_function("objc_loadWeak", k => later(k, hold(k, get_id(k, px(k, 0)))))
+  system_function("objc_copyWeak", _copy_weak)
+  system_function("objc_moveWeak", _move_weak)
+  system_function("objc_autoreleasePoolPush", _push_pool)
+  system_function("objc_autoreleasePoolPop", _pop_pool)
+  system_function("objc_exception_throw", _throw)
+  system_function("_Unwind_Resume objc_exception_rethrow", _go_on_throwing)
+  system_function("objc_begin_catch objc_unsafeClaimAutoreleasedReturnValue", k => px(k, 0))
+  system_value("_objc_empty_cache _objc_empty_vtable objc_ehtype_vtable", (k, name) => fixed_room(k, 64))
+  system_function("objc_terminate", k => _ended(k))
+  system_function("objc_end_catch objc_enumerationMutation __objc_personality_v0", k => 0)
+  system_function("objc_getProperty", k => _get_property(k))
+  system_function("objc_setProperty_nonatomic_copy objc_setProperty_atomic_copy objc_setProperty_nonatomic objc_setProperty_atomic objc_setProperty", _set_property)
+  system_function("objc_copyStruct", _copy_struct)
+  system_function("objc_sync_enter objc_sync_exit", k => 0)
+  system_function("objc_alloc objc_allocWithZone", k => send(k, px(k, 0), "alloc"))
+  system_function("objc_alloc_init", k => send(k, send(k, px(k, 0), "alloc"), "init"))
+  system_function("objc_opt_new", k => send(k, px(k, 0), "new"))
+  system_function("objc_opt_class", k => send(k, px(k, 0), "class"))
+  system_function("objc_opt_self", k => px(k, 0))
+  system_function("objc_opt_isKindOfClass", k => send(k, px(k, 0), "isKindOfClass:", [px(k, 1)]))
+  system_function("objc_opt_respondsToSelector", k => send(k, px(k, 0), "respondsToSelector:", [px(k, 1)]))
+  system_function("objc_setAssociatedObject", _set_associated)
+  system_function("objc_getAssociatedObject", k => kept(obj_of(k, px(k, 0)), "@" + str(px(k, 1))))
+  system_function("objc_getClass objc_lookUpClass NSClassFromString", _class_by_name)
+  system_function("object_getClass", k => class_of(k, px(k, 0)).at if px(k, 0) != 0 else 0)
+  system_function("object_getClassName class_getName", k => fixed_text(k, class_of(k, px(k, 0)).name) if px(k, 0) != 0 else 0)
+  system_function("class_getSuperclass", k => _parent_of(k))
+  system_function("class_respondsToSelector class_getInstanceMethod", k => _method_of(k, false))
+  system_function("class_getClassMethod", k => _method_of(k, true))
+  system_function("class_addMethod class_replaceMethod", _add_method)
+  system_function("method_getImplementation", k => get_id(k, px(k, 0) + 16) if px(k, 0) != 0 else 0)
+  system_function("method_exchangeImplementations", _exchange)
+  system_function("method_setImplementation", _set_method)
+  system_function("method_getTypeEncoding", k => get_id(k, px(k, 0) + 8) if px(k, 0) != 0 else 0)
+  system_function("sel_registerName sel_getUid", k => sel_of(k, c_text(k, px(k, 0))))
+  system_function("sel_getName", k => px(k, 0))
+  system_function("sel_isEqual", k => yes(px(k, 0) == px(k, 1)))
+end
+fn _ended(k Phone) i64
+  stop_arm(k.arm, "an exception came out of a function that must not throw")
+  ret 0
+end
+fn _dropped(k Phone) i64
+  drop(k, px(k, 0))
+  ret 0
+end
+fn _store_strong(k Phone) i64
+  old = get_id(k, px(k, 0))
+  v = px(k, 1)
+  hold(k, v)
+  put_id(k, px(k, 0), v)
+  drop(k, old)
+  ret 0
+end
+fn _weak(k Phone) i64
+  let q Op = view(k.arm.pc)
+  if find(k.arm.names[q.x], "init") >= 0: put_id(k, px(k, 0), 0)
+  set_weak(k, px(k, 0), px(k, 1))
+  ret px(k, 1)
+end
+fn _end_weak(k Phone) i64
+  set_weak(k, px(k, 0), 0)
+  ret 0
+end
+fn _copy_weak(k Phone) i64
+  put_id(k, px(k, 0), 0)
+  set_weak(k, px(k, 0), get_id(k, px(k, 1)))
+  ret 0
+end
+fn _move_weak(k Phone) i64
+  _copy_weak(k)
+  set_weak(k, px(k, 1), 0)
+  ret 0
+end
+fn _push_pool(k Phone) i64
+  pool_begin(k)
+  ret len(k.marks)
+end
+fn _pop_pool(k Phone) i64
+  n = int(px(k, 0))
+  while len(k.marks) >= max(n, 1): pool_end(k)
+  ret 0
+end
+fn _get_property(k Phone) i64                    # (self, _cmd, offset, atomic)
+  ret later(k, hold(k, get_id(k, px(k, 0) + px(k, 2))))
+end
+fn _set_property(k Phone) i64                    # (self, _cmd, value, offset): how it is kept stands in the name
+  let q Op = view(k.arm.pc)
+  name = k.arm.names[q.x]
+  place = px(k, 0) + px(k, 3)
+  v = px(k, 2)
+  if name == "_objc_setProperty": place = px(k, 0) + px(k, 2)
+  if name == "_objc_setProperty": v = px(k, 3)
+  copies = ends(name, "copy") or name == "_objc_setProperty" and px(k, 5) == 1
+  old = get_id(k, place)
+  if copies and v != 0: v = send(k, v, "copy")
+  else: hold(k, v)
+  put_id(k, place, v)
+  drop(k, old)
+  ret 0
+end
+fn _copy_struct(k Phone) i64
+  copy_bytes(at(k.arm, px(k, 0)), at(k.arm, px(k, 1)), px(k, 2))
+  ret 0
+end
+fn _set_associated(k Phone) i64                  # (object, key, value, how)
+  v = px(k, 2)
+  how = int(px(k, 3)) & 255
+  o = obj_of(k, px(k, 0))
+  if how == 3: v = send(k, v, "copy")
+  keep(k, o, "@" + str(px(k, 1)), v, how == 1)
+  if how == 3 and o != null: o.kept["@" + str(px(k, 1))].held = true
+  ret 0
+end
+fn _class_by_name(k Phone) i64
+  let q Op = view(k.arm.pc)
+  name = text_of_id(k, px(k, 0)) if k.arm.names[q.x] == "_NSClassFromString" else c_text(k, px(k, 0))
+  if not (name in k.by_name) and not (name in _systems): ret 0
+  ret class_named(k, name).at
+end
+fn _parent_of(k Phone) i64
+  c = class_at(k, px(k, 0))
+  if c == null: ret 0
+  ret c.parent.at if c.parent != null else 0
+end
+# A Method of the program: its name, its types, its address. Made when somebody asks, and remembered.
+fn _method_of(k Phone, plain bool) i64
+  c = class_at(k, px(k, 0))
+  if c == null: ret 0
+  name = c_text(k, px(k, 1))
+  d = c
+  while d != null
+    f = d.plain.get(name, 0) if plain else d.methods.get(name, 0)
+    if f != 0: ret _method(k, d, name, f, plain)
+    if d.system and not plain: ret _method(k, d, name, _system_method(k, name), plain)
+    d = d.parent
+  end
+  ret 0
+end
+fn _method(k Phone, c OClass, name str, f i64, plain bool) i64
+  key_ = "method " + c.name + (" +" if plain else " -") + name
+  a = k.texts.get(key_, 0)
+  if a == 0
+    a = fixed_room(k, 48)
+    put_id(k, a, sel_of(k, name))
+    put_id(k, a + 8, fixed_text(k, c.types.get(name, "v@:") if c.types != null else "v@:"))
+    put_id(k, a + 24, c.number)
+    put_id(k, a + 32, yes(plain))
+    k.texts.set(key_, a)
+  end
+  put_id(k, a + 16, f)
+  ret a
+end
+fn _system_method(k Phone, name str) i64         # an address that does what the system does for this message
+  key_ = "system " + name
+  a = k.names.get(key_, 0)
+  if a == 0
+    a = add_stub(k.arm, name, _as_system)
+    k.names.set(key_, a)
+  end
+  ret a
+end
+fn _as_system(t Arm)
+  let q Op = view(t.pc)
+  k = phone_of(t)
+  o = x_of(t, 0)
+  c = class_of(k, o)
+  while c != null and not c.system: c = c.parent
+  if c == null: ret
+  set_x(t, 1, sel_of(k, t.names[q.x]))
+  here = t.pc
+  r = _find_answer(k, o, c.at, t.names[q.x], false, null, 0, 0)
+  if not t.back and t.pc == here: set_x(t, 0, r)
+end
+fn _forget_ways(k Phone): clear_bytes(k.table, TABLE * 24)
+fn _put_method(k Phone, a i64, f i64)
+  c = k.classes[int(get_id(k, a + 24))]
+  name = c_text(k, get_id(k, a))
+  if get_id(k, a + 32) == 1: c.plain.set(name, f)
+  else: c.methods.set(name, f)
+  put_id(k, a + 16, f)
+  _forget_ways(k)
+end
+fn _exchange(k Phone) i64
+  a = px(k, 0)
+  b = px(k, 1)
+  if a == 0 or b == 0: ret 0
+  f = get_id(k, a + 16)
+  _put_method(k, a, get_id(k, b + 16))
+  _put_method(k, b, f)
+  ret 0
+end
+fn _set_method(k Phone) i64
+  a = px(k, 0)
+  if a == 0: ret 0
+  f = get_id(k, a + 16)
+  _put_method(k, a, px(k, 1))
+  ret f
+end
+fn _add_method(k Phone) i64                      # (class, selector, function, types)
+  let q Op = view(k.arm.pc)
+  v = get_id(k, px(k, 0) + 24)
+  c = k.classes[int(v >> 1)]
+  name = c_text(k, px(k, 1))
+  m = c.plain if v & 1 == 1 else c.methods
+  old = m.get(name, 0)
+  if old != 0 and k.arm.names[q.x] == "_class_addMethod": ret 0
+  m.set(name, px(k, 2))
+  if c.types != null and v & 1 == 0: c.types.set(name, c_text(k, px(k, 3)))
+  _forget_ways(k)
+  ret old if k.arm.names[q.x] == "_class_replaceMethod" else 1
+end
+
+# --- texts ---
+fn text_of_id(k Phone, a i64) str
+  o = obj_of(k, a)
+  if o == null: ret ""
+  if is_kind(o.cls, "NSString"): ret o.s
+  if is_kind(o.cls, "NSAttributedString"): ret o.s
+  ret describe(k, a)
+end
+fn new_str(k Phone, s str) Obj
+  o = make(k, "__NSCFString")
+  o.s = s
+  o.n = -1
+  ret o
+end
+fn string(k Phone, s str) i64 = give(k, new_str(k, s)) if s != null else 0
+fn describe(k Phone, a i64) str
+  if a == 0: ret "(null)"
+  o = obj_of(k, a)
+  if o != null: if is_kind(o.cls, "NSString"): ret o.s
+  c = class_at(k, a)
+  if c != null: ret c.name
+  r = obj_of(k, send(k, a, "description"))
+  ret r.s if r != null else "(null)"
+end
+
+# printf and stringWithFormat: `list` is where the arguments stand, 8 bytes each.
+fn formatted(k Phone, f str, list i64, objects = true) str
+  out = new_text()
+  a = list
+  i = 0
+  n = len(f)
+  while i < n
+    c = f[i]
+    if c != '%'
+      j = i
+      while j < n and f[j] != '%': j += 1
+      out.add(f[i:j])
+      i = j
+      continue
+    end
+    i += 1
+    left_ = false
+    zero = false
+    plus = false
+    space = false
+    alt = false
+    at_ = a
+    j = i
+    while j < n and f[j] >= '0' and f[j] <= '9': j += 1
+    if j < n and j > i and f[j] == '$'           # %2$@
+      at_ = list + (int(f[i:j]) - 1) * 8
+      i = j + 1
+    end
+    numbered = at_ != a or j < n and j > i - 1 and f[max(i - 1, 0)] == '$'
+    while i < n
+      c = f[i]
+      if c == '-': left_ = true
+      elif c == '0': zero = true
+      elif c == '+': plus = true
+      elif c == ' ': space = true
+      elif c == '#': alt = true
+      elif c != '\'': break
+      i += 1
+    end
+    wide = 0
+    if i < n and f[i] == '*'
+      wide = int(get_id(k, at_))
+      at_ += 8
+      if wide < 0
+        left_ = true
+        wide = -wide
+      end
+      i += 1
+    end
+    while i < n and f[i] >= '0' and f[i] <= '9'
+      wide = wide * 10 + f[i] - '0'
+      i += 1
+    end
+    exact = -1
+    if i < n and f[i] == '.'
+      exact = 0
+      i += 1
+      if i < n and f[i] == '*'
+        exact = int(get_id(k, at_))
+        at_ += 8
+        i += 1
+      end
+      while i < n and f[i] >= '0' and f[i] <= '9'
+        exact = exact * 10 + f[i] - '0'
+        i += 1
+      end
+    end
+    size = 0                                     # 0 int, 1 long, -1 short, -2 char
+    while i < n
+      c = f[i]
+      if c == 'l' or c == 'q' or c == 'z' or c == 't' or c == 'j': size = 1
+      elif c == 'h': size = -2 if size == -1 else -1
+      elif c != 'L': break
+      i += 1
+    end
+    if i >= n: break
+    c = f[i]
+    i += 1
+    if c == '%'
+      out.add("%")
+      continue
+    end
+    v = get_id(k, at_)
+    at_ += 8
+    if not numbered: a = at_
+    s = ""
+    sign_ = ""
+    switch c
+      case 'd', 'i', 'D'
+        x = v if size == 1 else i64(int(v)) if size == 0 else i64(int(v) << 16 >> 16) if size == -1 else i64(int(v) << 24 >> 24)
+        sign_ = "-" if x < 0 else "+" if plus else " " if space else ""
+        s = digits_of(-x if x < 0 else x, 10, false)
+        if exact >= 0
+          s = pad_zeros(s, exact)
+          zero = false
+        end
+      case 'u', 'U', 'x', 'X', 'o', 'O'
+        x = v if size == 1 else v & 0xFFFFFFFF if size == 0 else v & 65535 if size == -1 else v & 255
+        s = digits_of(x, 10 if c == 'u' or c == 'U' else 8 if c == 'o' or c == 'O' else 16, c == 'X')
+        if exact >= 0
+          s = pad_zeros(s, exact)
+          zero = false
+        end
+        if alt and x != 0 and (c == 'x' or c == 'X'): sign_ = "0x" if c == 'x' else "0X"
+      case 'p': s = "0x" + digits_of(v, 16, false)
+      case 'c', 'C': s = letter_text(int(v) & (255 if c == 'c' else 65535))
+      case 's'
+        s = c_text(k, v) if v != 0 else "(null)"
+        if exact >= 0 and exact < len(s): s = s[:exact]
+      case 'S': s = wide_letters(at(k.arm, v), _wide_long(k, v))
+      case '@'
+        s = describe(k, v)
+        if k.thrown != 0: ret ""
+      case 'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A'
+        x = bits_real(v)
+        sign_ = "-" if v < 0 and x == x else "+" if plus else " " if space else ""
+        if x - x != 0.0
+          s = "nan" if x != x else "inf"
+          zero = false
+        else: s = number_text(abs(x), c, exact, alt)
+      case 'n'
+      else: s = "%" + letter_text(c)
+    end
+    fill = wide - text_long(s) - len(sign_)
+    if fill > 0
+      if left_: s = sign_ + s + times(" ", fill)
+      elif zero: s = sign_ + times("0", fill) + s
+      else: s = times(" ", fill) + sign_ + s
+    else: s = sign_ + s
+    out.add(s)
+  end
+  ret out.text_str()
+end
+fn _wide_long(k Phone, a i64) i32
+  n = 0
+  while get16(at(k.arm, a + n * 2)) != 0: n += 1
+  ret n
+end
+fn text_long(s str) i32                          # letters, not bytes
+  n = 0
+  for b in s: if b & 0xC0 != 0x80: n += 1
+  ret n
+end
+fn bits_real(v i64) f64
+  let b i64[1]
+  b[0] = v
+  let r RegD = view(addr(b))
+  ret r.v
+end
+fn real_bits(v f64) i64
+  let b i64[1]
+  let r RegD = view(addr(b))
+  r.v = v
+  ret b[0]
+end

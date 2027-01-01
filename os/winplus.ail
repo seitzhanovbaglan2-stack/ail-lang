@@ -1,0 +1,1961 @@
+# More of what Windows programs call: GDI+ (gdiplus.dll: smooth drawing, pictures), streams and other small things of ole32, shell32,
+# shlwapi, comctl32, dwmapi, winmm and imm32.
+use "std/text" "std/map" "std/math" "std/png" "cpu" "gfx" "icons" "disk" "desk" "shell" "image" "win" "wingdi" "winui"
+
+struct Plus                                      # an object of GDI+
+  h i64
+  kind str                                       # graphics, brush, pen, path, image, font, family, format, matrix
+  owner Win
+  dc Dc
+  owns bool                                      # the dc was made for it
+  m f64[]                                        # a matrix: x' = x * m0 + y * m2 + m4, y' = x * m1 + y * m3 + m5
+  saved f64[][]
+  color i32                                      # with how solid it is on top
+  wide f64
+  style i32                                      # brush: 0 one color, 1 from one to another, 2 a picture
+  from f64[]                                     # line: x1, y1, x2, y2
+  steps f64[]                                    # line: places from 0 to 1
+  colors i32[]
+  image Plus
+  s Picture
+  bits i64                                       # points that belong to the program
+  step i32
+  format i32
+  locked i64
+  lock_format i32
+  at f64[]                                       # path: x, y; pieces are parted by a pair of _GAP
+  begun i32                                      # where the piece begins
+  font i32
+  face str
+  align i32
+  line_align i32
+  flags i32
+end
+
+const _GAP = 1.0e30
+
+global _plus Plus[]
+
+fn _new(p Win, kind str) Plus
+  x = Plus(0, kind, p, null, false, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], null, -0x1000000, 1.0, 0, null, null, null, null, null, 0, 0, 0x26200A, 0, 0, null, 0, NORMAL, "", 0, 0, 0)
+  for i, y in _plus
+    if y == null
+      x.h = 0x6000000 + i64(i) * 16
+      _plus[i] = x
+      ret x
+    end
+  end
+  x.h = 0x6000000 + i64(len(_plus)) * 16
+  push(_plus, x)
+  ret x
+end
+
+fn _of(h i64) Plus
+  i = int(h - 0x6000000) >> 4
+  if h < 0x6000000 or h >= 0x7000000 or i >= len(_plus): ret null
+  ret _plus[i]
+end
+
+fn _give(c Call, i, x Plus) i64                  # into the place the program gave
+  if c.a(i) == 0: ret 2
+  put64(c.p(i), x.h)
+  ret 0
+end
+
+fn _drop(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  if x.owns: drop_dc(x.dc)
+  _plus[int(x.h - 0x6000000) >> 4] = null
+  ret 0
+end
+
+fn forget_plus(p Win)
+  for i, x in _plus
+    if x != null and x.owner == p: _plus[i] = null
+  end
+end
+
+# A number argument: with a fraction, or a whole one for the functions that end with I.
+fn _n(c Call, i, whole bool) f64 = float(c.i(i)) if whole else c.f4(i)
+
+# --- matrices ---
+fn _times(a f64[], b f64[]) f64[]                # first a, then b
+  ret [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]]
+end
+
+fn _with(c Call, m f64[], order)                 # changes the matrix of argument 0
+  x = _of(c.a(0))
+  if x != null: x.m = _times(x.m, m) if order == 1 else _times(m, x.m)
+end
+
+fn _shift(c Call) i64
+  _with(c, [1.0, 0.0, 0.0, 1.0, c.f4(1), c.f4(2)], c.i(3))
+  ret 0
+end
+
+fn _scale(c Call) i64
+  _with(c, [c.f4(1), 0.0, 0.0, c.f4(2), 0.0, 0.0], c.i(3))
+  ret 0
+end
+
+fn _turn(c Call) i64
+  a = radians(c.f4(1))
+  _with(c, [cos(a), sin(a), -sin(a), cos(a), 0.0, 0.0], c.i(2))
+  ret 0
+end
+
+fn _multiply(c Call) i64
+  y = _of(c.a(1))
+  if y != null: _with(c, y.m, c.i(2))
+  ret 0
+end
+
+fn _new_matrix(c Call, full_ bool) i64
+  x = _new(c.win, "matrix")
+  if full_: x.m = [c.f4(i) for i in 6]
+  ret _give(c, 6 if full_ else 0, x)
+end
+
+fn _set_matrix(c Call) i64
+  x = _of(c.a(0))
+  if x != null: x.m = [c.f4(i + 1) for i in 6]
+  ret 0
+end
+
+fn _read_matrix(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  for i in 6: put_short(c.p(1) + i * 4, x.m[i])
+  ret 0
+end
+
+fn _copy_matrix(c Call, from, to) i64
+  a = _of(c.a(from))
+  b = _of(c.a(to))
+  if a == null or b == null: ret 2
+  b.m = [v for v in a.m]
+  ret 0
+end
+
+fn _invert(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  m = x.m
+  d = m[0] * m[3] - m[1] * m[2]
+  if abs(d) < 0.0000001: ret 2
+  x.m = [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d]
+  ret 0
+end
+
+fn _move_points(c Call) i64                      # GdipTransformMatrixPoints(m, points, count)
+  x = _of(c.a(0))
+  if x == null: ret 2
+  for i in c.i(2)
+    q = c.p(1) + i * 8
+    let px_ f64 = short_at(q)
+    let py_ f64 = short_at(q + 4)
+    put_short(q, px_ * x.m[0] + py_ * x.m[2] + x.m[4])
+    put_short(q + 4, px_ * x.m[1] + py_ * x.m[3] + x.m[5])
+  end
+  ret 0
+end
+
+# --- drawing ---
+fn _to_16(g Plus, at f64[]) i32[]                # places of the program to 1/16 points of the picture
+  out = new i32[0]
+  m = g.m
+  for i in range(0, len(at), 2)
+    if at[i] == _GAP
+      push(out, -0x40000000)
+      push(out, -0x40000000)
+      continue
+    end
+    x = at[i] * m[0] + at[i + 1] * m[2] + m[4]
+    y = at[i] * m[1] + at[i + 1] * m[3] + m[5]
+    push(out, int(floor((x + float(g.dc.x0)) * 16.0 + 0.5)))
+    push(out, int(floor((y + float(g.dc.y0)) * 16.0 + 0.5)))
+  end
+  ret out
+end
+
+fn _joined(at i32[]) i32[]                       # pieces as one shape: every piece goes back to its beginning, and from there to the first one
+  out = new i32[0]
+  first = 0
+  i = 0
+  n = len(at)
+  while i <= n
+    if i == n or at[min(i, n - 1)] == -0x40000000
+      if i > first
+        push(out, at[first])
+        push(out, at[first + 1])
+        if first > 0
+          push(out, at[0])
+          push(out, at[1])
+        end
+      end
+      first = i + 2
+      i += 2
+      continue
+    end
+    push(out, at[i])
+    push(out, at[i + 1])
+    i += 2
+  end
+  ret out
+end
+
+fn _box16(at i32[], more) i32[]                  # x, y, width, height in points
+  x1 = 0x3FFFFFFF
+  y1 = 0x3FFFFFFF
+  x2 = -0x3FFFFFFF
+  y2 = -0x3FFFFFFF
+  for i in range(0, len(at), 2)
+    if at[i] == -0x40000000: continue
+    x1 = min(x1, at[i])
+    x2 = max(x2, at[i])
+    y1 = min(y1, at[i + 1])
+    y2 = max(y2, at[i + 1])
+  end
+  if x2 < x1: ret [0, 0, 0, 0]
+  ret [(x1 >> 4) - more, (y1 >> 4) - more, (x2 - x1 >> 4) + more * 2 + 2, (y2 - y1 >> 4) + more * 2 + 2]
+end
+
+fn _color_at(b Plus, x f64, y f64) i32           # of a line brush
+  dx = b.from[2] - b.from[0]
+  dy = b.from[3] - b.from[1]
+  long_ = dx * dx + dy * dy
+  t = 0.0 if long_ == 0.0 else ((x - b.from[0]) * dx + (y - b.from[1]) * dy) / long_
+  t = t - floor(t) if t < 0.0 or t > 1.0 else t
+  for i in len(b.colors) - 1
+    if t <= b.steps[i + 1] or i == len(b.colors) - 2
+      w = b.steps[i + 1] - b.steps[i]
+      k = 0 if w <= 0.0 else int((t - b.steps[i]) / w * 255.0)
+      c1 = b.colors[i]
+      c2 = b.colors[i + 1]
+      a = (c1 >> 24 & 255) + ((c2 >> 24 & 255) - (c1 >> 24 & 255)) * k / 255
+      ret a << 24 | mix(c1 & 0xFFFFFF, c2 & 0xFFFFFF, k) & 0xFFFFFF
+    end
+  end
+  ret b.colors[0]
+end
+
+fn _fill(g Plus, b Plus, at_ f64[])
+  if g == null or b == null or g.dc == null: ret
+  at = _joined(_to_16(g, at_))
+  k = _box16(at, 1)
+  if k[2] <= 0 or len(at) < 6: ret
+  d = g.dc
+  if b.style == 0 or len(b.colors) == 0 and b.style == 1
+    a = b.color >> 24 & 255
+    if a == 0: ret
+    begin_drawing(d, k[1], k[3])
+    for i in parts_of(d)
+      part_of(d, i)
+      d.s.shape(at, b.color & 0xFFFFFF, a)
+    end
+    end_drawing(d, k[0], k[1], k[2], k[3])
+    ret
+  end
+  x0 = max(k[0], 0)                              # the shape, in the colors of the brush, then onto the picture
+  y0 = max(k[1], 0)
+  w = min(k[0] + k[2], d.s.width) - x0
+  h = min(k[1] + k[3], d.s.height) - y0
+  if w <= 0 or h <= 0: ret
+  s = new_picture(w, h, true)
+  s.shape([v - (x0 * 16 if i & 1 == 0 else y0 * 16) for i, v in at], 0xFFFFFF)
+  pic = _seen(b.image) if b.style == 2 else null
+  for y in h
+    for x in w
+      v = s.points[y * w + x]
+      a = v >> 24 & 255
+      if a == 0: continue
+      ux = float(x + x0 - d.x0) - g.m[4]
+      uy = float(y + y0 - d.y0) - g.m[5]
+      if g.m[0] != 0.0: ux = ux / g.m[0]
+      if g.m[3] != 0.0: uy = uy / g.m[3]
+      c = 0
+      if pic != null
+        tx = int(floor(ux)) % pic.width
+        ty = int(floor(uy)) % pic.height
+        c = pic.points[(ty + pic.height if ty < 0 else ty) * pic.width + (tx + pic.width if tx < 0 else tx)]
+        if not pic.clear: c = c | -0x1000000
+      else: c = _color_at(b, ux, uy)
+      s.points[y * w + x] = (c >> 24 & 255) * a / 255 << 24 | c & 0xFFFFFF
+    end
+  end
+  begin_drawing(d, y0, h)
+  for i in parts_of(d)
+    part_of(d, i)
+    d.s.put(s, x0, y0)
+  end
+  end_drawing(d, x0, y0, w, h)
+end
+
+fn _edge(g Plus, p Plus, at_ f64[], closed bool)
+  if g == null or p == null or g.dc == null: ret
+  at = _to_16(g, at_)
+  size = sqrt(abs(g.m[0] * g.m[3] - g.m[1] * g.m[2]))
+  w = max(int(max(p.wide, 0.0) * size * 16.0), 16)
+  a = p.color >> 24 & 255
+  if a == 0: ret
+  k = _box16(at, w / 16 + 2)
+  d = g.dc
+  n = len(at) / 2
+  begin_drawing(d, k[1], k[3])
+  for z in parts_of(d)
+    part_of(d, z)
+    first = 0
+    for i in n
+      if at[i * 2] == -0x40000000
+        first = i + 1
+        continue
+      end
+      j = i + 1
+      if j == n or j < n and at[min(j, n - 1) * 2] == -0x40000000
+        if not closed or j - first < 3: continue
+        j = first
+      end
+      d.s.stroke(at[i * 2] + 8 * (1 if w <= 16 else 0), at[i * 2 + 1] + 8 * (1 if w <= 16 else 0), at[j * 2] + 8 * (1 if w <= 16 else 0), at[j * 2 + 1] + 8 * (1 if w <= 16 else 0), w, p.color & 0xFFFFFF, a)
+    end
+  end
+  end_drawing(d, k[0], k[1], k[2], k[3])
+end
+
+fn _box_points(x f64, y f64, w f64, h f64) f64[] = [x, y, x + w, y, x + w, y + h, x, y + h]
+
+fn _arc_points(x f64, y f64, w f64, h f64, from f64, turn f64) f64[]   # degrees, clockwise from the right
+  rx = w / 2.0
+  ry = h / 2.0
+  n = max(int(sqrt(abs(rx) + abs(ry)) * abs(turn) * 0.05), 8)
+  out = new f64[0]
+  for i in n + 1
+    a = radians(from + turn * float(i) / float(n))
+    push(out, x + rx + cos(a) * rx)
+    push(out, y + ry + sin(a) * ry)
+  end
+  ret out
+end
+
+fn _oval_points(x f64, y f64, w f64, h f64) f64[] = _arc_points(x, y, w, h, 0.0, 359.0)
+
+fn _pie_points(x f64, y f64, w f64, h f64, from f64, turn f64) f64[] = _arc_points(x, y, w, h, from, turn) + [x + w / 2.0, y + h / 2.0]
+
+fn _curve(x1 f64, y1 f64, x2 f64, y2 f64, x3 f64, y3 f64, x4 f64, y4 f64) f64[]
+  n = max(min(int(sqrt(abs(x4 - x1) + abs(y4 - y1) + abs(x2 - x1) + abs(y3 - y4)) * 1.5), 60), 6)
+  out = new f64[0]
+  for i in n + 1
+    t = float(i) / float(n)
+    u = 1.0 - t
+    a = u * u * u
+    b = 3.0 * u * u * t
+    c = 3.0 * u * t * t
+    d = t * t * t
+    push(out, a * x1 + b * x2 + c * x3 + d * x4)
+    push(out, a * y1 + b * y2 + c * y3 + d * y4)
+  end
+  ret out
+end
+
+fn _list(p ptr, n, whole bool) f64[]
+  out = new f64[0]
+  for i in n * 2: push(out, float(load(p + i * 4)) if whole else short_at(p + i * 4))
+  ret out
+end
+
+fn _through(at f64[], closed bool, tension f64) f64[]                  # a smooth line through all places
+  n = len(at) / 2
+  if n < 3: ret at
+  out = new f64[0]
+  k = tension / 3.0
+  for i in n - (0 if closed else 1)
+    a = (i + n - 1) % n if closed else max(i - 1, 0)
+    b = (i + 1) % n
+    c = (i + 2) % n if closed else min(i + 2, n - 1)
+    out = out + _curve(at[i * 2], at[i * 2 + 1], at[i * 2] + (at[b * 2] - at[a * 2]) * k, at[i * 2 + 1] + (at[b * 2 + 1] - at[a * 2 + 1]) * k,
+                       at[b * 2] - (at[c * 2] - at[i * 2]) * k, at[b * 2 + 1] - (at[c * 2 + 1] - at[i * 2 + 1]) * k, at[b * 2], at[b * 2 + 1])
+  end
+  ret out
+end
+
+const _LINE = 0
+const _BOX = 1
+const _OVAL = 2
+const _ARC = 3
+const _PIE = 4
+const _MANY = 5
+const _POLYGON = 6
+const _BEZIER = 7
+const _PATH = 8
+const _CURVE = 9
+const _BEZIERS = 10
+const _CLOSED = 11
+
+fn _places(c Call, kind, whole bool) f64[]       # what is drawn, from argument 2 on
+  switch kind
+    case _LINE: ret [_n(c, 2, whole), _n(c, 3, whole), _n(c, 4, whole), _n(c, 5, whole)]
+    case _BOX: ret _box_points(_n(c, 2, whole), _n(c, 3, whole), _n(c, 4, whole), _n(c, 5, whole))
+    case _OVAL: ret _oval_points(_n(c, 2, whole), _n(c, 3, whole), _n(c, 4, whole), _n(c, 5, whole))
+    case _ARC: ret _arc_points(_n(c, 2, whole), _n(c, 3, whole), _n(c, 4, whole), _n(c, 5, whole), c.f4(6), c.f4(7))
+    case _PIE: ret _pie_points(_n(c, 2, whole), _n(c, 3, whole), _n(c, 4, whole), _n(c, 5, whole), c.f4(6), c.f4(7))
+    case _MANY, _POLYGON: ret _list(c.p(2), c.i(3), whole)
+    case _CURVE: ret _through(_list(c.p(2), c.i(3), whole), false, 0.5)
+    case _CLOSED: ret _through(_list(c.p(2), c.i(3), whole), true, 0.5)
+    case _BEZIER: ret _curve(_n(c, 2, whole), _n(c, 3, whole), _n(c, 4, whole), _n(c, 5, whole), _n(c, 6, whole), _n(c, 7, whole), _n(c, 8, whole), _n(c, 9, whole))
+    case _BEZIERS:
+      at = _list(c.p(2), c.i(3), whole)
+      out = new f64[0]
+      for i in range(0, len(at) - 6, 6): out = out + _curve(at[i], at[i + 1], at[i + 2], at[i + 3], at[i + 4], at[i + 5], at[i + 6], at[i + 7])
+      ret out
+    case _PATH:
+      p = _of(c.a(2))
+      ret p.at if p != null else new f64[0]
+  end
+  ret new f64[0]
+end
+
+fn _draw(c Call, kind, whole bool) i64           # (graphics, pen, ...)
+  g = _of(c.a(0))
+  p = _of(c.a(1))
+  if g == null or p == null: ret 2
+  _edge(g, p, _places(c, kind, whole), kind == _BOX or kind == _OVAL or kind == _PIE or kind == _POLYGON or kind == _CLOSED)
+  ret 0
+end
+
+fn _fill_call(c Call, kind, whole bool) i64      # (graphics, brush, ...)
+  g = _of(c.a(0))
+  b = _of(c.a(1))
+  if g == null or b == null: ret 2
+  m = g.m
+  if kind == _BOX and b.style == 0 and m[1] == 0.0 and m[2] == 0.0 and (whole or _n(c, 2, false) == floor(_n(c, 2, false))) and g.dc != null            # straight: quick
+    x = g.dc.x0 + int(floor(_n(c, 2, whole) * m[0] + m[4] + 0.5))
+    y = g.dc.y0 + int(floor(_n(c, 3, whole) * m[3] + m[5] + 0.5))
+    w = g.dc.x0 + int(floor((_n(c, 2, whole) + _n(c, 4, whole)) * m[0] + m[4] + 0.5)) - x
+    h = g.dc.y0 + int(floor((_n(c, 3, whole) + _n(c, 5, whole)) * m[3] + m[5] + 0.5)) - y
+    a = b.color >> 24 & 255
+    if w <= 0 or h <= 0 or a == 0: ret 0
+    begin_drawing(g.dc, y, h)
+    for i in parts_of(g.dc)
+      part_of(g.dc, i)
+      if a == 255: g.dc.s.fill(x, y, w, h, b.color if g.dc.s.clear else b.color & 0xFFFFFF)
+      else: g.dc.s.tint(x, y, w, h, b.color & 0xFFFFFF, a)
+    end
+    end_drawing(g.dc, x, y, w, h)
+    ret 0
+  end
+  _fill(g, b, _places(c, kind, whole))
+  ret 0
+end
+
+fn _clear(c Call) i64
+  g = _of(c.a(0))
+  if g == null: ret 2
+  d = g.dc
+  begin_drawing(d, 0, d.s.height)
+  for i in parts_of(d)
+    r = i * 4
+    part_of(d, i)
+    for y in d.s.top..d.s.bottom
+      for x in d.s.left..d.s.right: d.s.points[y * d.s.width + x] = c.i(1)
+    end
+  end
+  end_drawing(d, 0, 0, d.s.width, d.s.height)
+  ret 0
+end
+
+fn _graphics(c Call, d Dc, owns bool, at) i64
+  if d == null: ret 2
+  g = _new(c.win, "graphics")
+  g.dc = d
+  g.owns = owns
+  g.saved = new f64[][0]
+  ret _give(c, at, g)
+end
+
+fn _of_image(c Call) i64                         # GdipGetImageGraphicsContext
+  x = _of(c.a(0))
+  if x == null: ret 2
+  s = _seen(x)
+  ret _graphics(c, new_dc(c.win, s, 0, 0, [0, 0, s.width, s.height], null), true, 1)
+end
+
+fn _clip_box(c Call, whole bool) i64             # GdipSetClipRect(g, x, y, w, h, mode)
+  g = _of(c.a(0))
+  if g == null: ret 2
+  at = _to_16(g, _box_points(_n(c, 1, whole), _n(c, 2, whole), _n(c, 3, whole), _n(c, 4, whole)))
+  r = [min(at[0], at[4]) + 8 >> 4, min(at[1], at[5]) + 8 >> 4, max(at[0], at[4]) + 8 >> 4, max(at[1], at[5]) + 8 >> 4]
+  d = g.dc
+  if c.i(5) == 1: d.rects = rects_and(d.rects, r)
+  elif c.i(5) == 4: d.rects = rects_without(d.rects, r[0], r[1], r[2], r[3])
+  else: d.rects = rects_and(d.base, r)
+  ret 0
+end
+
+fn _no_clip(c Call) i64
+  g = _of(c.a(0))
+  if g == null: ret 2
+  renew_clip(g.dc)
+  ret 0
+end
+
+fn _save(c Call) i64
+  g = _of(c.a(0))
+  if g == null: ret 2
+  push(g.saved, [v for v in g.m] + [float(v) for v in g.dc.rects])
+  store(c.p(1), len(g.saved))
+  ret 0
+end
+
+fn _restore(c Call) i64
+  g = _of(c.a(0))
+  if g == null: ret 2
+  n = c.i(1)
+  if n < 1 or n > len(g.saved): ret 0
+  k = g.saved[n - 1]
+  g.m = k[:6]
+  g.dc.rects = [int(v) for v in k[6:]]
+  g.saved = g.saved[:n - 1]
+  ret 0
+end
+
+# --- brushes and pens ---
+fn _solid_brush(c Call) i64
+  b = _new(c.win, "brush")
+  b.color = c.i(0)
+  ret _give(c, 1, b)
+end
+
+fn _line_brush(c Call, x1 f64, y1 f64, x2 f64, y2 f64, c1, c2, at) i64
+  b = _new(c.win, "brush")
+  b.style = 1
+  b.from = [x1, y1, x2, y2]
+  b.colors = [c1, c2]
+  b.steps = [0.0, 1.0]
+  b.color = c1
+  ret _give(c, at, b)
+end
+
+fn _line_brush_in(c Call, whole bool, angle bool) i64                  # (rect, color, color, mode or angle, ...)
+  p = c.p(0)
+  r = [float(load(p + i * 4)) if whole else short_at(p + i * 4) for i in 4]
+  at = 6 if angle else 5
+  if angle or c.i(3) >= 2
+    a = radians(c.f4(3) if angle else 45.0 if c.i(3) == 2 else 135.0)
+    cx = r[0] + r[2] / 2.0
+    cy = r[1] + r[3] / 2.0
+    k = (abs(cos(a)) * r[2] + abs(sin(a)) * r[3]) / 2.0
+    ret _line_brush(c, cx - cos(a) * k, cy - sin(a) * k, cx + cos(a) * k, cy + sin(a) * k, c.i(1), c.i(2), at)
+  end
+  ret _line_brush(c, r[0], r[1], r[0] + (r[2] if c.i(3) == 0 else 0.0), r[1] + (r[3] if c.i(3) == 1 else 0.0), c.i(1), c.i(2), at)
+end
+
+fn _line_colors(c Call) i64                      # GdipSetLinePresetBlend(brush, colors, places, count)
+  b = _of(c.a(0))
+  if b == null: ret 2
+  b.colors = [load(c.p(1) + i * 4) for i in c.i(3)]
+  b.steps = [short_at(c.p(2) + i * 4) for i in c.i(3)]
+  ret 0
+end
+
+fn _picture_brush(c Call, at) i64
+  b = _new(c.win, "brush")
+  b.style = 2
+  b.image = _of(c.a(0))
+  if b.image == null: ret 2
+  ret _give(c, at, b)
+end
+
+fn _hatch_brush(c Call) i64
+  b = _new(c.win, "brush")
+  b.color = mix(c.i(2) & 0xFFFFFF, c.i(1) & 0xFFFFFF, 100) | -0x1000000
+  ret _give(c, 3, b)
+end
+
+fn _new_pen(c Call, brush bool) i64
+  p = _new(c.win, "pen")
+  p.color = c.i(0)
+  if brush
+    b = _of(c.a(0))
+    if b == null: ret 2
+    p.color = b.color
+  end
+  p.wide = c.f4(1)
+  ret _give(c, 3, p)
+end
+
+fn _put_color(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  x.color = c.i(1)
+  ret 0
+end
+
+fn _get_color(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  store(c.p(1), x.color)
+  ret 0
+end
+
+fn _copy(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  y = _new(c.win, x.kind)
+  h = y.h
+  copy_fields(x, y)
+  y.h = h
+  ret _give(c, 1, y)
+end
+
+fn copy_fields(x Plus, y Plus)
+  y.m = [v for v in x.m]
+  y.color = x.color
+  y.wide = x.wide
+  y.style = x.style
+  y.from = x.from
+  y.steps = x.steps
+  y.colors = x.colors
+  y.image = x.image
+  y.format = x.format
+  y.font = x.font
+  y.face = x.face
+  y.align = x.align
+  y.line_align = x.line_align
+  y.flags = x.flags
+  if x.at != null: y.at = [v for v in x.at]
+  if x.s != null
+    y.s = new_picture(x.s.width, x.s.height, x.s.clear)
+    s = _seen(x)
+    for i, v in s.points: y.s.points[i] = v
+  end
+end
+
+fn _pen_wide(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  x.wide = c.f4(1)
+  ret 0
+end
+
+# --- paths ---
+fn _new_path(c Call) i64
+  p = _new(c.win, "path")
+  p.at = new f64[0]
+  ret _give(c, 1, p)
+end
+
+fn _cut(p Plus)
+  n = len(p.at)
+  if n > p.begun
+    push(p.at, _GAP)
+    push(p.at, _GAP)
+  end
+  p.begun = len(p.at)
+end
+
+fn _close(c Call) i64
+  p = _of(c.a(0))
+  if p == null: ret 2
+  if len(p.at) > p.begun + 2
+    push(p.at, p.at[p.begun])
+    push(p.at, p.at[p.begun + 1])
+  end
+  _cut(p)
+  ret 0
+end
+
+fn _add(c Call, kind, whole bool) i64            # (path, ...): the same as the functions that draw, one argument earlier
+  p = _of(c.a(0))
+  if p == null: ret 2
+  let at f64[] = null
+  a = [_n(c, i + 1, whole) for i in 8] if kind == _BEZIER else [_n(c, i + 1, whole) for i in 4] if kind != _MANY and kind != _POLYGON and kind != _CURVE and kind != _BEZIERS else null
+  switch kind
+    case _LINE: at = a
+    case _BOX: at = _box_points(a[0], a[1], a[2], a[3])
+    case _OVAL: at = _oval_points(a[0], a[1], a[2], a[3])
+    case _ARC: at = _arc_points(a[0], a[1], a[2], a[3], c.f4(5), c.f4(6))
+    case _PIE: at = _pie_points(a[0], a[1], a[2], a[3], c.f4(5), c.f4(6))
+    case _BEZIER: at = _curve(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7])
+    case _MANY, _POLYGON: at = _list(c.p(1), c.i(2), whole)
+    case _CURVE: at = _through(_list(c.p(1), c.i(2), whole), false, 0.5)
+    else
+      q = _list(c.p(1), c.i(2), whole)
+      at = new f64[0]
+      for i in range(0, len(q) - 6, 6): at = at + _curve(q[i], q[i + 1], q[i + 2], q[i + 3], q[i + 4], q[i + 5], q[i + 6], q[i + 7])
+  end
+  whole_piece = kind == _BOX or kind == _OVAL or kind == _PIE or kind == _POLYGON
+  if whole_piece: _cut(p)
+  for v in at: push(p.at, v)
+  if whole_piece
+    push(p.at, at[0])
+    push(p.at, at[1])
+    _cut(p)
+  end
+  ret 0
+end
+
+fn _path_box(c Call) i64                         # GdipGetPathWorldBounds(path, rect, matrix, pen)
+  p = _of(c.a(0))
+  if p == null: ret 2
+  x1 = 1.0e30
+  y1 = 1.0e30
+  x2 = -1.0e30
+  y2 = -1.0e30
+  for i in range(0, len(p.at), 2)
+    if p.at[i] == _GAP: continue
+    x1 = min(x1, p.at[i])
+    x2 = max(x2, p.at[i])
+    y1 = min(y1, p.at[i + 1])
+    y2 = max(y2, p.at[i + 1])
+  end
+  if x2 < x1
+    x1 = 0.0
+    y1 = 0.0
+    x2 = 0.0
+    y2 = 0.0
+  end
+  for i, v in [x1, y1, x2 - x1, y2 - y1]: put_short(c.p(1) + i * 4, v)
+  ret 0
+end
+
+fn _move_path(c Call) i64
+  p = _of(c.a(0))
+  m = _of(c.a(1))
+  if p == null or m == null: ret 0
+  for i in range(0, len(p.at), 2)
+    if p.at[i] == _GAP: continue
+    x = p.at[i]
+    y = p.at[i + 1]
+    p.at[i] = x * m.m[0] + y * m.m[2] + m.m[4]
+    p.at[i + 1] = x * m.m[1] + y * m.m[3] + m.m[5]
+  end
+  ret 0
+end
+
+fn _empty_path(c Call) i64
+  p = _of(c.a(0))
+  if p == null: ret 2
+  p.at = new f64[0]
+  p.begun = 0
+  ret 0
+end
+
+fn _cut_path(c Call) i64
+  p = _of(c.a(0))
+  if p == null: ret 2
+  _cut(p)
+  ret 0
+end
+
+# --- pictures ---
+fn _bpp(format) i32 = format >> 8 & 255
+
+fn _seen(x Plus) Picture                         # its points now; those in the memory of the program are read again
+  if x == null: ret null
+  if x.bits != 0
+    for y in x.s.height: _line_in(x.s, y, pointer(x.bits + i64(y) * x.step), x.format)
+  end
+  ret x.s
+end
+
+fn _line_in(s Picture, y, q ptr, format)
+  at = y * s.width
+  if _bpp(format) == 24
+    for x in s.width: s.points[at + x] = int(q[x * 3]) | int(q[x * 3 + 1]) << 8 | int(q[x * 3 + 2]) << 16 | -0x1000000
+    ret
+  end
+  if _bpp(format) != 32: ret
+  solid = format & 0x40000 == 0
+  before = format & 0x80000 != 0
+  for x in s.width
+    v = load(q + x * 4)
+    if solid: v = v | -0x1000000
+    elif before                                  # colors were multiplied by how solid they are
+      a = v >> 24 & 255
+      if a > 0 and a < 255: v = a << 24 | min((v >> 16 & 255) * 255 / a, 255) << 16 | min((v >> 8 & 255) * 255 / a, 255) << 8 | min((v & 255) * 255 / a, 255)
+    end
+    s.points[at + x] = v
+  end
+end
+
+fn _line_out(s Picture, y, q ptr, format, x0, w)
+  at = y * s.width + x0
+  if _bpp(format) == 24
+    for x in w
+      v = s.points[at + x]
+      q[x * 3] = v
+      q[x * 3 + 1] = v >> 8
+      q[x * 3 + 2] = v >> 16
+    end
+    ret
+  end
+  before = format & 0x80000 != 0
+  for x in w
+    v = s.points[at + x]
+    if not s.clear: v = v | -0x1000000
+    a = v >> 24 & 255
+    if before and a < 255: v = a << 24 | (v >> 16 & 255) * a / 255 << 16 | (v >> 8 & 255) * a / 255 << 8 | (v & 255) * a / 255
+    store(q + x * 4, v)
+  end
+end
+
+fn _new_image(c Call, s_ Picture, at) i64
+  if s_ == null
+    if c.a(at) != 0: put64(c.p(at), 0)
+    ret 3
+  end
+  x = _new(c.win, "image")
+  s = s_
+  if not s.clear
+    for i in len(s.points): s.points[i] = s.points[i] | -0x1000000
+    s.clear = true
+  end
+  x.s = s
+  ret _give(c, at, x)
+end
+
+fn _image_of_file(c Call) i64
+  data = read_all(whole_path(c.win, c.w(0)))
+  if data == null
+    put64(c.p(1), 0)
+    ret 10
+  end
+  ret _new_image(c, read_picture(data), 1)
+end
+
+fn _from_points(c Call) i64                      # GdipCreateBitmapFromScan0(w, h, step, format, points, to)
+  x = _new(c.win, "image")
+  x.s = new_picture(c.i(0), c.i(1), true)
+  x.format = c.i(3)
+  if c.i(3) & 0x40000 == 0: x.s.points = [-0x1000000 for v in x.s.points]
+  x.bits = c.a(4)
+  x.step = c.i(2)
+  ret _give(c, 5, x)
+end
+
+fn _from_bitmap(c Call) i64
+  g = gdi_of(c.a(0))
+  if g == null: ret 2
+  load_lines(g, 0, g.s.height)
+  s = new_picture(g.s.width, g.s.height)
+  for i, v in g.s.points: s.points[i] = v
+  ret _new_image(c, s, 2)
+end
+
+fn _to_bitmap(c Call) i64                        # GdipCreateHBITMAPFromBitmap(image, to, behind)
+  x = _seen(_of(c.a(0)))
+  if x == null: ret 2
+  s = new_picture(x.width, x.height)
+  back = c.i(2)
+  for i, v in x.points
+    a = v >> 24 & 255
+    s.points[i] = v if back >> 24 == 0 or a == 255 else mix(back & 0xFFFFFF, v & 0xFFFFFF, a) | -0x1000000
+  end
+  put64(c.p(1), new_bitmap(c.win, s).h)
+  ret 0
+end
+
+fn _to_icon(c Call) i64
+  x = _seen(_of(c.a(0)))
+  if x == null: ret 2
+  s = new_picture(x.width, x.height, true)
+  for i, v in x.points: s.points[i] = v
+  put64(c.p(1), new_icon(c.win, s))
+  ret 0
+end
+
+fn _size(c Call, k) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  if x.s == null: ret 2
+  if k == 0: store(c.p(1), x.s.width)
+  elif k == 1: store(c.p(1), x.s.height)
+  elif k == 2
+    put_short(c.p(1), float(x.s.width))
+    put_short(c.p(2), float(x.s.height))
+  elif k == 3: store(c.p(1), x.format)
+  elif k == 4: put_short(c.p(1), 96.0)
+  ret 0
+end
+
+fn _lock_bits(c Call) i64                        # GdipBitmapLockBits(image, rect, how, format, data)
+  x = _of(c.a(0))
+  if x == null: ret 2
+  s = _seen(x)
+  r = [load(c.p(1) + i * 4) for i in 4] if c.a(1) != 0 else [0, 0, s.width, s.height]
+  d = c.p(4)
+  step = (r[2] * _bpp(c.i(3)) + 31) / 32 * 4
+  at = i64(0)
+  if c.i(2) & 4 != 0
+    at = get64(d + 16)
+    step = load(d + 8)
+  else: at = give_memory(c.win, i64(step) * r[3] + 16, true)
+  store(d, r[2])
+  store(d + 4, r[3])
+  store(d + 8, step)
+  store(d + 12, c.i(3))
+  put64(d + 16, at)
+  put64(d + 24, i64(r[0]) | i64(r[1]) << 32)
+  for y in r[3]: _line_out(s, y + r[1], pointer(at + i64(y) * step), c.i(3), r[0], r[2])
+  x.locked = 0 if c.i(2) & 4 != 0 else at
+  x.lock_format = c.i(2)
+  ret 0
+end
+
+fn _unlock_bits(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  d = c.p(1)
+  if x.lock_format & 2 != 0
+    k = new_picture(load(d), load(d + 4), true)
+    x0 = int(get64(d + 24))
+    y0 = int(get64(d + 24) >> 32)
+    for y in k.height
+      _line_in(k, y, pointer(get64(d + 16) + i64(y) * load(d + 8)), load(d + 12))
+      for i in k.width: x.s.points[(y + y0) * x.s.width + x0 + i] = k.points[y * k.width + i]
+    end
+    if x.bits != 0
+      for y in x.s.height: _line_out(x.s, y, pointer(x.bits + i64(y) * x.step), x.format, 0, x.s.width)
+    end
+  end
+  if x.locked != 0: take_memory(c.win, x.locked)
+  x.locked = 0
+  ret 0
+end
+
+fn _one_point(c Call, put bool) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  s = x.s
+  if c.i(1) < 0 or c.i(2) < 0 or c.i(1) >= s.width or c.i(2) >= s.height: ret 2
+  if put
+    s.points[c.i(2) * s.width + c.i(1)] = c.i(3)
+    if x.bits != 0: _line_out(s, c.i(2), pointer(x.bits + i64(c.i(2)) * x.step), x.format, 0, s.width)
+  else: store(c.p(3), _seen(x).points[c.i(2) * s.width + c.i(1)])
+  ret 0
+end
+
+fn _picture_file(s Picture, name str) str        # PNG, or BMP by the end of its name
+  n = s.width * s.height
+  if lower(path_end(name)) == "bmp"
+    size = i64(54 + n * 4)
+    b = new bytes[int(size)]
+    let p ptr = b
+    clear_bytes(p, size)
+    p[0] = 'B'
+    p[1] = 'M'
+    store(p + 2, int(size))
+    store(p + 10, 54)
+    store(p + 14, 40)
+    store(p + 18, s.width)
+    store(p + 22, s.height)
+    put16(p + 26, 1)
+    put16(p + 28, 32)
+    for y in s.height
+      for x in s.width: store(p + 54 + ((s.height - 1 - y) * s.width + x) * 4, s.points[y * s.width + x])
+    end
+    ret str_from(p, int(size))
+  end
+  solid = true
+  if s.clear
+    for v in s.points
+      if v >> 24 & 255 != 255: solid = false
+    end
+  end
+  ret png(view_of(s), s.width, s.height, true, solid)
+end
+
+fn _save_image(c Call) i64                       # GdipSaveImageToFile(image, name, encoder, how)
+  s = _seen(_of(c.a(0)))
+  if s == null: ret 2
+  path = whole_path(c.win, c.w(1))
+  ret 0 if write_all(path, _picture_file(s, path)) else 7
+end
+
+fn _encoders(c Call, sizes bool) i64             # ImageCodecInfo: 104 bytes and texts
+  if sizes
+    store(c.p(0), 2)
+    store(c.p(1), 2 * 104)
+    ret 0
+  end
+  p = c.p(2)
+  clear_bytes(p, 208)
+  for i, k in ["image/png", "image/bmp"]
+    q = p + i * 104
+    store(q, 0x557CF406 if i == 0 else 0x557CF400)
+    store(q + 4, 0x11D31A04)
+    store(q + 8, 0x0000739A)
+    store(q + 12, 0x2EF31EF8)
+    store(q + 16, -0x4694C351 if i == 0 else -0x4694C355)
+    store(q + 20, 0x11D30728)
+    store(q + 24, 0x00007B9D)
+    store(q + 28, 0x2EF31EF8)
+    put64(q + 32, keep_wide(c.win, "PNG" if i == 0 else "BMP"))
+    put64(q + 48, keep_wide(c.win, k.split_type()))
+    put64(q + 56, keep_wide(c.win, "*.PNG" if i == 0 else "*.BMP"))
+    put64(q + 64, keep_wide(c.win, k))
+    store(q + 72, 5)
+    store(q + 76, 1)
+  end
+  ret 0
+end
+
+fn split_type(k str) str = upper(k[6:])
+
+fn _part_of_picture(s Picture, x, y, w, h) Picture
+  if x == 0 and y == 0 and w == s.width and h == s.height: ret s
+  p = new_picture(max(w, 1), max(h, 1), true)
+  for j in p.height
+    if y + j < 0 or y + j >= s.height: continue
+    for i in p.width
+      if x + i < 0 or x + i >= s.width: continue
+      v = s.points[(y + j) * s.width + x + i]
+      p.points[j * p.width + i] = v if s.clear else v | -0x1000000
+    end
+  end
+  ret p
+end
+
+fn _put_image(g Plus, s Picture, x f64, y f64, w f64, h f64) i64
+  if g == null or s == null: ret 2
+  m = g.m
+  if m[1] != 0.0 or m[2] != 0.0                  # turned: point by point
+    k = _box16(_to_16(g, _box_points(x, y, w, h)), 1)
+    d = m[0] * m[3] - m[1] * m[2]
+    if abs(d) < 0.0000001: ret 0
+    t = new_picture(max(k[2], 1), max(k[3], 1), true)
+    for j in t.height
+      for i in t.width
+        ax = float(k[0] + i - g.dc.x0) + 0.5 - m[4]
+        ay = float(k[1] + j - g.dc.y0) + 0.5 - m[5]
+        u = int(floor(((ax * m[3] - ay * m[2]) / d - x) * float(s.width) / w))
+        v = int(floor(((ay * m[0] - ax * m[1]) / d - y) * float(s.height) / h))
+        if u >= 0 and v >= 0 and u < s.width and v < s.height: t.points[j * t.width + i] = s.points[v * s.width + u] | (0 if s.clear else -0x1000000)
+      end
+    end
+    put_picture(g.dc, t, k[0], k[1], t.width, t.height)
+    ret 0
+  end
+  x1 = int(floor(x * m[0] + m[4] + 0.5))
+  y1 = int(floor(y * m[3] + m[5] + 0.5))
+  x2 = int(floor((x + w) * m[0] + m[4] + 0.5))
+  y2 = int(floor((y + h) * m[3] + m[5] + 0.5))
+  if x2 <= x1 or y2 <= y1: ret 0
+  put_picture(g.dc, s, g.dc.x0 + x1, g.dc.y0 + y1, x2 - x1, y2 - y1)
+  ret 0
+end
+
+fn _draw_image(c Call, kind, whole bool) i64     # 0 at a place, 1 into a box, 2 a part of it into a box, 3 a part of it at a place
+  g = _of(c.a(0))
+  s = _seen(_of(c.a(1)))
+  if g == null or s == null: ret 2
+  x = _n(c, 2, whole)
+  y = _n(c, 3, whole)
+  switch kind
+    case 0: ret _put_image(g, s, x, y, float(s.width), float(s.height))
+    case 1: ret _put_image(g, s, x, y, _n(c, 4, whole), _n(c, 5, whole))
+    case 2: ret _put_image(g, _part_of_picture(s, int(_n(c, 6, whole)), int(_n(c, 7, whole)), int(_n(c, 8, whole)), int(_n(c, 9, whole))), x, y, _n(c, 4, whole), _n(c, 5, whole))
+    case 3:
+      p = _part_of_picture(s, int(_n(c, 4, whole)), int(_n(c, 5, whole)), int(_n(c, 6, whole)), int(_n(c, 7, whole)))
+      ret _put_image(g, p, x, y, float(p.width), float(p.height))
+  end
+  ret 0
+end
+
+fn _turn_image(c Call) i64                       # GdipImageRotateFlip: 0..3 turns, +4 mirrored
+  x = _of(c.a(0))
+  if x == null: ret 2
+  s = _seen(x)
+  how = c.i(1)
+  k = how & 3
+  w = s.width
+  h = s.height
+  t = new_picture(h if k & 1 == 1 else w, w if k & 1 == 1 else h, true)
+  for j in t.height
+    for i_ in t.width
+      i = t.width - 1 - i_ if how & 4 != 0 else i_
+      u = i if k == 0 else j if k == 1 else w - 1 - i if k == 2 else w - 1 - j
+      v = j if k == 0 else h - 1 - i if k == 1 else h - 1 - j if k == 2 else i
+      t.points[j * t.width + i_] = s.points[v * w + u]
+    end
+  end
+  x.s = t
+  x.bits = 0
+  ret 0
+end
+
+# --- letters ---
+fn _family(c Call, name str, at) i64
+  f = _new(c.win, "family")
+  f.face = name
+  ret _give(c, at, f)
+end
+
+fn _new_font(c Call) i64                         # GdipCreateFont(family, size, style, unit, to)
+  f = _new(c.win, "font")
+  y = _of(c.a(0))
+  f.face = y.face if y != null else "Segoe UI"
+  size = c.f4(1)
+  if c.i(3) != 2: size = size * 96.0 / 72.0
+  f.wide = size
+  g = new_font(c.win, -max(int(size + 0.5), 1), 700 if c.i(2) & 1 != 0 else 400, false, false, 0, f.face)
+  f.font = g.font
+  drop_gdi(g)
+  ret _give(c, 4, f)
+end
+
+fn _font_of_gdi(c Call, g Gdi, at) i64
+  if g == null: ret 2
+  f = _new(c.win, "font")
+  f.font = g.font
+  f.face = g.face
+  f.wide = float(abs(g.high))
+  ret _give(c, at, f)
+end
+
+fn _counted(c Call, at, n) str = from_wide(c.p(at)) if c.i(n) < 0 else from_wide_part(c.p(at), c.i(n))
+
+fn _lines(font, t str, width) str[]              # as they fit
+  out = new str[0]
+  for line in split(replace(t, "\r", ""), "\n")
+    if width <= 0 or text_wide(font, line) <= width
+      push(out, line)
+      continue
+    end
+    now = ""
+    for w in split(line, " ")
+      if now != "" and text_wide(font, now + " " + w) > width
+        push(out, now)
+        now = w
+      else: now = w if now == "" else now + " " + w
+    end
+    push(out, now)
+  end
+  ret out
+end
+
+fn _draw_string(c Call) i64                      # GdipDrawString(g, text, count, font, box, format, brush)
+  g = _of(c.a(0))
+  f = _of(c.a(3))
+  b = _of(c.a(6))
+  if g == null or f == null or b == null: ret 2
+  k = _of(c.a(5))
+  p = c.p(4)
+  x = short_at(p)
+  y = short_at(p + 4)
+  w = short_at(p + 8)
+  h = short_at(p + 12)
+  big = sqrt(abs(g.m[0] * g.m[3] - g.m[1] * g.m[2]))
+  font = f.font
+  if abs(big - 1.0) > 0.01                       # letters grow with everything else
+    font = font_sized(min(max(int(f.wide * big), 5), 220), f.style & 1 != 0, false)
+  end
+  lines = _lines(font, _counted(c, 1, 2), int(w * big) if k == null or k.flags & 0x1000 == 0 else 0)
+  high = text_high(font)
+  bx = float(g.dc.x0) + x * g.m[0] + y * g.m[2] + g.m[4]
+  by = float(g.dc.y0) + x * g.m[1] + y * g.m[3] + g.m[5]
+  la = k.line_align if k != null else 0
+  al = k.align if k != null else 0
+  if la != 0: by += (h * big - float(high * len(lines))) / (2.0 if la == 1 else 1.0)
+  begin_drawing(g.dc, int(by) - 2, high * len(lines) + 4)
+  let left i32 = 100000
+  right = 0
+  for i in parts_of(g.dc)
+    part_of(g.dc, i)
+    for n, t in lines
+      wide_ = text_wide(font, t)
+      tx = int(bx + (0.0 if al == 0 else (w * big - float(wide_)) / (2.0 if al == 1 else 1.0)) + (float(high) / 7.0 if al == 0 and k == null else 0.0))
+      g.dc.s.text(tx, int(by + 0.5) + n * high, font, t, b.color & 0xFFFFFF, b.color >> 24 & 255)
+      left = min(left, tx)
+      right = max(right, tx + wide_)
+    end
+  end
+  end_drawing(g.dc, left - 2, int(by) - 2, right - left + 4, high * len(lines) + 4)
+  ret 0
+end
+
+fn _measure_string(c Call) i64                   # GdipMeasureString(g, text, count, font, box, format, to, letters, lines)
+  f = _of(c.a(3))
+  if f == null: ret 2
+  p = c.p(4)
+  t = _counted(c, 1, 2)
+  lines = _lines(f.font, t, int(short_at(p + 8)))
+  w = 0
+  for x in lines: w = max(w, text_wide(f.font, x))
+  q = c.p(6)
+  put_short(q, short_at(p))
+  put_short(q + 4, short_at(p + 4))
+  put_short(q + 8, float(w) + float(text_high(f.font)) / 3.0)
+  put_short(q + 12, float(text_high(f.font) * len(lines)))
+  if c.a(7) != 0: store(c.p(7), wide_size(wide(t)))
+  if c.a(8) != 0: store(c.p(8), len(lines))
+  ret 0
+end
+
+fn _put_field(c Call, k) i64
+  x = _of(c.a(0))
+  if x == null: ret 0
+  if k == 0: x.align = c.i(1)
+  elif k == 1: x.line_align = c.i(1)
+  else: x.flags = c.i(1)
+  ret 0
+end
+
+# --- streams: objects with functions, as COM wants them ---
+fn _object(p Win, names str[], room) i64         # its first word leads to a table of functions, and memory follows
+  at = give_memory(p, i64(room) + 16, true)
+  table = p.data.get(names[len(names) - 1], 0)
+  if table == 0
+    table = give_memory(p, i64(len(names)) * 8 + 8)
+    for i, n in names: put64(pointer(table) + i * 8, stub_of(p, n))
+    p.data.set(names[len(names) - 1], table)
+  end
+  put64(pointer(at), table)
+  ret at
+end
+
+fn _new_stream(p Win, from i64, size i64) i64    # 8 owners, 16 data, 24 size, 32 place, 40 room
+  at = _object(p, ["Any.QueryInterface", "Any.AddRef", "Stream.Release", "Stream.Read", "Stream.Write", "Stream.Seek", "Stream.SetSize", "Stream.CopyTo", "Any.Nothing", "Any.Nothing", "Any.Nothing", "Any.Nothing",
+                   "Stream.Stat", "Stream.Clone"], 64)
+  data = give_memory(p, size + 64)
+  if size > 0 and from != 0: copy_bytes(pointer(data), pointer(from), size)
+  q = pointer(at)
+  put64(q + 8, 1)
+  put64(q + 16, data)
+  put64(q + 24, size)
+  put64(q + 40, size + 64)
+  ret at
+end
+
+fn _stream_release(c Call) i64
+  q = c.p(0)
+  n = get64(q + 8) + -1
+  put64(q + 8, n)
+  if n == 0
+    take_memory(c.win, get64(q + 16))
+    take_memory(c.win, c.a(0))
+  end
+  ret n
+end
+
+fn _stream_read(c Call) i64
+  q = c.p(0)
+  n = max(min(c.a(2) & 0xFFFFFFFF, get64(q + 24) - get64(q + 32)), 0)
+  if n > 0: copy_bytes(c.p(1), pointer(get64(q + 16) + get64(q + 32)), n)
+  put64(q + 32, get64(q + 32) + n)
+  if c.a(3) != 0: store(c.p(3), int(n))
+  ret 0
+end
+
+fn _stream_write(c Call) i64
+  q = c.p(0)
+  n = c.a(2) & 0xFFFFFFFF
+  end_at = get64(q + 32) + n
+  if end_at > get64(q + 40)
+    put64(q + 16, new_size(c.win, get64(q + 16), end_at * 2))
+    put64(q + 40, end_at * 2)
+  end
+  copy_bytes(pointer(get64(q + 16) + get64(q + 32)), c.p(1), n)
+  put64(q + 32, end_at)
+  if end_at > get64(q + 24): put64(q + 24, end_at)
+  if c.a(3) != 0: store(c.p(3), int(n))
+  ret 0
+end
+
+fn _stream_seek(c Call) i64                      # (this, move, from, new place)
+  q = c.p(0)
+  v = c.a(1) + (get64(q + 32) if c.i(2) == 1 else get64(q + 24) if c.i(2) == 2 else i64(0))
+  if v < 0: ret 0x80030019
+  put64(q + 32, v)
+  if c.a(3) != 0: put64(c.p(3), v)
+  ret 0
+end
+
+fn _stream_stat(c Call) i64
+  clear_bytes(c.p(1), 80)
+  store(c.p(1) + 8, 2)
+  put64(c.p(1) + 16, get64(c.p(0) + 24))
+  ret 0
+end
+
+fn _all_of_stream(p Win, h i64) str              # by its own functions: it may be one of the program
+  table = pointer(get64(pointer(h)))
+  room = give_memory(p, 65552)
+  out = new_text()
+  while true
+    r = call_user(get64(table + 24), h, room, 65536, room + 65536)
+    n = load(pointer(room) + 65536)
+    if n <= 0 or int(r) < 0: break
+    for i in n: out.add_byte(int(pointer(room)[i]))
+  end
+  take_memory(p, room)
+  ret out.text_str()
+end
+
+fn _image_of_stream(c Call) i64
+  if c.a(0) == 0: ret 2
+  ret _new_image(c, read_picture(_all_of_stream(c.win, c.a(0))), 1)
+end
+
+fn _any_query(c Call) i64                        # QueryInterface: it is what it is asked for
+  put64(c.p(0) + 8, get64(c.p(0) + 8) + 1)
+  put64(c.p(2), c.a(0))
+  ret 0
+end
+
+fn _any_add(c Call) i64
+  put64(c.p(0) + 8, get64(c.p(0) + 8) + 1)
+  ret get64(c.p(0) + 8)
+end
+
+fn _stream_on_memory(c Call) i64                 # CreateStreamOnHGlobal(memory, drop it, to)
+  n = memory_size(c.a(0)) if c.a(0) != 0 else i64(0)
+  put64(c.p(2), _new_stream(c.win, c.a(0), n))
+  ret 0
+end
+
+fn _memory_of_stream(c Call) i64
+  put64(c.p(1), get64(c.p(0) + 16))
+  ret 0
+end
+
+# --- the shell ---
+fn _execute(c Call, file str, show_ i64) bool    # opens a file, a folder or a program
+  t = file
+  if starts(t, "http:") or starts(t, "https:")
+    toast("Желі жоқ", t)
+    ret true
+  end
+  path = whole_path(c.win, t)
+  if file_info(path) == null
+    log("cannot open " + t)
+    ret false
+  end
+  open_path(path)
+  ret true
+end
+
+fn _shell_execute(c Call) i64 = 42 if _execute(c, c.t(2), c.a(5)) else 2
+
+fn _shell_execute_ex(c Call) i64
+  p = c.p(0)
+  file = from_wide(pointer(get64(p + 24))) if c.wide else text_at(pointer(get64(p + 24)))
+  good = _execute(c, file, 1)
+  put64(p + 56, 42 if good else 2)
+  ret c.done(good, 2)
+end
+
+fn _file_facts(c Call) i64                       # SHGetFileInfo(path, attributes, to, size, how)
+  p = c.p(2)
+  how = c.i(4)
+  if p != null: clear_bytes(p, c.a(3))
+  name = c.t(0) if how & 8 == 0 else ""
+  if how & 0x100 != 0
+    s = icon("folder" if c.i(1) & 16 != 0 or is_folder(whole_path(c.win, name)) else "file", 16 if how & 1 != 0 else 32)
+    put64(p, new_icon(c.win, s))
+  end
+  if how & 0x200 != 0
+    if c.wide: put_wide(p + 16, path_name(name), 260)
+    else: put_text(p + 16, path_name(name), 260)
+  end
+  if how & 0x400 != 0
+    if c.wide: put_wide(p + 16 + 520, "Файл", 80)
+    else: put_text(p + 16 + 260, "Файл", 80)
+  end
+  ret 1
+end
+
+fn _tray_icon(c Call) i64                        # Shell_NotifyIcon: only its messages are shown
+  p = c.p(1)
+  if load(p + 20) & 16 != 0
+    text_ = from_wide(p + 304) if c.wide else text_at(p + 176 + 8)
+    title = from_wide(p + 820) if c.wide else ""
+    if text_ != "": toast(title if title != "" else c.win.name, text_, icon_at(get64(p + 32)))
+  end
+  ret 1
+end
+
+fn _known_place(c Call) i64                      # SHGetKnownFolderPath(which, how, who, to)
+  put64(c.p(3), keep_wide(c.win, folder_of(c.win, {-0x4B4033C6: 0, -0x022C6530: 5, 0x3EB685DB: 26, -0x0E4CD87B: 28, -0x6FA19C4A: 38}.get(load(c.p(0)), 5))))
+  ret 0
+end
+
+# --- texts of paths ---
+fn _put_same(c Call, i, t str) i64
+  if c.wide: put_wide(c.p(i), t, 260)
+  else: put_text(c.p(i), t, 260)
+  ret 1
+end
+
+fn _in_text(c Call, i, t str, at) i64            # the place of byte `at` of the text of argument i
+  ret c.a(i) + (i64(wide_size(wide(t[:at]))) * 2 if c.wide else i64(at))
+end
+
+fn _path_part(c Call, k) i64
+  t = c.t(0)
+  switch k
+    case 0:                                      # PathFindFileName
+      at = max(find_last(t, "\\"), find_last(t, "/"))
+      ret _in_text(c, 0, t, at + 1)
+    case 1:                                      # PathFindExtension
+      at = find_last(t, ".")
+      if at < max(find_last(t, "\\"), find_last(t, "/")): at = -1
+      ret _in_text(c, 0, t, at if at >= 0 else len(t))
+    case 2:                                      # PathRemoveFileSpec
+      at = find_last(t, "\\")
+      if at < 0: ret 0
+      ret _put_same(c, 0, t[:at + 1] if at == 2 else t[:at])
+    case 3:                                      # PathRemoveExtension
+      at = find_last(t, ".")
+      if at > find_last(t, "\\"): _put_same(c, 0, t[:at])
+      ret 1
+    case 4:                                      # PathAddBackslash
+      if t == "" or t[len(t) - 1] != '\\': t = t + "\\"
+      _put_same(c, 0, t)
+      ret _in_text(c, 0, t, len(t))
+    case 5: ret yes(file_info(whole_path(c.win, t)) != null)
+    case 6: ret 16 if is_folder(whole_path(c.win, t)) else 0
+    case 7: ret yes(len(t) < 2 or t[1] != ':' and t[0] != '\\')
+    case 8: ret _put_same(c, 0, t[find_last(t, "\\") + 1:])
+    case 9: ret _put_same(c, 0, replace(t, "\"", "") if len(t) > 1 and t[0] == '"' else t)
+    case 10:                                     # PathRemoveBackslash
+      if t != "" and t[len(t) - 1] == '\\': _put_same(c, 0, t[:len(t) - 1])
+      ret c.a(0)
+  end
+  ret 0
+end
+
+fn _joined_path(a str, b str) str
+  if b == "": ret a
+  if len(b) > 1 and b[1] == ':' or a == "": ret b
+  ret a + ("" if a[len(a) - 1] == '\\' else "\\") + (b[1:] if b[0] == '\\' else b)
+end
+
+fn _path_append(c Call) i64 = _put_same(c, 0, _joined_path(c.t(0), c.t(1)))
+
+fn _path_combine(c Call) i64
+  _put_same(c, 0, _joined_path(c.t(1) if c.a(1) != 0 else "", c.t(2) if c.a(2) != 0 else ""))
+  ret c.a(0)
+end
+
+fn _path_change_end(c Call) i64                  # PathRenameExtension, PathAddExtension
+  t = c.t(0)
+  at = find_last(t, ".")
+  ret _put_same(c, 0, (t[:at] if at > find_last(t, "\\") else t) + c.t(1))
+end
+
+fn _find_in(c Call, small bool) i64              # StrStr, StrStrI
+  a = c.t(0)
+  b = c.t(1)
+  at = find(lower(a), lower(b)) if small else find(a, b)
+  ret _in_text(c, 0, a, at) if at >= 0 else i64(0)
+end
+
+fn _find_letter(c Call, last bool) i64           # StrChr(text, letter), StrRChr(text, end, letter)
+  t = c.t(0)
+  k = letter_text(c.i(2 if last else 1) & 0xFFFF)
+  at = find_last(t, k) if last else find(t, k)
+  ret _in_text(c, 0, t, at) if at >= 0 else i64(0)
+end
+
+fn _compare_two(c Call, small bool, n) i64
+  a = c.t(0)
+  b = c.t(1)
+  if n >= 0
+    a = a[:min(n, len(a))]
+    b = b[:min(n, len(b))]
+  end
+  if small
+    a = lower(a)
+    b = lower(b)
+  end
+  ret 0 if a == b else -1 if a < b else 1
+end
+
+fn is_folder(path str) bool
+  f = file_info(path)
+  ret f != null and f.folder
+end
+
+fn _by_numbers(c Call) i64                       # StrCmpLogicalW: file9 before file10
+  a = lower(c.w(0))
+  b = lower(c.w(1))
+  i = 0
+  j = 0
+  while i < len(a) and j < len(b)
+    if a[i] >= '0' and a[i] <= '9' and b[j] >= '0' and b[j] <= '9'
+      let x i64 = 0
+      let y i64 = 0
+      while i < len(a) and a[i] >= '0' and a[i] <= '9'
+        x = x * 10 + a[i] - '0'
+        i += 1
+      end
+      while j < len(b) and b[j] >= '0' and b[j] <= '9'
+        y = y * 10 + b[j] - '0'
+        j += 1
+      end
+      if x != y: ret -1 if x < y else 1
+      continue
+    end
+    if a[i] != b[j]: ret -1 if a[i] < b[j] else 1
+    i += 1
+    j += 1
+  end
+  ret 0 if i == len(a) and j == len(b) else -1 if i == len(a) else 1
+end
+
+fn _size_text(c Call) i64                        # StrFormatByteSizeW(size, to, room)
+  v = c.a(0)
+  t = f"{v} Б" if v < 1024 else f"{float(v) / 1024.0:.1f} КБ" if v < 1048576 else f"{float(v) / 1048576.0:.1f} МБ" if v < 1073741824 else f"{float(v) / 1073741824.0:.2f} ГБ"
+  c.wide = true
+  c.out(1, t, c.i(2))
+  ret c.a(1)
+end
+
+# --- lists of small pictures (comctl32) ---
+struct Shelf
+  h i64
+  owner Win
+  width i32
+  height i32
+  list Picture[]
+end
+
+global _shelves Shelf[]
+
+fn shelf_of(h i64) Shelf
+  i = int(h - 0x7000000) >> 4
+  if h < 0x7000000 or h >= 0x8000000 or i >= len(_shelves): ret null
+  ret _shelves[i]
+end
+
+fn _new_shelf(c Call) i64
+  s = Shelf(0x7000000 + i64(len(_shelves)) * 16, c.win, c.i(0), c.i(1), new Picture[0])
+  push(_shelves, s)
+  ret s.h
+end
+
+fn _shelve(c Call, masked bool) i64              # ImageList_Add(list, bitmap, mask), ImageList_AddMasked(list, bitmap, color)
+  s = shelf_of(c.a(0))
+  g = gdi_of(c.a(1))
+  if s == null or g == null: ret -1
+  load_lines(g, 0, g.s.height)
+  m = gdi_of(c.a(2)) if not masked else null
+  key = swap_color(c.i(2)) if masked else -1
+  first = len(s.list)
+  for n in max(g.s.width / max(s.width, 1), 1)
+    p = new_picture(s.width, s.height, true)
+    for y in min(s.height, g.s.height)
+      for x in s.width
+        at = y * g.s.width + n * s.width + x
+        if n * s.width + x >= g.s.width: continue
+        v = g.s.points[at]
+        off = v & 0xFFFFFF == key & 0xFFFFFF if masked else m != null and m.s.points[min(at, len(m.s.points) - 1)] & 0xFFFFFF != 0
+        p.points[y * s.width + x] = 0 if off else v | -0x1000000
+      end
+    end
+    push(s.list, p)
+  end
+  ret first
+end
+
+fn _shelve_icon(c Call) i64                      # ImageList_ReplaceIcon(list, place, icon)
+  s = shelf_of(c.a(0))
+  p = icon_at(c.a(2))
+  if s == null or p == null: ret -1
+  q = p.sized(s.width, s.height)
+  if c.i(1) < 0
+    push(s.list, q)
+    ret len(s.list) - 1
+  end
+  if c.i(1) < len(s.list): s.list[c.i(1)] = q
+  ret c.i(1)
+end
+
+fn _drawshelf_of(c Call, ex bool) i64              # ImageList_Draw(list, i, dc, x, y, how)
+  s = shelf_of(c.a(0))
+  d = dc_of(c.a(2))
+  if s == null or d == null: ret 0
+  if c.i(1) < 0 or c.i(1) >= len(s.list): ret 0
+  put_picture(d, s.list[c.i(1)], px(d, c.i(3)), py(d, c.i(4)), s.width, s.height)
+  ret 1
+end
+
+fn _shelf_size(c Call) i64
+  s = shelf_of(c.a(0))
+  if s == null: ret 0
+  store(c.p(1), s.width)
+  store(c.p(2), s.height)
+  ret 1
+end
+
+fn _shelf_icon(c Call) i64
+  s = shelf_of(c.a(0))
+  if s == null: ret 0
+  ret new_icon(c.win, s.list[c.i(1)]) if c.i(1) >= 0 and c.i(1) < len(s.list) else 0
+end
+
+fn _subclass(c Call) i64                         # SetWindowSubclass(h, function, id, data)
+  w = wnd_of(c.a(0))
+  if w == null: ret 0
+  if not ("sub" in w.props)
+    w.props.set("sub", c.a(1))
+    w.props.set("sub.id", c.a(2))
+    w.props.set("sub.data", c.a(3))
+    w.props.set("sub.old", w.proc)
+    w.proc = stub_of(c.win, "Any.Subclass")
+  end
+  ret 1
+end
+
+fn _run_subclass(c Call) i64                     # its function has six arguments: two more lie on the stack
+  w = wnd_of(c.a(0))
+  if w == null: ret 0
+  ret call_user6(w.props.get("sub", 0), c.a(0), c.a(1), c.a(2), c.a(3), w.props.get("sub.id", 0), w.props.get("sub.data", 0))
+end
+
+fn _after_subclass(c Call) i64                   # DefSubclassProc(h, what, a, b)
+  w = wnd_of(c.a(0))
+  if w == null: ret 0
+  old = w.props.get("sub.old", 0)
+  if old == 0: ret own_proc(w, c.i(1), c.a(2), c.a(3), true)
+  ret call_user(old, c.a(0), c.a(1), c.a(2), c.a(3))
+end
+
+fn start_winplus()
+  _plus = new Plus[0]
+  _shelves = new Shelf[0]
+  api("GdiplusStartup", c => _plus_start(c))
+  same_result("GdiplusShutdown GdipFlush GdipSetSmoothingMode GdipSetPixelOffsetMode GdipSetCompositingMode GdipSetCompositingQuality GdipSetInterpolationMode GdipSetTextRenderingHint GdipSetTextContrast GdipSetPageUnit GdipSetPageScale GdipSetRenderingOrigin GdipSetPenLineCap197819 GdipSetPenLineJoin GdipSetPenStartCap GdipSetPenEndCap GdipSetPenDashStyle GdipSetPenDashCap197819 GdipSetPenDashArray GdipSetPenDashOffset GdipSetPenMode GdipSetPenMiterLimit GdipSetLineGammaCorrection GdipSetLineWrapMode GdipSetPathFillMode GdipSetClipPath GdipSetClipRegion GdipSetStringFormatTrimming GdipSetStringFormatHotkeyPrefix GdipDisposeImageAttributes GdipSetImageAttributesColorMatrix GdipSetImageAttributesColorKeys GdipSetImageAttributesWrapMode GdipBitmapSetResolution GdipFlattenPath GdipWidenPath GdipSetLineBlend GdipSetPathMarker GdipDeleteRegion GdipDeletePrivateFontCollection GdipReleaseDC_", 0)
+  api("GdipAlloc", c => give_memory(c.win, c.a(0)))
+  api("GdipFree", c => _give_back(c))
+  api("GdipCreateFromHDC", c => _graphics(c, dc_of(c.a(0)), false, 1))
+  api("GdipCreateFromHWND", c => _graphics(c, wnd_dc(wnd_of(c.a(0))) if wnd_of(c.a(0)) != null else new_dc(c.win, screen_picture(), 0, 0, new i32[0], null), true, 1))
+  api("GdipGetImageGraphicsContext", _of_image)
+  apis_of("GdipDeleteGraphics GdipDeleteBrush GdipDeletePen GdipDeletePath GdipDeleteMatrix GdipDeleteFont GdipDeleteFontFamily GdipDeleteStringFormat GdipDisposeImage", _drop)
+  api("GdipGetDC", c => _dc_of_graphics(c))
+  api("GdipReleaseDC", c => i64(0))
+  api("GdipGraphicsClear", _clear)
+  api("GdipSetClipRect", c => _clip_box(c, false))
+  api("GdipSetClipRectI", c => _clip_box(c, true))
+  api("GdipResetClip", _no_clip)
+  api("GdipSaveGraphics", _save)
+  api("GdipRestoreGraphics", _restore)
+  apis_of("GdipTranslateWorldTransform GdipTranslateMatrix", _shift)
+  apis_of("GdipScaleWorldTransform GdipScaleMatrix", _scale)
+  apis_of("GdipRotateWorldTransform GdipRotateMatrix", _turn)
+  apis_of("GdipMultiplyWorldTransform GdipMultiplyMatrix", _multiply)
+  apis_of("GdipResetWorldTransform", c => _reset_matrix(c))
+  api("GdipSetWorldTransform", c => _copy_matrix(c, 1, 0))
+  api("GdipGetWorldTransform", c => _copy_matrix(c, 0, 1))
+  api("GdipCreateMatrix", c => _new_matrix(c, false))
+  api("GdipCreateMatrix2", c => _new_matrix(c, true))
+  api("GdipSetMatrixElements", _set_matrix)
+  api("GdipGetMatrixElements", _read_matrix)
+  api("GdipInvertMatrix", _invert)
+  api("GdipTransformMatrixPoints", _move_points)
+  api("GdipCreateSolidFill", _solid_brush)
+  apis_of("GdipSetSolidFillColor GdipSetPenColor", _put_color)
+  apis_of("GdipGetSolidFillColor GdipGetPenColor", _get_color)
+  api("GdipCreateHatchBrush", _hatch_brush)
+  api("GdipCreateTexture", c => _picture_brush(c, 2))
+  api("GdipCreateLineBrush", c => _line_brush(c, short_at(c.p(0)), short_at(c.p(0) + 4), short_at(c.p(1)), short_at(c.p(1) + 4), c.i(2), c.i(3), 5))
+  api("GdipCreateLineBrushI", c => _line_brush(c, float(load(c.p(0))), float(load(c.p(0) + 4)), float(load(c.p(1))), float(load(c.p(1) + 4)), c.i(2), c.i(3), 5))
+  api("GdipCreateLineBrushFromRect", c => _line_brush_in(c, false, false))
+  api("GdipCreateLineBrushFromRectI", c => _line_brush_in(c, true, false))
+  api("GdipCreateLineBrushFromRectWithAngle", c => _line_brush_in(c, false, true))
+  api("GdipCreateLineBrushFromRectWithAngleI", c => _line_brush_in(c, true, true))
+  api("GdipSetLinePresetBlend", _line_colors)
+  api("GdipCreatePen1", c => _new_pen(c, false))
+  api("GdipCreatePen2", c => _new_pen(c, true))
+  api("GdipSetPenWidth", _pen_wide)
+  apis_of("GdipCloneBrush GdipClonePen GdipClonePath GdipCloneMatrix GdipCloneImage GdipCloneFont GdipCloneFontFamily GdipCloneStringFormat", _copy)
+  for name, kind in {"Line": _LINE, "Lines": _MANY, "Rectangle": _BOX, "Ellipse": _OVAL, "Arc": _ARC, "Pie": _PIE, "Polygon": _POLYGON, "Bezier": _BEZIER, "Beziers": _BEZIERS, "Path": _PATH, "Curve": _CURVE, "ClosedCurve": _CLOSED}
+    apis.set("GdipDraw" + name, Api(name, c => _draw(c, int(c.value), false), false, kind))
+    apis.set("GdipDraw" + name + "I", Api(name, c => _draw(c, int(c.value), true), false, kind))
+    apis.set("GdipFill" + name, Api(name, c => _fill_call(c, int(c.value), false), false, kind))
+    apis.set("GdipFill" + name + "I", Api(name, c => _fill_call(c, int(c.value), true), false, kind))
+  end
+  api("GdipFillRectangles", c => _fill_many(c, false))
+  api("GdipFillRectanglesI", c => _fill_many(c, true))
+  api("GdipCreatePath", _new_path)
+  api("GdipResetPath", _empty_path)
+  api("GdipStartPathFigure", _cut_path)
+  apis_of("GdipClosePathFigure GdipClosePathFigures", _close)
+  for name, kind in {"Line": _LINE, "Line2": _MANY, "Rectangle": _BOX, "Ellipse": _OVAL, "Arc": _ARC, "Pie": _PIE, "Polygon": _POLYGON, "Bezier": _BEZIER, "Beziers": _BEZIERS, "Curve": _CURVE}
+    apis.set("GdipAddPath" + name, Api(name, c => _add(c, int(c.value), false), false, kind))
+    apis.set("GdipAddPath" + name + "I", Api(name, c => _add(c, int(c.value), true), false, kind))
+  end
+  api("GdipGetPathWorldBounds", _path_box)
+  api("GdipTransformPath", _move_path)
+  apis_of("GdipLoadImageFromFile GdipLoadImageFromFileICM GdipCreateBitmapFromFile GdipCreateBitmapFromFileICM", _image_of_file)
+  apis_of("GdipLoadImageFromStream GdipLoadImageFromStreamICM GdipCreateBitmapFromStream GdipCreateBitmapFromStreamICM", _image_of_stream)
+  api("GdipCreateBitmapFromScan0", _from_points)
+  api("GdipCreateBitmapFromHBITMAP", _from_bitmap)
+  api("GdipCreateBitmapFromHICON", c => _new_image(c, icon_at(c.a(0)).sized(icon_at(c.a(0)).width, icon_at(c.a(0)).height) if icon_at(c.a(0)) != null else null, 1))
+  api("GdipCreateHBITMAPFromBitmap", _to_bitmap)
+  api("GdipCreateHICONFromBitmap", _to_icon)
+  for i, name in ["GdipGetImageWidth", "GdipGetImageHeight", "GdipGetImageDimension", "GdipGetImagePixelFormat", "GdipGetImageHorizontalResolution", "GdipGetImageVerticalResolution"]
+    apis.set(name, Api(name, c => _size(c, int(c.value)), false, min(i, 4)))
+  end
+  api("GdipBitmapLockBits", _lock_bits)
+  api("GdipBitmapUnlockBits", _unlock_bits)
+  api("GdipBitmapGetPixel", c => _one_point(c, false))
+  api("GdipBitmapSetPixel", c => _one_point(c, true))
+  api("GdipSaveImageToFile", _save_image)
+  api("GdipGetImageEncodersSize", c => _encoders(c, true))
+  api("GdipGetImageEncoders", c => _encoders(c, false))
+  api("GdipImageRotateFlip", _turn_image)
+  api("GdipCreateImageAttributes", c => _give(c, 0, _new(c.win, "attributes")))
+  for i, name in ["Image", "ImageRect", "ImageRectRect", "ImagePointRect"]
+    apis.set("GdipDraw" + name, Api(name, c => _draw_image(c, int(c.value), false), false, i))
+    apis.set("GdipDraw" + name + "I", Api(name, c => _draw_image(c, int(c.value), true), false, i))
+  end
+  api("GdipCreateFontFamilyFromName", c => _family(c, c.w(0), 2))
+  apis_of("GdipGetGenericFontFamilySansSerif GdipGetGenericFontFamilySerif", c => _family(c, "Segoe UI", 0))
+  api("GdipGetGenericFontFamilyMonospace", c => _family(c, "Consolas", 0))
+  api("GdipCreateFont", _new_font)
+  api("GdipCreateFontFromLogfontW", c => _font_of_gdi(c, font_from(c.win, c.p(1), true), 2))
+  api("GdipCreateFontFromLogfontA", c => _font_of_gdi(c, font_from(c.win, c.p(1), false), 2))
+  api("GdipCreateFontFromDC", c => _font_of_gdi(c, dc_of(c.a(0)).font if dc_of(c.a(0)) != null else null, 1))
+  api("GdipGetFontHeight", c => _font_high(c))
+  api("GdipGetFontSize", c => _font_size(c))
+  api("GdipCreateStringFormat", c => _give(c, 2, _new(c.win, "format")))
+  apis_of("GdipStringFormatGetGenericDefault GdipStringFormatGetGenericTypographic", c => _give(c, 0, _new(c.win, "format")))
+  api("GdipSetStringFormatAlign", c => _put_field(c, 0))
+  api("GdipSetStringFormatLineAlign", c => _put_field(c, 1))
+  api("GdipSetStringFormatFlags", c => _put_field(c, 2))
+  api("GdipDrawString", _draw_string)
+  api("GdipMeasureString", _measure_string)
+
+  # objects
+  api("Any.QueryInterface", _any_query)
+  api("Any.AddRef", _any_add)
+  api("Any.Nothing", c => i64(0x80004001))
+  api("Any.Subclass", _run_subclass)
+  api("Stream.Release", _stream_release)
+  api("Stream.Read", _stream_read)
+  api("Stream.Write", _stream_write)
+  api("Stream.Seek", _stream_seek)
+  api("Stream.SetSize", c => i64(0))
+  api("Stream.CopyTo", c => i64(0x80004001))
+  api("Stream.Stat", _stream_stat)
+  api("Stream.Clone", c => i64(0x80004001))
+  api("SHCreateMemStream", c => _new_stream(c.win, c.a(0), c.a(1) & 0xFFFFFFFF))
+  api("CreateStreamOnHGlobal", _stream_on_memory)
+  api("GetHGlobalFromStream", _memory_of_stream)
+  same_result("CoInitialize CoInitializeEx OleInitialize CoInitializeSecurity CoCreateGuid_ OleSetClipboard OleFlushClipboard RegisterDragDrop RevokeDragDrop CoLockObjectExternal CoSetProxyBlanket", 0)
+  same_result("CoUninitialize OleUninitialize CoFreeUnusedLibraries PropVariantClear CoRegisterMessageFilter", 0)
+  same_result("CoCreateInstance CoCreateInstanceEx CoGetClassObject CLSIDFromProgID CLSIDFromProgIDEx", 0x80040154)
+  same_result("CoGetInterfaceAndReleaseStream CoMarshalInterThreadInterfaceInStream OleGetClipboard DoDragDrop CreateBindCtx CoGetMalloc StgCreateDocfile OleLoadPicture OleLoadPicturePath OleCreatePictureIndirect LoadTypeLib RegisterTypeLib LoadRegTypeLib SHCreateItemFromParsingName SHParseDisplayName SHGetDesktopFolder SHBindToParent SHGetMalloc SHCreateStreamOnFileW SHCreateStreamOnFileEx SHGetImageList SHGetPropertyStoreForWindow GetActiveObject CreateErrorInfo", 0x80004005)
+  api("CoCreateGuid", c => _new_name(c))
+  api("StringFromGUID2", c => _name_text(c))
+
+  # the shell
+  both("ShellExecute", _shell_execute)
+  both("ShellExecuteEx", _shell_execute_ex)
+  both("Shell_NotifyIcon", _tray_icon)
+  both("SHGetFileInfo", _file_facts)
+  api("SHGetKnownFolderPath", _known_place)
+  both("ShellAbout", c => _about(c))
+  both("ExtractIcon", c => new_icon(c.win, picture_of_program(whole_path(c.win, c.t(1)))))
+  both("ExtractIconEx", c => _program_icons(c))
+  both("DragQueryFile", c => i64(0))
+  same_result("DragAcceptFiles DragFinish SHAddToRecentDocs SHChangeNotify SHAppBarMessage SHBrowseForFolderA SHBrowseForFolderW SHGetPathFromIDListA SHGetPathFromIDListW SHGetSpecialFolderLocation SHGetFolderLocation ILFree SHFileOperationA SHFileOperationW IsUserAnAdmin SHEmptyRecycleBinW SetCurrentProcessExplicitAppUserModelID SHSetValueW SHGetStockIconInfo DragQueryPoint FindExecutableW SHAutoComplete", 0)
+
+  for i, name in ["PathFindFileName", "PathFindExtension", "PathRemoveFileSpec", "PathRemoveExtension", "PathAddBackslash", "PathFileExists", "PathIsDirectory", "PathIsRelative", "PathStripPath", "PathUnquoteSpaces", "PathRemoveBackslash"]
+    apis.set(name + "W", Api(name, c => _path_part(c, int(c.value)), true, i))
+    apis.set(name + "A", Api(name, c => _path_part(c, int(c.value)), false, i))
+  end
+  both("PathAppend", _path_append)
+  both("PathCombine", _path_combine)
+  apis_of("PathRenameExtensionW PathAddExtensionW", c => _wide_call(c, 0))
+  both("PathMatchSpec", c => yes(name_fits(lower(c.t(0)), lower(c.t(1)))))
+  both("PathCompactPathEx", c => _put_same(c, 0, c.t(1)))
+  both("PathCanonicalize", c => _put_same(c, 0, whole_path(c.win, c.t(1))))
+  both("PathQuoteSpaces", c => _put_same(c, 0, "\"" + c.t(0) + "\"") if find(c.t(0), " ") >= 0 else i64(0))
+  both("StrStr", c => _find_in(c, false))
+  both("StrStrI", c => _find_in(c, true))
+  both("StrChr", c => _find_letter(c, false))
+  both("StrRChr", c => _find_letter(c, true))
+  both("StrCmp", c => _compare_two(c, false, -1))
+  both("StrCmpI", c => _compare_two(c, true, -1))
+  both("StrCmpN", c => _compare_two(c, false, c.i(2)))
+  both("StrCmpNI", c => _compare_two(c, true, c.i(2)))
+  both("StrToInt", c => i64(int(c.t(0))))
+  api("StrCmpLogicalW", _by_numbers)
+  api("StrFormatByteSizeW", _size_text)
+  api("StrDupW", c => keep_wide(c.win, c.w(0)))
+
+  # common controls
+  api("InitCommonControlsEx", c => i64(1))
+  api("InitCommonControls", c => i64(1))
+  api("ImageList_Create", _new_shelf)
+  api("ImageList_Destroy", c => i64(1))
+  api("ImageList_Add", c => _shelve(c, false))
+  api("ImageList_AddMasked", c => _shelve(c, true))
+  api("ImageList_ReplaceIcon", _shelve_icon)
+  api("ImageList_GetImageCount", c => i64(len(shelf_of(c.a(0)).list)) if shelf_of(c.a(0)) != null else i64(0))
+  api("ImageList_GetIconSize", _shelf_size)
+  api("ImageList_GetIcon", _shelf_icon)
+  apis_of("ImageList_Draw ImageList_DrawEx", c => _drawshelf_of(c, false))
+  same_result("ImageList_SetBkColor ImageList_SetOverlayImage ImageList_SetImageCount ImageList_Remove ImageList_BeginDrag ImageList_EndDrag ImageList_DragEnter ImageList_DragLeave ImageList_DragMove ImageList_DragShowNolock ImageList_LoadImageA ImageList_LoadImageW ImageList_GetImageInfo", 1)
+  api("SetWindowSubclass", _subclass)
+  api("RemoveWindowSubclass", c => _no_subclass(c))
+  api("GetWindowSubclass", c => i64(0))
+  api("DefSubclassProc", _after_subclass)
+  same_result("LoadIconMetric LoadIconWithScaleDown TaskDialogIndirect TaskDialog PropertySheetW PropertySheetA CreatePropertySheetPageW CreatePropertySheetPageA FlatSB_SetScrollInfo", 0x80004005)
+  api("CreateToolbarEx", c => _make_tools(c))
+  both("CreateStatusWindow", c => _make_status(c))
+  api("CreateUpDownControl", c => i64(0))
+
+  # looks, sound, typing helpers
+  same_result("DwmSetWindowAttribute DwmExtendFrameIntoClientArea DwmEnableBlurBehindWindow DwmFlush DwmInvalidateIconicBitmaps SetWindowTheme EnableThemeDialogTexture BufferedPaintInit BufferedPaintUnInit CloseThemeData", 0)
+  same_result("DwmGetWindowAttribute DwmDefWindowProc IsThemeActive IsAppThemed OpenThemeData OpenThemeDataForDpi GetCurrentThemeName DrawThemeBackground DrawThemeText GetThemeColor GetThemeInt GetThemeSysFont IsCompositionActive BeginBufferedPaint GetThemePartSize GetWindowTheme IsThemeBackgroundPartiallyTransparent", 0x80004005)
+  same_result("IsThemeActive IsAppThemed OpenThemeData OpenThemeDataForDpi DwmDefWindowProc IsCompositionActive BeginBufferedPaint GetWindowTheme GetThemeAppProperties", 0)
+  api("DwmIsCompositionEnabled", c => _put_one(c, 0))
+  same_result("ImmGetContext ImmReleaseContext ImmAssociateContext ImmAssociateContextEx ImmSetCompositionWindow ImmSetCandidateWindow ImmGetCompositionStringW ImmNotifyIME ImmSetCompositionFontW ImmGetDefaultIMEWnd ImmDisableIME ImmGetOpenStatus ImmSetOpenStatus ImmIsIME ImmGetVirtualKey ImmGetConversionStatus ImmSetConversionStatus", 0)
+  same_result("waveOutOpen waveOutPrepareHeader waveOutWrite waveOutUnprepareHeader waveOutClose waveOutReset waveOutSetVolume waveOutGetVolume waveOutPause waveOutRestart waveOutGetPosition waveOutGetDevCapsA waveOutGetDevCapsW waveInOpen midiOutOpen midiOutShortMsg midiOutClose mciSendStringA mciSendStringW mciSendCommandA mciSendCommandW joyGetPosEx joyGetPos joyGetDevCapsW", 2)
+  same_result("waveOutGetNumDevs waveInGetNumDevs midiOutGetNumDevs mixerGetNumDevs joyGetNumDevs PlaySoundA PlaySoundW sndPlaySoundA sndPlaySoundW mciGetErrorStringA mciGetErrorStringW timeSetEvent timeKillEvent", 0)
+
+  # no network, no printers
+  same_result("socket connect bind listen accept send recv sendto recvfrom select shutdown setsockopt getsockopt ioctlsocket getsockname getpeername WSASocketW WSAIoctl getaddrinfo GetAddrInfoW WSAConnect WSASend WSARecv", -1)
+  same_result("closesocket freeaddrinfo FreeAddrInfoW gethostbyname gethostname WSACreateEvent WSACloseEvent WSAEventSelect inet_addr", 0)
+  api("WSAGetLastError", c => i64(10050))
+  api("WSASetLastError", c => i64(0))
+  api("WSAStartup", c => _start_net(c))
+  api("WSACleanup", c => i64(0))
+  api("htons", c => i64((c.i(0) & 255) << 8 | c.i(0) >> 8 & 255))
+  api("ntohs", c => i64((c.i(0) & 255) << 8 | c.i(0) >> 8 & 255))
+  same_result("InternetOpenA InternetOpenW InternetOpenUrlW InternetConnectW InternetGetConnectedState WinHttpOpen URLDownloadToFileW OpenPrinterA OpenPrinterW EnumPrintersW GetDefaultPrinterW ClosePrinter DocumentPropertiesW", 0)
+  if not ("GetCurrentThreadStackLimits" in apis): api("GetCurrentThreadStackLimits", c => _stack_limits(c))
+end
+
+fn _give_back(c Call) i64
+  take_memory(c.win, c.a(0))
+  ret 0
+end
+
+fn _plus_start(c Call) i64
+  if c.a(0) != 0: put64(c.p(0), 1)
+  ret 0
+end
+
+fn _dc_of_graphics(c Call) i64
+  g = _of(c.a(0))
+  if g == null: ret 2
+  put64(c.p(1), g.dc.h)
+  ret 0
+end
+
+fn _reset_matrix(c Call) i64
+  x = _of(c.a(0))
+  if x == null: ret 2
+  x.m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+  ret 0
+end
+
+fn _fill_many(c Call, whole bool) i64
+  g = _of(c.a(0))
+  b = _of(c.a(1))
+  for i in c.i(3)
+    r = _list(c.p(2) + i * 16, 2, whole)
+    _fill(g, b, _box_points(r[0], r[1], r[2], r[3]))
+  end
+  ret 0
+end
+
+fn _font_high(c Call) i64
+  f = _of(c.a(0))
+  if f == null: ret 2
+  put_short(c.p(2), float(text_high(f.font)))
+  ret 0
+end
+
+fn _font_size(c Call) i64
+  f = _of(c.a(0))
+  if f == null: ret 2
+  put_short(c.p(1), f.wide * 72.0 / 96.0)
+  ret 0
+end
+
+fn _new_name(c Call) i64                         # 128 bits that nobody else has
+  put64(c.p(0), clock_ms() * 0x5851F42D4C957F2D + 0x14057B7EF767814F)
+  put64(c.p(0) + 8, now_time() * 0x2545F4914F6CDD1D | 0x80)
+  ret 0
+end
+
+fn _name_text(c Call) i64
+  p = c.p(0)
+  hex_text = fn_hex(load(p), 8) + "-" + fn_hex(get16(p + 4), 4) + "-" + fn_hex(get16(p + 6), 4) + "-" + fn_hex(int(p[8]) << 8 | int(p[9]), 4) + "-"
+  for i in 6: hex_text = hex_text + fn_hex(int(p[10 + i]), 2)
+  put_wide(c.p(1), "{" + hex_text + "}", c.i(2))
+  ret 39
+end
+
+fn fn_hex(v, n) str
+  t = ""
+  for i in n: t = "0123456789ABCDEF"[v >> i * 4 & 15:(v >> i * 4 & 15) + 1] + t
+  ret t
+end
+
+fn _about(c Call) i64
+  ask(c.t(1), c.t(1) + ("\n" + c.t(2) if c.a(2) != 0 else ""), ["Жарайды"], "about")
+  ret 1
+end
+
+fn _program_icons(c Call) i64                    # ExtractIconEx(file, i, large, small, count)
+  if c.i(1) == -1: ret 1
+  s = picture_of_program(whole_path(c.win, c.t(0)))
+  if s == null: ret 0
+  if c.a(2) != 0: put64(c.p(2), new_icon(c.win, s.sized(32, 32)))
+  if c.a(3) != 0: put64(c.p(3), new_icon(c.win, s.sized(16, 16)))
+  ret 1
+end
+
+fn _wide_call(c Call, k) i64
+  c.wide = true
+  ret _path_change_end(c)
+end
+
+fn _no_subclass(c Call) i64
+  w = wnd_of(c.a(0))
+  if w == null: ret 0
+  if "sub" in w.props
+    w.proc = w.props.get("sub.old", 0)
+    w.props.remove("sub")
+  end
+  ret 1
+end
+
+fn _put_one(c Call, i) i64
+  store(c.p(i), 1)
+  ret 0
+end
+
+fn _start_net(c Call) i64
+  put16(c.p(1), 0x202)
+  put16(c.p(1) + 2, 0x202)
+  ret 0
+end
+
+fn _stack_limits(c Call) i64
+  put64(c.p(0), c.me.low)
+  put64(c.p(1), c.me.high)
+  ret 0
+end
+
+fn _make_tools(c Call) i64                       # CreateToolbarEx(h, style, id, pictures, module, bitmap, buttons, count, ...)
+  up = wnd_of(c.a(0))
+  if up == null: ret 0
+  w = make_wnd(c.win, c.me, own_class("toolbarwindow32"), "", c.i(1) | 0x40000000, 0, 0, 0, 0, 0, up, c.a(2) & 0xFFFFFFFF, c.a(4), 0, 0, 0, true, false)
+  if w == null: ret 0
+  if c.a(6) != 0: send_to(w, 0x444, c.a(7) & 0xFFFFFFFF, c.a(6))
+  ret w.h
+end
+
+fn _make_status(c Call) i64                      # CreateStatusWindow(style, text, h, id)
+  up = wnd_of(c.a(2))
+  if up == null: ret 0
+  ret handle_of(make_wnd(c.win, c.me, own_class("msctls_statusbar32"), c.t(1) if c.a(1) != 0 else "", c.i(0) | 0x40000000, 0, 0, 0, 0, 0, up, c.a(3) & 0xFFFFFFFF, 0, 0, 0, 0, true, false))
+end

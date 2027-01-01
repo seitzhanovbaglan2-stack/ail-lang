@@ -1,0 +1,632 @@
+# Files on all disks: those that the firmware can read (FAT), and those of Windows (NTFS, see ntfs.ail), which are only read.
+# Paths are as in Windows: C:\Folder\file.txt; C: is the disk the system was started from, the others have their letters from Windows.
+#   list_folder("C:\\")   read_all(path)   write_all(path, text)   file_info(path)   make_folder(path)   delete_path(path)   rename_path(path, name)
+#   drives()   path_name(path)   path_folder(path)   path_end(path) "txt"   path_in(folder, name)
+use "std/text" "std/map" "cpu" "ntfs"
+
+struct _File                                     # EFI_FILE_PROTOCOL
+  revision i64
+  open fn(_File, ptr, ptr, i64, i64) i64
+  close fn(_File) i64
+  delete fn(_File) i64
+  read fn(_File, ptr, ptr) i64
+  write fn(_File, ptr, ptr) i64
+  position ptr
+  seek fn(_File, i64) i64
+  info fn(_File, ptr, ptr, ptr) i64
+  set_info fn(_File, ptr, i64, ptr) i64
+  flush fn(_File) i64
+end
+
+struct _Volume
+  revision i64
+  open fn(_Volume, ptr) i64
+end
+
+struct Found
+  name str
+  size i64
+  folder bool
+  when str                                       # 2026-12-31 18:20
+end
+
+struct Drive
+  letter str
+  label str
+  size i64
+  left i64
+  volume ptr
+  ntfs Ntfs                                      # or this one, only to read
+end
+
+struct Kept                                      # what is known of a file since it was last asked for: the firmware is slow
+  about Found                                    # null: there is none
+  data str                                       # null: not read yet
+end
+
+global _drives Drive[]
+global _kept Map<str, Kept>                      # by the whole path in small letters
+global _kept_bytes i64
+const _INFO_LOW = 0x11D26D3F09576E92
+const _INFO_HIGH = 0x3B7269C9A000398E
+const _CREATE = 0x8000000000000003
+const _NOTHING = 0x7FFFFFFFFFFFFFFF
+
+fn _guid(g i64[], low i64, high i64)
+  g[0] = low
+  g[1] = high
+end
+
+fn start_disks()
+  _drives = new Drive[0]
+  own = protocol_of(pointer(get64(_loaded() + 24)), 0x11D26459964E5B22, 0x3B7269C9A000398E)
+  push(_drives, _look_at(own, "C"))
+  start_ntfs()
+  # First those whose letter is known, then the others get what is left.
+  for v in ntfs_disks: if v.letter != "" and not _taken(v.letter): push(_drives, _drive_of_windows(v, v.letter))
+  for round in 2
+    for h in handles_of(0x11D26459964E5B22, 0x3B7269C9A000398E)
+      v = protocol_of(h, 0x11D26459964E5B22, 0x3B7269C9A000398E)
+      if v == null or v == own: continue
+      let sign bytes[16]
+      begin = partition_sign(h, sign)
+      letter = letter_of_sign(sign, begin, 512) if begin >= 0 else ""
+      known = letter != "" and not _taken(letter)
+      if known != (round == 0): continue
+      if round == 1
+        if _has_volume(v): continue
+        if windows_known and begin >= 0 and get64(sign + 4) != 0: continue                   # Windows hides it: it only starts from there
+        letter = _free_letter()
+      end
+      d = _look_at(v, letter)
+      if d.size > 0: push(_drives, d)            # else the firmware cannot read it either
+    end
+  end
+  for v in ntfs_disks
+    if windows_known and v.letter == "" and v.size < 0x80000000: continue                     # a part to repair Windows
+    there = false
+    for d in _drives: if d.ntfs == v: there = true
+    if there: continue
+    push(_drives, _drive_of_windows(v, _free_letter()))
+  end
+  for i in range(1, len(_drives))                # by their letters
+    k = i
+    while k > 1
+      if _drives[k - 1].letter <= _drives[k].letter: break
+      x = _drives[k]
+      _drives[k] = _drives[k - 1]
+      _drives[k - 1] = x
+      k -= 1
+    end
+  end
+end
+
+fn _has_volume(v ptr) bool
+  for d in _drives: if d.volume == v: ret true
+  ret false
+end
+
+fn _taken(letter str) bool
+  for d in _drives: if d.letter == letter: ret true
+  ret false
+end
+
+fn _free_letter() str                            # that no disk has, here or in Windows
+  for c in range(int('D'), int('Z') + 1)
+    if _taken(chr(c)): continue
+    used = false
+    for v in ntfs_disks: if v.letter == chr(c): used = true
+    if not used: ret chr(c)
+  end
+  ret "Z"
+end
+
+fn _drive_of_windows(v Ntfs, letter str) Drive
+  ret Drive(letter, "Windows" if v.letter == "C" and v.label == "" else v.label, v.size, max(v.left, i64(0)), null, v)
+end
+
+fn is_read_only(path str) bool                   # a disk of Windows
+  d = _drive_of(clean_path(path))
+  ret d != null and d.ntfs != null
+end
+
+fn why_closed(path str) str                      # why a folder does not open
+  d = _drive_of(clean_path(path))
+  if d == null: ret "Мұндай диск жоқ"
+  if d.ntfs != null
+    if d.ntfs.locked: ret "Диск BitLocker арқылы құлыпталған"
+    if d.ntfs.troubles > 0: ret "Дискінің бұл жері оқылмайды"
+  end
+  ret path
+end
+
+fn disks_text() str                              # for C:\System\devices.txt
+  out = ""
+  for d in _drives
+    out += f"disk {d.letter}: {'NTFS' if d.ntfs != null else 'FAT'}, {d.size / 1048576} MB"
+    if d.ntfs != null: out += (", locked" if d.ntfs.locked else "") + f", cluster {d.ntfs.cluster}, not read {d.ntfs.troubles}"
+    out += "\n"
+  end
+  ret out + f"letters from Windows: {windows_known}, {minutes_east} minutes east\n"
+end
+
+fn _in_ntfs(path str) Drive                      # null: it is another disk
+  d = _drive_of(clean_path(path))
+  if d == null: ret null
+  ret d if d.ntfs != null else null
+end
+
+fn _found_ntfs(e NEntry) Found = Found(e.name, i64(0) if e.folder else e.size, e.folder, ntfs_when(e.when))
+
+fn _open_ntfs(d Drive, path str) NFile
+  e = d.ntfs.ntfs_find(clean_path(path)[2:])
+  if e == null: ret null
+  ret d.ntfs.ntfs_open(e)
+end
+
+fn _loaded() ptr = protocol_of(firmware_image(), 0x11D295625B1B31A1, 0x3B7269C9A0003F8E)
+
+fn _look_at(volume ptr, letter str) Drive
+  d = Drive(letter, "", 0, 0, volume, null)
+  f = _root(d)
+  if f == null: ret d
+  let g i64[2]
+  _guid(g, 0x11D26D3F09576E93, _INFO_HIGH)
+  let about bytes[600]
+  let size i64[1]
+  size[0] = 600
+  if f.info(f, addr(g), addr(size), about) == 0
+    d.size = get64(about + 16)
+    d.left = get64(about + 24)
+    d.label = from_wide(about + 36)
+  end
+  f.close(f)
+  ret d
+end
+
+fn drives() Drive[]
+  for i, d in _drives: if d.ntfs == null: _drives[i] = _look_at(d.volume, d.letter)
+  ret _drives
+end
+
+fn drives_full() Drive[]                         # also with what is free on disks of Windows, which takes a moment the first time
+  list = drives()
+  for d in list: if d.ntfs != null: d.left = d.ntfs.ntfs_left()
+  ret list
+end
+
+fn _root(d Drive) _File
+  if d.ntfs != null: ret null
+  let v _Volume = view(d.volume)
+  let out i64[1]
+  if v.open(v, addr(out)) != 0: ret null
+  let f _File = view(pointer(out[0]))
+  ret f
+end
+
+# "/a/b" and "C:\a\b" and "a\b" -> the disk, and "\a\b"
+fn _drive_of(path str) Drive
+  if len(path) > 1
+    if path[1] == ':'
+      for d in _drives
+        if d.letter[0] == path[0] or d.letter[0] == path[0] - 32: ret d
+      end
+      ret null
+    end
+  end
+  ret _drives[0]
+end
+
+fn clean_path(path str) str                      # without . and .. and with \
+  parts = new str[0]
+  letter = "C"
+  rest = path
+  if len(path) > 1
+    if path[1] == ':'
+      letter = upper(path[:1])
+      rest = path[2:]
+    end
+  end
+  for p in split(replace(rest, "/", "\\"), "\\")
+    if p == "" or p == ".": continue
+    if p == ".."
+      if len(parts) > 0: pop(parts)
+    else: push(parts, p)
+  end
+  ret letter + ":\\" + join(parts, "\\")
+end
+
+fn _open(path str, mode i64, kind i64) _File
+  whole = clean_path(path)
+  d = _drive_of(whole)
+  if d == null: ret null
+  root = _root(d)
+  if root == null: ret null
+  if len(whole) == 3: ret root
+  let out i64[1]
+  bad = root.open(root, addr(out), wide(whole[2:]), mode, kind) != 0
+  root.close(root)
+  if bad: ret null
+  let f _File = view(pointer(out[0]))
+  ret f
+end
+
+fn _about(f _File, to ptr, room) bool
+  let g i64[2]
+  _guid(g, _INFO_LOW, _INFO_HIGH)
+  let size i64[1]
+  size[0] = room
+  ret f.info(f, addr(g), addr(size), to) == 0
+end
+
+fn _two(n) str = ("0" if n < 10 else "") + str(n)
+
+fn _found(p ptr) Found
+  t = p + 56                                     # when it was changed
+  when = f"{get16(t)}-{_two(t[2])}-{_two(t[3])} {_two(t[4])}:{_two(t[5])}"
+  ret Found(from_wide(p + 80), get64(p + 8), get64(p + 72) & 16 != 0, when)
+end
+
+fn list_folder(path str) Found[]                 # folders first; null if there is no such folder
+  d = _in_ntfs(path)
+  if d != null
+    list = d.ntfs.ntfs_list(clean_path(path)[2:])
+    if list == null: ret null                    # they come in the order of their names
+    ret [_found_ntfs(e) for e in list if e.folder] + [_found_ntfs(e) for e in list if not e.folder]
+  end
+  f = _open(path, 1, 0)
+  if f == null: ret null
+  let b bytes[1100]
+  if not _about(f, b, 1100): ret null
+  if get64(b + 72) & 16 == 0
+    f.close(f)
+    ret null
+  end
+  folders = new Found[0]
+  files = new Found[0]
+  f.seek(f, 0)
+  while true
+    let size i64[1]
+    size[0] = 1100
+    if f.read(f, addr(size), b) != 0: break
+    if size[0] == 0: break
+    x = _found(b)
+    if x.name == "." or x.name == "..": continue
+    if x.folder: _insert(folders, x)
+    else: _insert(files, x)
+  end
+  f.close(f)
+  for x in files: push(folders, x)
+  ret folders
+end
+
+fn _insert(list Found[], x Found)
+  push(list, x)
+  i = len(list) - 1
+  key = lower(x.name)
+  while i > 0
+    if lower(list[i - 1].name) <= key: break
+    list[i] = list[i - 1]
+    i -= 1
+  end
+  list[i] = x
+end
+
+fn _forget(path str)                             # the file changes
+  if _kept == null: ret
+  k = _kept.get(lower(clean_path(path)), null)
+  if k == null: ret
+  if k.data != null: _kept_bytes -= len(k.data)
+  _kept.remove(lower(clean_path(path)))
+end
+
+fn _forget_all()
+  _kept = new Map<str, Kept>
+  _kept_bytes = 0
+end
+
+fn _known(path str) Kept
+  if _kept == null or len(_kept) > 3000: _forget_all()
+  key = lower(clean_path(path))
+  k = _kept.get(key, null)
+  if k != null: ret k
+  k = Kept(_ask_about(path), null)
+  _kept.set(key, k)
+  ret k
+end
+
+fn file_info(path str) Found
+  x = _known(path).about
+  ret Found(x.name, x.size, x.folder, x.when) if x != null else null
+end
+
+# As read_all, but what was read stays in memory for the next time: for programs and their libraries.
+fn read_kept(path str) str
+  k = _known(path)
+  if k.about == null: ret null
+  if k.data != null: ret k.data
+  data = read_all(path)
+  if data == null or len(data) > 0x1000000: ret data
+  if _kept_bytes + len(data) > 0x2000000
+    _forget_all()
+    k = _known(path)
+  end
+  k.data = data
+  _kept_bytes += len(data)
+  ret data
+end
+
+fn _ask_about(path str) Found
+  d = _in_ntfs(path)
+  if d != null
+    e = d.ntfs.ntfs_find(clean_path(path)[2:])
+    ret _found_ntfs(e) if e != null else null
+  end
+  f = _open(path, 1, 0)
+  if f == null: ret null
+  let b bytes[1100]
+  good = _about(f, b, 1100)
+  f.close(f)
+  if not good: ret null
+  x = _found(b)
+  if len(clean_path(path)) == 3: x.folder = true
+  ret x
+end
+
+fn read_all(path str) str                        # null if it is not there
+  d = _in_ntfs(path)
+  if d != null: ret _read_ntfs(_open_ntfs(d, path), 0x7FFFFFF0)
+  f = _open(path, 1, 0)
+  if f == null: ret null
+  let b bytes[1100]
+  if not _about(f, b, 1100): ret null
+  size = int(get64(b + 8))
+  if get64(b + 72) & 16 != 0 or size < 0
+    f.close(f)
+    ret null
+  end
+  room = pixels(size + 1)
+  done = 0
+  while done < size
+    let part i64[1]
+    part[0] = min(size - done, 0x100000)
+    if f.read(f, addr(part), room + done) != 0 or part[0] == 0: break
+    done += int(part[0])
+    breathe()
+  end
+  f.close(f)
+  ret str_from(room, done)
+end
+
+fn _read_ntfs(f NFile, most) str                 # null: it cannot be read
+  if f == null: ret null
+  if f.size > most and most == 0x7FFFFFF0: ret null
+  size = int(min(f.size, i64(most)))
+  room = pixels(size + 1)
+  done = 0
+  while done < size
+    n = int(f.ntfs_read(i64(done), room + done, i64(min(size - done, 0x40000))))
+    if n <= 0: ret null                          # half a file is worse than none
+    done += n
+    breathe()
+  end
+  ret str_from(room, done)
+end
+
+fn read_start(path str, n) str                   # only the first bytes
+  d = _in_ntfs(path)
+  if d != null: ret _read_ntfs(_open_ntfs(d, path), n)
+  f = _open(path, 1, 0)
+  if f == null: ret null
+  room = pixels(n + 1)
+  let part i64[1]
+  part[0] = n
+  bad = f.read(f, addr(part), room) != 0
+  f.close(f)
+  if bad: ret null
+  ret str_from(room, int(part[0]))
+end
+
+fn write_all(path str, text str) bool
+  if is_read_only(path): ret false
+  _forget(path)
+  old = _open(path, 3, 0)
+  if old != null: old.delete(old)
+  f = _open(path, _CREATE, 0)
+  if f == null: ret false
+  done = 0
+  good = true
+  while done < len(text) and good
+    let part i64[1]
+    part[0] = min(len(text) - done, 0x100000)
+    p = text[done:done + int(part[0])]
+    if f.write(f, addr(part), p) != 0 or part[0] == 0: good = false
+    done += int(part[0])
+  end
+  f.flush(f)
+  f.close(f)
+  ret good
+end
+
+fn make_folder(path str) bool
+  if file_info(path) != null: ret false
+  _forget(path)
+  f = _open(path, _CREATE, 16)
+  if f == null: ret false
+  f.close(f)
+  ret true
+end
+
+fn delete_path(path str) bool                    # also a folder with all that is in it
+  if len(clean_path(path)) == 3 or is_read_only(path): ret false
+  list = list_folder(path)
+  if list != null
+    for x in list: delete_path(path_in(path, x.name))
+  end
+  _forget(path)
+  f = _open(path, 3, 0)
+  if f == null: ret false
+  ret f.delete(f) == 0
+end
+
+fn rename_path(path str, name str) bool
+  if is_read_only(path): ret false
+  if file_info(path_in(path_folder(path), name)) != null: ret false
+  _forget_all()
+  f = _open(path, 3, 0)
+  if f == null: ret false
+  let b bytes[1100]
+  if not _about(f, b, 1100): ret false
+  w = wide(name)
+  n = 0
+  while get16(w + n) != 0 and n < 900
+    put16(b + 80 + n, get16(w + n))
+    n += 2
+  end
+  put16(b + 80 + n, 0)
+  put64(b, i64(82 + n))
+  let g i64[2]
+  _guid(g, _INFO_LOW, _INFO_HIGH)
+  good = f.set_info(f, addr(g), i64(82 + n), b) == 0
+  f.close(f)
+  ret good
+end
+
+# --- names ---
+fn path_name(path str) str
+  at = max(find_last(path, "\\"), find_last(path, "/"))
+  ret path[at + 1:]
+end
+
+fn path_folder(path str) str
+  whole = clean_path(path)
+  at = find_last(whole, "\\")
+  if at <= 2: ret whole[:3]
+  ret whole[:at]
+end
+
+fn path_end(path str) str                        # "txt"; "" without a point
+  name = path_name(path)
+  at = find_last(name, ".")
+  ret lower(name[at + 1:]) if at >= 0 else ""
+end
+
+fn path_in(folder str, name str) str = folder + name if ends(folder, "\\") else folder + "\\" + name
+
+fn size_text(n i64) str
+  if n < 1024: ret str(n) + " Б"
+  if n < 1048576: ret str((n + 512) / 1024) + " КБ"
+  if n < 1073741824: ret fixed(float(n) / 1048576.0, 1) + " МБ"
+  ret fixed(float(n) / 1073741824.0, 1) + " ГБ"
+end
+
+# --- files of programs, read and written in parts ---
+struct Stream
+  file _File
+  path str
+  room ptr                                       # the firmware reads only into memory of the system
+  at i64                                         # what `room` holds: from here
+  have i32
+  changed bool
+  ntfs NFile                                     # of a disk of Windows, then `file` is null
+end
+
+fn is_open(s Stream) bool = s.file != null or s.ntfs != null
+
+const _PART = 0x40000
+
+fn open_stream(path str, writing bool, create bool) Stream            # null if it is not there
+  d = _in_ntfs(path)
+  if d != null
+    if create: ret null
+    n = _open_ntfs(d, path)
+    ret Stream(null, path, null, 0, 0, false, n) if n != null else null
+  end
+  mode = _CREATE if create else i64(3) if writing else i64(1)
+  if create: _forget(path)
+  f = _open(path, mode, 0)
+  if f == null: ret null
+  ret Stream(f, path, pixels(_PART), 0, 0, false, null)
+end
+
+fn stream_size(s Stream) i64
+  if s.ntfs != null: ret s.ntfs.size
+  let b bytes[1100]
+  if not _about(s.file, b, 1100): ret 0
+  ret get64(b + 8)
+end
+
+fn read_at(s Stream, at i64, to ptr, count i64) i64                   # how many bytes came
+  if s.ntfs != null: ret s.ntfs.ntfs_read(at, to, count)
+  done = i64(0)
+  while done < count
+    here = at + done
+    if here < s.at or here >= s.at + s.have
+      s.at = here & -512
+      let part i64[1]
+      part[0] = _PART if count > 4096 else 0x8000
+      s.have = 0
+      if s.file.seek(s.file, s.at) != 0 or s.file.read(s.file, addr(part), s.room) != 0: ret done
+      s.have = int(part[0])
+      if here >= s.at + s.have: ret done
+    end
+    n = min(count - done, s.at + s.have - here)
+    copy_bytes(to + int(done), s.room + int(here - s.at), n)
+    done += n
+  end
+  ret done
+end
+
+fn write_at(s Stream, at i64, from ptr, count i64) i64
+  if s.ntfs != null: ret 0
+  s.have = 0
+  _forget(s.path)
+  size = s.stream_size()
+  if at > size: s.set_stream_size(at)
+  done = i64(0)
+  while done < count
+    let part i64[1]
+    part[0] = min(count - done, i64(_PART))
+    copy_bytes(s.room, from + int(done), part[0])
+    if s.file.seek(s.file, at + done) != 0 or s.file.write(s.file, addr(part), s.room) != 0 or part[0] == 0: break
+    done += part[0]
+    s.changed = true
+  end
+  ret done
+end
+
+fn set_stream_size(s Stream, size i64) bool
+  if s.ntfs != null: ret false
+  let b bytes[1100]
+  if not _about(s.file, b, 1100): ret false
+  s.have = 0
+  s.changed = true
+  _forget(s.path)
+  old = get64(b + 8)
+  put64(b + 8, size)
+  let g i64[2]
+  _guid(g, _INFO_LOW, _INFO_HIGH)
+  if s.file.set_info(s.file, addr(g), get64(b), b) != 0: ret false
+  if size > old                                  # what is new must be zeros
+    clear_bytes(s.room, i64(_PART))
+    at = old
+    while at < size
+      let part i64[1]
+      part[0] = min(size - at, i64(_PART))
+      if s.file.seek(s.file, at) != 0 or s.file.write(s.file, addr(part), s.room) != 0: ret false
+      at += part[0]
+    end
+  end
+  ret true
+end
+
+fn close_stream(s Stream)
+  s.ntfs = null
+  if s.file == null: ret
+  if s.changed
+    s.file.flush(s.file)
+    _forget(s.path)
+  end
+  s.file.close(s.file)
+  s.file = null
+end

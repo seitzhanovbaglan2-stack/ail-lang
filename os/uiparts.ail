@@ -1,0 +1,1866 @@
+# The controls of iOS: labels, buttons, fields for texts, switches, sliders, wheels and the like: their sizes, looks and touches.
+use "std/text" "std/map" "std/math" "cpu" "gfx" "vec" "input" "edit" "arm" "objc" "found" "foundmore" "uibase" "uikit" "uimore" "uilist" "autolay"
+
+const DOWN_1 = 1                                 # UIControlEvents
+const DOWN_2 = 2
+const DRAG_IN = 4
+const DRAG_OUT = 8
+const ENTERED = 16
+const LEFT_IT = 32
+const UP_IN = 64
+const UP_OUT = 128
+const CANCELLED = 256
+const VALUE = 4096
+const PRIMARY = 8192
+const BEGAN = 65536
+const EDITED = 131072
+const ENDED = 262144
+const ENDED_BY_KEY = 524288
+
+struct UPick                                     # a wheel for choosing: UIPickerView, UIDatePicker
+  at f64[]                                       # what line is in the middle of every column
+  count i32[]
+  speed f64[]
+  to f64[]                                       # -1: nowhere
+  rows str[][]                                   # of a date; null: the program is asked
+  wide f64[]
+  column i32                                     # the one that is held
+  mode i32
+  date f64
+  least f64
+  most f64
+  step i32
+end
+fn _pick_ptr(p UPick) ptr = p
+fn pick_of(v UView) UPick
+  if v.more == null: ret null
+  let p UPick = view(v.more)
+  ret p
+end
+
+fn label_color(k Phone) i32 = named_color(k, "labelColor")
+fn start_part(k Phone, v UView)
+  switch v.kind
+    case LABEL
+      v.user = false
+      v.ink = label_color(k)
+      v.hug = [251.0, 251.0]
+    case PICTURE
+      v.user = false
+      v.hug = [251.0, 251.0]
+    case BUTTON
+      v.size = 18.0
+      v.words = add_new(k, v, "UILabel")
+      v.words.size = 18.0
+      v.words.ink = WHITE
+      v.words.mode = 5
+    case FIELD
+      v.edit = new_edit("", true)
+      v.ink = label_color(k)
+      v.clips = true
+    case WRITING
+      v.edit = new_edit("", false)
+      v.ink = label_color(k)
+      v.size = 14.0
+      v.back = named_color(k, "systemBackgroundColor")
+      v.roll = new_roll()
+      v.clips = true
+    case SWITCH:
+      v.tint = 0
+      v.hug = [750.0, 750.0]
+    case SEGMENTS: v.value = -1.0
+    case STEPPER
+      v.hug = [750.0, 750.0]
+      v.high = 100.0
+      v.step = 1.0
+    case SPINNER:
+      v.multi = true
+      v.hug = [750.0, 750.0]
+    case STACK
+      v.lines = 0
+      v.mode = 0
+      v.row = new UView[0]
+    case GUIDE: v.mode = 0
+    case SCROLL, TABLE, GRID
+      v.roll = new_roll()
+      v.clips = true
+    case PICKER, DATE
+      v.more = _pick_ptr(UPick(new f64[0], new i32[0], new f64[0], new f64[0], null, new f64[0], -1, 2, now_2001(), -1.0e18, 1.0e18, 1))
+      v.clips = true
+      if v.kind == DATE: set_date(k, v, now_2001())
+    case WINDOW: v.hidden = v.o != null and v.o.cls.name == "UIWindow"
+  end
+  if v.kind == TABLE or v.kind == GRID or v.kind == CELL or v.kind >= BAR and v.kind <= TABS and v.kind != GUIDE and v.kind != STACK or v.kind >= HEAD: start_more(k, v)
+end
+fn gone_part(k Phone, v UView)
+  if v.kind == SPINNER: _spinners = [x for x in _spinners if x != v] if _spinners != null else null
+  gone_more(k, v)
+end
+global _spinners UView[]
+
+fn part_size(k Phone, v UView) f64[]             # of those that know it from the beginning
+  switch v.kind
+    case SWITCH: ret [51.0, 31.0]
+    case STEPPER: ret [94.0, 32.0]
+    case SEGMENTS: ret [0.0, 32.0]
+    case PROGRESS: ret [0.0, 4.0]
+    case SPINNER: ret [37.0, 37.0] if v.fit == 77 else [20.0, 20.0]
+    case PICKER, DATE: ret [320.0, 216.0]
+  end
+  ret [0.0, 0.0]
+end
+
+fn look_of(v UView, color) ULook = ULook(v.size, v.looks & F_BOLD != 0, v.looks & F_MONO != 0, v.looks & F_SLANT != 0, color, 0, 0, 0.0, -1, 0.0)
+fn words_flow(k Phone, v UView, width f64) UFlow # of a label
+  if v.flow != null and v.flow_w == width: ret v.flow
+  l = look_of(v, v.ink)
+  f = flow_text(k, v.s, v.rich, l, width, v.lines, v.mode)
+  if v.shrink > 0.0 and v.lines == 1 and v.rich == null
+    whole = flow_text(k, v.s, null, l, 100000.0, 1, 2)
+    if whole.w > width and whole.w > 0.0
+      l.size = max(v.size * v.shrink, v.size * width / whole.w)
+      f = flow_text(k, v.s, null, l, width, 1, v.mode)
+      while f.w > width and l.size > v.size * v.shrink
+        l.size -= 0.5
+        f = flow_text(k, v.s, null, l, width, 1, v.mode)
+      end
+    end
+  end
+  v.flow = f
+  v.flow_w = width
+  ret f
+end
+fn own_size(k Phone, v UView, width f64) f64[]   # intrinsicContentSize; width 0: any
+  switch v.kind
+    case LABEL
+      if v.s == "": ret [0.0, 0.0]
+      f = flow_text(k, v.s, v.rich, look_of(v, v.ink), width if width > 0.0 else v.high if v.high > 1.0 and v.lines != 1 else 100000.0, v.lines, v.mode)
+      ret [ceil(f.w), ceil(f.h)]
+    case BUTTON: ret _button_size(k, v)
+    case PICTURE: ret image_size(v.pic) if v.pic != null else [-1.0, -1.0]
+    case FIELD
+      f = font_for(v.size, v.looks & 1 != 0, false)
+      w = max(float(text_wide(f, value(v.edit))), max(float(text_wide(f, v.s)), 10.0)) + (14.0 if v.fit == 3 else 2.0)
+      ret [ceil(w), max(float(text_high(f)) + 12.0, 34.0) if v.fit == 3 else float(text_high(f)) + 2.0]
+    case SWITCH: ret [51.0, 31.0]
+    case SLIDER: ret [-1.0, 31.0]
+    case STEPPER: ret [94.0, 32.0]
+    case SEGMENTS
+      w = 0.0
+      for x in _segments(k, v): w = max(w, float(text_wide(font_for(13.0), x)) + 20.0)
+      ret [w * float(len(_segments(k, v))), 32.0]
+    case PROGRESS: ret [-1.0, 4.0]
+    case SPINNER: ret [37.0, 37.0] if v.fit == 77 else [20.0, 20.0]
+    case PAGES: ret [float(v.lines) * 16.0 + 8.0, 26.0]
+    case PICKER, DATE: ret [320.0, 216.0]
+    case WRITING
+      if v.roll.on: ret [-1.0, -1.0]
+      f = _writing_flow(k, v, width if width > 0.0 else v.w if v.w > 0.0 else 100000.0)
+      ret [ceil(f.w) + 10.0, ceil(f.h) + 16.0]
+    case BAR, TOOLS: ret [-1.0, 44.0]
+    case TABS: ret [-1.0, 49.0]
+    case SEARCH: ret [-1.0, 56.0]
+  end
+  ret [-1.0, -1.0]
+end
+fn fitting_size(k Phone, v UView, w f64, h f64) f64[]                  # sizeThatFits:
+  if v.kind == LABEL
+    q = own_size(k, v, w)
+    ret [min(q[0], w), min(q[1], h)]
+  end
+  if v.kind == WRITING
+    f = _writing_flow(k, v, w)
+    ret [min(ceil(f.w) + 10.0, w), ceil(f.h) + 16.0]
+  end
+  q = own_size(k, v, 0.0)
+  ret [q[0] if q[0] >= 0.0 else v.w, q[1] if q[1] >= 0.0 else v.h]
+end
+fn asked_size(k Phone, v UView, w f64, h f64) f64[]                    # what the program says, else the system
+  if v.o != null
+    if has(k, id(v), "sizeThatFits:")
+      send(k, id(v), "sizeThatFits:", null, [w, h])
+      ret [k.rd[0], k.rd[1]]
+    end
+  end
+  ret fitting_size(k, v, w, h)
+end
+
+# --- layout of what is inside of them ---
+fn lay_inside(k Phone, v UView)
+  switch v.kind
+    case BUTTON: _lay_button(k, v)
+    case WRITING
+      f = _writing_flow(k, v, v.w)
+      set_content(k, v, v.w, f.h + 16.0)
+    case FIELD
+      for i, n in ["leftView", "rightView"]
+        x = v_of(k, kept(v.o, n))
+        how = kept(v.o, n + "Mode")
+        if x == null: continue
+        shown = how == 3 or how == 1 and ui(k).first == v or how == 2 and ui(k).first != v
+        x.hidden = not shown
+        if x.up != v: insert(k, v, x, -1)
+        put_box(k, x, 0.0 if i == 0 else v.w - x.w, (v.h - x.h) / 2.0, x.w, x.h)
+      end
+    else: lay_more(k, v)
+  end
+end
+fn set_content(k Phone, v UView, w f64, h f64)
+  r = v.roll
+  if r == null: ret
+  if r.cw == w and r.ch == h: ret
+  r.cw = w
+  r.ch = h
+  redraw(k)
+  if not r.held and not r.slow and r.to == null
+    l = roll_limits(v)
+    if v.bx > l[2] or v.by > l[3]: set_inside(k, v, min(v.bx, l[2]), min(v.by, l[3]))
+  end
+end
+
+# --- buttons: what they show for a state is kept as "title0", "ink4", ... ---
+fn state_of(v UView) i32 = (1 if v.lit else 0) | (2 if not v.on else 0) | (4 if v.chosen else 0)
+fn _for_state(v UView, what str, state) i64
+  a = kept(v.o, what + str(state))
+  if a == 0 and state & 4 != 0 and state != 4: a = kept(v.o, what + "4")
+  if a == 0 and state & 1 != 0 and state != 1: a = kept(v.o, what + "1")
+  ret a if a != 0 else kept(v.o, what + "0")
+end
+fn _config_of(k Phone, v UView) Obj = obj_of(k, kept(v.o, "configuration"))
+fn refresh_button(k Phone, v UView)
+  w = v.words
+  if w == null: ret
+  state = state_of(v)
+  c = _config_of(k, v)
+  title = _for_state(v, "title", state)
+  rich = obj_of(k, _for_state(v, "rich", state))
+  if c != null and title == 0: title = kept(c, "title")
+  s = text_of_id(k, title) if title != 0 else ""
+  if rich != null: s = rich.s
+  if s != w.s or rich != w.rich
+    w.s = s
+    w.rich = swap(k, w.rich, rich)
+    w.flow = null
+    again(k, v)
+  end
+  system_ = v.mode == 1
+  ink = _for_state(v, "ink", state)
+  color = color_of(k, ink) if ink != 0 else tint_of(v) if system_ else WHITE
+  if c != null
+    b = kept(c, "baseForegroundColor")
+    color = color_of(k, b) if b != 0 else WHITE if c.kind == 1 else tint_of(v)
+    if c.kind == 3 and b == 0: color = tint_of(v)
+  end
+  if not v.on and (system_ or c != null) and kept(v.o, "ink2") == 0: color = named_color(k, "tertiaryLabelColor")
+  if w.ink != color
+    w.ink = color
+    w.flow = null
+  end
+  pale = 0.3 if v.lit and (system_ or c != null) and kept(v.o, "ink1") == 0 else 1.0
+  if w.alpha != pale: w.alpha = pale
+  pic = obj_of(k, _for_state(v, "image", state))
+  if pic == null and c != null: pic = obj_of(k, kept(c, "image"))
+  if pic != null and v.icon == null
+    v.icon = add_new(k, v, "UIImageView")
+    v.icon.fit = 1
+  end
+  if v.icon != null
+    if v.icon.pic != pic
+      v.icon.pic = swap(k, v.icon.pic, pic)
+      again(k, v)
+    end
+    v.icon.alpha = pale
+    v.icon.tint = color if system_ or c != null else 0
+  end
+  redraw(k)
+end
+fn _insets(o Obj, name str) f64[]
+  if not has_kept(o, name): ret [0.0, 0.0, 0.0, 0.0]
+  ret o.kept[name].f
+end
+fn _button_size(k Phone, v UView) f64[]
+  refresh_button(k, v)
+  t = own_size(k, v.words, 0.0)
+  p = image_size(v.icon.pic) if v.icon != null and v.icon.pic != null else [0.0, 0.0]
+  e = _insets(v.o, "contentEdgeInsets")
+  c = _config_of(k, v)
+  w = t[0] + p[0]
+  h = max(t[1], p[1])
+  if c != null
+    gap = kept_real(c, "imagePadding", 0.0) if p[0] > 0.0 and t[0] > 0.0 else 0.0
+    q = _insets(c, "contentInsets") if has_kept(c, "contentInsets") else [7.0, 12.0, 7.0, 12.0]
+    ret [w + gap + q[1] + q[3], h + q[0] + q[2]]
+  end
+  if h == 0.0: ret [30.0, 34.0]
+  if e[0] + e[1] + e[2] + e[3] == 0.0 and p[0] == 0.0: ret [max(w, 30.0), h + 12.0]
+  ret [w + e[1] + e[3], h + e[0] + e[2]]
+end
+fn _lay_button(k Phone, v UView)
+  refresh_button(k, v)
+  t = own_size(k, v.words, 0.0)
+  p = image_size(v.icon.pic) if v.icon != null and v.icon.pic != null else [0.0, 0.0]
+  e = _insets(v.o, "contentEdgeInsets")
+  te = _insets(v.o, "titleEdgeInsets")
+  ie = _insets(v.o, "imageEdgeInsets")
+  c = _config_of(k, v)
+  gap = kept_real(c, "imagePadding", 0.0) if c != null and p[0] > 0.0 else 0.0
+  room = max(v.w - e[1] - e[3], 0.0)
+  high = max(v.h - e[0] - e[2], 0.0)
+  if p[0] > room and p[0] > 0.0 or p[1] > high and p[1] > 0.0
+    r = min(room / p[0], high / p[1])
+    p = [p[0] * r, p[1] * r]
+  end
+  tw = min(t[0], max(room - p[0] - gap, 0.0))
+  if v.words.lines != 1 and t[0] > tw: t = own_size(k, v.words, max(tw, 1.0))
+  how = kept(v.o, "contentHorizontalAlignment")
+  x = e[1]
+  if how == 0: x += (room - tw - p[0] - gap) / 2.0
+  if how == 2 or how == 5: x += room - tw - p[0] - gap
+  tall = kept(v.o, "contentVerticalAlignment")
+  y = e[0]
+  if v.icon != null: put_box(k, v.icon, floor(x + (ie[1] - ie[3]) / (2.0 if how == 0 else 1.0) + 0.5), floor((y + (high - p[1]) / 2.0 if tall == 0 else y if tall == 1 else y + high - p[1]) + (ie[0] - ie[2]) / 2.0 + 0.5), p[0], p[1])
+  put_box(k, v.words, floor(x + p[0] + gap + (te[1] - te[3]) / (2.0 if how == 0 else 1.0) + 0.5), floor((y + (high - t[1]) / 2.0 if tall == 0 else y if tall == 1 else y + high - t[1]) + (te[0] - te[2]) / 2.0 + 0.5), tw, min(t[1], max(high, t[1])))
+end
+fn set_lit(k Phone, v UView, on bool)
+  if v.lit == on: ret
+  if not v.o.cls.system: if has(k, id(v), "setHighlighted:")
+    send(k, id(v), "setHighlighted:", [yes(on)])
+    ret
+  end
+  light(k, v, on)
+end
+fn light(k Phone, v UView, on bool)
+  v.lit = on
+  if v.kind == BUTTON: refresh_button(k, v)
+  redraw(k)
+end
+
+# --- texts that are written ---
+fn _writing_flow(k Phone, v UView, width f64) UFlow
+  w = max(width - 10.0, 10.0)
+  if v.flow != null and v.flow_w == w: ret v.flow
+  if v.rich != null: if v.rich.s != value(v.edit): v.rich = swap(k, v.rich, null)
+  v.flow = flow_text(k, value(v.edit), v.rich, look_of(v, v.ink), w, 0, 0)
+  v.flow_w = w
+  ret v.flow
+end
+fn byte_of(e Edit, line, at) i32                 # the place in the whole text
+  n = at
+  for i in line: n += len(e.lines[i]) + 1
+  ret n
+end
+fn go_to_byte(e Edit, n_, both_ bool)
+  n = n_
+  l = 0
+  while l < len(e.lines) - 1 and n > len(e.lines[l])
+    n -= len(e.lines[l]) + 1
+    l += 1
+  end
+  e.line = l
+  e.at = min(max(n, 0), len(e.lines[l]))
+  if both_
+    e.line2 = e.line
+    e.at2 = e.at
+  end
+end
+fn flow_place(f UFlow, at, end_ i32, high f64) f64[]                   # x, y, h of the caret before this byte; end_: length of the text
+  r = null
+  for p in f.parts
+    if at >= p.from and at <= p.from + len(p.s) and (r == null or at > p.from or p.from == at and at > 0)
+      r = [p.x + float(text_wide(p.font, p.s[:at - p.from])), f.tops[p.row], float(text_high(p.font))]
+      if at < p.from + len(p.s): ret r
+    end
+  end
+  if r != null: ret r
+  row = 0
+  for p in f.parts: if p.from < at: row = max(row, p.row)
+  last = 0
+  for p in f.parts: if p.from + len(p.s) < at: last = p.row + 1
+  row = min(max(last, 0), max(f.rows - 1, 0))
+  ret [0.0, f.tops[row] if f.rows > 0 else 0.0, high]
+end
+fn flow_byte(f UFlow, x f64, y f64, length) i32
+  row = 0
+  for i in f.rows: if y >= f.tops[i]: row = i
+  best = -1
+  for p in f.parts
+    if p.row != row: continue
+    if x >= p.x: best = p.from + text_fits(p.font, p.s, int(x - p.x) + 3)
+    elif best < 0: best = p.from
+  end
+  if best >= 0: ret min(best, length)
+  after = length
+  for p in f.parts: if p.row > row: after = min(after, p.from - 1)
+  ret max(after, 0)
+end
+
+fn become_first(k Phone, v UView) bool
+  u = ui(k)
+  if u.first == v: ret true
+  if v.kind == SEARCH
+    q = field_inside(v)
+    if q != null: ret become_first(k, q)
+  end
+  if v.kind == FIELD or v.kind == WRITING
+    if not v.on: ret false
+    name = "textFieldShouldBeginEditing:" if v.kind == FIELD else "textViewShouldBeginEditing:"
+    if v.delegate != 0 and has(k, v.delegate, name): if send(k, v.delegate, name, [id(v)]) & 255 == 0: ret false
+  elif v.o != null: if not has(k, id(v), "canBecomeFirstResponder"): ret false
+  if u.first != null: if not leave_first(k): ret false
+  u.first = v
+  u.caret = true
+  u.caret_at = clock_ms()
+  if v.kind == FIELD
+    fire(k, v, BEGAN)
+    if v.delegate != 0 and has(k, v.delegate, "textFieldDidBeginEditing:"): send(k, v.delegate, "textFieldDidBeginEditing:", [id(v)])
+    post_note(k, "UITextFieldTextDidBeginEditingNotification", id(v), 0)
+    if v.o.kept != null and kept(v.o, "leftView") | kept(v.o, "rightView") != 0: need(k, v)
+  elif v.kind == WRITING and v.delegate != 0 and has(k, v.delegate, "textViewDidBeginEditing:"): send(k, v.delegate, "textViewDidBeginEditing:", [id(v)])
+  first_changed(k, v, true)
+  redraw(k)
+  ret true
+end
+fn leave_first(k Phone) bool
+  u = ui(k)
+  v = u.first
+  if v == null: ret true
+  name = "textFieldShouldEndEditing:" if v.kind == FIELD else "textViewShouldEndEditing:"
+  if (v.kind == FIELD or v.kind == WRITING) and v.delegate != 0 and has(k, v.delegate, name): if send(k, v.delegate, name, [id(v)]) & 255 == 0: ret false
+  u.first = null
+  if v.edit != null
+    v.edit.line2 = v.edit.line
+    v.edit.at2 = v.edit.at
+  end
+  if v.kind == FIELD
+    fire(k, v, ENDED)
+    if v.delegate != 0
+      if has(k, v.delegate, "textFieldDidEndEditing:"): send(k, v.delegate, "textFieldDidEndEditing:", [id(v)])
+      elif has(k, v.delegate, "textFieldDidEndEditing:reason:"): send(k, v.delegate, "textFieldDidEndEditing:reason:", [id(v), i64(0)])
+    end
+    post_note(k, "UITextFieldTextDidEndEditingNotification", id(v), 0)
+    if v.o.kept != null and kept(v.o, "leftView") | kept(v.o, "rightView") != 0: need(k, v)
+  elif v.kind == WRITING and v.delegate != 0 and has(k, v.delegate, "textViewDidEndEditing:"): send(k, v.delegate, "textViewDidEndEditing:", [id(v)])
+  first_changed(k, v, false)
+  redraw(k)
+  ret true
+end
+fn text_changed(k Phone, v UView)                # by the person
+  v.flow = null
+  v.wish = null
+  if v.kind == FIELD
+    fire(k, v, EDITED)
+    post_note(k, "UITextFieldTextDidChangeNotification", id(v), 0)
+    if v.delegate != 0 and has(k, v.delegate, "textFieldDidChangeSelection:"): send(k, v.delegate, "textFieldDidChangeSelection:", [id(v)])
+    if v.free: again(k, v)
+    field_changed(k, v)
+  else
+    need(k, v)
+    if not v.roll.on: again(k, v)
+    if v.delegate != 0 and has(k, v.delegate, "textViewDidChange:"): send(k, v.delegate, "textViewDidChange:", [id(v)])
+    post_note(k, "UITextViewTextDidChangeNotification", id(v), 0)
+  end
+end
+fn _show_caret(k Phone, v UView)
+  ui(k).caret = true
+  ui(k).caret_at = clock_ms()
+  redraw(k)
+  if v.kind != WRITING: ret
+  if v.roll == null: ret
+  f = _writing_flow(k, v, v.w)
+  q = flow_place(f, byte_of(v.edit, v.edit.line, v.edit.at), len(value(v.edit)), v.size * 1.2)
+  set_content(k, v, v.w, f.h + 16.0)
+  y = q[1] + 8.0
+  if y < v.by: set_inside(k, v, v.bx, max(y - 4.0, 0.0))
+  elif y + q[2] + 4.0 > v.by + v.h: set_inside(k, v, v.bx, y + q[2] + 4.0 - v.h)
+end
+fn ui_key(k Phone, e Key)
+  u = ui(k)
+  pool_begin(k)
+  _key(k, u, e)
+  pool_end(k)
+end
+fn _fields_of(v UView, out UView[])
+  if v.hidden or not v.user: ret
+  if v.kind == FIELD or v.kind == WRITING: push(out, v)
+  for x in v.kids: _fields_of(x, out)
+end
+fn _key(k Phone, u UiApp, e Key)
+  if not e.down: ret
+  if alert_key(k, e) or command_key(k, e): ret
+  v = u.first
+  if v != null: if window_of(v) == null: v = null
+  if (v == null or v.edit == null) and (e.letter >= 32 or e.code == 9)
+    w = top_window(k)
+    l = new UView[0]
+    if w != null: _fields_of(w, l)
+    if len(l) == 0 or v != null: ret
+    if not become_first(k, l[0]): ret
+    v = l[0]
+    if e.code == 9: ret
+  end
+  if v == null: ret
+  if v.edit == null
+    if has(k, id(v), "insertText:") and e.letter >= 32: send(k, id(v), "insertText:", [string(k, letter_text(e.letter))])
+    elif has(k, id(v), "deleteBackward") and e.code == 8: send(k, id(v), "deleteBackward")
+    ret
+  end
+  if e.code == 9 and v.kind == FIELD
+    l = new UView[0]
+    w = top_window(k)
+    if w != null: _fields_of(w, l)
+    for i, x in l
+      if x == v
+        become_first(k, l[(i + (len(l) - 1 if e.shift else 1)) % len(l)])
+        ret
+      end
+    end
+    ret
+  end
+  if e.code == 27
+    leave_first(k)
+    ret
+  end
+  if e.code == 13 and v.kind == FIELD
+    name = "textFieldShouldReturn:"
+    if search_done(k, v): ret
+    if v.delegate != 0 and has(k, v.delegate, name): send(k, v.delegate, name, [id(v)])
+    fire(k, v, ENDED_BY_KEY | PRIMARY)
+    for a in (v.acts if v.acts != null else new UAct[0])
+      if a.events & ENDED_BY_KEY != 0 and u.first == v
+        leave_first(k)
+        break
+      end
+    end
+    ret
+  end
+  t = v.edit
+  if v.kind == WRITING and v.chosen: ret         # not editable
+  old = value(t)
+  place_ = [t.line, t.at, t.line2, t.at2]
+  if not key(t, e)
+    _show_caret(k, v)
+    ret
+  end
+  new_ = value(t)
+  after = [t.line, t.at, t.line2, t.at2]
+  a = 0                                          # what is different
+  while a < len(old) and a < len(new_) and old[min(a, len(old) - 1)] == new_[min(a, len(new_) - 1)]: a += 1
+  while a > 0 and (a < len(old) and old[min(a, len(old) - 1)] & 0xC0 == 0x80 or a < len(new_) and new_[min(a, len(new_) - 1)] & 0xC0 == 0x80): a -= 1
+  a = min(a, max(min(byte_of(t, after[0], after[1]), a), 0))
+  b = 0
+  while b < len(old) - a and b < len(new_) - a and old[len(old) - 1 - b] == new_[len(new_) - 1 - b]: b += 1
+  while b > 0 and (old[len(old) - b] & 0xC0 == 0x80): b -= 1
+  name = "textField:shouldChangeCharactersInRange:replacementString:" if v.kind == FIELD else "textView:shouldChangeTextInRange:replacementText:"
+  asked_ = v.delegate
+  if asked_ != 0 and has(k, asked_, name)
+    set_value(t, old)
+    t.line = place_[0]
+    t.at = place_[1]
+    t.line2 = place_[2]
+    t.at2 = place_[3]
+    from = i64(units_of_text(old[:a]))
+    let good bool = send(k, asked_, name, [id(v), from, i64(units_of_text(old[a:len(old) - b])), string(k, new_[a:len(new_) - b])]) & 255 != 0
+    if not good or value(t) != old
+      v.flow = null
+      _show_caret(k, v)
+      ret
+    end
+    set_value(t, new_)
+    t.line = after[0]
+    t.at = after[1]
+    t.line2 = after[2]
+    t.at2 = after[3]
+  end
+  text_changed(k, v)
+  _show_caret(k, v)
+end
+
+# --- wheels ---
+fn _columns(k Phone, v UView)                    # asks how many lines there are
+  p = pick_of(v)
+  n = len(p.rows) if p.rows != null else 1
+  s = v.source if v.source != 0 else v.delegate
+  if p.rows == null
+    if s == 0: ret
+    n = int(send(k, s, "numberOfComponentsInPickerView:", [id(v)])) if has(k, s, "numberOfComponentsInPickerView:") else 1
+  end
+  while len(p.at) < n
+    push(p.at, 0.0)
+    push(p.speed, 0.0)
+    push(p.to, -1.0)
+  end
+  p.count = [len(p.rows[i]) if p.rows != null else int(send(k, s, "pickerView:numberOfRowsInComponent:", [id(v), i64(i)])) for i in n]
+  wide = new f64[0]
+  sum = 0.0
+  for i in n
+    w = 0.0
+    if p.rows != null: for x in p.rows[i]: w = max(w, float(text_wide(font_for(21.0), x)) + 24.0)
+    elif v.delegate != 0 and has(k, v.delegate, "pickerView:widthForComponent:")
+      send(k, v.delegate, "pickerView:widthForComponent:", [id(v), i64(i)])
+      w = k.rd[0]
+    end
+    if w == 0.0: w = (v.w - 20.0) / float(n)
+    push(wide, w)
+    sum += w
+  end
+  if sum > v.w - 16.0 and sum > 0.0: wide = [x * (v.w - 16.0) / sum for x in wide]
+  p.wide = wide
+  for i in n: p.at[i] = min(max(p.at[i], 0.0), float(max(p.count[i] - 1, 0)))
+end
+fn _wheel_text(k Phone, v UView, column, row) str
+  p = pick_of(v)
+  if p.rows != null: ret p.rows[column][row]
+  d = v.delegate
+  if d == 0: ret "?"
+  if has(k, d, "pickerView:titleForRow:forComponent:"): ret text_of_id(k, send(k, d, "pickerView:titleForRow:forComponent:", [id(v), i64(row), i64(column)]))
+  if has(k, d, "pickerView:attributedTitleForRow:forComponent:")
+    o = obj_of(k, send(k, d, "pickerView:attributedTitleForRow:forComponent:", [id(v), i64(row), i64(column)]))
+    ret o.s if o != null else ""
+  end
+  if has(k, d, "pickerView:viewForRow:forComponent:reusingView:")
+    w = v_of(k, send(k, d, "pickerView:viewForRow:forComponent:reusingView:", [id(v), i64(row), i64(column), i64(0)]))
+    ret w.s if w != null else ""
+  end
+  ret "?"
+end
+fn _draw_wheel(k Phone, b Board, v UView, w f64, h f64)
+  if v.need or len(pick_of(v).count) == 0: _columns(k, v)
+  p = pick_of(v)
+  b.fill_path(rounded(8.0, h / 2.0 - 17.0, w - 16.0, 34.0, 8.0, 15), solid_brush(named_color(k, "tertiarySystemFillColor")))
+  sum = 0.0
+  for x in p.wide: sum += x
+  x = (w - sum) / 2.0
+  color = label_color(k)
+  for i in len(p.count)
+    at = p.at[i]
+    for r in max(int(at) - 3, 0)..min(int(at) + 5, p.count[i])
+      d = float(r) - at
+      if abs(d) > 3.4: continue
+      a = d / 3.6 * 1.25
+      y = h / 2.0 + sin(a) * 96.0
+      size = 21.0 - abs(d) * 1.6
+      pale = int(max(255.0 - abs(d) * 75.0, 20.0)) if abs(d) > 0.4 else 255
+      t = _wheel_text(k, v, i, r)
+      f = font_for(size)
+      t = text_cut(f, t, int(p.wide[i]))
+      b.put_text(t, x + (p.wide[i] - float(text_wide(f, t))) / 2.0, y + float(text_ascent(f)) - float(text_high(f)) / 2.0, size, false, false, pale << 24 | color & 0xFFFFFF)
+    end
+    x += p.wide[i]
+  end
+end
+fn _chosen_row(k Phone, v UView, i)              # a wheel has come to rest
+  p = pick_of(v)
+  if p.rows != null
+    old = p.date
+    _date_from(k, v)
+    if p.date != old
+      keep(k, v.o, "date", date_id(k, p.date))
+      fire(k, v, VALUE)
+    end
+    ret
+  end
+  if v.delegate != 0 and has(k, v.delegate, "pickerView:didSelectRow:inComponent:"): send(k, v.delegate, "pickerView:didSelectRow:inComponent:", [id(v), i64(p.at[i] + 0.5), i64(i)])
+end
+global _MONTHS str[]
+fn set_date(k Phone, v UView, x f64)             # seconds since 2001
+  p = pick_of(v)
+  p.date = min(max(x, p.least), p.most)
+  d = date_pieces(ms_of_date(p.date), k_zone(0))
+  if _MONTHS == null: _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+  step = max(p.step, 1)
+  switch p.mode
+    case 0                                       # time
+      p.rows = [[pad_zeros(str(i), 2) for i in 24], [pad_zeros(str(i * step), 2) for i in 60 / step]]
+      p.at = [float(int(d[3])), float(int(d[4]) / step)]
+    case 1                                       # a day
+      p.rows = [[str(i + 1) for i in 31], _MONTHS, [str(1900 + i) for i in 200]]
+      p.at = [float(int(d[2]) - 1), float(int(d[1]) - 1), float(int(d[0]) - 1900)]
+    case 3
+      p.rows = [[str(i) + " hours" for i in 24], [str(i * step) + " min" for i in 60 / step]]
+      p.at = [0.0, 1.0]
+    else
+      p.rows = [[str(i + 1) for i in 31], [m[:3] for m in _MONTHS], [str(1900 + i) for i in 200], [pad_zeros(str(i), 2) for i in 24], [pad_zeros(str(i * step), 2) for i in 60 / step]]
+      p.at = [float(int(d[2]) - 1), float(int(d[1]) - 1), float(int(d[0]) - 1900), float(int(d[3])), float(int(d[4]) / step)]
+  end
+  p.speed = [0.0 for i in p.at]
+  p.to = [-1.0 for i in p.at]
+  p.count = new i32[0]
+  if v.o != null: keep(k, v.o, "date", date_id(k, p.date))
+  redraw(k)
+end
+fn _date_from(k Phone, v UView)
+  p = pick_of(v)
+  d = date_pieces(ms_of_date(p.date), k_zone(0))
+  q = [int(x + 0.5) for x in p.at]
+  step = max(p.step, 1)
+  if p.mode == 0
+    d[3] = q[0]
+    d[4] = q[1] * step
+  elif p.mode == 3
+    p.date = float(q[0] * 3600 + q[1] * step * 60)
+    ret
+  else
+    d[1] = q[1] + 1
+    d[0] = q[2] + 1900
+    last = days_of(int(d[0]) if d[1] < 12 else int(d[0]) + 1, int(d[1]) % 12 + 1, 1) - days_of(int(d[0]), int(d[1]), 1)
+    d[2] = min(q[0] + 1, int(last))
+    if len(q) > 3
+      d[3] = q[3]
+      d[4] = q[4] * step
+    end
+  end
+  d[5] = 0
+  p.date = min(max(float(ms_of_pieces(d, k_zone(0)) - ms_of_date(0.0)) / 1000.0, p.least), p.most)
+end
+fn _track_wheel(k Phone, v UView, t UTouch, name str)
+  p = pick_of(v)
+  q = moved_point(null, v, t.x, t.y)
+  if name == "touchesBegan:withEvent:"
+    sum = 0.0
+    for x in p.wide: sum += x
+    x = (v.w - sum) / 2.0
+    p.column = 0
+    for i in len(p.wide)
+      if q[0] >= x: p.column = i
+      x += p.wide[i]
+    end
+    if len(p.at) == 0: p.column = -1
+    if p.column >= 0: p.to[p.column] = -1.0
+    ret
+  end
+  i = p.column
+  if i < 0 or i >= len(p.at) or i >= len(p.count): ret
+  if name == "touchesMoved:withEvent:"
+    p.at[i] = min(max(p.at[i] - (t.y - t.py) / 34.0, -0.6), float(p.count[i]) - 0.4)
+    redraw(k)
+    ret
+  end
+  goal = p.at[i] - t.vy * 180.0 / 34.0
+  if not t.far
+    goal = floor(p.at[i] + 0.5) + floor((q[1] - v.h / 2.0) / 34.0 + 0.5)
+  end
+  p.to[i] = min(max(floor(goal + 0.5), 0.0), float(max(p.count[i] - 1, 0)))
+  p.column = -1
+  _keep_moving(v)
+end
+global _wheels UView[]
+fn _keep_moving(v UView)
+  if _wheels == null: _wheels = new UView[0]
+  if len([x for x in _wheels if x == v]) == 0: push(_wheels, v)
+end
+fn turn_wheel(k Phone, v UView, x f64, by f64)   # by the wheel of the mouse
+  p = pick_of(v)
+  c = 0
+  sum = 0.0
+  for w in p.wide: sum += w
+  at = (v.w - sum) / 2.0
+  for i in len(p.wide)
+    if x >= at: c = i
+    at += p.wide[i]
+  end
+  if c >= len(p.count): ret
+  p.to[c] = min(max(floor((p.to[c] if p.to[c] >= 0.0 else p.at[c]) + 0.5) + (1.0 if by > 0.0 else -1.0), 0.0), float(max(p.count[c] - 1, 0)))
+  _keep_moving(v)
+end
+fn step_parts(k Phone) bool                      # does something turn?
+  u = ui(k)
+  live = false
+  now = clock_ms()
+  if _spinners != null
+    for v in _spinners
+      if v.hidden or window_of(v) == null: continue
+      live = true
+      if i64(v.value) != now / 90
+        v.value = float(now / 90)
+        u.drawn = false
+      end
+    end
+  end
+  if _wheels != null and len(_wheels) > 0
+    live = true
+    u.drawn = false
+    for v in _wheels[:]
+      p = pick_of(v)
+      any = false
+      for i in len(p.at)
+        if p.to[i] < 0.0: continue
+        d = p.to[i] - p.at[i]
+        if abs(d) < 0.02
+          p.at[i] = p.to[i]
+          p.to[i] = -1.0
+          _chosen_row(k, v, i)
+        else
+          p.at[i] = p.at[i] + d * 0.22
+          any = true
+        end
+      end
+      if not any: _wheels = [x for x in _wheels if x != v]
+    end
+  end
+  ret live
+end
+
+# --- touches of controls ---
+fn track(k Phone, v UView, t UTouch, name str)
+  if not v.on: ret
+  q = moved_point(null, v, t.x, t.y)
+  near = q[0] >= -50.0 and q[1] >= -50.0 and q[0] < v.w + 50.0 and q[1] < v.h + 50.0
+  begin = name == "touchesBegan:withEvent:"
+  move = name == "touchesMoved:withEvent:"
+  over = name == "touchesEnded:withEvent:"
+  switch v.kind
+    case FIELD, WRITING: _track_text(k, v, t, q, begin, move, over)
+    case SWITCH:
+      if over and near and not t.far or over and t.far and (t.x > t.sx) != (v.value > 0.5)
+        turn_switch(k, v, v.value < 0.5, true)
+        fire(k, v, VALUE)
+      end
+    case SLIDER:
+      if begin
+        v.lit = true
+        v.begin_ = q[0] - 14.0 - (v.value - v.low) / max(v.high - v.low, 0.000001) * (v.w - 28.0)
+        if abs(v.begin_) > 30.0: v.begin_ = 0.0
+        fire(k, v, DOWN_1)
+      end
+      if (begin and v.begin_ == 0.0 or move) and v.w > 28.0
+        old = v.value
+        v.value = min(max(v.low + (q[0] - 14.0 - v.begin_) / (v.w - 28.0) * (v.high - v.low), v.low), v.high)
+        redraw(k)
+        if v.value != old and not v.multi: fire(k, v, VALUE)
+      end
+      if not begin and not move
+        v.lit = false
+        if v.multi: fire(k, v, VALUE)
+        fire(k, v, UP_IN if near else UP_OUT)
+        redraw(k)
+      end
+    case STEPPER:
+      if begin
+        v.lit = true
+        v.begin_ = 1.0 if q[0] > v.w / 2.0 else 0.0
+        redraw(k)
+      elif not move
+        v.lit = false
+        redraw(k)
+        if over and near
+          old = v.value
+          v.value = v.value + (v.step if v.begin_ > 0.5 else -v.step)
+          if v.value > v.high: v.value = v.low if v.multi else v.high
+          if v.value < v.low: v.value = v.high if v.multi else v.low
+          if v.value != old: fire(k, v, VALUE)
+        end
+      end
+    case SEGMENTS:
+      n = len(_segments(k, v))
+      if n == 0: ret
+      if over and near
+        i = min(max(int(q[0] / max(v.w, 1.0) * float(n)), 0), n - 1)
+        if float(i) != v.value or v.multi
+          g = begin_group(k, 0.2, 0.0, 0, -1.0)
+          old = v.value
+          v.value = -1.0 if v.multi else float(i)
+          changed(k, v, "k", [old if old >= 0.0 else v.value], [v.value])
+          ui(k).anim = g.old
+          if v.multi: v.value = float(i)
+          fire(k, v, VALUE)
+          if v.multi: v.value = -1.0
+        end
+      end
+    case PAGES:
+      if over and near and v.lines > 1
+        old = v.value
+        v.value = min(max(v.value + (1.0 if q[0] > v.w / 2.0 else -1.0), 0.0), float(v.lines - 1))
+        redraw(k)
+        if old != v.value: fire(k, v, VALUE)
+      end
+    case PICKER, DATE: _track_wheel(k, v, t, name)
+    case TABS: track_tabs(k, v, q, begin, over and near)
+    else: _track_button(k, v, t, q, begin, move, over, near)
+  end
+end
+fn _track_button(k Phone, v UView, t UTouch, q f64[], begin bool, move bool, over bool, near bool)
+  me = id(v)
+  own_ = not v.o.cls.system
+  if begin
+    if own_: if has(k, me, "beginTrackingWithTouch:withEvent:"): if send(k, me, "beginTrackingWithTouch:withEvent:", [t.o.at, event_id(k)]) & 255 == 0: ret
+    set_lit(k, v, true)
+    fire(k, v, DOWN_1 | (DOWN_2 if t.taps > 1 else 0))
+    menu_of_button(k, v, true)
+  elif move
+    if own_: if has(k, me, "continueTrackingWithTouch:withEvent:"): if send(k, me, "continueTrackingWithTouch:withEvent:", [t.o.at, event_id(k)]) & 255 == 0: ret
+    was = v.lit
+    set_lit(k, v, near)
+    fire(k, v, (DRAG_IN if near else DRAG_OUT) | (ENTERED if near and not was else 0) | (LEFT_IT if was and not near else 0))
+  else
+    set_lit(k, v, false)
+    if own_: if has(k, me, "endTrackingWithTouch:withEvent:") and over: send(k, me, "endTrackingWithTouch:withEvent:", [t.o.at, event_id(k)])
+    if own_: if has(k, me, "cancelTrackingWithEvent:") and not over: send(k, me, "cancelTrackingWithEvent:", [event_id(k)])
+    if not over: fire(k, v, CANCELLED)
+    else: fire(k, v, UP_IN | PRIMARY if near else UP_OUT)
+    if over and near: menu_of_button(k, v, false)
+  end
+end
+fn _track_text(k Phone, v UView, t UTouch, q f64[], begin bool, move bool, over bool)
+  if v.kind == WRITING and v.chosen and not over: ret
+  u = ui(k)
+  e = v.edit
+  at = 0
+  whole = value(e)
+  if v.kind == FIELD
+    r = _text_box(k, v)
+    f = font_for(v.size, v.looks & 1 != 0, v.looks & 4 != 0)
+    if over and _has_cross(k, v) and q[0] > v.w - 28.0 and not t.far
+      ok_ = true
+      if v.delegate != 0 and has(k, v.delegate, "textFieldShouldClear:"): ok_ = send(k, v.delegate, "textFieldShouldClear:", [id(v)]) & 255 != 0
+      if ok_
+        set_value(e, "")
+        text_changed(k, v)
+        redraw(k)
+      end
+      ret
+    end
+    s = times("•", len(letters(whole))) if e.hidden else whole
+    at = text_fits(f, s, max(int(q[0] - r[0] + float(e.left) - _shift_of(v, f, s, r[2])) + 3, 0))
+    if e.hidden: at = len(join(letters(whole)[:at / 3], ""))
+  else: at = flow_byte(_writing_flow(k, v, v.w), q[0] - 5.0, q[1] - 8.0, len(whole))
+  if over and not t.far and u.first != v
+    if v.kind == WRITING and v.chosen: ret
+    if become_first(k, v): go_to_byte(e, at, true)
+    ret
+  end
+  if u.first != v: ret
+  if begin: go_to_byte(e, at, true)
+  elif move: go_to_byte(e, at, false)
+  if over and t.taps == 2 and not t.far
+    e.at = min(e.at, len(e.lines[e.line]))
+    _word_around(e)
+  end
+  _show_caret(k, v)
+end
+fn _word_around(e Edit)
+  s = e.lines[e.line]
+  a = e.at
+  b = e.at
+  while a > 0 and s[max(a - 1, 0)] != ' ': a -= 1
+  while b < len(s) and s[min(b, len(s) - 1)] != ' ': b += 1
+  e.line2 = e.line
+  e.at2 = a
+  e.at = b
+end
+fn turn_switch(k Phone, v UView, on bool, soft bool)
+  old = v.value
+  v.value = 1.0 if on else 0.0
+  if old == v.value: ret
+  if soft
+    g = begin_group(k, 0.2, 0.0, 0, -1.0)
+    changed(k, v, "k", [old], [v.value])
+    ui(k).anim = g.old
+  end
+  redraw(k)
+end
+
+# --- how they look ---
+fn _segments(k Phone, v UView) str[]
+  out = new str[0]
+  if v.o.list != null: for x in v.o.list
+    o = obj_of(k, x)
+    push(out, "\x01" if o != null and isa(o, "UIImage") else text_of_id(k, x))
+  end
+  ret out
+end
+fn _has_cross(k Phone, v UView) bool
+  how = kept(v.o, "clearButtonMode")
+  if how == 0 or value(v.edit) == "": ret false
+  ret how == 3 or how == 1 and ui(k).first == v or how == 2 and ui(k).first != v
+end
+fn _text_box(k Phone, v UView) f64[]             # where the text of a field is
+  a = 7.0 if v.fit != 0 else 0.0
+  x = a
+  w = v.w - a * 2.0
+  if not v.o.cls.system
+    for n in ["editingRectForBounds:", "textRectForBounds:"]
+      if has(k, id(v), n)
+        send(k, id(v), n, null, [0.0, 0.0, v.w, v.h])
+        ret [k.rd[0], k.rd[1], k.rd[2], k.rd[3]]
+      end
+    end
+  end
+  l = v_of(k, kept(v.o, "leftView"))
+  if l != null and not l.hidden and l.up == v
+    x = max(l.w, a)
+    w = v.w - x - a
+  end
+  r = v_of(k, kept(v.o, "rightView"))
+  if r != null and not r.hidden and r.up == v: w -= r.w - a
+  if _has_cross(k, v): w -= 22.0
+  ret [x, 0.0, max(w, 0.0), v.h]
+end
+fn _shift_of(v UView, f, s str, w f64) f64       # for texts in the middle or on the right
+  t = float(text_wide(f, s))
+  if t > w: ret 0.0
+  ret floor((w - t) / 2.0) if v.align == 1 else w - t if v.align == 2 else 0.0
+end
+fn _draw_field(k Phone, b Board, v UView, w f64, h f64)
+  e = v.edit
+  if v.fit == 3
+    if v.back == 0: b.fill_path(rounded(0.0, 0.0, w, h, 5.0, 15), solid_brush(named_color(k, "systemBackgroundColor")))
+    at = rounded(0.5, 0.5, w - 1.0, h - 1.0, 5.0, 15)
+    close_piece(at)
+    b.stroke_path(at, 1.0, solid_brush(named_color(k, "systemGray4Color")))
+  elif v.fit == 1 or v.fit == 2
+    at = box_path(0.5, 0.5, w - 1.0, h - 1.0)
+    close_piece(at)
+    b.stroke_path(at, 1.0, solid_brush(label_color(k) if v.fit == 1 else 0xFF999999))
+  end
+  r = _text_box(k, v)
+  f = font_for(v.size, v.looks & 1 != 0, v.looks & 4 != 0)
+  whole = value(e)
+  s = times("•", len(letters(whole))) if e.hidden else whole
+  y = r[1] + floor((r[3] - float(text_high(f))) / 2.0)
+  n = b.save()
+  b.clip_box(r[0], 0.0, r[2] + 1.0, h)
+  active = ui(k).first == v
+  if s == "" and v.s != ""
+    if v.rich != null: draw_flow(b, flow_text(k, v.rich.s, v.rich, look_of(v, named_color(k, "placeholderTextColor")), r[2], 1, 4), r[0], y, r[2], v.align)
+    else
+      t = text_cut(f, v.s, int(r[2]))
+      b.put_text(t, r[0] + _shift_of(v, f, t, r[2]), y + float(text_ascent(f)), v.size, v.looks & 1 != 0, v.looks & 4 != 0, named_color(k, "placeholderTextColor"))
+    end
+  end
+  a = e.at if not e.hidden else len(letters(whole[:e.at])) * 3
+  a2 = e.at2 if not e.hidden else len(letters(whole[:min(e.at2, len(whole))])) * 3
+  cx = text_wide(f, s[:min(a, len(s))])
+  if active
+    if cx - e.left > int(r[2]) - 2: e.left = cx - int(r[2]) + 2
+    if cx < e.left: e.left = cx
+    if text_wide(f, s) < int(r[2]): e.left = 0
+  else: e.left = 0
+  x = r[0] - float(e.left) + _shift_of(v, f, s, r[2])
+  if active and a != a2
+    x1 = text_wide(f, s[:min(min(a, a2), len(s))])
+    x2 = text_wide(f, s[:min(max(a, a2), len(s))])
+    b.fill_path(box_path(x + float(x1), y, float(x2 - x1), float(text_high(f))), solid_brush(0x40000000 | tint_of(v) & 0xFFFFFF))
+  end
+  b.put_text(s if active or float(text_wide(f, s)) <= r[2] else text_cut(f, s, int(r[2])), x, y + float(text_ascent(f)), v.size, v.looks & 1 != 0, v.looks & 4 != 0, v.ink if v.on else named_color(k, "tertiaryLabelColor"))
+  if active and ui(k).caret and a == a2: b.fill_path(box_path(x + float(cx), y, 2.0, float(text_high(f))), solid_brush(tint_of(v)))
+  b.restore_to(n)
+  if _has_cross(k, v)
+    b.fill_path(oval_path(w - 24.0, h / 2.0 - 8.0, 16.0, 16.0), solid_brush(0xFFB9B9BE))
+    b.stroke_path([w - 19.0, h / 2.0 - 3.0, w - 13.0, h / 2.0 + 3.0], 1.6, solid_brush(WHITE), false, 1)
+    b.stroke_path([w - 13.0, h / 2.0 - 3.0, w - 19.0, h / 2.0 + 3.0], 1.6, solid_brush(WHITE), false, 1)
+  end
+end
+fn _draw_writing(k Phone, b Board, v UView, w f64, h f64)
+  f = _writing_flow(k, v, w)
+  e = v.edit
+  x = 5.0 - v.bx
+  y = 8.0 - v.by
+  whole = value(e)
+  if ui(k).first == v and has_choice(e)
+    p = byte_of(e, e.line, e.at)
+    q = byte_of(e, e.line2, e.at2)
+    if p > q
+      t = p
+      p = q
+      q = t
+    end
+    for t in f.parts
+      a = max(p, t.from)
+      z = min(q, t.from + len(t.s))
+      if a >= z: continue
+      x1 = float(text_wide(t.font, t.s[:a - t.from]))
+      b.fill_path(box_path(x + t.x + x1, y + f.tops[t.row], float(text_wide(t.font, t.s[:z - t.from])) - x1, float(text_high(t.font))), solid_brush(0x40000000 | tint_of(v) & 0xFFFFFF))
+    end
+  end
+  draw_flow(b, f, x, y, w - 10.0, v.align)
+  if ui(k).first == v and ui(k).caret and not has_choice(e)
+    q = flow_place(f, byte_of(e, e.line, e.at), len(whole), v.size * 1.2)
+    row = 0
+    for i in f.rows: if f.tops[i] <= q[1]: row = i
+    b.fill_path(box_path(x + q[0] + row_shift(f, row, w - 10.0, v.align) * (1.0 if f.rows > 0 else 0.0), y + q[1], 2.0, q[2]), solid_brush(tint_of(v)))
+  end
+end
+fn draw_part(k Phone, b Board, v UView, w f64, h f64, bx f64, by f64)
+  switch v.kind
+    case LABEL:
+      if v.s == "" or w <= 0.0: ret
+      f = words_flow(k, v, w)
+      y = max(floor((h - f.h) / 2.0), 0.0)
+      c = kept(v.o, "shadowColor")
+      if c != 0
+        z = v.o.kept["shadowOffset"].f if has_kept(v.o, "shadowOffset") else [0.0, -1.0]
+        draw_flow(b, f, z[0], y + z[1], w, v.align, color_of(k, c))
+      end
+      hl = kept(v.o, "highlightedTextColor")
+      n = b.save()
+      if f.h > h + 1.0: b.clip_box(0.0, 0.0, w, h)
+      draw_flow(b, f, 0.0, y, w, v.align, color_of(k, hl) if v.lit and hl != 0 else 0x993C3C43 if not v.on else 1)
+      b.restore_to(n)
+    case BUTTON:
+      c = _config_of(k, v)
+      if c != null and c.kind != 0
+        base = kept(c, "baseBackgroundColor")
+        g = color_of(k, base) if base != 0 else tint_of(v) if c.kind == 1 else 0x26000000 | tint_of(v) & 0xFFFFFF if c.kind == 2 else named_color(k, "secondarySystemFillColor")
+        if not v.on: g = named_color(k, "tertiarySystemFillColor")
+        if v.lit: g = (g >> 24 & 255) * 3 / 4 << 24 | g & 0xFFFFFF
+        style = kept(c, "cornerStyle")
+        r = h / 2.0 if style == 4 else 8.0 if style <= 2 else 12.0
+        b.fill_path(rounded(0.0, 0.0, w, h, r, 15), solid_brush(g))
+      end
+      p = obj_of(k, _for_state(v, "ground", state_of(v)))
+      if p != null: draw_fitted(b, p, w, h, 0, 255, 0)
+      if v.value == 77.0 and v.lit: b.fill_path(box_path(0.0, 0.0, w, h), solid_brush(0x24808080))
+      if v.value > 100.0: draw_minus(k, b, v, w, h)
+    case PICTURE:
+      l = v.o.list
+      p = v.pic
+      if l != null and len(l) > 0 and v.chosen   # pictures one after the other
+        sec = kept_real(v.o, "animationDuration", float(len(l)) / 30.0)
+        p = obj_of(k, l[int(clock_ms() * i64(len(l)) / i64(max(sec * 1000.0, 1.0)) % i64(len(l)))])
+        redraw(k)
+      end
+      if v.lit and kept(v.o, "highlightedImage") != 0: p = obj_of(k, kept(v.o, "highlightedImage"))
+      if p != null
+        n = b.save()
+        draw_fitted(b, p, w, h, v.fit, 255, tint_of(v) if p.kind == 2 else 0)
+        b.restore_to(n)
+      end
+    case FIELD: _draw_field(k, b, v, w, h)
+    case WRITING: _draw_writing(k, b, v, w, h)
+    case SWITCH:
+      t = now_of(v, "k", [v.value])[0]
+      on = kept(v.o, "onTintColor")
+      c = color_of(k, on) if on != 0 else named_color(k, "systemGreenColor")
+      g = named_color(k, "systemGray5Color")
+      b.fill_path(rounded(0.0, 0.0, 51.0, 31.0, 15.5, 15), solid_brush((mix(g & 0xFFFFFF, c & 0xFFFFFF, int(t * 255.0)) | (0xFF if v.on else 0x80) << 24)))
+      b.shadow_box(2.0 + t * 20.0, 4.0, 27.0, 27.0, 13.5, 3.0, 0x40000000)
+      th = kept(v.o, "thumbTintColor")
+      b.fill_path(oval_path(2.0 + t * 20.0, 2.0, 27.0, 27.0), solid_brush(color_of(k, th) if th != 0 else WHITE))
+    case SLIDER:
+      t = (v.value - v.low) / max(v.high - v.low, 0.000001)
+      y = h / 2.0
+      a = kept(v.o, "minimumTrackTintColor")
+      z = kept(v.o, "maximumTrackTintColor")
+      b.fill_path(rounded(2.0, y - 2.0, w - 4.0, 4.0, 2.0, 15), solid_brush(color_of(k, z) if z != 0 else named_color(k, "systemGray4Color")))
+      x = 14.0 + t * (w - 28.0)
+      if x > 4.0: b.fill_path(rounded(2.0, y - 2.0, x - 2.0, 4.0, 2.0, 15), solid_brush(color_of(k, a) if a != 0 else tint_of(v)))
+      p = obj_of(k, kept(v.o, "thumbImage"))
+      if p != null: draw_image(b, p, x - image_size(p)[0] / 2.0, y - image_size(p)[1] / 2.0, image_size(p)[0], image_size(p)[1])
+      else
+        th = kept(v.o, "thumbTintColor")
+        b.shadow_box(x - 13.0, y - 11.0, 26.0, 26.0, 13.0, 4.0, 0x48000000)
+        b.fill_path(oval_path(x - 13.5, y - 13.5, 27.0, 27.0), solid_brush(color_of(k, th) if th != 0 else WHITE))
+      end
+    case STEPPER:
+      b.fill_path(rounded(0.0, 0.0, w, h, 8.0, 15), solid_brush(named_color(k, "tertiarySystemFillColor")))
+      if v.lit: b.fill_path(rounded(w / 2.0 if v.begin_ > 0.5 else 0.0, 0.0, w / 2.0, h, 8.0, 15), solid_brush(named_color(k, "systemFillColor")))
+      c = label_color(k)
+      pale = named_color(k, "tertiaryLabelColor")
+      b.fill_path(box_path(w / 2.0 - 0.5, 7.0, 1.0, h - 14.0), solid_brush(named_color(k, "systemGray3Color")))
+      b.stroke_path([w / 4.0 - 7.0, h / 2.0, w / 4.0 + 7.0, h / 2.0], 1.8, solid_brush(c if v.value > v.low or v.multi else pale))
+      b.stroke_path([w * 0.75 - 7.0, h / 2.0, w * 0.75 + 7.0, h / 2.0], 1.8, solid_brush(c if v.value < v.high or v.multi else pale))
+      b.stroke_path([w * 0.75, h / 2.0 - 7.0, w * 0.75, h / 2.0 + 7.0], 1.8, solid_brush(c if v.value < v.high or v.multi else pale))
+    case SEGMENTS:
+      l = _segments(k, v)
+      n = len(l)
+      b.fill_path(rounded(0.0, 0.0, w, h, 8.0, 15), solid_brush(named_color(k, "tertiarySystemFillColor")))
+      if n == 0: ret
+      one = w / float(n)
+      at = now_of(v, "k", [v.value])[0]
+      if v.value >= 0.0
+        c = kept(v.o, "selectedSegmentTintColor")
+        b.shadow_box(at * one + 2.0, 3.0, one - 4.0, h - 4.0, 7.0, 3.0, 0x28000000)
+        b.fill_path(rounded(at * one + 2.0, 2.0, one - 4.0, h - 4.0, 7.0, 15), solid_brush(color_of(k, c) if c != 0 else 0xFF636366 if ui(k).dark else WHITE))
+      end
+      for i in n
+        if i > 0 and abs(at - float(i)) > 0.9 and abs(at - float(i) + 1.0) > 0.9: b.fill_path(box_path(float(i) * one - 0.5, 8.0, 1.0, h - 16.0), solid_brush(named_color(k, "systemGray3Color")))
+        chosen = float(i) == v.value
+        lk = plain_look(13.0, chosen, label_color(k) if v.on else named_color(k, "tertiaryLabelColor"))
+        d = obj_of(k, kept(v.o, "attributes" + ("4" if chosen else "0")))
+        if d != null: lk = look_from(k, d, lk)
+        if l[i] == "\x01"
+          p = obj_of(k, v.o.list[i])
+          z = image_size(p)
+          draw_image(b, p, float(i) * one + (one - z[0]) / 2.0, (h - z[1]) / 2.0, z[0], z[1], 255, lk.color if p.kind != 1 else 0)
+          continue
+        end
+        f = flow_text(k, l[i], null, lk, one - 8.0, 1, 4)
+        draw_flow(b, f, float(i) * one + (one - f.w) / 2.0, floor((h - f.h) / 2.0), f.w, 0)
+      end
+    case PROGRESS:
+      a = kept(v.o, "progressTintColor")
+      z = kept(v.o, "trackTintColor")
+      t = now_of(v, "k", [v.value])[0]
+      b.fill_path(rounded(0.0, 0.0, w, h, h / 2.0, 15), solid_brush(color_of(k, z) if z != 0 else named_color(k, "systemGray5Color")))
+      if t > 0.0: b.fill_path(rounded(0.0, 0.0, w * min(t, 1.0), h, h / 2.0, 15), solid_brush(color_of(k, a) if a != 0 else tint_of(v)))
+    case SPINNER:
+      if not v.chosen and v.multi: ret
+      c = v.ink if v.ink != 0 else 0xFF8E8E93
+      r = min(w, h) / 2.0
+      for i in 8
+        a = float(i) * PI / 4.0
+        pale = 255 - (int(v.value) % 8 - i + 8) % 8 * 26 if v.chosen else 90
+        b.stroke_path([w / 2.0 + sin(a) * r * 0.5, h / 2.0 - cos(a) * r * 0.5, w / 2.0 + sin(a) * r * 0.9, h / 2.0 - cos(a) * r * 0.9], r * 0.2, solid_brush(pale * (c >> 24 & 255) / 255 << 24 | c & 0xFFFFFF), false, 1)
+      end
+    case PAGES:
+      if v.lines <= 1 and v.multi: ret
+      a = kept(v.o, "currentPageIndicatorTintColor")
+      z = kept(v.o, "pageIndicatorTintColor")
+      x = (w - float(v.lines) * 16.0 + 9.0) / 2.0
+      for i in v.lines: b.fill_path(oval_path(x + float(i) * 16.0, h / 2.0 - 3.5, 7.0, 7.0), solid_brush((color_of(k, a) if a != 0 else WHITE) if float(i) == v.value else (color_of(k, z) if z != 0 else 0x4CFFFFFF)))
+    case PICKER, DATE: _draw_wheel(k, b, v, w, h)
+    else: draw_more(k, b, v, w, h, bx, by)
+  end
+end
+
+# --- what the program says to them ---
+fn _set_words(k Phone, v UView, s str)
+  if v.s == s and v.rich == null: ret
+  v.s = s
+  v.rich = swap(k, v.rich, null)
+  again(k, v)
+end
+fn set_font(k Phone, v UView, f Obj)
+  if f == null: ret
+  v.font = swap(k, v.font, f)
+  v.size = f.x
+  v.looks = f.kind
+  if v.edit != null: v.edit.font = number_of_font(f)
+  again(k, v)
+end
+fn font_of(k Phone, v UView) i64
+  if v.font == null: v.font = obj_of(k, hold(k, font_id(k, v.size, v.looks)))
+  ret v.font.at
+end
+fn _label(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  switch s
+    case "text": ret string(k, v.s) if v.s != "" or v.chosen else 0
+    case "setText:"
+      v.chosen = arg(k, 0) != 0
+      _set_words(k, v, sarg(k, 0) if arg(k, 0) != 0 else "")
+    case "attributedText": ret v.rich.at if v.rich != null else give(k, new_runs(k, "NSAttributedString", v.s, 0))
+    case "setAttributedText:"
+      q = oarg(k, 0)
+      v.s = q.s if q != null else ""
+      v.rich = swap(k, v.rich, obj_of(k, later(k, send(k, q.at, "copy"))) if q != null else null)
+      again(k, v)
+    case "font": ret font_of(k, v)
+    case "setFont:": set_font(k, v, oarg(k, 0))
+    case "textColor": ret color_id(k, v.ink)
+    case "setTextColor:"
+      v.ink = color_of(k, arg(k, 0), label_color(k))
+      v.flow = null
+      redraw(k)
+    case "textAlignment": ret v.align
+    case "setTextAlignment:"
+      v.align = int(arg(k, 0)) if arg(k, 0) < 3 else 0
+      redraw(k)
+    case "numberOfLines": ret v.lines
+    case "setNumberOfLines:"
+      v.lines = int(arg(k, 0))
+      again(k, v)
+    case "lineBreakMode": ret v.mode
+    case "setLineBreakMode:"
+      v.mode = int(arg(k, 0))
+      again(k, v)
+    case "setAdjustsFontSizeToFitWidth:"
+      v.shrink = 0.4 if arg(k, 0) & 255 != 0 else 0.0
+      v.flow = null
+      redraw(k)
+    case "setMinimumScaleFactor:": v.shrink = max(pd(k, 0), 0.1) if v.shrink > 0.0 or pd(k, 0) > 0.0 else 0.0
+    case "minimumScaleFactor": ret real(k, v.shrink)
+    case "adjustsFontSizeToFitWidth": ret yes(v.shrink > 0.0)
+    case "preferredMaxLayoutWidth": ret real(k, v.high if v.high > 1.0 else 0.0)
+    case "setPreferredMaxLayoutWidth:"
+      v.high = max(pd(k, 0), 1.0)
+      again(k, v)
+    case "isEnabled": ret yes(v.on)
+    case "setEnabled:"
+      v.on = arg(k, 0) & 255 != 0
+      redraw(k)
+    case "isHighlighted": ret yes(v.lit)
+    case "setHighlighted:"
+      v.lit = arg(k, 0) & 255 != 0
+      redraw(k)
+    case "setBaselineAdjustment:", "setAllowsDefaultTighteningForTruncation:", "setAdjustsFontForContentSizeCategory:", "setMinimumFontSize:": ret 0
+    case "shadowColor", "setShadowColor:", "shadowOffset", "setShadowOffset:", "highlightedTextColor", "setHighlightedTextColor:"
+      redraw(k)
+      ret quiet(k, o, s)
+    case "textRectForBounds:limitedToNumberOfLines:"
+      f = flow_text(k, v.s, v.rich, look_of(v, v.ink), pd(k, 2), int(arg(k, 0)), v.mode)
+      ret four(k, pd(k, 0), pd(k, 1), ceil(f.w), ceil(f.h))
+    case "drawTextInRect:"
+      if graph_now(k) != null: draw_flow(graph_now(k).b, flow_text(k, v.s, v.rich, look_of(v, v.ink), pd(k, 2), v.lines, v.mode), pd(k, 0), pd(k, 1), pd(k, 2), v.align)
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _picture(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  switch s
+    case "initWithImage:", "initWithImage:highlightedImage:"
+      q = oarg(k, 0)
+      hold(k, arg(k, 0))
+      me = send(k, o.at, "initWithFrame:", null, [0.0, 0.0, image_size(q)[0], image_size(q)[1]])
+      drop(k, id_of(q))
+      if me == 0: ret 0
+      v.pic = swap(k, v.pic, q)
+      ret me
+    case "image": ret id_of(v.pic)
+    case "setImage:"
+      q = oarg(k, 0)
+      if q == v.pic: ret 0
+      old = image_size(v.pic)
+      v.pic = swap(k, v.pic, q)
+      if q == null or old[0] != image_size(q)[0] or old[1] != image_size(q)[1]: again(k, v)
+      redraw(k)
+    case "isHighlighted": ret yes(v.lit)
+    case "setHighlighted:": v.lit = arg(k, 0) & 255 != 0
+    case "setAnimationImages:"
+      if o.list != null: for x in o.list: drop(k, x)
+      o.list = [hold(k, x) for x in items(k, arg(k, 0))]
+    case "animationImages": ret list_id(k, o.list) if o.list != null else 0
+    case "startAnimating": v.chosen = true
+    case "stopAnimating": v.chosen = false
+    case "isAnimating": ret yes(v.chosen)
+    case "highlightedImage", "setHighlightedImage:", "animationDuration", "setAnimationDuration:", "animationRepeatCount", "setAnimationRepeatCount:", "setPreferredSymbolConfiguration:", "preferredSymbolConfiguration", "setAdjustsImageWhenAncestorFocused:": ret quiet(k, o, s)
+    else: ret miss(k)
+  end
+  redraw(k)
+  ret 0
+end
+
+fn _control(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  switch s
+    case "isEnabled": ret yes(v.on)
+    case "setEnabled:"
+      v.on = arg(k, 0) & 255 != 0
+      if v.kind == BUTTON: refresh_button(k, v)
+      redraw(k)
+    case "isSelected": ret yes(v.chosen)
+    case "setSelected:"
+      v.chosen = arg(k, 0) & 255 != 0
+      if v.kind == BUTTON: refresh_button(k, v)
+      redraw(k)
+    case "isHighlighted", "isTracking", "isTouchInside": ret yes(v.lit)
+    case "setHighlighted:": light(k, v, arg(k, 0) & 255 != 0)
+    case "state": ret state_of(v)
+    case "addTarget:action:forControlEvents:": if arg(k, 1) != 0: add_act(k, v, arg(k, 0), c_text(k, arg(k, 1)), arg(k, 2))
+    case "removeTarget:action:forControlEvents:"
+      if v.acts == null: ret 0
+      name = c_text(k, arg(k, 1)) if arg(k, 1) != 0 else ""
+      for a in v.acts: if (arg(k, 0) == 0 or a.target == arg(k, 0)) and (name == "" or a.sel == name): a.events = a.events & ~arg(k, 2)
+      v.acts = [a for a in v.acts if a.events != 0]
+    case "addAction:forControlEvents:"
+      b = kept(oarg(k, 0), "handler")
+      if v.acts == null: v.acts = new UAct[0]
+      if b != 0: push(v.acts, UAct(arg(k, 0), "", arg(k, 1), copy_block(k, b)))
+    case "sendActionsForControlEvents:": fire(k, v, arg(k, 0))
+    case "sendAction:to:forEvent:": send_act(k, arg(k, 1), c_text(k, arg(k, 0)), o.at)
+    case "allTargets"
+      q = new_table(k, "NSMutableSet")
+      if v.acts != null: for a in v.acts: if a.target != 0: table_put(k, q, a.target, a.target)
+      ret give(k, q)
+    case "actionsForTarget:forControlEvent:": ret strings_id(k, [a.sel for a in v.acts if a.target == arg(k, 0) and a.events & arg(k, 1) != 0]) if v.acts != null else 0
+    case "allControlEvents": ret VALUE
+    case "contentHorizontalAlignment", "contentVerticalAlignment": ret kept(o, s)
+    case "setContentHorizontalAlignment:", "setContentVerticalAlignment:"
+      quiet(k, o, s)
+      need(k, v)
+    case "beginTrackingWithTouch:withEvent:", "continueTrackingWithTouch:withEvent:": ret 1
+    case "endTrackingWithTouch:withEvent:", "cancelTrackingWithEvent:": ret 0
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _button(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  state = str(int(arg(k, 1)) & 7) if ends(s, ":forState:") else str(int(arg(k, 0)) & 7) if ends(s, "ForState:") else "0"
+  switch s
+    case "initWithFrame:primaryAction:"
+      act_ = arg(k, 0)
+      me = send(k, o.at, "initWithFrame:", null, four_of(k))
+      if act_ != 0
+        send(k, me, "addAction:forControlEvents:", [act_, i64(PRIMARY)])
+        q = obj_of(k, act_)
+        if q.s != "": send(k, me, "setTitle:forState:", [string(k, q.s), i64(0)])
+      end
+      ret me
+    case "titleLabel": ret id(v.words)
+    case "imageView"
+      if v.icon == null
+        v.icon = add_new(k, v, "UIImageView")
+        v.icon.fit = 1
+      end
+      ret id(v.icon)
+    case "buttonType": ret v.mode
+    case "setTitle:forState:": keep(k, o, "title" + state, arg(k, 0))
+    case "setAttributedTitle:forState:": keep(k, o, "rich" + state, arg(k, 0))
+    case "setTitleColor:forState:": keep(k, o, "ink" + state, arg(k, 0))
+    case "setImage:forState:": keep(k, o, "image" + state, arg(k, 0))
+    case "setBackgroundImage:forState:": keep(k, o, "ground" + state, arg(k, 0))
+    case "setTitleShadowColor:forState:", "setPreferredSymbolConfiguration:forImageInState:", "setReversesTitleShadowWhenHighlighted:", "setAdjustsImageWhenHighlighted:", "setAdjustsImageWhenDisabled:", "setShowsTouchWhenHighlighted:", "setPointerInteractionEnabled:", "setNeedsUpdateConfiguration": ret 0
+    case "titleForState:": ret kept(o, "title" + state)
+    case "attributedTitleForState:": ret kept(o, "rich" + state)
+    case "titleColorForState:": ret color_id(k, v.words.ink) if kept(o, "ink" + state) == 0 else kept(o, "ink" + state)
+    case "imageForState:": ret kept(o, "image" + state)
+    case "backgroundImageForState:": ret kept(o, "ground" + state)
+    case "currentTitle": ret _for_state(v, "title", state_of(v))
+    case "currentImage": ret _for_state(v, "image", state_of(v))
+    case "currentAttributedTitle": ret _for_state(v, "rich", state_of(v))
+    case "currentBackgroundImage": ret _for_state(v, "ground", state_of(v))
+    case "currentTitleColor": ret color_id(k, v.words.ink)
+    case "contentEdgeInsets", "titleEdgeInsets", "imageEdgeInsets", "configuration", "menu", "showsMenuAsPrimaryAction", "changesSelectionAsPrimaryAction": ret quiet(k, o, s)
+    case "setContentEdgeInsets:", "setTitleEdgeInsets:", "setImageEdgeInsets:", "setConfiguration:", "setMenu:", "setShowsMenuAsPrimaryAction:", "setChangesSelectionAsPrimaryAction:": quiet(k, o, s)
+    case "font": ret font_of(k, v.words)
+    case "setFont:": set_font(k, v.words, oarg(k, 0))
+    else: ret miss(k)
+  end
+  refresh_button(k, v)
+  again(k, v)
+  ret 0
+end
+fn _button_plain(k Phone, c OClass, s str) i64
+  if starts(s, "buttonWithType:") or starts(s, "systemButton") or starts(s, "buttonWithConfiguration:")
+    kind = int(arg(k, 0)) if s == "buttonWithType:" or starts(s, "buttonWithType:") else 1
+    o = new_obj(k, c)
+    conf = arg(k, 0) if starts(s, "buttonWithConfiguration:") else 0
+    act_ = arg(k, 1)
+    a0 = arg(k, 0)
+    t = arg(k, 1)
+    x = arg(k, 2)
+    v = view_at(k, o)
+    v.mode = kind
+    if kind != 0: v.words.size = 15.0
+    me = send(k, o.at, "initWithFrame:", null, [0.0, 0.0, 0.0, 0.0])
+    if kind >= 2 and kind <= 5
+      keep(k, o, "image0", symbol_id(k, "plus.circle" if kind == 5 else "info.circle", 24.0))
+      v.mode = 1
+    end
+    if conf != 0: keep(k, o, "configuration", conf)
+    if find(s, "primaryAction:") >= 0 and act_ != 0
+      send(k, me, "addAction:forControlEvents:", [act_, i64(PRIMARY)])
+      q = obj_of(k, act_)
+      if q.s != "": keep(k, o, "title0", string(k, q.s))
+    end
+    if starts(s, "systemButtonWithImage")
+      keep(k, o, "image0", a0)
+      if x != 0: add_act(k, v, t, c_text(k, x), UP_IN)
+    end
+    refresh_button(k, v)
+    ret later(k, me)
+  end
+  ret miss(k)
+end
+fn _config_plain(k Phone, c OClass, s str) i64
+  o = make(k, "UIButtonConfiguration")
+  o.kind = 1 if starts(s, "filled") or starts(s, "borderedProminent") else 2 if starts(s, "tinted") or starts(s, "borderedTinted") else 3 if starts(s, "gray") or starts(s, "bordered") and s != "borderlessButtonConfiguration" else 0
+  ret give(k, o)
+end
+fn _action_plain(k Phone, c OClass, s str) i64
+  if s == "actionWithHandler:" or s == "actionWithTitle:image:identifier:handler:"
+    o = make(k, "UIAction")
+    if len(s) > 20
+      o.s = sarg(k, 0) if arg(k, 0) != 0 else ""
+      keep(k, o, "image", arg(k, 1))
+      keep(k, o, "identifier", arg(k, 2))
+    end
+    b = copy_block(k, arg(k, 3 if len(s) > 20 else 0))
+    keep(k, o, "handler", b)
+    drop(k, b)
+    ret give(k, o)
+  end
+  ret miss(k)
+end
+fn _action(k Phone, o Obj, s str) i64
+  if s == "title": ret string(k, o.s)
+  if s == "setTitle:"
+    o.s = sarg(k, 0)
+    ret 0
+  end
+  ret quiet(k, o, s)
+end
+
+fn _spin(v UView, on bool)
+  v.chosen = on
+  if _spinners == null: _spinners = new UView[0]
+  _spinners = [x for x in _spinners if x != v]
+  if on: push(_spinners, v)
+end
+fn _small(k Phone, o Obj, s str) i64             # switches, sliders, steppers, segments, progress, spinners, dots
+  v = view_at(k, o)
+  switch s
+    case "isOn": ret yes(v.value > 0.5)
+    case "setOn:", "setOn:animated:": turn_switch(k, v, arg(k, 0) & 255 != 0, s == "setOn:animated:" and arg(k, 1) & 255 != 0)
+    case "value"
+      if v.kind == STEPPER: ret real(k, v.value)
+      ret back_single(k, v.value)
+    case "setValue:", "setValue:animated:"
+      if s == "setValue:" and v.kind != STEPPER and v.kind != SLIDER: ret miss(k)
+      v.value = min(max(pd(k, 0) if v.kind == STEPPER else single(k, 0), v.low), v.high)
+    case "minimumValue": ret real(k, v.low) if v.kind == STEPPER else back_single(k, v.low)
+    case "maximumValue": ret real(k, v.high) if v.kind == STEPPER else back_single(k, v.high)
+    case "setMinimumValue:"
+      v.low = pd(k, 0) if v.kind == STEPPER else single(k, 0)
+      v.value = max(v.value, v.low)
+    case "setMaximumValue:"
+      v.high = pd(k, 0) if v.kind == STEPPER else single(k, 0)
+      v.value = min(v.value, v.high)
+    case "stepValue": ret real(k, v.step)
+    case "setStepValue:": v.step = pd(k, 0)
+    case "setWraps:": v.multi = arg(k, 0) & 255 != 0
+    case "setAutorepeat:": ret 0
+    case "isContinuous": ret yes(not v.multi)
+    case "setContinuous:": if v.kind == SLIDER: v.multi = arg(k, 0) & 255 == 0
+    case "setThumbImage:forState:": if arg(k, 1) == 0: keep(k, o, "thumbImage", arg(k, 0))
+    case "setMinimumTrackImage:forState:", "setMaximumTrackImage:forState:", "setBackgroundImage:forState:barMetrics:", "setDividerImage:forLeftSegmentState:rightSegmentState:barMetrics:", "setApportionsSegmentWidthsByContent:": ret 0
+    # segments
+    case "initWithItems:"
+      l = items(k, arg(k, 0))[:]
+      for x in l: hold(k, x)
+      me = send(k, o.at, "initWithFrame:", null, [0.0, 0.0, 0.0, 0.0])
+      o.list = l
+      q = own_size(k, v, 0.0)
+      put_box(k, v, 0.0, 0.0, q[0], q[1])
+      ret me
+    case "numberOfSegments": ret len(o.list) if o.list != null else 0
+    case "selectedSegmentIndex": ret i64(v.value)
+    case "setSelectedSegmentIndex:": v.value = float(int(arg(k, 0)))
+    case "titleForSegmentAtIndex:": ret o.list[int(arg(k, 0))] if o.list != null and arg(k, 0) < len(o.list) else 0
+    case "setTitle:forSegmentAtIndex:", "setImage:forSegmentAtIndex:"
+      if o.list != null and arg(k, 1) < len(o.list)
+        drop(k, o.list[int(arg(k, 1))])
+        o.list[int(arg(k, 1))] = hold(k, arg(k, 0))
+      end
+    case "insertSegmentWithTitle:atIndex:animated:", "insertSegmentWithImage:atIndex:animated:"
+      if o.list == null: o.list = new i64[0]
+      i = int(min(arg(k, 1), i64(len(o.list))))
+      o.list = o.list[:i] + [hold(k, arg(k, 0))] + o.list[i:]
+      again(k, v)
+    case "removeSegmentAtIndex:animated:", "removeAllSegments"
+      if o.list == null: ret 0
+      for i in range(len(o.list) - 1, -1, -1)
+        if s == "removeAllSegments" or i == int(arg(k, 0))
+          drop(k, o.list[i])
+          o.list = o.list[:i] + o.list[i + 1:]
+        end
+      end
+      if v.value >= float(len(o.list)): v.value = -1.0
+    case "setMomentary:": v.multi = arg(k, 0) & 255 != 0
+    case "setTitleTextAttributes:forState:": if v.kind == SEGMENTS: keep(k, o, "attributes" + str(int(arg(k, 1)) & 7), arg(k, 0))
+    case "setEnabled:forSegmentAtIndex:", "setWidth:forSegmentAtIndex:": ret 0
+    case "isEnabledForSegmentAtIndex:": ret 1
+    # progress
+    case "initWithProgressViewStyle:": ret send(k, o.at, "initWithFrame:", null, [0.0, 0.0, 150.0, 4.0])
+    case "progress": ret back_single(k, v.value)
+    case "setProgress:", "setProgress:animated:"
+      old = v.value
+      v.value = min(max(single(k, 0), 0.0), 1.0)
+      if len(s) > 12 and arg(k, 0) & 255 != 0
+        g = begin_group(k, 0.25, 0.0, 0, -1.0)
+        changed(k, v, "k", [old], [v.value])
+        ui(k).anim = g.old
+      end
+    # spinners
+    case "initWithActivityIndicatorStyle:"
+      _style(v, arg(k, 0))
+      z = part_size(k, v)
+      ret send(k, o.at, "initWithFrame:", null, [0.0, 0.0, z[0], z[1]])
+    case "setActivityIndicatorViewStyle:": _style(v, arg(k, 0))
+    case "startAnimating": _spin(v, true)
+    case "stopAnimating": _spin(v, false)
+    case "isAnimating": ret yes(v.chosen)
+    case "hidesWhenStopped": ret yes(v.multi)
+    case "setHidesWhenStopped:": v.multi = arg(k, 0) & 255 != 0
+    case "color": ret color_id(k, v.ink)
+    case "setColor:": v.ink = color_of(k, arg(k, 0))
+    # dots
+    case "numberOfPages": ret v.lines if v.lines != 1 or v.steps != null else 0
+    case "setNumberOfPages:"
+      v.lines = int(arg(k, 0))
+      v.steps = new f64[1]
+      again(k, v)
+    case "currentPage": ret i64(v.value)
+    case "setCurrentPage:": v.value = float(min(max(int(arg(k, 0)), 0), max(v.lines - 1, 0)))
+    case "setHidesForSinglePage:": v.multi = arg(k, 0) & 255 != 0
+    case "sizeForNumberOfPages:": ret back2(k, float(int(arg(k, 0))) * 16.0 + 8.0, 26.0)
+    else
+      if find(s, "olor") >= 0 or find(s, "tyle") >= 0
+        redraw(k)
+        ret quiet(k, o, s)
+      end
+      ret miss(k)
+  end
+  redraw(k)
+  ret 0
+end
+fn _style(v UView, n i64)
+  v.fit = 77 if n == 0 or n == 101 else 0
+  if n == 0 or n == 1: v.ink = WHITE
+end
+
+fn _texts(k Phone, o Obj, s str) i64             # UITextField and UITextView
+  v = view_at(k, o)
+  e = v.edit
+  let field bool = v.kind == FIELD
+  switch s
+    case "text": ret string(k, value(e))
+    case "setText:"
+      set_value(e, sarg(k, 0) if arg(k, 0) != 0 else "")
+      go_to_byte(e, 1 << 30, true)
+      v.rich = swap(k, v.rich, null) if not field else v.rich
+      v.flow = null
+      again(k, v)
+      need(k, v)
+    case "attributedText": ret give(k, new_runs(k, "NSAttributedString", value(e), 0)) if v.rich == null or field else v.rich.at
+    case "setAttributedText:"
+      q = oarg(k, 0)
+      set_value(e, q.s if q != null else "")
+      if not field: v.rich = swap(k, v.rich, q)
+      v.flow = null
+      again(k, v)
+    case "hasText": ret yes(value(e) != "")
+    case "placeholder": ret string(k, v.s) if v.s != "" else 0
+    case "setPlaceholder:"
+      v.s = sarg(k, 0) if arg(k, 0) != 0 else ""
+      again(k, v)
+    case "setAttributedPlaceholder:"
+      q = oarg(k, 0)
+      v.rich = swap(k, v.rich, q)
+      v.s = q.s if q != null else ""
+    case "attributedPlaceholder": ret id_of(v.rich)
+    case "font": ret font_of(k, v)
+    case "setFont:": set_font(k, v, oarg(k, 0))
+    case "textColor": ret color_id(k, v.ink)
+    case "setTextColor:"
+      v.ink = color_of(k, arg(k, 0), label_color(k))
+      v.flow = null
+    case "textAlignment": ret v.align
+    case "setTextAlignment:": v.align = int(arg(k, 0)) if arg(k, 0) < 3 else 0
+    case "borderStyle": ret v.fit
+    case "setBorderStyle:"
+      v.fit = int(arg(k, 0))
+      again(k, v)
+    case "delegate": ret v.delegate
+    case "setDelegate:"
+      v.delegate = arg(k, 0)
+      watch_for(k, v, v.delegate)
+    case "isSecureTextEntry": ret yes(e.hidden)
+    case "setSecureTextEntry:": e.hidden = arg(k, 0) & 255 != 0
+    case "isEditing": ret yes(ui(k).first == v)
+    case "isEditable": ret yes(not v.chosen)
+    case "setEditable:"
+      v.chosen = arg(k, 0) & 255 == 0
+      e.locked = v.chosen
+    case "setKeyboardType:"
+      quiet(k, o, s)
+      e.digits = arg(k, 0) == 4                  # the pad with digits
+    case "insertText:"
+      insert_text(e, sarg(k, 0))
+      text_changed(k, v)
+    case "deleteBackward"
+      key(e, Key(8, 0, true, false, false, false, false))
+      text_changed(k, v)
+    case "selectAll:", "selectAll": choose_all(e)
+    case "selectedRange"
+      a = units_of_text(value(e)[:byte_of(e, e.line, e.at)])
+      b = units_of_text(value(e)[:byte_of(e, e.line2, e.at2)])
+      ret span_back(k, i64(min(a, b)), i64(abs(a - b)))
+    case "setSelectedRange:"
+      t = value(e)
+      go_to_byte(e, byte_place(t, int(arg(k, 0))), true)
+      go_to_byte(e, byte_place(t, int(arg(k, 0) + arg(k, 1))), false)
+    case "scrollRangeToVisible:"
+      f = _writing_flow(k, v, v.w)
+      set_content(k, v, v.w, f.h + 16.0)
+      q = flow_place(f, byte_place(value(e), int(arg(k, 0) + arg(k, 1))), 0, 20.0)
+      l = roll_limits(v)
+      if q[1] + q[2] + 16.0 > v.by + v.h or q[1] < v.by: set_inside(k, v, v.bx, min(max(q[1] + q[2] + 16.0 - v.h, l[1]), l[3]))
+    case "textRectForBounds:", "editingRectForBounds:", "placeholderRectForBounds:"
+      a = 7.0 if v.fit != 0 else 0.0
+      ret four(k, pd(k, 0) + a, pd(k, 1), pd(k, 2) - a * 2.0, pd(k, 3))
+    case "textStorage": ret give(k, new_runs(k, "NSTextStorage", value(e), 0))
+    case "textContainerInset": ret four(k, 8.0, 0.0, 8.0, 0.0)
+    case "layoutManager", "textContainer": ret one_of(k, "UINothing")
+    case "autocapitalizationType", "autocorrectionType", "keyboardType", "returnKeyType", "leftView", "rightView", "leftViewMode", "rightViewMode", "clearButtonMode", "inputView", "inputAccessoryView", "tintColorOfCaret", "background", "typingAttributes", "defaultTextAttributes", "spellCheckingType", "enablesReturnKeyAutomatically", "textContentType", "keyboardAppearance", "dataDetectorTypes", "isSelectable", "clearsOnBeginEditing": ret quiet(k, o, s)
+    case "setAutocapitalizationType:", "setAutocorrectionType:", "setReturnKeyType:", "setLeftViewMode:", "setRightViewMode:", "setClearButtonMode:", "setInputView:", "setInputAccessoryView:", "setBackground:", "setTypingAttributes:", "setDefaultTextAttributes:", "setSpellCheckingType:", "setEnablesReturnKeyAutomatically:", "setTextContentType:", "setKeyboardAppearance:", "setDataDetectorTypes:", "setSelectable:", "setClearsOnBeginEditing:", "setTextContainerInset:", "setAdjustsFontSizeToFitWidth:", "setMinimumFontSize:", "setAllowsEditingTextAttributes:", "setSmartQuotesType:", "setSmartDashesType:", "setSmartInsertDeleteType:", "setLinkTextAttributes:"
+      quiet(k, o, s)
+      need(k, v)
+    case "setLeftView:", "setRightView:"
+      old = v_of(k, kept(o, "leftView" if s == "setLeftView:" else "rightView"))
+      quiet(k, o, s)
+      if old != null: if old.up == v: take_out(k, old)
+      need(k, v)
+    else: ret miss(k)
+  end
+  redraw(k)
+  ret 0
+end
+
+fn _pickers(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  p = pick_of(v)
+  switch s
+    case "delegate": ret v.delegate
+    case "dataSource": ret v.source
+    case "setDelegate:", "setDataSource:"
+      if s == "setDelegate:": v.delegate = arg(k, 0)
+      else: v.source = arg(k, 0)
+      watch_for(k, v, arg(k, 0))
+      p.count = new i32[0]
+    case "reloadAllComponents", "reloadComponent:": p.count = new i32[0]
+    case "selectRow:inComponent:animated:"
+      _columns(k, v)
+      i = int(arg(k, 1))
+      if i < len(p.at)
+        if arg(k, 2) & 255 != 0
+          p.to[i] = float(int(arg(k, 0)))
+          _keep_moving(v)
+        else: p.at[i] = float(int(arg(k, 0)))
+      end
+    case "selectedRowInComponent:": ret i64((p.to[int(arg(k, 0))] if p.to[int(arg(k, 0))] >= 0.0 else p.at[int(arg(k, 0))]) + 0.5) if arg(k, 0) < len(p.at) else -1
+    case "numberOfComponents"
+      if len(p.count) == 0: _columns(k, v)
+      ret len(p.count)
+    case "numberOfRowsInComponent:"
+      if len(p.count) == 0: _columns(k, v)
+      ret p.count[int(arg(k, 0))] if arg(k, 0) < len(p.count) else 0
+    case "date": ret kept(o, "date")
+    case "setDate:", "setDate:animated:": if oarg(k, 0) != null: set_date(k, v, oarg(k, 0).x)
+    case "datePickerMode": ret p.mode
+    case "setDatePickerMode:"
+      p.mode = int(arg(k, 0))
+      set_date(k, v, p.date)
+    case "setMinimumDate:": p.least = oarg(k, 0).x if oarg(k, 0) != null else -1.0e18
+    case "setMaximumDate:": p.most = oarg(k, 0).x if oarg(k, 0) != null else 1.0e18
+    case "setMinuteInterval:"
+      p.step = int(arg(k, 0))
+      set_date(k, v, p.date)
+    case "countDownDuration": ret real(k, p.date)
+    else
+      if starts(s, "set") and v.kind == DATE and find(s, "tyle") >= 0 or s == "setLocale:" or s == "setTimeZone:" or s == "setCalendar:" or s == "setShowsSelectionIndicator:": ret quiet(k, o, s)
+      ret miss(k)
+  end
+  redraw(k)
+  ret 0
+end
+
+fn _scroll(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  r = v.roll
+  if r == null: ret miss(k)
+  switch s
+    case "contentSize": ret back2(k, r.cw, r.ch)
+    case "setContentSize:": set_content(k, v, pd(k, 0), pd(k, 1))
+    case "contentOffset": ret back2(k, v.bx, v.by)
+    case "setContentOffset:": set_inside(k, v, pd(k, 0), pd(k, 1))
+    case "setContentOffset:animated:"
+      if arg(k, 0) & 255 != 0: go_to(k, v, pd(k, 0), pd(k, 1), 300.0)
+      else: set_inside(k, v, pd(k, 0), pd(k, 1))
+    case "scrollRectToVisible:animated:"
+      q = four_of(k)
+      l = roll_limits(v)
+      x = v.bx
+      y = v.by
+      z = [r.inset[0] + r.auto[0], r.inset[1], r.inset[2] + r.auto[2], r.inset[3]]              # what lies over its edges
+      if q[0] < x + z[1]: x = q[0] - z[1]
+      elif q[0] + q[2] > x + v.w - z[3]: x = q[0] + q[2] - v.w + z[3]
+      if q[1] < y + z[0]: y = q[1] - z[0]
+      elif q[1] + q[3] > y + v.h - z[2]: y = q[1] + q[3] - v.h + z[2]
+      go_to(k, v, min(max(x, l[0]), l[2]), min(max(y, l[1]), l[3]), 300.0 if arg(k, 0) & 255 != 0 else 0.0)
+    case "contentInset": ret back4(k, r.inset)
+    case "adjustedContentInset": ret four(k, r.inset[0] + r.auto[0], r.inset[1], r.inset[2] + r.auto[2], r.inset[3])
+    case "setContentInset:"
+      top = -r.inset[0] - r.auto[0]
+      r.inset = four_of(k)
+      if v.by == top: set_inside(k, v, v.bx, -r.inset[0] - r.auto[0])
+      redraw(k)
+    case "contentInsetAdjustmentBehavior": ret r.adjust
+    case "setContentInsetAdjustmentBehavior:": r.adjust = int(arg(k, 0))
+    case "delegate": ret v.delegate
+    case "setDelegate:"
+      v.delegate = arg(k, 0)
+      watch_for(k, v, v.delegate)
+    case "isScrollEnabled": ret yes(r.on)
+    case "setScrollEnabled:"
+      r.on = arg(k, 0) & 255 != 0
+      if v.kind == WRITING: again(k, v)
+    case "isPagingEnabled": ret yes(r.paging)
+    case "setPagingEnabled:": r.paging = arg(k, 0) & 255 != 0
+    case "bounces": ret yes(r.bounce)
+    case "setBounces:": r.bounce = arg(k, 0) & 255 != 0
+    case "alwaysBounceVertical": ret yes(r.always)
+    case "setAlwaysBounceVertical:": r.always = arg(k, 0) & 255 != 0
+    case "setAlwaysBounceHorizontal:": r.always2 = arg(k, 0) & 255 != 0
+    case "setShowsVerticalScrollIndicator:": r.lines = arg(k, 0) & 255 != 0
+    case "setShowsHorizontalScrollIndicator:": r.lines2 = arg(k, 0) & 255 != 0
+    case "isDragging", "isTracking": ret yes(r.held)
+    case "isDecelerating": ret yes(r.slow)
+    case "zoomScale": ret real(k, r.zoom)
+    case "minimumZoomScale": ret real(k, r.low)
+    case "maximumZoomScale": ret real(k, r.high)
+    case "setMinimumZoomScale:": r.low = pd(k, 0)
+    case "setMaximumZoomScale:": r.high = pd(k, 0)
+    case "setZoomScale:", "setZoomScale:animated:": zoom_to(k, v, pd(k, 0))
+    case "panGestureRecognizer"
+      h = obj_of(k, kept(o, "pan"))
+      if h == null
+        h = make(k, "UIPanGestureRecognizer")
+        send(k, h.at, "init")
+        keep(k, o, "pan", h.at)
+        drop(k, h.at)
+        hand_of(h).v = v
+        hand_of(h).on = false
+      end
+      ret h.at
+    case "flashScrollIndicators": r.shown = clock_ms()
+    case "refreshControl": ret kept(o, "refreshControl")
+    case "setRefreshControl:"
+      keep(k, o, "refreshControl", arg(k, 0))
+      if arg(k, 0) != 0: insert(k, v, v_of(k, arg(k, 0)), 0)
+    case "setIndicatorStyle:", "setDecelerationRate:", "setDirectionalLockEnabled:", "setDelaysContentTouches:", "setCanCancelContentTouches:", "setScrollIndicatorInsets:", "setKeyboardDismissMode:", "setScrollsToTop:", "setBouncesZoom:", "setVerticalScrollIndicatorInsets:", "setHorizontalScrollIndicatorInsets:", "setAutomaticallyAdjustsScrollIndicatorInsets:", "indicatorStyle", "scrollIndicatorInsets", "decelerationRate": ret quiet(k, o, s)
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn zoom_to(k Phone, v UView, z_ f64)
+  r = v.roll
+  z = min(max(z_, r.low), r.high)
+  if z == r.zoom: ret
+  if v.delegate == 0: ret
+  if not has(k, v.delegate, "viewForZoomingInScrollView:"): ret
+  w = v_of(k, send(k, v.delegate, "viewForZoomingInScrollView:", [id(v)]))
+  if w == null: ret
+  mx = (v.bx + v.w / 2.0) / max(r.cw, 1.0)
+  my = (v.by + v.h / 2.0) / max(r.ch, 1.0)
+  r.zoom = z
+  set_turn(k, w, [z, 0.0, 0.0, z, 0.0, 0.0])
+  q = box_of(w)
+  set_center(k, w, w.cx - q[0], w.cy - q[1])
+  set_content(k, v, q[2], q[3])
+  l = roll_limits(v)
+  set_inside(k, v, min(max(mx * r.cw - v.w / 2.0, l[0]), l[2]), min(max(my * r.ch - v.h / 2.0, l[1]), l[3]))
+  tell_roll(k, v, "scrollViewDidZoom:")
+end
+fn _nothing(k Phone, o Obj, s str) i64 = quiet(k, o, s)
+
+fn start_uiparts()
+  system_class("UILabel", "UIView", _label, null)
+  system_class("UIImageView", "UIView", _picture, null)
+  system_class("UIControl", "UIView", _control, null)
+  system_class("UIButton", "UIControl", _button, _button_plain)
+  system_class("UIButtonConfiguration", "NSObject", quiet, _config_plain)
+  system_class("UIMenuElement", "NSObject", _action, null)
+  system_class("UIAction", "UIMenuElement", null, _action_plain)
+  for n in ["UISwitch", "UISlider", "UIStepper", "UISegmentedControl", "UIPageControl"]: system_class(n, "UIControl", _small, null)
+  for n in ["UIProgressView", "UIActivityIndicatorView"]: system_class(n, "UIView", _small, null)
+  system_class("UITextField", "UIControl", _texts, null)
+  system_class("UIScrollView", "UIView", _scroll, null)
+  system_class("UITextView", "UIScrollView", _texts, null)
+  system_class("UIPickerView", "UIView", _pickers, null)
+  system_class("UIDatePicker", "UIControl", _pickers, null)
+  system_class("UINothing", "NSObject", _nothing, null)
+  system_class("NSTextStorage", "NSMutableAttributedString", null, null)
+end

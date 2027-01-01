@@ -1,0 +1,1921 @@
+# More of Java: whole numbers of any size, exact decimals, digests, packed streams, java.time.
+use "std/text" "std/map" "std/math" "std/png" "std/zip" "real" "disk" "dex" "regex" "java"
+
+fn _by_bits(a Big, b Big, what str) Big          # and, or, xor, as if they were endless rows of bits
+  n = max(big_bits(a), big_bits(b)) / 24 + 2
+  whole = big_shift(big_from(1), n * 24)
+  x = big_add(whole, a) if a.neg else a
+  y = big_add(whole, b) if b.neg else b
+  m = new i32[n]
+  for i in n
+    p = x.m[i] if i < len(x.m) else 0
+    q = y.m[i] if i < len(y.m) else 0
+    m[i] = p & q if what == "and" else p | q if what == "or" else p ^ q
+  end
+  r = big_made(false, m)
+  if len(r.m) == n and r.m[n - 1] >= 0x800000: r = big_subtract(r, whole)
+  ret r
+end
+
+fn _big_of(o JObj) Big
+  let b Big = view(o.x)
+  ret b
+end
+fn new_big(t JThread, b Big) JObj
+  o = new_native(t, "java/math/BigInteger")
+  let p ptr = b
+  o.x = p
+  ret o
+end
+fn _whole(t JThread, a ptr) i64                  # java.math.BigInteger
+  o = obj_at(a, 0)
+  short = t.m.short
+  switch t.name
+    case "<init>"
+      x = obj_at(a, 1) if short[0] == 'L' else obj_at(a, 2)
+      let b Big = null
+      if x != null and x.cls == t.vm.text
+        b = big_read(x.s, int_at(a, 2) if len(short) > 1 else 10)
+        if b == null
+          throw_new(t, "java/lang/NumberFormatException", "For input string: \"" + x.s + "\"")
+          ret 0
+        end
+      elif x != null and x.cls.name == "[B"
+        b = big_from_bytes(str_from(x.f, x.n), short[0] == 'I')
+        if short[0] == 'I' and int_at(a, 1) < 0: b.neg = len(b.m) > 0
+      else                                       # (bits, Random)
+        n = int_at(a, 1)
+        m = new i32[n / 24 + 1]
+        for i in n: if call_named(t, x, "nextInt", "(I)I", [i64(2)]) & 1 == 1: m[i / 24] = m[i / 24] | 1 << i % 24
+        b = big_made(false, m)
+      end
+      let p ptr = b
+      o.x = p
+      ret 0
+    case "valueOf": ret ref(new_big(t, big_from(slot(a, 0))))
+  end
+  if o == null: ret miss(t)
+  b = _big_of(o)
+  if len(short) > 0 and short[0] == 'L' and slot(a, 1) != 0 and is_named(obj_at(a, 1), "java/math/BigInteger")
+    c = _big_of(obj_at(a, 1))
+    switch t.name
+      case "add": ret ref(new_big(t, big_add(b, c)))
+      case "subtract": ret ref(new_big(t, big_subtract(b, c)))
+      case "multiply": ret ref(new_big(t, big_multiply(b, c)))
+      case "divide", "mod", "remainder", "divideAndRemainder", "modPow", "modInverse"
+        if len(c.m) == 0 and t.name != "modPow"
+          throw_new(t, "java/lang/ArithmeticException", "BigInteger divide by zero")
+          ret 0
+        end
+        if t.name == "mod": ret ref(new_big(t, big_mod(b, c)))
+        if t.name == "modPow": ret ref(new_big(t, big_power_mod(b, c, _big_of(obj_at(a, 2)))))
+        if t.name == "modInverse"
+          r = big_inverse(b, c)
+          if r == null: throw_new(t, "java/lang/ArithmeticException", "BigInteger not invertible.")
+          ret ref(new_big(t, r)) if r != null else 0
+        end
+        q = big_divide(b, c)
+        if t.name == "divideAndRemainder": ret ref(new_items(t.vm, [new_big(t, q[0]), new_big(t, q[1])], "Ljava/math/BigInteger;"))
+        ret ref(new_big(t, q[0 if t.name == "divide" else 1]))
+      case "gcd": ret ref(new_big(t, big_gcd(b, c)))
+      case "compareTo": ret big_compare(b, c)
+      case "equals": ret yes(big_compare(b, c) == 0)
+      case "max": ret ref(o if big_compare(b, c) >= 0 else obj_at(a, 1))
+      case "min": ret ref(o if big_compare(b, c) <= 0 else obj_at(a, 1))
+      case "and", "or", "xor": ret ref(new_big(t, _by_bits(b, c, t.name)))
+    end
+  end
+  switch t.name
+    case "toString": ret give(t, big_text(b, int_at(a, 1) if len(short) > 0 else 10))
+    case "pow": ret ref(new_big(t, big_power(b, int_at(a, 1))))
+    case "negate": ret ref(new_big(t, big_negate(b)))
+    case "sqrt"                                  # Newton, from above
+      if len(b.m) == 0: ret ref(o)
+      x = big_shift(big_from(1), (big_bits(b) + 1) / 2)
+      while true
+        y = big_shift(big_add(x, big_divide(b, x)[0]), -1)
+        if big_compare(y, x) >= 0: break
+        x = y
+      end
+      ret ref(new_big(t, x))
+    case "abs": ret ref(new_big(t, big_made(false, b.m)))
+    case "signum": ret -1 if b.neg else 1 if len(b.m) > 0 else 0
+    case "shiftLeft": ret ref(new_big(t, big_shift(b, int_at(a, 1))))
+    case "shiftRight": ret ref(new_big(t, big_shift(b, -int_at(a, 1))))
+    case "not": ret ref(new_big(t, big_subtract(big_negate(b), big_from(1))))
+    case "testBit": ret big_bit(b, int_at(a, 1)) if not b.neg else 1 - big_bit(big_subtract(big_negate(b), big_from(1)), int_at(a, 1))
+    case "setBit": ret ref(new_big(t, _by_bits(b, big_shift(big_from(1), int_at(a, 1)), "or")))
+    case "bitLength": ret big_bits(b if not b.neg else big_subtract(big_negate(b), big_from(1)))
+    case "bitCount"
+      n = 0
+      for i in big_bits(b): n += big_bit(b, i)
+      ret n
+    case "intValue": ret int(big_low(b))
+    case "longValue", "longValueExact", "intValueExact": ret big_low(b)
+    case "doubleValue": ret double_bits(real_from_digits(big_text(big_made(false, b.m), 10), 0) * (-1.0 if b.neg else 1.0))
+    case "floatValue": ret float_bits(big_real(b))
+    case "toByteArray": ret ref(new_bytes_of(t.vm, big_bytes(b)))
+    case "isProbablePrime": ret yes(big_prime(b))
+    case "nextProbablePrime"
+      c = big_add(b, big_from(1))
+      while not big_prime(c): c = big_add(c, big_from(1))
+      ret ref(new_big(t, c))
+    case "equals": ret 0
+    case "hashCode"
+      h = 0
+      for x in b.m: h = h * 31 + x
+      ret -h if b.neg else h
+  end
+  ret miss(t)
+end
+
+# --- BigDecimal: a whole number and how many of its digits are behind the point ---
+struct Dec
+  v Big
+  n i32
+end
+fn _ten(n) Big = big_power(big_from(10), n)
+fn _dec_of(o JObj) Dec
+  let d Dec = view(o.x)
+  ret d
+end
+fn _new_dec(t JThread, v Big, n) i64
+  o = new_native(t, "java/math/BigDecimal")
+  d = Dec(v, n)
+  let p ptr = d
+  o.x = p
+  ret ref(o)
+end
+fn dec_text(d Dec, plain bool) str
+  s = big_text(big_made(false, d.v.m), 10)
+  minus = "-" if d.v.neg else ""
+  if d.n == 0: ret minus + s
+  far = len(s) - 1 - d.n
+  if d.n > 0 and far >= -6 or plain
+    if d.n <= 0: ret minus + (s + times("0", -d.n) if s != "0" else s)
+    s = pad_zeros(s, d.n + 1)
+    ret minus + s[:len(s) - d.n] + "." + s[len(s) - d.n:]
+  end
+  ret minus + s[:1] + ("." + s[1:] if len(s) > 1 else "") + ("E" + ("+" if far > 0 else "") + str(far) if far != 0 else "")
+end
+fn dec_read(s_ str) Dec
+  s = lower(s_)
+  e = 0
+  k = find(s, "e")
+  if k >= 0
+    e = int(plain_number_of(s[k + 1:]))
+    s = s[:k]
+  end
+  k = find(s, ".")
+  n = 0
+  if k >= 0
+    n = len(s) - k - 1
+    s = s[:k] + s[k + 1:]
+  end
+  v = big_read(s, 10)
+  ret Dec(v, n - e) if v != null else null
+end
+fn plain_number_of(s str) f64
+  let v f64 = 0.0
+  for i in len(s): if s[i] >= '0' and s[i] <= '9': v = v * 10.0 + float(int(s[i]) - '0')
+  ret -v if starts(s, "-") else v
+end
+const ROUNDINGS = ["UP", "DOWN", "CEILING", "FLOOR", "HALF_UP", "HALF_DOWN", "HALF_EVEN", "UNNECESSARY"]
+fn _rounded(t JThread, a Big, b Big, how str) Big            # a / b
+  q = big_divide(a, b)
+  if len(q[1].m) == 0: ret q[0]
+  neg = a.neg != b.neg
+  c = big_above(bits_left(q[1].m, 1), b.m)              # the rest against a half
+  up = false
+  switch how
+    case "UP": up = true
+    case "CEILING": up = not neg
+    case "FLOOR": up = neg
+    case "HALF_UP": up = c >= 0
+    case "HALF_DOWN": up = c > 0
+    case "HALF_EVEN": up = c > 0 or c == 0 and big_bit(q[0], 0) == 1
+    case "UNNECESSARY": throw_new(t, "java/lang/ArithmeticException", "Rounding necessary")
+  end
+  ret (big_subtract(q[0], big_from(1)) if neg else big_add(q[0], big_from(1))) if up else q[0]
+end
+fn _scaled(t JThread, d Dec, n, how str) Big     # with n digits behind the point
+  if n >= d.n: ret big_multiply(d.v, _ten(n - d.n))
+  ret _rounded(t, d.v, _ten(d.n - n), how)
+end
+fn _to_digits(t JThread, d Dec, digits, how str) i64         # MathContext
+  have = len(big_text(big_made(false, d.v.m), 10))
+  if digits == 0 or have <= digits: ret _new_dec(t, d.v, d.n)
+  n = d.n - (have - digits)
+  v = _scaled(t, d, n, how)
+  if len(big_text(big_made(false, v.m), 10)) > digits: ret _new_dec(t, big_divide(v, big_from(10))[0], n - 1)
+  ret _new_dec(t, v, n)
+end
+fn _how(t JThread, a ptr, i) str                 # a RoundingMode or its number
+  if t.m.short[i - 1] == 'I': ret ROUNDINGS[int_at(a, i)]
+  x = obj_at(a, i)
+  ret x.s if x != null else "HALF_UP"
+end
+fn _exact(t JThread, a ptr) i64                  # java.math.BigDecimal
+  o = obj_at(a, 0)
+  short = t.m.short
+  k = len(short)
+  if t.name == "<init>" or t.name == "valueOf"
+    at = 1 if t.name == "<init>" else 0
+    let d Dec = null
+    switch short[0]
+      case 'I': d = Dec(big_from(int_at(a, at)), 0)
+      case 'J': d = Dec(big_from(slot(a, at)), int_at(a, at + 1) if k > 1 and short[1] == 'I' else 0)
+      case 'D'
+        d = dec_read(double_text(double_at(a, at), false))
+        if at == 1: while d.n > 0 and len(big_divide(d.v, big_from(10))[1].m) == 0: d = Dec(big_divide(d.v, big_from(10))[0], d.n - 1)
+      else
+        x = obj_at(a, at)
+        d = Dec(_big_of(x), int_at(a, at + 1) if k > 1 and short[1] == 'I' else 0) if is_named(x, "java/math/BigInteger") else dec_read(any_text(t, x))
+    end
+    if d == null
+      throw_new(t, "java/lang/NumberFormatException", "Character array is missing \"exponent\" mark 'e' or 'E'.")
+      ret 0
+    end
+    if at == 0: ret _new_dec(t, d.v, d.n)
+    let p ptr = d
+    o.x = p
+    ret 0
+  end
+  if o == null: ret miss(t)
+  d = _dec_of(o)
+  x = obj_at(a, 1) if k > 0 and short[0] == 'L' else null
+  if x != null and is_named(x, "java/math/BigDecimal")
+    e = _dec_of(x)
+    n = max(d.n, e.n)
+    switch t.name
+      case "add", "subtract"
+        v = big_multiply(e.v, _ten(n - e.n))
+        ret _new_dec(t, big_add(big_multiply(d.v, _ten(n - d.n)), v if t.name == "add" else big_negate(v)), n)
+      case "multiply"
+        if k > 1: ret _to_digits(t, Dec(big_multiply(d.v, e.v), d.n + e.n), int_at(obj_at(a, 2).f, 0), "HALF_UP")
+        ret _new_dec(t, big_multiply(d.v, e.v), d.n + e.n)
+      case "compareTo", "equals", "max", "min"
+        c = big_compare(big_multiply(d.v, _ten(n - d.n)), big_multiply(e.v, _ten(n - e.n)))
+        if t.name == "equals": ret yes(c == 0 and d.n == e.n)
+        if t.name == "max": ret ref(o if c >= 0 else x)
+        if t.name == "min": ret ref(o if c <= 0 else x)
+        ret c
+      case "divide", "remainder", "divideToIntegralValue"
+        if len(e.v.m) == 0
+          throw_new(t, "java/lang/ArithmeticException", "Division by zero")
+          ret 0
+        end
+        if t.name != "divide"
+          q = big_divide(big_multiply(d.v, _ten(n - d.n)), big_multiply(e.v, _ten(n - e.n)))
+          ret _new_dec(t, q[1], n) if t.name == "remainder" else _new_dec(t, q[0], 0)
+        end
+        places = d.n
+        how = "UNNECESSARY"
+        digits = -1
+        if k == 3
+          places = int_at(a, 2)
+          how = _how(t, a, 3)
+        elif k == 2
+          y = obj_at(a, 2) if short[1] == 'L' else null
+          if y != null and is_named(y, "java/math/MathContext"): digits = int_at(y.f, 0)
+          else: how = _how(t, a, 2)
+        end
+        if k > 1 and digits <= 0
+          up = big_multiply(d.v, _ten(max(places + e.n - d.n, 0)))
+          down = big_multiply(e.v, _ten(max(d.n - e.n - places, 0)))
+          ret _new_dec(t, _rounded(t, up, down, how), places)
+        end
+        more = digits + 3 if digits > 0 else 400  # exact, if it ends
+        up = big_multiply(d.v, _ten(more + len(e.v.m) * 8))
+        q = big_divide(up, e.v)
+        places = d.n - e.n + more + len(e.v.m) * 8
+        if digits > 0: ret _to_digits(t, Dec(q[0], places), digits, "HALF_UP")
+        if len(q[1].m) > 0
+          throw_new(t, "java/lang/ArithmeticException", "Non-terminating decimal expansion; no exact representable decimal result.")
+          ret 0
+        end
+        v = q[0]
+        while places > d.n - e.n
+          z = big_divide(v, big_from(10))
+          if len(z[1].m) > 0: break
+          v = z[0]
+          places -= 1
+        end
+        ret _new_dec(t, v, places)
+    end
+  end
+  switch t.name
+    case "toString", "toEngineeringString": ret give(t, dec_text(d, false))
+    case "toPlainString": ret give(t, dec_text(d, true))
+    case "setScale": ret _new_dec(t, _scaled(t, d, int_at(a, 1), _how(t, a, 2) if k > 1 else "UNNECESSARY"), int_at(a, 1))
+    case "round": ret _to_digits(t, d, int_at(x.f, 0), "HALF_UP")
+    case "negate": ret _new_dec(t, big_negate(d.v), d.n)
+    case "abs": ret _new_dec(t, big_made(false, d.v.m), d.n)
+    case "plus": ret ref(o)
+    case "signum": ret -1 if d.v.neg else 1 if len(d.v.m) > 0 else 0
+    case "scale": ret d.n
+    case "precision": ret len(big_text(big_made(false, d.v.m), 10))
+    case "unscaledValue": ret ref(new_big(t, d.v))
+    case "toBigInteger": ret ref(new_big(t, _scaled(t, d, 0, "DOWN")))
+    case "intValue", "intValueExact": ret int(big_low(_scaled(t, d, 0, "DOWN")))
+    case "longValue", "longValueExact": ret big_low(_scaled(t, d, 0, "DOWN"))
+    case "doubleValue": ret double_bits(_real_from(t, d))
+    case "floatValue": ret float_bits(_real_from(t, d))
+    case "pow": ret _new_dec(t, big_power(d.v, int_at(a, 1)), d.n * int_at(a, 1))
+    case "movePointLeft": ret _new_dec(t, d.v, d.n + int_at(a, 1)) if d.n + int_at(a, 1) >= 0 else _new_dec(t, big_multiply(d.v, _ten(-d.n - int_at(a, 1))), 0)
+    case "movePointRight": ret _new_dec(t, d.v, d.n - int_at(a, 1)) if d.n - int_at(a, 1) >= 0 else _new_dec(t, big_multiply(d.v, _ten(int_at(a, 1) - d.n)), 0)
+    case "scaleByPowerOfTen": ret _new_dec(t, d.v, d.n - int_at(a, 1))
+    case "stripTrailingZeros"
+      v = d.v
+      n = d.n
+      if len(v.m) == 0: ret _new_dec(t, v, 0)
+      while true
+        z = big_divide(v, big_from(10))
+        if len(z[1].m) > 0: break
+        v = z[0]
+        n -= 1
+      end
+      ret _new_dec(t, v, n)
+    case "equals": ret 0
+    case "hashCode": ret int(big_low(d.v)) * 31 + d.n
+  end
+  ret miss(t)
+end
+fn _real_from(t JThread, d Dec) f64
+  v = real_from_digits(big_text(big_made(false, d.v.m), 10), -d.n)
+  ret -v if d.v.neg else v
+end
+fn _context_of(t JThread, a ptr) i64             # MathContext; field: digits
+  if t.name == "<init>": put_slot(obj_at(a, 0).f, 0, slot(a, 1))
+  elif t.name == "getPrecision": ret slot(obj_at(a, 0).f, 0)
+  else: ret miss(t)
+  ret 0
+end
+
+# --- digests ---
+fn _turn(x, n) i32 = x << n | (x >> 32 - n & (1 << n) - 1)
+fn _down(x, n) i32 = x >> n & 0x7FFFFFFF >> n - 1
+fn _whole_blocks(s str, high_first bool, block) str          # the text, 0x80, zeros, its length in bits
+  t = new_text()
+  t.add(s)
+  t.add_byte(0x80)
+  tail = 8 if block == 64 else 16
+  while t.size % block != block - tail: t.add_byte(0)
+  if block == 128: for i in 8: t.add_byte(0)
+  let bits i64 = i64(len(s)) * 8
+  for i in 8: t.add_byte(int(bits >> (7 - i if high_first else i) * 8 & 255))
+  ret t.text_str()
+end
+fn _high(p str, i) i32 = p[i] << 24 | p[i + 1] << 16 | p[i + 2] << 8 | p[i + 3]
+fn _roots(n, power f64) i64[]                    # 64 bits behind the point of the roots of the first primes
+  out = new i64[0]
+  p = 2
+  while len(out) < n
+    prime = true
+    for k in 2..p: if k * k <= p and p % k == 0: prime = false
+    if prime: push(out, _root_bits(p, power))
+    p += 1
+  end
+  ret out
+end
+fn _root_bits(p, power f64) i64                  # exactly, with big numbers: the root of p * 2^(64*k)
+  k = 2 if power > 0.4 else 3
+  target = big_shift(big_from(p), 64 * k)
+  low = big_from(0)
+  high = big_shift(big_from(20 if k == 2 else 8), 64)
+  while true
+    m = big_shift(big_add(low, high), -1)
+    if big_compare(m, low) == 0: break
+    if big_compare(big_power(m, k), target) <= 0: low = m
+    else: high = m
+  end
+  whole = big_shift(big_shift(low, -64), 64)
+  ret big_low(big_subtract(low, whole))
+end
+global _k256 i32[] = null
+global _k512 i64[] = null
+global _h256 i32[] = null
+global _h512 i64[] = null
+fn _prepare()
+  if _k512 != null: ret
+  _k512 = _roots(80, 0.33)
+  _h512 = _roots(8, 0.5)
+  _k256 = [int(_k512[i] >> 32) for i in 0..64]
+  _h256 = [int(v >> 32) for v in _h512]
+end
+fn sha256_of(s str) str
+  _prepare()
+  h = _h256[:]
+  d = _whole_blocks(s, true, 64)
+  w = new i32[64]
+  for at in range(0, len(d), 64)
+    for i in 16: w[i] = _high(d, at + i * 4)
+    for i in 16..64
+      x = w[i - 15]
+      y = w[i - 2]
+      w[i] = w[i - 16] + (_turn(x, 25) ^ _turn(x, 14) ^ _down(x, 3)) + w[i - 7] + (_turn(y, 15) ^ _turn(y, 13) ^ _down(y, 10))
+    end
+    a = h[0]
+    b = h[1]
+    c = h[2]
+    e = h[3]
+    f = h[4]
+    g = h[5]
+    p = h[6]
+    q = h[7]
+    for i in 64
+      t1 = q + (_turn(f, 26) ^ _turn(f, 21) ^ _turn(f, 7)) + (f & g ^ (f ^ -1) & p) + _k256[i] + w[i]
+      t2 = (_turn(a, 30) ^ _turn(a, 19) ^ _turn(a, 10)) + (a & b ^ a & c ^ b & c)
+      q = p
+      p = g
+      g = f
+      f = e + t1
+      e = c
+      c = b
+      b = a
+      a = t1 + t2
+    end
+    for i, v in [a, b, c, e, f, g, p, q]: h[i] = h[i] + v
+  end
+  ret _big_end(h, 8)
+end
+fn _big_end(h i32[], n) str
+  t = new_text()
+  for i in n: for k in 4: t.add_byte(h[i] >> 24 - k * 8 & 255)
+  ret t.text_str()
+end
+fn _turn64(x i64, n) i64 = (x >> n & 0x7FFFFFFFFFFFFFFF >> n - 1) | x << 64 - n
+fn sha512_of(s str) str
+  _prepare()
+  h = _h512[:]
+  d = _whole_blocks(s, true, 128)
+  w = new i64[80]
+  for at in range(0, len(d), 128)
+    for i in 16: w[i] = i64(_high(d, at + i * 8)) << 32 | i64(_high(d, at + i * 8 + 4)) & 0xFFFFFFFF
+    for i in 16..80
+      let x i64 = w[i - 15]
+      let y i64 = w[i - 2]
+      w[i] = w[i - 16] + (_turn64(x, 1) ^ _turn64(x, 8) ^ (x >> 7 & 0x01FFFFFFFFFFFFFF)) + w[i - 7] + (_turn64(y, 19) ^ _turn64(y, 61) ^ (y >> 6 & 0x03FFFFFFFFFFFFFF))
+    end
+    v = h[:]
+    for i in 80
+      let f i64 = v[4]
+      let a i64 = v[0]
+      let t1 i64 = v[7] + (_turn64(f, 14) ^ _turn64(f, 18) ^ _turn64(f, 41)) + (f & v[5] ^ (f ^ -1) & v[6]) + _k512[i] + w[i]
+      let t2 i64 = (_turn64(a, 28) ^ _turn64(a, 34) ^ _turn64(a, 39)) + (a & v[1] ^ a & v[2] ^ v[1] & v[2])
+      v[7] = v[6]
+      v[6] = v[5]
+      v[5] = v[4]
+      v[4] = v[3] + t1
+      v[3] = v[2]
+      v[2] = v[1]
+      v[1] = v[0]
+      v[0] = t1 + t2
+    end
+    for i in 8: h[i] = h[i] + v[i]
+  end
+  t = new_text()
+  for x in h: for k in 8: t.add_byte(int(x >> 56 - k * 8 & 255))
+  ret t.text_str()
+end
+fn sha1_of(s str) str
+  h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
+  d = _whole_blocks(s, true, 64)
+  w = new i32[80]
+  for at in range(0, len(d), 64)
+    for i in 16: w[i] = _high(d, at + i * 4)
+    for i in 16..80: w[i] = _turn(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+    a = h[0]
+    b = h[1]
+    c = h[2]
+    e = h[3]
+    f = h[4]
+    for i in 80
+      g = (b & c | (b ^ -1) & e) + 0x5A827999 if i < 20 else (b ^ c ^ e) + 0x6ED9EBA1 if i < 40 else (b & c | b & e | c & e) + 0x8F1BBCDC if i < 60 else (b ^ c ^ e) + 0xCA62C1D6
+      x = _turn(a, 5) + g + f + w[i]
+      f = e
+      e = c
+      c = _turn(b, 30)
+      b = a
+      a = x
+    end
+    for i, v in [a, b, c, e, f]: h[i] = h[i] + v
+  end
+  ret _big_end(h, 5)
+end
+fn md5_of(s str) str
+  turns = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+  h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476]
+  k = [int(i64(floor(abs(sin(float(i + 1))) * 4294967296.0))) for i in 0..64]
+  d = _whole_blocks(s, false, 64)
+  for at in range(0, len(d), 64)
+    a = h[0]
+    b = h[1]
+    c = h[2]
+    e = h[3]
+    for i in 64
+      f = b & c | (b ^ -1) & e if i < 16 else e & b | (e ^ -1) & c if i < 32 else b ^ c ^ e if i < 48 else c ^ (b | (e ^ -1))
+      g = i if i < 16 else (5 * i + 1) % 16 if i < 32 else (3 * i + 5) % 16 if i < 48 else 7 * i % 16
+      q = at + g * 4
+      m = d[q] | d[q + 1] << 8 | d[q + 2] << 16 | d[q + 3] << 24
+      x = a + f + k[i] + m
+      a = e
+      e = c
+      c = b
+      b = b + _turn(x, turns[i / 16 * 4 + i % 4])
+    end
+    for i, v in [a, b, c, e]: h[i] = h[i] + v
+  end
+  t = new_text()
+  for x in h: for i in 4: t.add_byte(x >> i * 8 & 255)
+  ret t.text_str()
+end
+fn digest_of(name str, s str) str                # null: not known
+  switch upper(replace(name, "-", ""))
+    case "MD5": ret md5_of(s)
+    case "SHA", "SHA1": ret sha1_of(s)
+    case "SHA256": ret sha256_of(s)
+    case "SHA512": ret sha512_of(s)
+  end
+  ret null
+end
+fn mac_of(name str, key_ str, s str) str         # HMAC
+  block = 128 if ends(name, "512") else 64
+  key = digest_of(name, key_) if len(key_) > block else key_
+  a = new_text()
+  b = new_text()
+  for i in block
+    c = int(key[i]) if i < len(key) else 0
+    a.add_byte(c ^ 0x36)
+    b.add_byte(c ^ 0x5C)
+  end
+  a.add(s)
+  b.add(digest_of(name, a.text_str()))
+  ret digest_of(name, b.text_str())
+end
+struct JDigest
+  name str
+  got Text
+  key str                                        # of a Mac, or null
+end
+fn _digests(t JThread, a ptr) i64                # MessageDigest, Mac, SecretKeySpec
+  o = obj_at(a, 0)
+  switch t.name
+    case "getInstance"
+      name = o.s
+      mac = find(t.m.owner.name, "Mac;") >= 0
+      if mac: name = replace(upper(name), "HMAC", "")
+      if digest_of(name, "") == null
+        throw_new(t, "java/security/NoSuchAlgorithmException", o.s + " not found")
+        ret 0
+      end
+      n = new_object(t.m.owner)
+      n.s = o.s
+      d = JDigest(name, new_text(), null)
+      let p ptr = d
+      n.x = p
+      ret ref(n)
+    case "isEqual"
+      x = obj_at(a, 1)
+      ret yes(o != null and x != null and str_from(o.f, o.n) == str_from(x.f, x.n))
+    case "<init>"                                # SecretKeySpec(bytes, name)
+      x = obj_at(a, 1)
+      o.s = str_from(x.f, x.n)
+      ret 0
+    case "getEncoded": ret ref(new_bytes_of(t.vm, o.s))
+    case "getAlgorithm": ret give(t, o.s)
+  end
+  if o == null: ret miss(t)
+  if o.x == null: ret miss(t)
+  let d JDigest = view(o.x)
+  if t.name in ["update", "digest", "doFinal"] and len(t.m.short) > 0
+    if t.m.short[0] == 'L'
+      x = obj_at(a, 1)
+      from = int_at(a, 2) if len(t.m.short) == 3 else 0
+      d.got.add(str_from(x.f + from, int_at(a, 3) if len(t.m.short) == 3 else x.n) if x.cls.name == "[B" else "")
+    else: d.got.add_byte(int_at(a, 1) & 255)
+  end
+  switch t.name
+    case "init"
+      d.key = obj_at(a, 1).s
+      d.got = new_text()
+      ret 0
+    case "update": ret 0
+    case "reset"
+      d.got = new_text()
+      ret 0
+    case "digest", "doFinal"
+      s = d.got.text_str()
+      d.got = new_text()
+      ret ref(new_bytes_of(t.vm, digest_of(d.name, s) if d.key == null else mac_of(d.name, d.key, s)))
+    case "getDigestLength", "getMacLength": ret len(digest_of(d.name, ""))
+  end
+  ret miss(t)
+end
+
+# --- packed streams ---
+fn pack_text(s str) str                          # deflate
+  let p ptr = s
+  to = pixels(len(s) + len(s) / 8 + 1024)
+  ret str_from(to, pack(p, len(s), to))
+end
+fn unpack_text(s str, at) str                    # inflate, whatever it becomes in size
+  let p ptr = s
+  room = max((len(s) - at) * 6, 65536)
+  while room < 1000000000
+    to = pixels(room + 8)
+    n = unpack(p + at, len(s) - at, to, room)
+    if n >= 0: ret str_from(to, n)
+    room = room * 4
+  end
+  ret null
+end
+fn _sum_of(s str) i32                            # Adler-32
+  a = 1
+  b = 0
+  for i in len(s)
+    a = (a + s[i]) % 65521
+    b = (b + a) % 65521
+  end
+  ret b << 16 | a
+end
+fn _low_first(v) str
+  t = new_text()
+  for i in 4: t.add_byte(v >> i * 8 & 255)
+  ret t.text_str()
+end
+fn gzip_of(s str) str
+  t = new_text()
+  for c in [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0]: t.add_byte(c)
+  t.add(pack_text(s))
+  t.add(_low_first(check_number(s)))
+  t.add(_low_first(len(s)))
+  ret t.text_str()
+end
+fn zlib_of(s str) str
+  t = new_text()
+  t.add_byte(0x78)
+  t.add_byte(0x9C)
+  t.add(pack_text(s))
+  for i in 4: t.add_byte(_sum_of(s) >> 24 - i * 8 & 255)
+  ret t.text_str()
+end
+fn _packers(t JThread, a ptr) i64                # GZIPOutputStream, DeflaterOutputStream: all is packed at the end
+  o = obj_at(a, 0)
+  if t.name != "finish" and t.name != "close" and t.name != "flush": ret miss(t)
+  if t.name == "flush": ret 0
+  s = stream_of(o)
+  if not s.open and t.name == "close": ret 0
+  if s.open
+    d = s.out.text_str()
+    s.out = new_text()
+    if is_named(o, "java/util/zip/GZIPOutputStream"): s.out.add(gzip_of(d))
+    else: s.out.add(zlib_of(d))
+    s.open = false
+    data = s.out.text_str()
+    s.out = new_text()
+    call_named(t, s.inner, "write", "([B)V", [ref(new_bytes_of(t.vm, data))])
+  end
+  if t.name == "close": call_named(t, s.inner, "close", "()V", new i64[0])
+  ret 0
+end
+fn _unpackers(t JThread, a ptr) i64              # GZIPInputStream, InflaterInputStream
+  if t.name != "<init>": ret miss(t)
+  o = obj_at(a, 0)
+  s = stream_of(o)
+  d = all_of_stream(t, obj_at(a, 1))
+  s.data = gunzip(d) if is_named(o, "java/util/zip/GZIPInputStream") else unpack_text(d, 2)
+  if s.data == null
+    s.data = ""
+    throw_new(t, "java/util/zip/ZipException", "Not in GZIP format")
+  end
+  ret 0
+end
+fn _checks(t JThread, a ptr) i64                 # CRC32, Adler32; everything is kept until it is asked for
+  o = obj_at(a, 0)
+  s = stream_of(o)
+  switch t.name
+    case "<init>", "reset": s.out = new_text()
+    case "update"
+      if t.m.short[0] == 'I': s.out.add_byte(int_at(a, 1) & 255)
+      else
+        x = obj_at(a, 1)
+        s.out.add(str_from(x.f + (int_at(a, 2) if len(t.m.short) == 3 else 0), int_at(a, 3) if len(t.m.short) == 3 else x.n))
+      end
+    case "getValue": ret i64(_sum_of(s.out.text_str()) if is_named(o, "java/util/zip/Adler32") else check_number(s.out.text_str())) & 0xFFFFFFFF
+    else: ret miss(t)
+  end
+  ret 0
+end
+struct JZip
+  data str
+  names str[]
+  at i32
+end
+fn _zip_of(o JObj) JZip
+  let z JZip = view(o.x)
+  ret z
+end
+fn _new_part(t JThread, name str) JObj           # ZipEntry
+  n = new_native(t, "java/util/zip/ZipEntry")
+  n.s = name
+  ret n
+end
+fn _zips(t JThread, a ptr) i64                   # ZipFile, ZipEntry, ZipInputStream
+  o = obj_at(a, 0)
+  own = o.cls.name if o != null else ""
+  if is_named(o, "java/util/zip/ZipEntry")
+    switch t.name
+      case "<init>": o.s = text_at_(a, 1)
+      case "getName", "toString": ret give(t, o.s)
+      case "isDirectory": ret yes(ends(o.s, "/"))
+      case "getSize", "getCompressedSize": ret -1
+      case "getTime": ret 0
+      else: ret miss(t)
+    end
+    ret 0
+  end
+  switch t.name
+    case "<init>"
+      x = obj_at(a, 1)
+      d = all_of_stream(t, x) if is_named(x, "java/io/InputStream") else read_all(disk_path(x.s))
+      if d == null: ret _no_such(t, x.s)
+      z = JZip(d, zip_names(d), -1)
+      if is_named(o, "java/util/zip/ZipInputStream")
+        s = stream_of(o)
+        put_slot(o.f, 0, ref(_box_zip(t, z)))
+        ret 0
+      end
+      let p ptr = z
+      o.x = p
+      ret 0
+    case "getEntry"
+      z = _zip_of(o)
+      ret ref(_new_part(t, text_at_(a, 1))) if text_at_(a, 1) in z.names else 0
+    case "getInputStream": ret ref(new_input(t, unzip(_zip_of(o).data, obj_at(a, 1).s)))
+    case "entries": ret _all_parts(t, _zip_of(o))
+    case "size": ret len(_zip_of(o).names)
+    case "getNextEntry"
+      z = _zip_of(obj_at(o.f, 0))
+      z.at += 1
+      if z.at >= len(z.names): ret 0
+      s = stream_of(o)
+      s.data = unzip(z.data, z.names[z.at])
+      if s.data == null: s.data = ""
+      s.at = 0
+      ret ref(_new_part(t, z.names[z.at]))
+    case "closeEntry", "close": ret 0
+  end
+  ret miss(t)
+end
+fn _box_zip(t JThread, z JZip) JObj
+  n = new_native(t, "java/lang/Object")
+  let p ptr = z
+  n.x = p
+  ret n
+end
+fn _all_parts(t JThread, z JZip) i64
+  l = new_list(t, [_new_part(t, n) for n in z.names])
+  ret call_named(t, l, "iterator", "()Ljava/util/Iterator;", new i64[0])
+end
+fn _no_such(t JThread, path str) i64
+  throw_new(t, "java/io/FileNotFoundException", path + ": open failed: ENOENT (No such file or directory)")
+  ret 0
+end
+
+# --- java.util.Base64, URL, URI, MessageFormat ---
+fn _base64_more(t JThread, a ptr) i64            # field: how as in android.util.Base64
+  o = obj_at(a, 0)
+  switch t.name
+    case "getEncoder", "getDecoder", "getUrlEncoder", "getUrlDecoder", "getMimeEncoder", "getMimeDecoder"
+      n = new_native(t, "java/util/Base64$Coder")
+      put_slot(n.f, 0, 10 if starts(t.name, "getUrl") else 2)
+      ret ref(n)
+    case "withoutPadding"
+      put_slot(o.f, 0, slot(o.f, 0) | 1)
+      ret ref(o)
+    case "encodeToString", "encode", "decode": ret call_static(t, "android/util/Base64", t.name, [slot(a, 1), slot(o.f, 0)], "LI")
+  end
+  ret miss(t)
+end
+fn _address(t JThread, a ptr) i64                # java.net.URL, java.net.URI: s is all of it
+  o = obj_at(a, 0)
+  if t.name == "create"
+    n = new_native(t, "java/net/URI")
+    n.s = o.s
+    ret ref(n)
+  end
+  if t.name == "<init>"
+    s = text_at_(a, 1) if t.m.short[0] == 'L' and is_text(t, obj_at(a, 1)) else obj_at(a, 1).s
+    if len(t.m.short) == 2 and slot(a, 2) != 0 and is_text(t, obj_at(a, 2)): s = _beside(obj_at(a, 1).s, text_at_(a, 2))
+    o.s = s
+    if find(s, ":") < 0 and is_named(o, "java/net/URL"): throw_new(t, "java/net/MalformedURLException", "no protocol: " + s)
+    ret 0
+  end
+  s = o.s
+  c = find(s, "://")
+  rest = s[c + 3:] if c >= 0 else s
+  k = 0
+  while k < len(rest) and rest[k] != '/' and rest[k] != '?' and rest[k] != '#': k += 1
+  host = rest[:k] if c >= 0 else ""
+  rest = rest[k:] if c >= 0 else rest
+  mark = ""
+  k = find(rest, "#")
+  if k >= 0
+    mark = rest[k + 1:]
+    rest = rest[:k]
+  end
+  file = rest
+  asked = ""
+  k = find(rest, "?")
+  if k >= 0
+    asked = rest[k + 1:]
+    rest = rest[:k]
+  end
+  user = ""
+  k = find(host, "@")
+  if k >= 0
+    user = host[:k]
+    host = host[k + 1:]
+  end
+  port = -1
+  whole = host
+  k = find(host, ":")
+  if k >= 0
+    port = int(plain_number_of(host[k + 1:]))
+    host = host[:k]
+  end
+  switch t.name
+    case "toString", "toExternalForm", "toASCIIString": ret give(t, s)
+    case "getProtocol", "getScheme": ret give(t, s[:c]) if c > 0 else 0
+    case "getHost": ret give(t, host)
+    case "getAuthority": ret give(t, whole)
+    case "getPort": ret port
+    case "getDefaultPort": ret 443 if starts(s, "https") else 80
+    case "getPath", "getRawPath": ret give(t, rest)
+    case "getFile": ret give(t, file)
+    case "getQuery", "getRawQuery": ret give(t, asked) if asked != "" else 0
+    case "getRef", "getFragment": ret give(t, mark) if mark != "" else 0
+    case "getUserInfo": ret give(t, user) if user != "" else 0
+    case "toURI", "toURL", "normalize"
+      n = new_native(t, "java/net/URI" if t.name == "toURI" else "java/net/URL" if t.name == "toURL" else o.cls.name[1:len(o.cls.name) - 1])
+      n.s = s
+      ret ref(n)
+    case "resolve"
+      n = new_native(t, "java/net/URI")
+      n.s = _beside(s, obj_at(a, 1).s)
+      ret ref(n)
+    case "equals": ret yes(obj_at(a, 1) != null and obj_at(a, 1).s == s) if slot(a, 1) != 0 else 0
+    case "hashCode": ret hash_text(o)
+    case "isAbsolute": ret yes(c > 0)
+  end
+  ret miss(t)                                    # openConnection and so on: there is no network
+end
+fn is_text(t JThread, o JObj) bool = o != null and o.cls == t.vm.text
+fn _beside(base str, s str) str                  # where a link on a page leads
+  if find(s, "://") >= 0: ret s
+  c = find(base, "://") + 3
+  k = find(base[c:], "/")
+  root = base if k < 0 else base[:c + k]
+  if starts(s, "/"): ret root + s
+  ret (base + "/" if k < 0 else base[:find_last(base, "/") + 1]) + s
+end
+fn _messages(t JThread, a ptr) i64               # MessageFormat
+  o = obj_at(a, 0)
+  if t.name == "<init>" or t.name == "applyPattern"
+    o.s = text_at_(a, 1)
+    ret 0
+  end
+  if t.name != "format": ret miss(t)
+  f = o.s
+  args = items_of(t, obj_at(a, 1))
+  out = new_text()
+  i = 0
+  while i < len(f)
+    if f[i] == '\''
+      if i + 1 < len(f) and f[i + 1] == '\''
+        out.add("'")
+        i += 2
+        continue
+      end
+      i += 1
+      while i < len(f) and f[i] != '\''
+        out.add_byte(f[i])
+        i += 1
+      end
+      i += 1
+      continue
+    end
+    if f[i] == '{'
+      e = i + find(f[i:], "}")
+      if e < i: break
+      p = split(f[i + 1:e], ",")
+      k = int(plain_number_of(p[0]))
+      x = args[k] if k < len(args) else null
+      if x == null: out.add("null" if k < len(args) else f[i:e + 1])
+      elif is_named(x, "java/lang/Number") and len(p) < 3: out.add(java_format(t, "%,d" if not is_box(x, "Double") and not is_box(x, "Float") else "%,.3f", [x]))
+      elif is_named(x, "java/lang/Number"): out.add(pattern_number(p[2], real_of_box(x)))
+      else: out.add(any_text(t, x))
+      i = e + 1
+      continue
+    end
+    out.add_byte(f[i])
+    i += 1
+  end
+  ret give(t, out.text_str())
+end
+
+# --- java.time: every one keeps one number: days (LocalDate), ms of the day (LocalTime), local ms (LocalDateTime), ms since 1970 (Instant), ms (Duration) ---
+const _DAY_MS = 86400000
+fn _time_kind(o JObj) str = o.cls.name[11:len(o.cls.name) - 1]
+fn new_time(t JThread, kind str, v i64) i64
+  o = new_native(t, "java/time/" + kind)
+  put_slot(o.f, 0, v)
+  ret ref(o)
+end
+fn _named_time(t JThread, kind str, name str, n) i64         # DayOfWeek, Month, ChronoUnit
+  o = new_native(t, "java/time/" + kind)
+  o.s = name
+  put_slot(o.f, 0, n)
+  ret ref(o)
+end
+fn time_text(kind str, v i64) str
+  switch kind
+    case "LocalDate"
+      p = date_parts(v * _DAY_MS, 0)
+      ret pad_zeros(str(p[0]), 4) + "-" + pad_zeros(str(p[1] + 1), 2) + "-" + pad_zeros(str(p[2]), 2)
+    case "LocalTime"
+      p = date_parts(v, 0)
+      ret pad_zeros(str(p[3]), 2) + ":" + pad_zeros(str(p[4]), 2) + (":" + pad_zeros(str(p[5]), 2) if p[5] > 0 or p[6] > 0 else "") + ("." + pad_zeros(str(p[6]), 3) if p[6] > 0 else "")
+    case "LocalDateTime": ret time_text("LocalDate", _floor(v, _DAY_MS)) + "T" + time_text("LocalTime", v - _floor(v, _DAY_MS) * _DAY_MS)
+    case "ZonedDateTime", "OffsetDateTime": ret time_text("LocalDateTime", v) + "+05:00"
+    case "Instant"
+      s = time_text("LocalDateTime", v)
+      ret (s + ":00Z") if len(s) == 16 else s + "Z"
+    case "Duration"
+      if v == 0: ret "PT0S"
+      let s i64 = v / 1000
+      ret "PT" + (str(s / 3600) + "H" if s >= 3600 else "") + (str(s / 60 % 60) + "M" if s / 60 % 60 > 0 else "") + (str(s % 60) + "S" if s % 60 > 0 else "")
+  end
+  ret str(v)
+end
+fn _floor(a i64, b i64) i64 = a / b - (1 if a % b < 0 else 0)
+fn _days_of(y, m, d) i64 = days_from(y, m - 1, d)
+fn _months_later(day i64, n) i64
+  p = date_parts(day * _DAY_MS, 0)
+  k = p[0] * 12 + p[1] + n
+  y = k / 12
+  m = k % 12 + 1
+  last = int(_days_of(y, m + 1, 1) - _days_of(y, m, 1)) if m < 12 else 31
+  ret _days_of(y, m, min(p[2], last))
+end
+const DAY_NAMES = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]
+fn _unit_of(name str) i64
+  switch name
+    case "MILLIS": ret 1
+    case "SECONDS": ret 1000
+    case "MINUTES": ret 60000
+    case "HOURS": ret 3600000
+    case "HALF_DAYS": ret 43200000
+    case "DAYS": ret _DAY_MS
+    case "WEEKS": ret 604800000
+  end
+  ret 0
+end
+fn _ms_in(o JObj) i64 = slot(o.f, 0) * _DAY_MS if _time_kind(o) == "LocalDate" else slot(o.f, 0)
+fn _as_kind(t JThread, o JObj, ms i64) i64 = new_time(t, _time_kind(o), _floor(ms, _DAY_MS) if _time_kind(o) == "LocalDate" else ms - _floor(ms, _DAY_MS) * _DAY_MS if _time_kind(o) == "LocalTime" else ms)
+fn _pattern_of(o JObj) str = o.s if o != null and o.s != null else "yyyy-MM-dd'T'HH:mm:ss"
+fn _java_time(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  short = t.m.short
+  k = len(short)
+  if t.m.flags & 8 != 0
+    kind = t.m.owner.name[11:len(t.m.owner.name) - 1]
+    let now i64 = ms_1970()
+    switch t.name
+      case "now"
+        if kind == "Instant": ret new_time(t, kind, now)
+        now += 18000000
+        ret new_time(t, kind, _floor(now, _DAY_MS) if kind == "LocalDate" else now - _floor(now, _DAY_MS) * _DAY_MS if kind == "LocalTime" else now)
+      case "of"
+        if kind == "Duration": ret new_time(t, kind, slot(a, 0) * _unit_of(obj_at(a, 1).s))
+        if kind == "LocalDate" or kind == "LocalDateTime" and k >= 5
+          m = int_at(a, 1) if short[1] == 'I' else int_at(obj_at(a, 1).f, 0)
+          let d i64 = _days_of(int_at(a, 0), m, int_at(a, 2))
+          if kind == "LocalDate": ret new_time(t, kind, d)
+          ret new_time(t, kind, d * _DAY_MS + i64(int_at(a, 3)) * 3600000 + i64(int_at(a, 4)) * 60000 + (i64(int_at(a, 5)) * 1000 if k > 5 else i64(0)))
+        end
+        if kind == "LocalTime": ret new_time(t, kind, i64(int_at(a, 0)) * 3600000 + i64(int_at(a, 1)) * 60000 + (i64(int_at(a, 2)) * 1000 if k > 2 else i64(0)))
+        if kind == "LocalDateTime": ret new_time(t, kind, slot(o.f, 0) * _DAY_MS + slot(obj_at(a, 1).f, 0))
+        if kind == "DayOfWeek": ret _named_time(t, kind, DAY_NAMES[int_at(a, 0) - 1], int_at(a, 0))
+        if kind == "Month": ret _named_time(t, kind, upper(MONTHS[int_at(a, 0) - 1]), int_at(a, 0))
+        if kind == "ZonedDateTime": ret new_time(t, kind, slot(o.f, 0))
+        ret _named_time(t, "ZoneId", any_text(t, o), 0)
+      case "ofInstant": ret new_time(t, kind, slot(o.f, 0) + 18000000)
+      case "ofEpochMilli": ret new_time(t, kind, slot(a, 0))
+      case "ofEpochSecond": ret new_time(t, kind, slot(a, 0) * 1000)
+      case "ofEpochDay": ret new_time(t, kind, slot(a, 0))
+      case "ofSecondOfDay": ret new_time(t, kind, slot(a, 0) * 1000)
+      case "ofDays": ret new_time(t, kind, slot(a, 0) * _DAY_MS)
+      case "ofHours": ret new_time(t, kind, (slot(a, 0) if short[0] == 'J' else i64(int_at(a, 0))) * 3600000)
+      case "ofMinutes": ret new_time(t, kind, slot(a, 0) * 60000)
+      case "ofSeconds": ret new_time(t, kind, slot(a, 0) * 1000)
+      case "ofMillis": ret new_time(t, kind, slot(a, 0))
+      case "between"
+        let d i64 = _ms_in(obj_at(a, 1)) - _ms_in(o)
+        ret new_time(t, "Duration", d)
+      case "ofPattern"
+        n = new_native(t, "java/time/format/DateTimeFormatter")
+        n.s = o.s
+        ret ref(n)
+      case "systemDefault": ret _named_time(t, "ZoneId", "Asia/Almaty", 0)
+      case "values"
+        out = new JObj[0]
+        for i in (7 if kind == "DayOfWeek" else 12): push(out, obj_of(_named_time(t, kind, DAY_NAMES[i] if kind == "DayOfWeek" else upper(MONTHS[i]), i + 1)))
+        ret ref(new_items(t.vm, out, t.m.owner.name))
+      case "parse"
+        f = _pattern_of(obj_at(a, 1)) if k > 1 else "yyyy-MM-dd" if kind == "LocalDate" else "HH:mm" + (":ss" if len(o.s) > 5 else "") if kind == "LocalTime" else "yyyy-MM-dd'T'HH:mm" + (":ss" if len(o.s) > 16 and o.s[16] == ':' else "")
+        s = any_text(t, o)
+        let v i64 = date_parse(f, s, 0)
+        if v == -9000000000000000000
+          throw_new(t, "java/time/format/DateTimeParseException", "Text '" + s + "' could not be parsed at index 0")
+          ret 0
+        end
+        ret new_time(t, kind, _floor(v, _DAY_MS) if kind == "LocalDate" else v - _floor(v, _DAY_MS) * _DAY_MS if kind == "LocalTime" else v)
+    end
+    ret miss(t)
+  end
+  if o.f == null: ret miss(t)
+  kind = _time_kind(o)
+  let v i64 = slot(o.f, 0)
+  let ms i64 = _ms_in(o)
+  if kind == "ZoneId"
+    if t.name == "getId" or t.name == "toString": ret give(t, o.s)
+    ret miss(t)
+  end
+  if kind == "DayOfWeek" or kind == "Month"
+    switch t.name
+      case "getValue": ret v
+      case "ordinal": ret v - 1
+      case "name", "toString": ret give(t, o.s)
+      case "getDisplayName"
+        s = o.s[:1] + lower(o.s[1:])
+        ret give(t, s if find(obj_at(a, 1).s, "FULL") >= 0 else s[:3])
+      case "plus", "minus"
+        n = 7 if kind == "DayOfWeek" else 12
+        i = int((v - 1 + (slot(a, 1) if t.name == "plus" else -slot(a, 1))) % n + n) % n
+        ret _named_time(t, kind, DAY_NAMES[i] if n == 7 else upper(MONTHS[i]), i + 1)
+      case "equals": ret yes(slot(a, 1) != 0 and obj_at(a, 1).s == o.s) if slot(a, 1) != 0 else 0
+      case "hashCode": ret hash_text(o)
+      case "compareTo": ret v - slot(obj_at(a, 1).f, 0)
+    end
+    ret miss(t)
+  end
+  p = date_parts(ms, 0)
+  name = t.name
+  switch name
+    case "toString": ret give(t, time_text(kind, v))
+    case "format": ret give(t, date_format(t, _pattern_of(obj_at(a, 1)), ms, 0))
+    case "getYear": ret p[0]
+    case "getMonthValue": ret p[1] + 1
+    case "getMonth": ret _named_time(t, "Month", upper(MONTHS[p[1]]), p[1] + 1)
+    case "getDayOfMonth": ret p[2]
+    case "getDayOfYear": ret p[8]
+    case "getDayOfWeek": ret _named_time(t, "DayOfWeek", DAY_NAMES[(p[7] + 5) % 7], (p[7] + 5) % 7 + 1)
+    case "getHour": ret p[3]
+    case "getMinute": ret p[4]
+    case "getSecond": ret p[5]
+    case "getNano": ret p[6] * 1000000
+    case "toNanoOfDay": ret v * 1000000
+    case "toSecondOfDay": ret v / 1000
+    case "lengthOfMonth": ret _days_of(p[0], p[1] + 2, 1) - _days_of(p[0], p[1] + 1, 1) if p[1] < 11 else 31
+    case "lengthOfYear": ret _days_of(p[0] + 1, 1, 1) - _days_of(p[0], 1, 1)
+    case "isLeapYear": ret yes(p[0] % 4 == 0 and p[0] % 100 != 0 or p[0] % 400 == 0)
+    case "isBefore": ret yes(ms < _ms_in(obj_at(a, 1)))
+    case "isAfter": ret yes(ms > _ms_in(obj_at(a, 1)))
+    case "isEqual": ret yes(ms == _ms_in(obj_at(a, 1)))
+    case "equals"
+      if slot(a, 1) == 0: ret 0
+      ret yes(obj_at(a, 1).cls == o.cls and slot(obj_at(a, 1).f, 0) == v)
+    case "hashCode": ret int(v ^ v >> 32)
+    case "compareTo"
+      let d i64 = ms - _ms_in(obj_at(a, 1))
+      if kind == "LocalDate": ret int(d / _DAY_MS)
+      ret -1 if d < 0 else 1 if d > 0 else 0
+    case "toLocalDate": ret new_time(t, "LocalDate", _floor(v, _DAY_MS))
+    case "toLocalTime": ret new_time(t, "LocalTime", v - _floor(v, _DAY_MS) * _DAY_MS)
+    case "toLocalDateTime": ret new_time(t, "LocalDateTime", v)
+    case "atStartOfDay": ret new_time(t, "LocalDateTime" if k == 0 else "ZonedDateTime", ms)
+    case "atTime": ret new_time(t, "LocalDateTime", ms + (slot(obj_at(a, 1).f, 0) if k == 1 else i64(int_at(a, 1)) * 3600000 + i64(int_at(a, 2)) * 60000))
+    case "atDate": ret new_time(t, "LocalDateTime", v + slot(obj_at(a, 1).f, 0) * _DAY_MS)
+    case "atZone": ret new_time(t, "ZonedDateTime", v + (18000000 if kind == "Instant" else 0))
+    case "toInstant": ret new_time(t, "Instant", v - 18000000)
+    case "toEpochMilli": ret v
+    case "getEpochSecond": ret _floor(v, 1000)
+    case "toEpochSecond": ret _floor(v - 18000000, 1000)
+    case "toEpochDay": ret v
+    case "toMillis": ret v
+    case "getSeconds", "toSeconds": ret v / 1000
+    case "toMinutes": ret v / 60000
+    case "toHours": ret v / 3600000
+    case "toDays": ret v / _DAY_MS
+    case "toMinutesPart": ret v / 60000 % 60
+    case "toSecondsPart": ret v / 1000 % 60
+    case "toHoursPart": ret v / 3600000 % 24
+    case "isNegative": ret yes(v < 0)
+    case "isZero": ret yes(v == 0)
+    case "withDayOfMonth": ret _as_kind(t, o, ms + i64(int_at(a, 1) - p[2]) * _DAY_MS)
+    case "withDayOfYear": ret _as_kind(t, o, ms + i64(int_at(a, 1) - p[8]) * _DAY_MS)
+    case "withMonth": ret _as_kind(t, o, _months_later(_floor(ms, _DAY_MS), int_at(a, 1) - 1 - p[1]) * _DAY_MS + ms - _floor(ms, _DAY_MS) * _DAY_MS)
+    case "withYear": ret _as_kind(t, o, _months_later(_floor(ms, _DAY_MS), (int_at(a, 1) - p[0]) * 12) * _DAY_MS + ms - _floor(ms, _DAY_MS) * _DAY_MS)
+    case "withHour": ret _as_kind(t, o, ms + i64(int_at(a, 1) - p[3]) * 3600000)
+    case "withMinute": ret _as_kind(t, o, ms + i64(int_at(a, 1) - p[4]) * 60000)
+    case "withSecond": ret _as_kind(t, o, ms + i64(int_at(a, 1) - p[5]) * 1000 - p[6])
+    case "withNano": ret _as_kind(t, o, ms - p[6])
+    case "until": ret (_ms_in(obj_at(a, 1)) - ms) / max(_unit_of(obj_at(a, 2).s), i64(1))
+  end
+  if starts(name, "plus") or starts(name, "minus")
+    let n i64 = slot(a, 1) if short[0] == 'J' else _ms_in(obj_at(a, 1)) if short[0] == 'L' else 0
+    if starts(name, "minus"): n = -n
+    unit = name[4 if starts(name, "plus") else 5:]
+    if unit == "" and k == 2: unit = obj_at(a, 2).s
+    unit = upper(unit)
+    if unit == "": ret _as_kind(t, o, ms + n)
+    if unit == "MONTHS" or unit == "YEARS": ret _as_kind(t, o, _months_later(_floor(ms, _DAY_MS), int(n) * (12 if unit == "YEARS" else 1)) * _DAY_MS + ms - _floor(ms, _DAY_MS) * _DAY_MS)
+    ret _as_kind(t, o, ms + n * _unit_of(unit))
+  end
+  ret miss(t)
+end
+fn _time_units(t JThread, a ptr) i64             # ChronoUnit
+  o = obj_at(a, 0)
+  switch t.name
+    case "between"
+      x = _ms_in(obj_at(a, 1))
+      y = _ms_in(obj_at(a, 2))
+      if o.s == "MONTHS" or o.s == "YEARS"
+        p = date_parts(x, 0)
+        q = date_parts(y, 0)
+        n = (q[0] - p[0]) * 12 + q[1] - p[1]
+        if n > 0 and q[2] < p[2]: n -= 1
+        if n < 0 and q[2] > p[2]: n += 1
+        ret n / (12 if o.s == "YEARS" else 1)
+      end
+      ret (y - x) / max(_unit_of(o.s), i64(1))
+    case "name", "toString": ret give(t, o.s)
+  end
+  ret miss(t)
+end
+
+# --- CompletableFuture: what comes after hangs on it ---
+struct JAfter
+  what str
+  f JObj                                         # the function
+  to JObj                                        # the future of its result
+  other JObj                                     # of thenCombine
+end
+struct JChain
+  after JAfter[]
+end
+fn _chain_of(o JObj) JChain                      # kept in a helper object of field 0
+  h = obj_at(o.f, 0)
+  let c JChain = view(h.x)
+  ret c
+end
+fn _new_future(t JThread) JObj
+  o = new_native(t, "java/util/concurrent/CompletableFuture")
+  _give_chain(t, o)
+  ret o
+end
+fn _give_chain(t JThread, o JObj)
+  h = new_native(t, "java/lang/Object")
+  c = JChain(new JAfter[0])
+  let p ptr = c
+  h.x = p
+  put_slot(o.f, 0, ref(h))
+end
+fn _come(t JThread, o JObj, value JObj, wrong JObj)          # it is ready: go on with what waits for it
+  f = future_of(o)
+  if f.done: ret
+  f.value = value
+  f.wrong = wrong
+  f.done = true
+  c = _chain_of(o)
+  list = c.after
+  c.after = new JAfter[0]
+  for x in list: _follow(t, o, x)
+end
+fn _hang(t JThread, o JObj, x JAfter)
+  if future_of(o).done: _follow(t, o, x)
+  else: push(_chain_of(o).after, x)
+end
+fn _wrapped(t JThread, x JObj) JObj              # CompletionException around what was thrown
+  if is_named(x, "java/util/concurrent/CompletionException"): ret x
+  throw_new(t, "java/util/concurrent/CompletionException", error_text(t, x))
+  y = t.thrown
+  t.thrown = null
+  put_slot(y.f, 0, ref(x))
+  ret y
+end
+fn _follow(t JThread, o JObj, x JAfter)
+  f = future_of(o)
+  two = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
+  one = "(Ljava/lang/Object;)Ljava/lang/Object;"
+  let v i64 = 0
+  if f.wrong != null and x.what != "exceptionally" and x.what != "handle" and x.what != "whenComplete" and x.what != "anyOf"
+    _come(t, x.to, null, _wrapped(t, f.wrong))
+    ret
+  end
+  switch x.what
+    case "thenApply": v = call_named(t, x.f, "apply", one, [ref(f.value)])
+    case "thenAccept": call_named(t, x.f, "accept", "(Ljava/lang/Object;)V", [ref(f.value)])
+    case "thenRun": call_named(t, x.f, "run", "()V", new i64[0])
+    case "exceptionally": v = call_named(t, x.f, "apply", one, [ref(f.wrong)]) if f.wrong != null else ref(f.value)
+    case "handle": v = call_named(t, x.f, "apply", two, [ref(f.value), ref(f.wrong)])
+    case "whenComplete"
+      call_named(t, x.f, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V", [ref(f.value), ref(f.wrong)])
+      if f.wrong != null and t.thrown == null
+        _come(t, x.to, null, f.wrong)
+        ret
+      end
+      v = ref(f.value)
+    case "thenCompose"
+      v = call_named(t, x.f, "apply", one, [ref(f.value)])
+      if t.thrown == null and v != 0
+        _hang(t, obj_of(v), JAfter("pass", null, x.to, null))
+        ret
+      end
+    case "pass", "anyOf"
+      _come(t, x.to, f.value, f.wrong)
+      ret
+    case "thenCombine", "thenAcceptBoth", "allOf"            # when both are there
+      if x.other != null
+        if not future_of(x.other).done
+          _hang(t, x.other, JAfter(x.what, x.f, x.to, o))
+          ret
+        end
+        g = future_of(x.other)
+        if g.wrong != null
+          _come(t, x.to, null, _wrapped(t, g.wrong))
+          ret
+        end
+        first = f.value
+        second = g.value
+        if slot(x.to.f, 1) == ref(o)             # they came the other way round
+          first = g.value
+          second = f.value
+        end
+        if x.what == "thenCombine": v = call_named(t, x.f, "apply", two, [ref(first), ref(second)])
+        elif x.what == "thenAcceptBoth": call_named(t, x.f, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V", [ref(first), ref(second)])
+      end
+  end
+  wrong = t.thrown
+  t.thrown = null
+  _come(t, x.to, obj_of(v), null if wrong == null else _wrapped(t, wrong))
+end
+fn _supply_run(t JThread, a ptr) i64             # the Runnable of supplyAsync: function, future, kind
+  if t.name != "run": ret miss(t)
+  o = obj_at(a, 0)
+  let v i64 = 0
+  if slot(o.f, 2) != 0: v = call_named(t, obj_at(o.f, 0), "get", "()Ljava/lang/Object;", new i64[0])
+  else: call_named(t, obj_at(o.f, 0), "run", "()V", new i64[0])
+  wrong = t.thrown
+  t.thrown = null
+  _come(t, obj_at(o.f, 1), obj_of(v), null if wrong == null else _wrapped(t, wrong))
+  ret 0
+end
+fn _promise(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>"
+      _give_chain(t, o)
+      ret 0
+    case "supplyAsync", "runAsync"
+      n = _new_future(t)
+      r = new_native(t, "java/util/concurrent/Supply$Run")
+      put_slot(r.f, 0, slot(a, 0))
+      put_slot(r.f, 1, ref(n))
+      put_slot(r.f, 2, yes(t.name == "supplyAsync"))
+      if len(t.m.short) > 1: call_named(t, obj_at(a, 1), "execute", "(Ljava/lang/Runnable;)V", [ref(r)])
+      else
+        h = new_native(t, "java/lang/Thread")
+        h.s = "ForkJoinPool.commonPool-worker-1"
+        put_slot(h.f, 0, ref(r))
+        start_thread(t, h)
+      end
+      ret ref(n)
+    case "completedFuture"
+      n = _new_future(t)
+      _come(t, n, o, null)
+      ret ref(n)
+    case "complete", "completeExceptionally"
+      if future_of(o).done: ret 0
+      if t.name == "complete": _come(t, o, obj_at(a, 1), null)
+      else: _come(t, o, null, obj_at(a, 1))
+      ret 1
+    case "isCompletedExceptionally": ret yes(future_of(o).wrong != null)
+    case "getNow": ret ref(future_of(o).value) if future_of(o).done else slot(a, 1)
+    case "toCompletableFuture": ret ref(o)
+    case "allOf", "anyOf"
+      n = _new_future(t)
+      all = items_of(t, o)
+      if t.name == "anyOf": for x in all: _hang(t, x, JAfter("anyOf", null, n, null))
+      else
+        last = _new_future(t)
+        _come(t, last, null, null)
+        for x in all
+          m = _new_future(t)
+          _hang(t, last, JAfter("allOf", null, m, x))
+          last = m
+        end
+        ret ref(last)
+      end
+      ret ref(n)
+  end
+  name = t.name
+  let run_in JObj = null
+  if ends(name, "Async")
+    name = name[:len(name) - 5]
+    if len(t.m.short) > 1 and (name != "thenCombine" and name != "thenAcceptBoth" or len(t.m.short) > 2): run_in = obj_at(a, len(t.m.short))
+  end
+  if name in ["thenApply", "thenAccept", "thenRun", "exceptionally", "handle", "whenComplete", "thenCompose"]
+    n = _new_future(t)
+    if run_in != null and is_named(run_in, "android/os/HandlerExecutor") == false and has_own(run_in, "execute(Ljava/lang/Runnable;)V") and run_in.cls.dex != null
+      f = _new_future(t)                         # an executor of the program itself, as for the main thread
+      q = new_native(t, "java/util/concurrent/Supply$Then")
+      put_slot(q.f, 0, ref(o))
+      put_slot(q.f, 1, ref(n))
+      put_slot(q.f, 2, slot(a, 1))
+      put_slot(q.f, 3, ref(run_in))
+      q.s = name
+      _hang(t, o, JAfter("whenComplete", q, f, null))
+      ret ref(n)
+    end
+    _hang(t, o, JAfter(name, obj_at(a, 1), n, null))
+    ret ref(n)
+  end
+  if name == "thenCombine" or name == "thenAcceptBoth"
+    n = _new_future(t)
+    put_slot(n.f, 1, slot(a, 1))
+    _hang(t, o, JAfter(name, obj_at(a, 2), n, obj_at(a, 1)))
+    ret ref(n)
+  end
+  ret miss(t)
+end
+fn _then(t JThread, a ptr) i64                   # Supply$Then: goes on inside another executor
+  o = obj_at(a, 0)
+  if t.name == "accept"
+    call_named(t, obj_at(o.f, 3), "execute", "(Ljava/lang/Runnable;)V", [ref(o)])
+    ret 0
+  end
+  if t.name == "run"
+    _follow(t, obj_at(o.f, 0), JAfter(o.s, obj_at(o.f, 2), obj_at(o.f, 1), null))
+    ret 0
+  end
+  ret miss(t)
+end
+
+# --- java.nio buffers: fields: the bytes (or items), place, limit, mark, little, where it begins, capacity ---
+fn _unit_of_buffer(o JObj) i32 = 1 if is_named(o, "java/nio/ByteBuffer") else 2 if is_named(o, "java/nio/ShortBuffer") or is_named(o, "java/nio/CharBuffer") else 8 if is_named(o, "java/nio/LongBuffer") or is_named(o, "java/nio/DoubleBuffer") else 4
+fn _new_buffer(t JThread, name str, data JObj, from, n) JObj
+  o = new_native(t, "java/nio/" + name)
+  put_slot(o.f, 0, ref(data))
+  put_slot(o.f, 2, n)
+  put_slot(o.f, 3, -1)
+  put_slot(o.f, 5, from)
+  put_slot(o.f, 6, n)
+  ret o
+end
+fn _bytes_at(p ptr, n, little bool) i64
+  let v i64 = 0
+  for i in n: v = v << 8 | p[n - 1 - i if little else i]
+  ret v
+end
+fn _put_bytes(p ptr, n, little bool, v i64)
+  for i in n: p[i if little else n - 1 - i] = int(v >> i * 8 & 255)
+end
+fn _signed(v i64, n) i64 = v if n == 8 else v << 64 - n * 8 >> 64 - n * 8
+fn _buffer(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  short = t.m.short
+  k = len(short)
+  if t.name == "allocate" or t.name == "allocateDirect" or t.name == "wrap"
+    kind = t.m.owner.name[10:len(t.m.owner.name) - 1]
+    if t.name == "wrap"
+      n = _new_buffer(t, kind, o, 0, o.n)
+      if k == 3
+        put_slot(n.f, 1, slot(a, 1))
+        put_slot(n.f, 2, int_at(a, 1) + int_at(a, 2))
+      end
+      put_slot(n.f, 4, 1)
+      if kind == "ByteBuffer": put_slot(n.f, 4, 0)
+      ret ref(n)
+    end
+    unit = 1 if kind == "ByteBuffer" else 2 if kind == "ShortBuffer" or kind == "CharBuffer" else 8 if kind == "LongBuffer" or kind == "DoubleBuffer" else 4
+    n = _new_buffer(t, kind, new_array_of(find_class(t.vm, "[" + ("B" if unit == 1 else "S" if kind == "ShortBuffer" else "C" if unit == 2 else "F" if kind == "FloatBuffer" else "I" if unit == 4 else "D" if kind == "DoubleBuffer" else "J")), int_at(a, 0)), 0, int_at(a, 0))
+    put_slot(n.f, 4, yes(unit > 1))
+    ret ref(n)
+  end
+  if o == null: ret miss(t)
+  f = o.f
+  if t.name in ["nativeOrder"]: ret miss(t)
+  at = int_at(f, 1)
+  limit = int_at(f, 2)
+  little = slot(f, 4) != 0
+  unit = _unit_of_buffer(o)
+  base = obj_at(f, 0).f + int_at(f, 5)
+  switch t.name
+    case "position"
+      if k == 0: ret at
+      put_slot(f, 1, slot(a, 1))
+      ret ref(o)
+    case "limit"
+      if k == 0: ret limit
+      put_slot(f, 2, slot(a, 1))
+      if at > int_at(a, 1): put_slot(f, 1, slot(a, 1))
+      ret ref(o)
+    case "capacity": ret slot(f, 6)
+    case "remaining": ret limit - at
+    case "hasRemaining": ret yes(at < limit)
+    case "flip"
+      put_slot(f, 2, at)
+      put_slot(f, 1, 0)
+      ret ref(o)
+    case "clear"
+      put_slot(f, 1, 0)
+      put_slot(f, 2, slot(f, 6))
+      ret ref(o)
+    case "rewind"
+      put_slot(f, 1, 0)
+      ret ref(o)
+    case "mark"
+      put_slot(f, 3, at)
+      ret ref(o)
+    case "reset"
+      put_slot(f, 1, slot(f, 3))
+      ret ref(o)
+    case "order"
+      if k == 0
+        n = new_native(t, "java/nio/ByteOrder")
+        n.s = "LITTLE_ENDIAN" if little else "BIG_ENDIAN"
+        ret ref(n)
+      end
+      put_slot(f, 4, yes(obj_at(a, 1).s == "LITTLE_ENDIAN"))
+      ret ref(o)
+    case "array": ret slot(f, 0)
+    case "arrayOffset": ret slot(f, 5)
+    case "hasArray": ret 1
+    case "isDirect", "isReadOnly": ret 0
+    case "compact"
+      copy_bytes(base, base + at * unit, i64((limit - at) * unit))
+      put_slot(f, 1, limit - at)
+      put_slot(f, 2, slot(f, 6))
+      ret ref(o)
+    case "duplicate", "asReadOnlyBuffer", "slice"
+      n = _new_buffer(t, o.cls.name[10:len(o.cls.name) - 1], obj_at(f, 0), int_at(f, 5) + (at * unit if t.name == "slice" else 0), limit - at if t.name == "slice" else int_at(f, 6))
+      if t.name != "slice"
+        put_slot(n.f, 1, at)
+        put_slot(n.f, 2, limit)
+      end
+      put_slot(n.f, 4, yes(unit > 1))
+      ret ref(n)
+    case "asFloatBuffer", "asIntBuffer", "asShortBuffer", "asCharBuffer", "asLongBuffer", "asDoubleBuffer"
+      kind = t.name[2:]
+      n = _new_buffer(t, kind, obj_at(f, 0), int_at(f, 5) + at, (limit - at) / (2 if kind == "ShortBuffer" or kind == "CharBuffer" else 8 if kind == "LongBuffer" or kind == "DoubleBuffer" else 4))
+      put_slot(n.f, 4, slot(f, 4))
+      ret ref(n)
+    case "toString": ret give(t, java_name(o.cls) + f"[pos={at} lim={limit} cap={int_at(f, 6)}]")
+    case "equals"
+      x = obj_at(a, 1)
+      if x == null: ret 0
+      if x.cls != o.cls or int_at(x.f, 2) - int_at(x.f, 1) != limit - at: ret 0
+      ret yes(str_from(base + at * unit, (limit - at) * unit) == str_from(obj_at(x.f, 0).f + int_at(x.f, 5) + int_at(x.f, 1) * unit, (limit - at) * unit))
+  end
+  put = starts(t.name, "put")
+  if not put and not starts(t.name, "get"): ret miss(t)
+  what = t.name[3:]
+  if k > 0 and short[0] == 'L'                   # many at once
+    x = obj_at(a, 1)
+    if is_named(x, "java/nio/Buffer")
+      n = (int_at(x.f, 2) - int_at(x.f, 1)) * unit
+      copy_bytes(base + at * unit, obj_at(x.f, 0).f + int_at(x.f, 5) + int_at(x.f, 1) * unit, i64(n))
+      put_slot(x.f, 1, slot(x.f, 2))
+      put_slot(f, 1, at + n / unit)
+      ret ref(o)
+    end
+    from = int_at(a, 2) if k == 3 else 0
+    n = int_at(a, 3) if k == 3 else x.n
+    if n > limit - at
+      throw_new(t, "java/nio/BufferOverflowException" if put else "java/nio/BufferUnderflowException", null)
+      ret 0
+    end
+    for i in n
+      p = base + (at + i) * unit
+      q = x.f + (from + i) * unit
+      if put: _put_bytes(p, unit, little, _bytes_at(q, unit, true))
+      else: _put_bytes(q, unit, true, _bytes_at(p, unit, little))
+    end
+    put_slot(f, 1, at + n)
+    ret ref(o)
+  end
+  size = 2 if what == "Short" or what == "Char" else 4 if what == "Int" or what == "Float" else 8 if what == "Long" or what == "Double" else unit
+  step = size / unit
+  own = k == (2 if put else 1)                   # with a place of its own
+  i = int_at(a, 1) if own else at
+  if i < 0 or i + step > limit
+    throw_new(t, "java/lang/IndexOutOfBoundsException" if own else "java/nio/BufferOverflowException" if put else "java/nio/BufferUnderflowException", null)
+    ret 0
+  end
+  if not own: put_slot(f, 1, at + step)
+  p = base + i * unit
+  if put
+    _put_bytes(p, size, little, slot(a, k))
+    ret ref(o)
+  end
+  let v i64 = _signed(_bytes_at(p, size, little), size)
+  ret v & 0xFFFF if what == "Char" or is_named(o, "java/nio/CharBuffer") else v
+end
+
+fn _joined_lines(s str) str                      # a line with \\ at its end goes on in the next one
+  out = new_text()
+  i = 0
+  while i < len(s)
+    if s[i] == '\\' and i + 1 < len(s) and s[i + 1] == 10
+      i += 2
+      while i < len(s) and (s[i] == ' ' or s[i] == 9): i += 1
+      continue
+    end
+    if s[i] != 13: out.add_byte(s[i])
+    i += 1
+  end
+  ret out.text_str()
+end
+fn _settings(t JThread, a ptr) i64               # java.util.Properties
+  o = obj_at(a, 0)
+  m = table_of(o)
+  switch t.name
+    case "getProperty"
+      i = table_find(t, m, obj_at(a, 1))
+      ret ref(m.values[i]) if i >= 0 else slot(a, 2) if len(t.m.short) > 1 else 0
+    case "setProperty": ret ref(table_put(t, m, obj_at(a, 1), obj_at(a, 2)))
+    case "stringPropertyNames"
+      n = new_native(t, "java/util/LinkedHashSet")
+      for x in live_keys(m): table_put(t, table_of(n), x, null)
+      ret ref(n)
+    case "load"
+      for line_ in split(_joined_lines(all_of_stream(t, obj_at(a, 1))), "\n")
+        line = trim(line_)
+        if line == "" or line[:1] == "#" or line[:1] == "!": continue
+        i = 0
+        while i < len(line) and line[i] != '=' and line[i] != ':' and line[i] != ' ': i += 1
+        key = line[:i]
+        value = trim(line[i:])
+        if value != "": if value[:1] == "=" or value[:1] == ":": value = trim(value[1:])
+        table_put(t, m, obj_of(give(t, key)), obj_of(give(t, value)))
+      end
+      ret 0
+    case "store"
+      out = new_text()
+      if slot(a, 2) != 0: out.add("#" + text_at_(a, 2) + "\n")
+      for x in live_keys(m): out.add(any_text(t, x) + "=" + any_text(t, m.values[table_find(t, m, x)]) + "\n")
+      if is_named(obj_at(a, 1), "java/io/Writer"): call_named(t, obj_at(a, 1), "write", "(Ljava/lang/String;)V", [give(t, out.text_str())])
+      else: call_named(t, obj_at(a, 1), "write", "([B)V", [ref(new_bytes_of(t.vm, out.text_str()))])
+      call_named(t, obj_at(a, 1), "flush", "()V", new i64[0])
+      ret 0
+  end
+  ret miss(t)
+end
+
+fn _byte_order(t JThread, a ptr) i64
+  if t.name == "nativeOrder"
+    n = new_native(t, "java/nio/ByteOrder")
+    n.s = "LITTLE_ENDIAN"
+    ret ref(n)
+  end
+  if t.name == "toString": ret give(t, obj_at(a, 0).s)
+  if t.name == "equals": ret yes(obj_at(a, 1).s == obj_at(a, 0).s)
+  ret miss(t)
+end
+
+# --- StringJoiner; fields: between, before, after, what an empty one says; the parts are a list in x ---
+fn _joins(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>"
+      for i in len(t.m.short): put_slot(o.f, i, give(t, any_text(t, obj_at(a, i + 1))))
+      ret 0
+    case "add"
+      push(list_of(o).items, obj_of(give(t, any_text(t, obj_at(a, 1)))))
+      ret ref(o)
+    case "setEmptyValue"
+      put_slot(o.f, 3, slot(a, 1))
+      ret ref(o)
+    case "toString", "length"
+      x = list_of(o).items
+      s = any_text(t, obj_at(o.f, 3))
+      if len(x) > 0 or slot(o.f, 3) == 0: s = (text_at_(o.f, 1) if slot(o.f, 1) != 0 else "") + join([y.s for y in x], text_at_(o.f, 0)) + (text_at_(o.f, 2) if slot(o.f, 2) != 0 else "")
+      ret give(t, s) if t.name == "toString" else long_of(obj_of(give(t, s)))
+  end
+  ret miss(t)
+end
+
+# --- ZipOutputStream: everything is kept until close; field: the name of the part that is being written ---
+fn _zip_writer(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  s = stream_of(o)
+  switch t.name
+    case "<init>": ret miss(t)
+    case "putNextEntry"
+      _end_part(t, o)
+      put_slot(o.f, 0, give(t, obj_at(a, 1).s))
+    case "closeEntry": _end_part(t, o)
+    case "finish", "close"
+      if not s.open: ret 0
+      s.open = false
+      _end_part(t, o)
+      z = _zip_of(o_zip(t, o))
+      call_named(t, s.inner, "write", "([B)V", [ref(new_bytes_of(t.vm, zip(z.names, split_parts(z))))])
+      call_named(t, s.inner, "close" if t.name == "close" else "flush", "()V", new i64[0])
+    case "setLevel", "setMethod", "setComment", "flush": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn o_zip(t JThread, o JObj) JObj
+  if slot(o.f, 1) == 0: put_slot(o.f, 1, ref(_box_zip(t, JZip("", new str[0], 0))))
+  ret obj_at(o.f, 1)
+end
+fn split_parts(z JZip) str[]                     # data: every part with its length in front
+  out = new str[0]
+  at = 0
+  while at < len(z.data)
+    n = int(z.data[at]) | z.data[at + 1] << 8 | z.data[at + 2] << 16 | z.data[at + 3] << 24
+    push(out, z.data[at + 4:at + 4 + n])
+    at += 4 + n
+  end
+  ret out
+end
+fn _end_part(t JThread, o JObj)
+  s = stream_of(o)
+  if slot(o.f, 0) == 0: ret
+  z = _zip_of(o_zip(t, o))
+  d = s.out.text_str()
+  s.out = new_text()
+  push(z.names, obj_at(o.f, 0).s)
+  z.data = z.data + _low_first(len(d)) + d
+  put_slot(o.f, 0, 0)
+end
+
+# --- ObjectOutputStream, ObjectInputStream: a form of our own ---
+fn _eight(b Text, v i64)
+  for i in 8: b.add_byte(int(v >> i * 8 & 255))
+end
+fn _words_out(b Text, s str)
+  _eight(b, len(s))
+  b.add(s)
+end
+fn _write_thing(t JThread, b Text, x JObj, seen JObj[])
+  if t.thrown != null: ret
+  if x == null
+    b.add_byte('0')
+    ret
+  end
+  for i, y in seen
+    if y == x
+      b.add_byte('=')
+      _eight(b, i)
+      ret
+    end
+  end
+  push(seen, x)
+  name = x.cls.name
+  if x.cls == t.vm.text
+    b.add_byte('s')
+    _words_out(b, x.s)
+  elif x.cls.item != null
+    b.add_byte('[')
+    _words_out(b, name)
+    _eight(b, x.n)
+    if x.cls.letter == 'L': for i in x.n: _write_thing(t, b, obj_at(x.f, i), seen)
+    else: b.add(str_from(x.f, x.n * item_size(x.cls.letter)))
+  elif is_named(x, "java/lang/Number") and starts(name, "Ljava/lang/") or is_box(x, "Boolean") or is_box(x, "Character")
+    b.add_byte('n')
+    _words_out(b, name[11:len(name) - 1])
+    _eight(b, number_of(x))
+  elif is_named(x, "java/lang/Enum")
+    b.add_byte('e')
+    _words_out(b, name)
+    _words_out(b, x.s)
+  elif x.cls.dex == null and is_named(x, "java/util/Collection")
+    b.add_byte('l')
+    _words_out(b, name)
+    items = items_of(t, x)
+    _eight(b, len(items))
+    for y in items: _write_thing(t, b, y, seen)
+  elif x.cls.dex == null and is_named(x, "java/util/Map")
+    b.add_byte('m')
+    _words_out(b, name)
+    m = table_of(x)
+    keys = live_keys(m)
+    _eight(b, len(keys))
+    for k in keys
+      _write_thing(t, b, k, seen)
+      _write_thing(t, b, m.values[table_find(t, m, k)], seen)
+    end
+  elif not is_named(x, "java/io/Serializable") and x.cls.dex != null
+    throw_new(t, "java/io/NotSerializableException", java_name(x.cls))
+  else                                           # its fields one after the other, with those of the classes above
+    b.add_byte('o')
+    _words_out(b, name)
+    _words_out(b, x.s if x.s != null else "")
+    let c JClass = x.cls
+    while c != null
+      for k, kind in c.kinds
+        at = c.fields.get(k, -1)
+        if at < 0: continue
+        if kind[0] == 'L' or kind[0] == '[': _write_thing(t, b, obj_at(x.f, at), seen)
+        else: _eight(b, slot(x.f, at))
+      end
+      c = c.parent
+    end
+  end
+end
+struct JReader
+  s str
+  at i32
+  seen JObj[]
+end
+fn _eight_in(r JReader) i64
+  let v i64 = 0
+  for i in 8: if r.at + i < len(r.s): v = v | i64(r.s[r.at + i]) << i * 8
+  r.at += 8
+  ret v
+end
+fn _words_in(r JReader) str
+  n = int(_eight_in(r))
+  s = r.s[min(r.at, len(r.s)):min(r.at + n, len(r.s))]
+  r.at += n
+  ret s
+end
+fn _read_thing(t JThread, r JReader) JObj
+  if t.thrown != null: ret null
+  if r.at >= len(r.s)
+    throw_new(t, "java/io/EOFException", null)
+    ret null
+  end
+  kind = int(r.s[r.at])
+  r.at += 1
+  switch kind
+    case '0': ret null
+    case '=': ret r.seen[int(_eight_in(r))]
+    case 's'
+      o = new_string(t.vm, _words_in(r))
+      push(r.seen, o)
+      ret o
+    case 'n'
+      name = _words_in(r)
+      o = boxed(t, name, _eight_in(r))
+      push(r.seen, o)
+      ret o
+    case 'e'
+      c = find_class(t.vm, _words_in(r))
+      name = _words_in(r)
+      for x in enum_values(t, c)
+        if x.s == name
+          push(r.seen, x)
+          ret x
+        end
+      end
+      ret null
+    case '['
+      c = find_class(t.vm, _words_in(r))
+      n = int(_eight_in(r))
+      o = new_array_of(c, n)
+      push(r.seen, o)
+      if c.letter == 'L': for i in n: put_slot(o.f, i, ref(_read_thing(t, r)))
+      else
+        size = n * item_size(c.letter)
+        let p ptr = r.s
+        copy_bytes(o.f, p + r.at, i64(size))
+        r.at += size
+      end
+      ret o
+    case 'l', 'm'
+      o = new_object(find_class(t.vm, _words_in(r)))
+      push(r.seen, o)
+      n = int(_eight_in(r))
+      for i in n
+        x = _read_thing(t, r)
+        if kind == 'm': table_put(t, table_of(o), x, _read_thing(t, r))
+        elif is_named(o, "java/util/Set") and not is_named(o, "java/util/AbstractList"): table_put(t, table_of(o), x, null)
+        else: push(list_of(o).items, x)
+      end
+      ret o
+    case 'o'
+      c = find_class(t.vm, _words_in(r))
+      ready(t, c)
+      o = new_object(c)
+      push(r.seen, o)
+      o.s = _words_in(r)
+      while c != null
+        for k, what in c.kinds
+          at = c.fields.get(k, -1)
+          if at < 0: continue
+          if what[0] == 'L' or what[0] == '[': put_slot(o.f, at, ref(_read_thing(t, r)))
+          else: put_slot(o.f, at, _eight_in(r))
+        end
+        c = c.parent
+      end
+      ret o
+  end
+  throw_new(t, "java/io/StreamCorruptedException", "invalid type code")
+  ret null
+end
+fn _objects(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  s = stream_of(o)
+  switch t.name
+    case "writeObject", "writeUnshared"
+      b = new_text()
+      _write_thing(t, b, obj_at(a, 1), new JObj[0])
+      _eight(s.out, b.size)
+      s.out.add(b.text_str())
+      ret 0
+    case "readObject", "readUnshared"
+      r = JReader(s.data, s.at, new JObj[0])
+      n = int(_eight_in(r))
+      x = _read_thing(t, r)
+      s.at = s.at + 8 + n
+      ret ref(x)
+    case "defaultWriteObject", "defaultReadObject", "reset": ret 0
+  end
+  ret miss(t)
+end
+
+fn java_more_static(t JThread, c JClass, name str, kind str) i64         # 0: not here
+  switch kind
+    case "Ljava/math/BigInteger;": ret ref(new_big(t, big_from(0 if name == "ZERO" else 1 if name == "ONE" else 2 if name == "TWO" else 10)))
+    case "Ljava/math/BigDecimal;": ret _new_dec(t, big_from(0 if name == "ZERO" else 1 if name == "ONE" else 10), 0)
+    case "Ljava/math/MathContext;"
+      o = new_native(t, "java/math/MathContext")
+      put_slot(o.f, 0, 7 if name == "DECIMAL32" else 16 if name == "DECIMAL64" else 34 if name == "DECIMAL128" else 0)
+      ret ref(o)
+    case "Ljava/time/DayOfWeek;"
+      for i, x in DAY_NAMES: if x == name: ret _named_time(t, "DayOfWeek", name, i + 1)
+    case "Ljava/time/Month;"
+      for i, x in MONTHS: if upper(x) == name: ret _named_time(t, "Month", name, i + 1)
+    case "Ljava/time/LocalTime;": ret new_time(t, "LocalTime", 0 if name != "NOON" else 43200000)
+    case "Ljava/time/Duration;": ret new_time(t, "Duration", 0)
+    case "Ljava/time/Instant;": ret new_time(t, "Instant", 0)
+    case "Ljava/time/format/DateTimeFormatter;"
+      o = new_native(t, "java/time/format/DateTimeFormatter")
+      o.s = "yyyy-MM-dd" if name == "ISO_DATE" or name == "ISO_LOCAL_DATE" else "HH:mm:ss" if name == "ISO_LOCAL_TIME" or name == "ISO_TIME" else "yyyyMMdd" if name == "BASIC_ISO_DATE" else "yyyy-MM-dd'T'HH:mm:ss"
+      ret ref(o)
+  end
+  ret 0
+end
+
+fn start_javamore()
+  j = java_class
+  j("java/util/StringJoiner", "java/lang/Object", "", "between before after none", _joins)
+  j("java/util/zip/ZipOutputStream", "java/io/FilterOutputStream", "", "name zip", _zip_writer)
+  j("java/io/ObjectOutputStream", "java/io/DataOutputStream", "java/io/ObjectOutput", "", _objects)
+  j("java/io/ObjectInputStream", "java/io/DataInputStream", "java/io/ObjectInput", "", _objects)
+  j("java/io/NotSerializableException", "java/io/IOException", "", "", null)
+  j("java/io/StreamCorruptedException", "java/io/IOException", "", "", null)
+  j("java/util/Properties", "java/util/Hashtable", "", "", _settings)
+  j("java/util/concurrent/CompletableFuture", "java/util/concurrent/FutureTask", "java/util/concurrent/CompletionStage", "chain second", _promise)
+  j("java/util/concurrent/Supply$Run", "java/lang/Object", "java/lang/Runnable", "f to gives", _supply_run)
+  j("java/util/concurrent/Supply$Then", "java/lang/Object", "java/lang/Runnable java/util/function/BiConsumer", "of to f in", _then)
+  j("java/nio/Buffer", "java/lang/Object", "", "data at limit mark little from size", _buffer)
+  for x in ["Byte", "Short", "Char", "Int", "Long", "Float", "Double"]: j("java/nio/" + x + "Buffer", "java/nio/Buffer", "java/lang/Comparable", "", _buffer)
+  j("java/nio/ByteOrder", "java/lang/Object", "", "", _byte_order)
+  j("java/nio/BufferOverflowException", "java/lang/RuntimeException", "", "", null)
+  j("java/nio/BufferUnderflowException", "java/lang/RuntimeException", "", "", null)
+  j("java/math/BigInteger", "java/lang/Number", "java/lang/Comparable", "", _whole)
+  j("java/math/BigDecimal", "java/lang/Number", "java/lang/Comparable", "", _exact)
+  j("java/math/MathContext", "java/lang/Object", "", "digits", _context_of)
+  j("java/math/RoundingMode", "java/lang/Enum", "", "", null)
+  j("java/security/MessageDigest", "java/lang/Object", "", "", _digests)
+  j("javax/crypto/Mac", "java/lang/Object", "", "", _digests)
+  j("javax/crypto/spec/SecretKeySpec", "java/lang/Object", "javax/crypto/SecretKey java/security/Key", "", _digests)
+  j("java/util/zip/GZIPOutputStream", "java/util/zip/DeflaterOutputStream", "", "", _packers)
+  j("java/util/zip/DeflaterOutputStream", "java/io/FilterOutputStream", "", "", _packers)
+  j("java/util/zip/GZIPInputStream", "java/util/zip/InflaterInputStream", "", "", _unpackers)
+  j("java/util/zip/InflaterInputStream", "java/io/FilterInputStream", "", "", _unpackers)
+  for x in ["CRC32", "Adler32"]: j("java/util/zip/" + x, "java/lang/Object", "java/util/zip/Checksum", "", _checks)
+  j("java/util/zip/ZipEntry", "java/lang/Object", "", "", _zips)
+  j("java/util/zip/ZipFile", "java/lang/Object", "java/io/Closeable", "", _zips)
+  j("java/util/zip/ZipInputStream", "java/io/FilterInputStream", "", "zip", _zips)
+  j("java/util/zip/ZipException", "java/io/IOException", "", "", null)
+  j("java/util/Base64", "java/lang/Object", "", "", _base64_more)
+  j("java/util/Base64$Coder", "java/lang/Object", "", "how", _base64_more)
+  j("java/util/Base64$Encoder", "java/util/Base64$Coder", "", "", _base64_more)
+  j("java/util/Base64$Decoder", "java/util/Base64$Coder", "", "", _base64_more)
+  j("java/net/WebAddress", "java/lang/Object", "", "", _address)
+  j("java/net/URI", "java/net/WebAddress", "java/lang/Comparable", "", _address)
+  j("java/text/MessageFormat", "java/lang/Object", "", "", _messages)
+  for x in ["LocalDate", "LocalTime", "LocalDateTime", "ZonedDateTime", "OffsetDateTime", "Instant", "Duration", "DayOfWeek", "Month", "ZoneId", "ZoneOffset"]: j("java/time/" + x, "java/lang/Object", "java/lang/Comparable", "v", _java_time)
+  j("java/time/temporal/ChronoUnit", "java/lang/Object", "java/time/temporal/TemporalUnit", "", _time_units)
+  j("java/time/format/DateTimeFormatter", "java/lang/Object", "", "", _java_time)
+  j("java/time/format/DateTimeParseException", "java/lang/RuntimeException", "", "", null)
+end

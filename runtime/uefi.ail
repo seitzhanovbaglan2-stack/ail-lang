@@ -130,6 +130,14 @@ extern __fill_zero "code" "4989FB 4889CF 4889D1 31C0 F3AA 4C89DF C3" (ptr, i64)
 extern __root "code" "F20F51C0 C3" (f64) f64
 extern __bits "code" "66480F7EC0 C3" (f64) i64
 extern __number "code" "66480F6EC1 C3" (i64) f64
+# The old floating point unit counts with 64 bits, so 53 of them come out right. Its state is kept: FNSTCW, FNINIT, ..., FLDCW.
+extern __x_exp "code" "4883EC18 D97C2410 DBE3 F20F110424 DD0424 D9EA DEC9 D9C0 D9FC DCE9 D9C9 D9F0 D9E8 DEC1 D9FD DDD9 DD1C24 F20F100424 D96C2410 4883C418 C3" (f64) f64
+extern __x_log "code" "4883EC18 D97C2410 DBE3 F20F110424 D9ED DD0424 D9F1 DD1C24 F20F100424 D96C2410 4883C418 C3" (f64) f64
+extern __x_sin "code" "4883EC18 D97C2410 DBE3 F20F110424 DD0424 D9FE DD1C24 F20F100424 D96C2410 4883C418 C3" (f64) f64
+extern __x_cos "code" "4883EC18 D97C2410 DBE3 F20F110424 DD0424 D9FF DD1C24 F20F100424 D96C2410 4883C418 C3" (f64) f64
+extern __x_tan "code" "4883EC18 D97C2410 DBE3 F20F110424 DD0424 D9F2 DDD8 DD1C24 F20F100424 D96C2410 4883C418 C3" (f64) f64
+extern __x_atan2 "code" "4883EC18 D97C2410 DBE3 F20F110424 F20F114C2408 DD0424 DD442408 D9F3 DD1C24 F20F100424 D96C2410 4883C418 C3" (f64, f64) f64
+extern __x_pow "code" "4883EC18 D97C2410 DBE3 F20F110424 F20F114C2408 DD442408 DD0424 D9F1 D9C0 D9FC DCE9 D9C9 D9F0 D9E8 DEC1 D9FD DDD9 DD1C24 F20F100424 D96C2410 4883C418 C3" (f64, f64) f64
 
 extern __on_stack "code" "4889CC FFD2 CC" (i64, fn())             # MOV RSP, RCX; CALL RDX
 extern __table_now "code" "0F0109 C3" (ptr)                      # SIDT [RCX]
@@ -246,11 +254,30 @@ fn __loaded() __Image = __protocol(__image, 0x11D295625B1B31A1, 0x3B7269C9A0003F
 
 fn __os_GetModuleHandleW(name ptr) ptr = __loaded().base
 
+# The collector asks this for the stack to look through. When a stack of std/task is in use, that is the one, and the part of
+# the first stack that waits is looked through here. The other stacks lie in objects, which it finds by itself.
 fn __os_GetCurrentThreadStackLimits(low ptr, high ptr)
   let a __Word = low
   let b __Word = high
   a.v = __stack
   b.v = __stack + __STACK
+  if __other_high != 0
+    a.v = __other_low
+    b.v = __other_high
+    if __first_at != 0: __scan(__first_at, __stack + __STACK)
+  end
+end
+
+global __other_low i64         # the stack in use, if it is not the first one
+global __other_high i64
+global __first_at i64          # how far the first one was filled when it was left
+
+# For std/task: from now on the stack is from `low` to `high`; 0, 0: the first one again. `at` is where the first one was left.
+fn firmware_stack(low i64, high i64, at i64)
+  __other_low = low
+  __other_high = high
+  if at != 0: __first_at = at
+  __stack_end = __stack + 0x180000 if high == 0 else low + 0x10000
 end
 
 fn __os_RtlZeroMemory(p ptr, n i64): __fill_zero(p, n)
@@ -399,6 +426,7 @@ end
 
 # For std/os.
 fn firmware() ptr = __system
+fn firmware_image() ptr = __image
 fn firmware_service(low i64, high i64) ptr = __protocol(null, low, high)
 fn firmware_key(wait bool) i32 = __key(wait)
 
@@ -795,136 +823,46 @@ fn __os_fmod(x f64, y f64) f64
   ret -r if x < 0 else r
 end
 
-const __HALF_PI = 1.5707963267948966
-
-# Sine (part 0) or cosine (part 1) from the series near 0.
-fn __wave(x f64, part) f64
-  if x != x or x > 1e15 or x < -1e15: ret 0.0 / 0.0
-  turns = __os_floor(x / __HALF_PI + 0.5)
-  r = x - turns * 1.5707963267341256 - turns * 6.077100506303966e-11 - turns * 2.0222662487959506e-21
-  q = int(i64(turns) & 3) + part
-  s = r * r
-  y = 1.0
-  term = 1.0
-  odd = q & 1
-  if odd == 0
-    y = r
-    term = r
-  end
-  for i in 1..11
-    d = 2 * i - odd
-    term = -term * s / float(d * (d + 1))
-    y += term
-  end
-  if q & 2 != 0: ret -y
-  ret y
-end
-
-fn __os_sin(x f64) f64 = __wave(x, 0)
-fn __os_cos(x f64) f64 = __wave(x, 1)
-fn __os_tan(x f64) f64 = __wave(x, 0) / __wave(x, 1)
-
-fn __arc(x f64) f64
-  if x < 0: ret -__arc(-x)
-  if x > 1: ret __HALF_PI - __arc(1 / x)
-  if x > 0.2                                     # half the angle until the series is short
-    ret 2 * __arc(x / (1 + __sqrt(1 + x * x)))
-  end
-  s = x * x
-  y = 0.0
-  term = x
-  for i in 14
-    y += term / float(2 * i + 1)
-    term = -term * s
-  end
-  ret y
-end
+# --- with the floating point unit of x64; chips have runtime/chip_series.ail instead ---
+fn __wave_ok(x f64) bool = x - x == 0.0 and x < 9.0e18 and x > -9.0e18
+fn __os_sin(x f64) f64 = __x_sin(x) if __wave_ok(x) else 0.0 / 0.0
+fn __os_cos(x f64) f64 = __x_cos(x) if __wave_ok(x) else 0.0 / 0.0
+fn __os_tan(x f64) f64 = __x_tan(x) if __wave_ok(x) else 0.0 / 0.0
 
 fn __os_sqrt(x f64) f64 = __root(x)
 fn __sqrt(x f64) f64 = __root(x)
 
-fn __os_atan2(y f64, x f64) f64
-  pi = 2 * __HALF_PI
-  if x == 0
-    if y == 0: ret 0
-    if y > 0: ret __HALF_PI
-    ret -__HALF_PI
-  end
-  a = __arc(y / x)
-  if x > 0: ret a
-  if y < 0: ret a - pi
-  ret a + pi
-end
+fn __os_atan2(y f64, x f64) f64 = __x_atan2(y, x)
 
 fn __os_exp(x f64) f64
   if x != x: ret x
   if x > 709.782712893384: ret 1.0 / 0.0
   if x < -745.2: ret 0
-  n = __os_floor(x / 0.6931471805599453 + 0.5)
-  r = x - n * 0.693147180369123816490 - n * 1.90821492927058770002e-10
-  y = 1.0
-  term = 1.0
-  for i in 1..15
-    term = term * r / float(i)
-    y += term
-  end
-  k = int(n)
-  if k < -1000: ret y * __number(i64(k + 1100 + 1023) << 52) * __number(i64(1023 - 1100 + 200) << 52) * __number(i64(1023 - 200) << 52)
-  if k > 1000: ret y * __number(i64(k - 100 + 1023) << 52) * __number(i64(100 + 1023) << 52)
-  ret y * __number(i64(k + 1023) << 52)
+  ret __x_exp(x)
 end
 
 fn __os_log(x f64) f64
   if x < 0 or x != x: ret 0.0 / 0.0
   if x == 0: ret -1.0 / 0.0
   if x > 1.7976931348623157e308: ret x
-  e = 0
-  v = x
-  if v < 2.2250738585072014e-308
-    v = v * 18014398509481984.0
-    e = -54
-  end
-  bits = __bits(v)
-  e += int(bits >> 52) - 1023
-  m = __number(bits & 0xFFFFFFFFFFFFF | i64(1023) << 52)
-  if m > 1.4142135623730951
-    m = m / 2
-    e += 1
-  end
-  s = (m - 1) / (m + 1)
-  q = s * s
-  y = 0.0
-  term = s
-  for i in 14
-    y += term / float(2 * i + 1)
-    term = term * q
-  end
-  ret float(e) * 0.693147180369123816490 + (2 * y + float(e) * 1.90821492927058770002e-10)
+  ret __x_log(x)
 end
 
 fn __os_pow(x f64, y f64) f64
   if y == 0 or x == 1: ret 1
+  if x != x or y != y: ret 0.0 / 0.0
+  a = x if x > 0 else -x
+  if y - y != 0.0                                # without end
+    if a == 1: ret 1
+    ret y * y if a > 1 == y > 0 else 0
+  end
   whole = __os_floor(y) == y
-  if whole and y > -1024 and y < 1024            # exact for small whole powers
-    n = int(y)
-    if n < 0: n = -n
-    r = 1.0
-    b = x
-    while n > 0
-      if n & 1 == 1: r = r * b
-      b = b * b
-      n = n >> 1
-    end
-    if y < 0: ret 1 / r
-    ret r
-  end
-  if x == 0
-    if y > 0: ret 0
-    ret 1.0 / 0.0
-  end
-  if x > 0: ret __os_exp(y * __os_log(x))
-  if not whole: ret 0.0 / 0.0
-  r = __os_exp(y * __os_log(-x))
-  if __os_floor(y / 2) * 2 != y: ret -r
-  ret r
+  odd = whole and __os_floor(y / 2) * 2 != y
+  if x < 0 and not whole and x - x == 0.0: ret 0.0 / 0.0
+  r = 0.0
+  if a == 0 or x - x != 0.0: r = 0.0 if a == 0 == y > 0 else 1.0 / 0.0
+  elif y == 1: r = a
+  elif y == 2: r = a * a
+  else: r = __x_pow(a, y)
+  ret -r if odd and __bits(x) < 0 else r
 end

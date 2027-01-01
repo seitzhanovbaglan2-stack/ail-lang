@@ -1,0 +1,221 @@
+# Reads pictures: .png (every kind, also those of iPhone programs), .bmp, .ico inside of programs.
+#   p = read_picture(bytes)      a Picture with `clear` = true, or null
+use "std/png" "cpu" "gfx"
+
+fn _four(p ptr, at) i32 = p[at] << 24 | p[at + 1] << 16 | p[at + 2] << 8 | p[at + 3]
+
+fn read_picture(data str) Picture
+  if len(data) < 30: ret null
+  let p ptr = data
+  if p[0] == 0x89 and p[1] == 'P': ret _read_png(data)
+  if p[0] == 'B' and p[1] == 'M': ret read_bitmap(p + 14, load(p + 10) - 14, len(data) - 14, false)
+  ret null
+end
+
+fn _read_png(data str) Picture
+  let p ptr = data
+  width = 0
+  height = 0
+  bits = 8
+  kind = 6
+  woven = 0
+  apple = false
+  let colors i32[] = new i32[256]
+  let solid i32[] = new i32[256]
+  for i in 256: solid[i] = 255
+  key = -1
+  parts = new i32[0]
+  total = 0
+  at = 8
+  while at + 8 <= len(data)
+    n = _four(p, at)
+    if n < 0 or at + 12 + n > len(data): break
+    name = data[at + 4:at + 8]
+    at += 8
+    if name == "IHDR"
+      width = _four(p, at)
+      height = _four(p, at + 4)
+      bits = p[at + 8]
+      kind = p[at + 9]
+      woven = p[at + 12]
+    elif name == "CgBI": apple = true            # blue first, and packed without the usual head
+    elif name == "PLTE"
+      for i in n / 3: colors[i] = p[at + i * 3] << 16 | p[at + i * 3 + 1] << 8 | p[at + i * 3 + 2]
+    elif name == "tRNS"
+      if kind == 3
+        for i in n: solid[i] = p[at + i]
+      elif kind == 0: key = p[at] << 8 | p[at + 1]
+    elif name == "IDAT"
+      push(parts, at)
+      push(parts, n)
+      total += n
+    end
+    at += n + 4
+  end
+  if width <= 0 or height <= 0 or width > 8000 or height > 8000 or total < 3: ret null
+  packed = pixels(total + 16)
+  k = 0
+  for i in range(0, len(parts), 2)
+    copy_bytes(packed + k, p + parts[i], i64(parts[i + 1]))
+    k += parts[i + 1]
+  end
+  channels = [1, 0, 3, 1, 2, 0, 4][kind % 7]
+  step = max(channels * bits / 8, 1)
+  room = ((width * channels * bits + 7) / 8 + 1) * height + (width + height * 2) * 8 + 64
+  raw = pixels(room)
+  skip = 0 if apple else 2
+  if unpack(packed + skip, total - skip, raw, room) < 0: ret null
+  out = new_picture(width, height, true)
+  let from = raw
+  passes = 7 if woven == 1 else 1
+  xs = [0, 4, 0, 2, 0, 1, 0]
+  ys = [0, 0, 4, 0, 2, 0, 1]
+  dx = [8, 8, 4, 4, 2, 2, 1]
+  dy = [8, 8, 8, 4, 4, 2, 2]
+  for pass_ in passes
+    x0 = xs[pass_] if woven == 1 else 0
+    y0 = ys[pass_] if woven == 1 else 0
+    x1 = dx[pass_] if woven == 1 else 1
+    y1 = dy[pass_] if woven == 1 else 1
+    w = (width - x0 + x1 - 1) / x1
+    h = (height - y0 + y1 - 1) / y1
+    if w <= 0 or h <= 0: continue
+    row = (w * channels * bits + 7) / 8
+    let above ptr = null
+    for y in h
+      way = from[0]
+      line = from + 1
+      for i in row
+        a = int(line[i - step]) if i >= step else 0
+        b = int(above[i]) if above != null else 0
+        v = 0
+        if way == 1: v = a
+        elif way == 2: v = b
+        elif way == 3: v = (a + b) / 2
+        elif way == 4
+          c = int(above[i - step]) if above != null and i >= step else 0
+          q = a + b - c
+          pa = abs(q - a)
+          pb = abs(q - b)
+          pc = abs(q - c)
+          v = a if pa <= pb and pa <= pc else b if pb <= pc else c
+        end
+        line[i] = line[i] + v
+      end
+      for x in w
+        r = 0
+        g = 0
+        b = 0
+        s = 255
+        if bits == 8
+          q = line + x * channels
+          if kind == 3
+            c = colors[q[0]]
+            s = solid[q[0]]
+            r = c >> 16 & 255
+            g = c >> 8 & 255
+            b = c & 255
+          elif channels < 3
+            r = q[0]
+            g = r
+            b = r
+            if channels == 2: s = q[1]
+            elif r == key: s = 0
+          else
+            r = q[0]
+            g = q[1]
+            b = q[2]
+            if channels == 4: s = q[3]
+          end
+        elif bits == 16
+          q = line + x * channels * 2
+          r = q[0]
+          g = r
+          b = r
+          if channels >= 3
+            g = q[2]
+            b = q[4]
+            if channels == 4: s = q[6]
+          elif channels == 2: s = q[2]
+        else
+          v = line[x * bits / 8] >> 8 - bits - x * bits % 8 & (1 << bits) - 1
+          if kind == 3
+            c = colors[v]
+            s = solid[v]
+            r = c >> 16 & 255
+            g = c >> 8 & 255
+            b = c & 255
+          else
+            r = v * 255 / ((1 << bits) - 1)
+            g = r
+            b = r
+            if v == key: s = 0
+          end
+        end
+        if apple
+          c = r
+          r = b
+          b = c
+          if s > 0 and s < 255
+            r = min(r * 255 / s, 255)
+            g = min(g * 255 / s, 255)
+            b = min(b * 255 / s, 255)
+          end
+        end
+        out.points[(y0 + y * y1) * width + x0 + x * x1] = s << 24 | r << 16 | g << 8 | b
+      end
+      above = line
+      from = line + row
+    end
+    breathe()
+  end
+  ret out
+end
+
+# The picture after its head, as in .bmp, .ico and in the resources of programs. `half`: the second half is a mask.
+fn read_bitmap(p ptr, start, size, half bool) Picture
+  width = load(p + 4)
+  height = load(p + 8)
+  down = height < 0
+  if down: height = -height
+  if half: height = height / 2
+  bits = get16(p + 14)
+  if width <= 0 or height <= 0 or width > 8000 or height > 8000 or load(p + 16) != 0 and load(p + 16) != 3: ret null
+  head = load(p)
+  count = load(p + 32)
+  if count == 0 and bits <= 8: count = 1 << bits
+  points_ = p + (start if start > 0 else head + count * 4)
+  row = (width * bits + 31) / 32 * 4
+  out = new_picture(width, height, true)
+  mask = points_ + row * height
+  mask_row = (width + 31) / 32 * 4
+  seen = false
+  for y in height
+    line = points_ + (y if down else height - 1 - y) * row
+    for x in width
+      c = 0
+      a = 255
+      if bits == 32
+        c = load(line + x * 4)
+        a = c >> 24 & 255
+        if a != 0: seen = true
+      elif bits == 24: c = line[x * 3] | line[x * 3 + 1] << 8 | line[x * 3 + 2] << 16
+      elif bits == 16
+        v = get16(line + x * 2)
+        c = (v >> 10 & 31) << 19 | (v >> 5 & 31) << 11 | (v & 31) << 3
+      else
+        v = line[x * bits / 8] >> 8 - bits - x * bits % 8 & (1 << bits) - 1
+        c = load(p + (head + v * 4))
+      end
+      if half and bits < 32
+        m = (y if down else height - 1 - y) * mask_row
+        if mask[m + x / 8] >> 7 - x % 8 & 1 == 1: a = 0
+      end
+      out.points[y * width + x] = a << 24 | c & 0xFFFFFF
+    end
+  end
+  if bits == 32 and not seen
+    for i in len(out.points): out.points[i] = out.points[i] | -16777216
+  end
+  ret out
+end

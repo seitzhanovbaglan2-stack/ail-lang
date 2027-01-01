@@ -1,0 +1,723 @@
+# Disks of Windows (NTFS): reading only. Nothing here ever writes, so a disk of Windows cannot be harmed.
+#   start_ntfs()                     looks for such disks: `ntfs_disks`; also asks Windows which letters they have there
+#   v.ntfs_list(path)                what is in a folder; null if there is none        path: "\Folder\file.txt" or "\"
+#   e = v.ntfs_find(path)            one file or folder, null if it is not there
+#   f = v.ntfs_open(e)               f.ntfs_read(at, to, count) -> how many bytes came; f.size
+# The format: everything is a file. The first one, the master file table, has a record for each of them with its attributes: 0x30 the name,
+# 0x80 the data, 0x90 and 0xA0 the names in a folder. Small attributes are in the record, for large ones it says where on the disk they are.
+use "std/text" "std/map" "cpu"
+
+struct _BlockIo                                  # EFI_BLOCK_IO_PROTOCOL
+  revision i64
+  media ptr
+  reset ptr
+  read fn(_BlockIo, i32, i64, i64, ptr) i64
+end
+
+struct Run                                       # where a part of a file is
+  from i64                                       # cluster of the file
+  count i64
+  at i64                                         # cluster of the disk; -1: nowhere, these are zeros
+end
+
+struct Ntfs
+  io _BlockIo
+  media i32
+  sector i32                                     # bytes
+  cluster i32
+  record i32
+  sectors i64
+  label str
+  size i64
+  left i64                                       # -1: not counted yet
+  letter str                                     # in Windows; "" if it has none there
+  sign ptr                                       # 16 bytes that tell this partition from all others, and where it begins
+  begin i64
+  locked bool                                    # with BitLocker
+  mft NFile
+  troubles i32                                   # what the disk could not read
+  room ptr                                       # what was read last
+  room_at i64
+  room_have i32
+  folders Map<i64, NEntry[]>
+end
+
+struct NEntry
+  name str
+  record i64
+  size i64
+  folder bool
+  when i64                                       # in 100 ns since 1601, at Greenwich
+  flags i32                                      # 2 hidden, 4 system, 0x400 a link
+end
+
+struct NFile
+  disk Ntfs
+  size i64
+  ready i64                                      # from here on there are only zeros
+  runs Run[]
+  data str                                       # a small one: all of it
+  unit i32                                       # compressed in pieces of so many clusters; 0: it is not
+  piece ptr                                      # the last piece
+  piece_at i64
+end
+
+struct Part_                                     # an attribute in a record
+  rec ptr
+  at i32
+end
+
+global ntfs_disks Ntfs[]
+global windows_known = false                     # a Windows was found that knows the letters
+global windows_signs Map<str, str>               # the sign of a partition -> its letter
+global minutes_east = 300                        # the clock of this computer against Greenwich
+const _ROOM = 0x40000
+const _BLOCK_LOW = 0x11D26459964E5B21
+const _BLOCK_HIGH = 0x3B7269C9A000398E
+
+fn _u32(p ptr) i64 = i64(load(p)) & 0xFFFFFFFF
+fn _u48(p ptr) i64 = get64(p) & 0xFFFFFFFFFFFF
+
+# --- the disk ---
+fn _raw(v Ntfs, at i64, to ptr, count i64) bool  # bytes of the partition
+  done = i64(0)
+  while done < count
+    here = at + done
+    if here < v.room_at or here >= v.room_at + v.room_have
+      v.room_at = here / 4096 * 4096
+      size = i64(_ROOM if count > 65536 else 0x8000)
+      size = min(size, v.sectors * v.sector - v.room_at)
+      v.room_have = 0
+      if size <= 0: ret false
+      if v.troubles > 200: ret false             # a dying disk: every try costs seconds
+      if v.io.read(v.io, v.media, v.room_at / v.sector, size, v.room) != 0
+        v.troubles += 1
+        size = min(size, i64(4096))              # only what is needed: the rest may be readable
+        if v.io.read(v.io, v.media, v.room_at / v.sector, size, v.room) != 0: ret false
+      end
+      v.room_have = int(size)
+    end
+    n = min(count - done, v.room_at + v.room_have - here)
+    copy_bytes(to + int(done), v.room + int(here - v.room_at), n)
+    done += n
+  end
+  ret true
+end
+
+fn _read_runs(f NFile, at i64, to ptr, count i64) bool
+  v = f.disk
+  done = i64(0)
+  k = 0
+  while done < count
+    here = (at + done) / v.cluster
+    if k >= len(f.runs): ret false
+    r = f.runs[k]
+    if here < r.from or here >= r.from + r.count
+      k += 1
+      continue
+    end
+    n = min(count - done, (r.from + r.count) * v.cluster - at - done)
+    if r.at < 0: _zeros(to + int(done), n)
+    else: if not _raw(v, r.at * v.cluster + (at + done - r.from * v.cluster), to + int(done), n): ret false
+    done += n
+  end
+  ret true
+end
+
+fn _zeros(p ptr, n i64)
+  clear_bytes(p, n)
+end
+
+# The last two bytes of every 512 were moved to the head, to notice what was written only half.
+fn _mend(p ptr, size, magic) bool
+  if load(p) != magic: ret false
+  at = get16(p + 4)
+  n = get16(p + 6)
+  if at + n * 2 > size or (n - 1) * 512 > size: ret false
+  for i in 1..n
+    end_ = p + (i * 512 - 2)
+    if get16(end_) != get16(p + at): ret false
+    put16(end_, get16(p + at + i * 2))
+  end
+  ret true
+end
+
+fn _record(v Ntfs, n i64) ptr                    # null: there is none
+  p = pixels(v.record)
+  if not _read_runs(v.mft, n * v.record, p, i64(v.record)): ret null
+  if not _mend(p, v.record, 0x454C4946): ret null                   # FILE
+  if get16(p + 22) & 1 == 0: ret null            # free
+  ret p
+end
+
+# --- attributes ---
+fn _is_named(a ptr, name str) bool
+  n = a[9]
+  if n != len(name): ret false
+  for i in n: if get16(a + get16(a + 10) + i * 2) != name[i]: ret false
+  ret true
+end
+
+fn _first(v Ntfs, rec ptr, kind, name str, number) i32               # number: of the attribute, -1 any
+  at = get16(rec + 20)
+  while at + 16 <= v.record
+    what = load(rec + at)
+    size = load(rec + at + 4)
+    if what == -1 or size < 16 or at + size > v.record: break
+    if what == kind and (number < 0 or get16(rec + at + 14) == number)
+      if _is_named(rec + at, name): ret at
+    end
+    at += size
+  end
+  ret -1
+end
+
+fn _parts(v Ntfs, rec ptr, kind, name str) Part_[]                   # a file in many pieces has more than one record
+  out = new Part_[0]
+  at = _first(v, rec, 0x20, "", -1)
+  if at < 0
+    at = _first(v, rec, kind, name, -1)
+    if at >= 0: push(out, Part_(rec, at))
+    ret out
+  end
+  list = _value(v, Part_(rec, at))
+  if list == null: ret out
+  p = 0
+  while p + 26 <= len(list)
+    let e ptr = list
+    e = e + p
+    size = get16(e + 4)
+    if size < 26: break
+    if load(e) == kind and e[6] == len(name)
+      same = true
+      for i in len(name): if get16(e + e[7] + i * 2) != name[i]: same = false
+      if same
+        other = _record(v, _u48(e + 16))
+        if other != null
+          at = _first(v, other, kind, name, get16(e + 24))
+          if at >= 0: push(out, Part_(other, at))
+        end
+      end
+    end
+    p += size
+  end
+  ret out
+end
+
+fn _value(v Ntfs, a Part_) str                   # all of a small attribute
+  p = a.rec + a.at
+  if p[8] == 0: ret _resident(v, a)
+  f = NFile(v, get64(p + 48), get64(p + 56), new Run[0], null, 0, null, -1)
+  _add_runs(f, a)
+  if f.size > 0x400000: ret null
+  room = pixels(int(f.size) + 1)
+  if not _read_runs(f, 0, room, f.size): ret null
+  ret str_from(room, int(f.size))
+end
+
+fn _resident(v Ntfs, a Part_) str
+  p = a.rec + a.at
+  n = load(p + 16)
+  if n < 0 or a.at + get16(p + 20) + n > v.record: ret null
+  ret str_from(p + get16(p + 20), n)
+end
+
+fn _add_runs(f NFile, a Part_)
+  p = a.rec + a.at
+  end_ = load(p + 4)
+  at = get16(p + 32)
+  from = get64(p + 16)
+  place = i64(0)
+  while at < end_
+    head = p[at]
+    if head == 0: break
+    n = head & 15
+    m = head >> 4
+    if at + 1 + n + m > end_: break
+    let count i64 = 0
+    for i in n: count = count | i64(p[at + 1 + i]) << i * 8
+    let step i64 = 0
+    for i in m: step = step | i64(p[at + 1 + n + i]) << i * 8
+    if m > 0 and m < 8: if p[at + n + m] & 128 != 0: step = step - (i64(1) << m * 8)
+    place += step
+    push(f.runs, Run(from, count, place if m > 0 else i64(-1)))
+    from += count
+    at += 1 + n + m
+  end
+end
+
+fn _stream_of(v Ntfs, rec ptr, kind, name str) NFile                 # null: there is none, or nobody can read it
+  parts = _parts(v, rec, kind, name)
+  if len(parts) == 0: ret null
+  p = parts[0].rec + parts[0].at
+  f = NFile(v, 0, 0, new Run[0], null, 0, null, -1)
+  if p[8] == 0
+    f.data = _resident(v, parts[0])
+    if f.data == null: ret null
+    f.size = len(f.data)
+    f.ready = f.size
+    ret f
+  end
+  if get16(p + 12) & 0x4000 != 0: ret null       # encrypted by Windows
+  f.size = get64(p + 48)
+  f.ready = get64(p + 56)
+  if get16(p + 12) & 255 != 0: f.unit = 1 << get16(p + 34)
+  for a in parts: _add_runs(f, a)
+  ret f
+end
+
+# --- compressed pieces (LZNT1) ---
+fn _unpack(from ptr, have, to ptr, room)
+  _zeros(to, i64(room))
+  at = 0
+  out = 0
+  while at + 2 <= have and out < room
+    head = get16(from + at)
+    if head == 0: break
+    end_ = at + 3 + (head & 0xFFF)
+    at += 2
+    if end_ > have: break
+    start = out
+    if head & 0x8000 == 0
+      n = min(end_ - at, room - out)
+      copy_bytes(to + out, from + at, i64(n))
+      at = end_
+      out = start + 4096
+      continue
+    end
+    while at < end_
+      flags = from[at]
+      at += 1
+      for bit in 8
+        if at >= end_ or out >= room: break
+        if flags >> bit & 1 == 0
+          to[out] = from[at]
+          out += 1
+          at += 1
+          continue
+        end
+        if at + 2 > end_: break
+        t = get16(from + at)
+        at += 2
+        far = 12                                 # the further in the piece, the more bits tell how far back
+        i = out - start - 1
+        while i >= 16
+          far -= 1
+          i = i >> 1
+        end
+        back = (t >> far) + 1
+        n = (t & (1 << far) - 1) + 3
+        if back > out - start: ret
+        while n > 0 and out < room
+          to[out] = to[out - back]
+          out += 1
+          n -= 1
+        end
+      end
+    end
+    out = start + 4096
+  end
+end
+
+fn _piece(f NFile, n i64) bool                   # the n-th piece into f.piece
+  if f.piece_at == n: ret true
+  v = f.disk
+  size = f.unit * v.cluster
+  if f.piece == null: f.piece = pixels(size)
+  f.piece_at = -1
+  from = n * f.unit
+  let real i64 = 0                               # so many clusters of it are on the disk, at its beginning
+  for r in f.runs
+    if r.at >= 0: real += max(min(r.from + r.count, from + f.unit) - max(r.from, from), i64(0))
+  end
+  if real == 0: _zeros(f.piece, i64(size))
+  elif real >= f.unit
+    if not _read_runs(f, from * v.cluster, f.piece, i64(size)): ret false
+  else
+    packed = pixels(int(real) * v.cluster)
+    if not _read_runs(f, from * v.cluster, packed, real * v.cluster): ret false
+    _unpack(packed, int(real) * v.cluster, f.piece, size)
+  end
+  f.piece_at = n
+  ret true
+end
+
+fn ntfs_read(f NFile, at i64, to ptr, count i64) i64
+  n = min(count, f.size - at)
+  if n <= 0 or at < 0: ret 0
+  if f.data != null
+    let p ptr = f.data
+    copy_bytes(to, p + int(at), n)
+    ret n
+  end
+  good = max(min(n, f.ready - at), i64(0))
+  if f.unit == 0
+    if good > 0: if not _read_runs(f, at, to, good): ret 0
+  else
+    size = f.unit * f.disk.cluster
+    done = i64(0)
+    while done < good
+      here = at + done
+      if not _piece(f, here / size): ret done
+      k = min(good - done, size - here % size)
+      copy_bytes(to + int(done), f.piece + int(here % size), k)
+      done += k
+    end
+  end
+  if good < n: _zeros(to + int(good), n - good)
+  ret n
+end
+
+# --- folders ---
+fn _letters(p ptr, n) str                        # n letters of 16 bits
+  w = pixels(n * 2 + 2)
+  copy_bytes(w, p, i64(n * 2))
+  put16(w + n * 2, 0)
+  ret from_wide(w)
+end
+
+fn _walk(v Ntfs, f NFile, node ptr, room, block, out NEntry[], depth)
+  at = load(node)
+  end_ = min(load(node + 4), room)
+  while at >= 0 and at + 16 <= end_
+    e = node + at
+    size = get16(e + 8)
+    flags = get16(e + 12)
+    if size < 16 or at + size > end_: break
+    if flags & 1 != 0 and f != null and depth < 12                   # smaller names are in a block of its own
+      b = pixels(block)
+      unit = v.cluster if block >= v.cluster else 512
+      if f.ntfs_read(get64(e + (size - 8)) * unit, b, i64(block)) == block
+        if _mend(b, block, 0x58444E49): _walk(v, f, b + 24, block - 24, block, out, depth + 1)
+      end
+    end
+    if flags & 2 != 0: break
+    k = e + 16
+    if size >= 82 and k[65] != 2                 # not the short name for DOS
+      about = load(k + 56)
+      push(out, NEntry(_letters(k + 66, k[64]), _u48(e), get64(k + 48), about & 0x10000000 != 0, get64(k + 16), about))
+    end
+    at += size
+  end
+end
+
+fn _inside(v Ntfs, record i64) NEntry[]          # null: no folder
+  if v.mft == null: ret null                     # locked
+  list = v.folders.get(record, null)
+  if list != null: ret list
+  rec = _record(v, record)
+  if rec == null: ret null
+  parts = _parts(v, rec, 0x90, "$I30")
+  if len(parts) == 0: ret null
+  root = _resident(v, parts[0])
+  if root == null or len(root) < 32: ret null
+  let p ptr = root
+  block = load(p + 8)
+  if block < 512 or block > 65536: ret null
+  out = new NEntry[0]
+  _walk(v, _stream_of(v, rec, 0xA0, "$I30"), p + 16, len(root) - 16, block, out, 0)
+  if len(v.folders) > 300: v.folders = new Map<i64, NEntry[]>
+  v.folders.set(record, out)
+  ret out
+end
+
+fn ntfs_find(v Ntfs, path str) NEntry
+  e = NEntry("", 5, 0, true, 0, 0)               # the topmost folder
+  for name in split(path, "\\")
+    if name == "": continue
+    list = _inside(v, e.record)
+    if list == null: ret null
+    key = lower(name)
+    let next NEntry = null
+    for x in list
+      if len(x.name) == len(name): if lower(x.name) == key: next = x
+    end
+    if next == null: ret null
+    e = next
+  end
+  ret e
+end
+
+fn ntfs_list(v Ntfs, path str) NEntry[]          # without the files of the system itself
+  e = v.ntfs_find(path)
+  if e == null: ret null
+  if not e.folder: ret null
+  list = _inside(v, e.record)
+  if list == null: ret null
+  ret [x for x in list if x.record >= 24 and (e.record != 5 or x.flags & 6 != 6)] if e.record == 5 else list
+end
+
+fn ntfs_open(v Ntfs, e NEntry) NFile
+  if e == null or v.locked: ret null
+  if e.folder: ret null
+  rec = _record(v, e.record)
+  if rec == null: ret null
+  f = _stream_of(v, rec, 0x80, "")
+  if f == null: ret null
+  if e.flags & 0x400 != 0 and f.size > 0 and len(f.runs) > 0         # the small system files of Windows, packed in another way
+    empty = true
+    for r in f.runs: if r.at >= 0: empty = false
+    if empty: ret null
+  end
+  ret f
+end
+
+fn ntfs_when(t i64) str                          # 2026-12-31 18:20
+  let m i64 = t / 600000000 + minutes_east
+  let day i64 = m / 1440
+  m = m % 1440
+  let y i64 = 1601
+  while true
+    n = 366 if y % 4 == 0 and (y % 100 != 0 or y % 400 == 0) else 365
+    if day < n: break
+    day -= n
+    y += 1
+  end
+  leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+  month = 0
+  while month < 11
+    n = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month]
+    if day < n: break
+    day -= n
+    month += 1
+  end
+  ret f"{y}-{pad_zeros(str(month + 1), 2)}-{pad_zeros(str(day + 1), 2)} {pad_zeros(str(m / 60), 2)}:{pad_zeros(str(m % 60), 2)}"
+end
+
+fn ntfs_left(v Ntfs) i64                         # how much is free: a bit for every cluster
+  if v.left >= 0 or v.locked: ret max(v.left, i64(0))
+  v.left = 0
+  rec = _record(v, 6)
+  if rec == null: ret 0
+  f = _stream_of(v, rec, 0x80, "")
+  if f == null: ret 0
+  b = pixels(0x10000)
+  let used i64 = 0
+  let all_ i64 = v.size / v.cluster
+  let at i64 = 0
+  while at < f.size
+    n = int(f.ntfs_read(at, b, i64(0x10000)))
+    if n <= 0: ret 0
+    for i in n / 4
+      x = load(b + i * 4)
+      if x == 0: continue
+      if x == -1
+        used += 32
+        continue
+      end
+      x = x - (x >> 1 & 0x55555555)
+      x = (x & 0x33333333) + (x >> 2 & 0x33333333)
+      used += ((x + (x >> 4)) & 0x0F0F0F0F) * 0x01010101 >> 24
+    end
+    at += n
+    breathe()
+  end
+  v.left = max(all_ - used, i64(0)) * v.cluster
+  ret v.left
+end
+
+# --- finding them ---
+# Where a partition begins and its sign, from the path that the firmware gives it.
+fn partition_sign(h ptr, sign ptr) i64           # -1: this is no partition
+  p = protocol_of(h, 0x11D26D3F09576E91, 0x3B7269C9A000398E)
+  if p == null: ret -1
+  let begin i64 = -1
+  while p[0] != 0x7F
+    size = get16(p + 2)
+    if size < 4: break
+    if p[0] == 4 and p[1] == 1 and size >= 42
+      begin = get64(p + 8)
+      copy_bytes(sign, p + 24, 16)
+    end
+    p = p + size
+  end
+  ret begin
+end
+
+fn _mount(h ptr) Ntfs
+  p = protocol_of(h, _BLOCK_LOW, _BLOCK_HIGH)
+  if p == null: ret null
+  let io _BlockIo = view(p)
+  m = io.media
+  if m == null: ret null
+  if m[5] == 0 or m[6] == 0: ret null            # nothing in it, or the whole disk
+  v = new Ntfs
+  v.io = io
+  v.media = load(m)
+  v.sector = load(m + 12)
+  v.sectors = get64(m + 24) + 1
+  if v.sector < 512 or v.sector > 4096 or v.sectors < 64: ret null
+  let at i64[1]
+  at[0] = 0xFFFFFFFF                             # below 4 GB, where every disk can write
+  if boot().take_pages(1, 2, i64(_ROOM / 4096), addr(at)) != 0: ret null
+  v.room = pointer(at[0])
+  v.room_at = -1
+  v.sign = pixels(16)
+  v.begin = partition_sign(h, v.sign)
+  v.folders = new Map<i64, NEntry[]>
+  v.left = -1
+  v.letter = ""
+  v.label = ""
+  let b bytes[512]
+  good = v.io.read(v.io, v.media, 0, i64(4096), v.room) == 0
+  if good: copy_bytes(b, v.room, 512)
+  if good and get64(b + 3) == 0x2D53462D4556462D                     # -FVE-FS-
+    v.locked = true
+    v.size = v.sectors * v.sector
+    v.left = 0
+    ret v
+  end
+  if not good or get64(b + 3) != 0x202020205346544E                  # NTFS
+    boot().free_pages(at[0], i64(_ROOM / 4096))
+    ret null
+  end
+  bytes_ = get16(b + 11)
+  n = b[13]
+  v.cluster = bytes_ * (n if n <= 128 else 1 << 256 - n)
+  v.size = get64(b + 40) * bytes_
+  n = b[64]
+  v.record = n * v.cluster if n < 128 else 1 << 256 - n
+  if v.cluster < 512 or v.cluster > 0x200000 or v.record < 512 or v.record > 65536: ret null
+  # The table describes itself. Its first record is enough to read the others.
+  v.mft = NFile(v, 0, 0, [Run(0, i64(1048576), get64(b + 48))], null, 0, null, -1)
+  rec = _record(v, 0)
+  if rec == null: ret null
+  at_ = _first(v, rec, 0x80, "", -1)
+  if at_ < 0: ret null
+  some = NFile(v, get64(rec + at_ + 48), get64(rec + at_ + 48), new Run[0], null, 0, null, -1)
+  _add_runs(some, Part_(rec, at_))
+  v.mft = some
+  if _first(v, rec, 0x20, "", -1) >= 0
+    f = _stream_of(v, rec, 0x80, "")
+    if f != null: v.mft = f
+  end
+  rec = _record(v, 3)
+  if rec != null
+    at_ = _first(v, rec, 0x60, "", -1)
+    if at_ >= 0
+      name = _resident(v, Part_(rec, at_))
+      if name != null
+        let w ptr = name
+        v.label = _letters(w, len(name) / 2)
+      end
+    end
+  end
+  ret v
+end
+
+fn start_ntfs()
+  ntfs_disks = new Ntfs[0]
+  windows_signs = new Map<str, str>
+  # A firmware in a hurry has started only the disk it began from.
+  for h in handles_of(0x4CA568B84CF5B200, 0x9A02503F3EB2EC9E)
+    p = protocol_of(h, 0x4CA568B84CF5B200, 0x9A02503F3EB2EC9E)
+    if p == null: continue
+    let read fn(ptr, i32, i32, i64, ptr) i64 = view(pointer(get64(p + 48)))
+    let class bytes[8]
+    if read(p, 2, 8, 1, class) == 0 and class[3] == 1: boot().connect(h, null, null, 1)
+  end
+  for h in handles_of(_BLOCK_LOW, _BLOCK_HIGH)
+    v = _mount(h)
+    if v != null: push(ntfs_disks, v)
+  end
+  for v in ntfs_disks: if not v.locked and not windows_known: _ask_windows(v)
+  for v in ntfs_disks: v.letter = letter_of_sign(v.sign, v.begin, v.sector)
+end
+
+# --- the letters, from the registry of Windows ---
+fn sign_text(p ptr, n) str
+  s = ""
+  for i in n: s += hex64(i64(p[i]) | 256)[1:]
+  ret s
+end
+
+fn letter_of_sign(sign ptr, begin i64, sector) str
+  s = windows_signs.get(sign_text(sign, 16), "")
+  if s != "": ret s
+  let old bytes[12]                              # partitions of the old kind: the number of the disk, and where it begins
+  copy_bytes(old, sign, 4)
+  put64(old + 4, begin * sector)
+  ret windows_signs.get(sign_text(old, 12), "")
+end
+
+fn _cell(f NFile, at i64, n) ptr                 # of the registry; null if there is none
+  if at <= 0 or at >= f.size: ret null
+  p = pixels(n)
+  if f.ntfs_read(4096 + at, p, i64(n)) < 4: ret null
+  ret p
+end
+
+fn _key_in(f NFile, key i64, name str) i64       # the key `name` in this one; 0 if it is not there
+  k = _cell(f, key, 80)
+  if k == null: ret 0
+  if get16(k + 4) != 0x6B6E or load(k + 24) <= 0: ret 0
+  ret _key_of_list(f, _u32(k + 32), name, 0)
+end
+
+fn _key_of_list(f NFile, list i64, name str, depth) i64
+  p = _cell(f, list, 8)
+  if p == null or depth > 3: ret 0
+  kind = get16(p + 4)
+  n = get16(p + 6)
+  size = 8 if kind == 0x666C or kind == 0x686C else 4
+  p = _cell(f, list, 8 + n * size)
+  for i in n
+    at = _u32(p + 8 + i * size)
+    if kind == 0x6972
+      got = _key_of_list(f, at, name, depth + 1)
+      if got != 0: ret got
+      continue
+    end
+    k = _cell(f, at, 80 + 256)
+    if k == null: continue
+    if get16(k + 76) == len(name) and lower(str_from(k + 80, min(get16(k + 76), 250))) == lower(name): ret at
+  end
+  ret 0
+end
+
+fn _values_of(f NFile, key i64, each fn(NFile, str, ptr, i32))       # each(f, name, data, size)
+  k = _cell(f, key, 80)
+  if k == null: ret
+  n = load(k + 40)
+  if n <= 0 or n > 2000: ret
+  list = _cell(f, _u32(k + 44), 4 + n * 4)
+  if list == null: ret
+  for i in n
+    p = _cell(f, _u32(list + 4 + i * 4), 24 + 256)
+    if p == null: continue
+    if get16(p + 4) != 0x6B76: continue
+    size = load(p + 8)
+    name = str_from(p + 24, min(get16(p + 6), 250))
+    if size < 0: each(f, name, p + 12, size & 0x7FFFFFFF)
+    elif size < 4096
+      data = _cell(f, _u32(p + 12), 4 + size)
+      if data != null: each(f, name, data + 4, size)
+    end
+  end
+end
+
+fn _ask_windows(v Ntfs)
+  f = v.ntfs_open(v.ntfs_find("\\Windows\\System32\\config\\SYSTEM"))
+  if f == null: ret
+  head = pixels(64)
+  if f.ntfs_read(0, head, i64(64)) != 64: ret
+  if load(head) != 0x66676572: ret               # regf
+  root = _u32(head + 36)
+  key = _key_in(f, root, "MountedDevices")
+  if key == 0: ret
+  _values_of(f, key, _mounted)
+  windows_known = len(windows_signs) > 0
+  key = _key_in(f, _key_in(f, _key_in(f, root, "ControlSet001"), "Control"), "TimeZoneInformation")
+  if key != 0: _values_of(f, key, _zone_value)
+end
+
+fn _mounted(f NFile, name str, data ptr, size)
+  if not starts(name, "\\DosDevices\\") or len(name) != 14: ret
+  letter = upper(name[12:13])
+  if size == 24 and get64(data) == 0x3A44493A4F494D44: windows_signs.set(sign_text(data + 8, 16), letter)                 # DMIO:ID:
+  elif size == 12: windows_signs.set(sign_text(data, 12), letter)
+end
+
+fn _zone_value(f NFile, name str, data ptr, size)
+  if name == "ActiveTimeBias" and size == 4: if abs(load(data)) <= 900: minutes_east = -load(data)
+end

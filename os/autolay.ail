@@ -1,0 +1,709 @@
+# Auto Layout: NSLayoutConstraint, anchors, the visual format, layout guides and UIStackView, with the solver of solve.ail.
+# Views with translatesAutoresizingMaskIntoConstraints = NO (v.free) get their places from the nearest view above them that has a frame.
+use "std/text" "std/map" "std/math" "cpu" "gfx" "arm" "objc" "found" "foundmore" "uibase" "uikit" "uiparts" "uimore" "solve"
+
+struct ULimit                                    # a.at1 how b.at2 * k + c
+  o Obj
+  a UView
+  at1 i32
+  how i32
+  b UView
+  at2 i32
+  k f64
+  c f64
+  weight f64
+  home UView
+end
+struct ULay
+  k Phone
+  s Solver
+  root UView
+  wide i32                                       # variables of the size of the root, 0: it is known
+  high i32
+  list UView[]
+  inner Map<i32, i32>                            # scroll views: the size of what is inside
+end
+struct UTerm
+  xs i32[]
+  ks f64[]
+  c f64
+end
+const G_SAFE = 1                                 # guides (v.mode)
+const G_GAPS = 2
+const G_INNER = 4
+const G_FRAME = 5
+const G_TOP = 6
+const G_BOTTOM = 7
+
+fn _limit_ptr(l ULimit) ptr = l
+fn _limit_of(o Obj) ULimit
+  if o == null: ret null
+  if o.own == null: ret null
+  let l ULimit = view(o.own)
+  ret l
+end
+fn _collect(v UView, list UView[])
+  if v.guides != null: for g in v.guides: if g.mode == 0: push(list, g)
+  for x in v.kids
+    if x.free
+      push(list, x)
+      _collect(x, list)
+    end
+  end
+end
+
+fn _term(e UTerm, x, k f64)
+  push(e.xs, x)
+  push(e.ks, k)
+end
+fn _start(q ULay, e UTerm, v UView, axis, k f64) # the first edge, from the corner of the root
+  w = v
+  while w != null and w != q.root
+    if w.base != 0: _term(e, w.base + axis, k)
+    else: e.c += box_of(w)[axis] * k
+    w = w.up
+    if w != null and v.kind != GUIDE or w != null and w != v.up: e.c -= (w.bx if axis == 0 else w.by) * k
+  end
+end
+fn _size(q ULay, e UTerm, v UView, axis, k f64)
+  if v == q.root
+    n = q.wide if axis == 0 else q.high
+    if n != 0: _term(e, n, k)
+    else: e.c += (v.w if axis == 0 else v.h) * k
+  elif v.base != 0: _term(e, v.base + 2 + axis, k)
+  else: e.c += (v.w if axis == 0 else v.h) * k
+end
+fn _inner_size(q ULay, v UView, axis) i32
+  n = q.inner.get(v.number, 0)
+  if n == 0
+    n = q.s.variable()
+    q.s.variable()
+    q.inner.set(v.number, n)
+  end
+  ret n + axis
+end
+fn _attribute(q ULay, e UTerm, v_ UView, at_, k f64, other UView)
+  at = at_
+  v = v_
+  if at >= 13 and at <= 20                       # inside of the margins
+    side = [1, 2, 3, 4, 1, 2, 9, 10][at - 13]
+    if side == 1: e.c += v.gaps[1] * k
+    if side == 2: e.c -= v.gaps[3] * k
+    if side == 3: e.c += v.gaps[0] * k
+    if side == 4: e.c -= v.gaps[2] * k
+    at = side
+  end
+  if at == 5: at = 1
+  if at == 6: at = 2
+  axis = 0 if at == 1 or at == 2 or at == 7 or at == 9 else 1
+  before = 0.0
+  after = 0.0
+  inner = false
+  if v.kind == GUIDE and v.mode != 0
+    how = v.mode
+    v = v.up
+    s = safe_of(q.k, v) if how == G_SAFE or how == G_TOP or how == G_BOTTOM else [0.0, 0.0, 0.0, 0.0]
+    if how == G_GAPS: s = v.gaps
+    before = s[1] if axis == 0 else s[0]
+    after = s[3] if axis == 0 else s[2]
+    inner = how == G_INNER
+    if how == G_TOP or how == G_BOTTOM           # only the strip above or below
+      _start(q, e, v, axis, k)
+      if how == G_TOP
+        if at == 4: e.c += before * k
+      else
+        _size(q, e, v, axis, k)
+        if at == 3: e.c -= after * k
+      end
+      ret
+    end
+  elif v.roll != null and other != null and other != v and at != 7 and at != 8: inner = below(other, v)
+  if at == 11 or at == 12                        # where the letters stand
+    base = _letters_at(q.k, v)
+    if v.kind == LABEL and at == 12
+      _start(q, e, v, 1, k)
+      e.c += base * k
+    elif v.kind == LABEL
+      _start(q, e, v, 1, k)
+      _size(q, e, v, 1, k)
+      f = font_for(v.size, v.looks & 1 != 0, false)
+      e.c -= float(text_high(f) - text_ascent(f)) * k
+    else
+      _start(q, e, v, 1, k)
+      _size(q, e, v, 1, k / 2.0)
+      e.c += base * k
+    end
+    ret
+  end
+  part = 0.0 if at == 1 or at == 3 else 0.5 if at == 9 or at == 10 else 1.0
+  if at != 7 and at != 8
+    _start(q, e, v, axis, k)
+    e.c += (before * (1.0 - part) - after * part) * k
+    if inner: e.c -= (v.bx if axis == 0 else v.by) * k
+  else: e.c -= (before + after) * k
+  if part > 0.0
+    if inner: _term(e, _inner_size(q, v, axis), k * part)
+    else: _size(q, e, v, axis, k * part)
+  end
+end
+fn _letters_at(k Phone, v UView) f64
+  f = font_for(v.size, v.looks & 1 != 0, false)
+  if v.kind == LABEL: ret float(text_ascent(f))
+  if v.words != null: f = font_for(v.words.size, v.words.looks & 1 != 0, false)
+  ret float(text_ascent(f)) - float(text_high(f)) / 2.0
+end
+fn _tie(q ULay, a UView, at1, how, b UView, at2, k f64, c f64, weight f64)
+  e = UTerm(new i32[0], new f64[0], -c)
+  _attribute(q, e, a, at1, 1.0, b)
+  if b != null and at2 != 0: _attribute(q, e, b, at2, -k, a)
+  if len(e.xs) == 0: ret
+  if not q.s.must(e.xs, e.ks, e.c, how, weight): tell(q.k, "some constraints go against each other")
+end
+
+fn _stack(q ULay, v UView)                       # UIStackView: value its spacing, lines the axis, align, mode how it shares
+  row = [x for x in v.row if not x.hidden and x.up == v] if v.row != null else new UView[0]
+  if len(row) == 0: ret
+  down = v.lines == 1
+  let inside_ bool = v.multi
+  a = 3 if down else 1                           # begin, end, size, middle along; then across
+  b = 4 if down else 2
+  c = 8 if down else 7
+  a2 = 1 if down else 3
+  b2 = 2 if down else 4
+  m2 = 9 if down else 10
+  va = a + 12 if inside_ else a
+  vb = b + 12 if inside_ else b
+  va2 = a2 + 12 if inside_ else a2
+  vb2 = b2 + 12 if inside_ else b2
+  vm2 = (19 if down else 20) if inside_ else m2
+  share = v.mode
+  _tie(q, row[0], a, EQUAL, v, va, 1.0, 0.0, 1000.0)
+  _tie(q, row[len(row) - 1], b, EQUAL, v, vb, 1.0, 0.0, 1000.0)
+  g = q.s.variable() if share >= 3 else 0
+  if g != 0: q.s.must([g], [1.0], -v.value, AT_LEAST, 1000.0 if share == 3 else 10.0)
+  for i in len(row) - 1
+    gap = kept_real(row[i].o, "gap after", v.value)
+    if share == 3 or share == 4
+      e = UTerm(new i32[0], new f64[0], 0.0)
+      _attribute(q, e, row[i + 1], a if share == 3 else 10 if down else 9, 1.0, null)
+      _attribute(q, e, row[i], b if share == 3 else 10 if down else 9, -1.0, null)
+      _term(e, g, -1.0)
+      q.s.must(e.xs, e.ks, e.c, EQUAL, 1000.0)
+      if share == 4: _tie(q, row[i + 1], a, AT_LEAST, row[i], b, 1.0, gap, 1000.0)
+    else: _tie(q, row[i + 1], a, EQUAL, row[i], b, 1.0, gap, 1000.0)
+    if share == 1: _tie(q, row[i + 1], c, EQUAL, row[0], c, 1.0, 0.0, 1000.0)
+    if share == 2
+      w1 = _wish_of(q.k, row[0])[1 if down else 0]
+      w2 = _wish_of(q.k, row[i + 1])[1 if down else 0]
+      if w1 > 0.0 and w2 > 0.0: _tie(q, row[i + 1], c, EQUAL, row[0], c, w2 / w1, 0.0, 999.0)
+    end
+  end
+  for x in row
+    if v.align == 0 or v.align == 1: _tie(q, x, a2, EQUAL, v, va2, 1.0, 0.0, 1000.0)
+    if v.align == 0 or v.align == 4: _tie(q, x, b2, EQUAL, v, vb2, 1.0, 0.0, 1000.0)
+    if v.align == 3: _tie(q, x, m2, EQUAL, v, vm2, 1.0, 0.0, 1000.0)
+    if v.align != 0
+      _tie(q, x, a2, AT_LEAST, v, va2, 1.0, 0.0, 1000.0)
+      _tie(q, x, b2, AT_MOST, v, vb2, 1.0, 0.0, 1000.0)
+      if (v.align == 2 or v.align == 5) and x != row[0]: _tie(q, x, 12, EQUAL, row[0], 12, 1.0, 0.0, 1000.0)
+    end
+  end
+  if v.base != 0 or v == q.root and (q.high if not down else q.wide) != 0: _tie(q, v, 7 if down else 8, EQUAL, null, 0, 0.0, 0.0, 20.0)
+end
+fn _wish_of(k Phone, v UView) f64[]              # its own size; -1: none
+  if v.wish != null: ret v.wish
+  if v.o == null or v.kind == GUIDE: ret [-1.0, -1.0]
+  if has(k, id(v), "intrinsicContentSize")
+    send(k, id(v), "intrinsicContentSize")
+    v.wish = [k.rd[0], k.rd[1]]
+  else: v.wish = own_size(k, v, 0.0)
+  ret v.wish
+end
+fn _own_places(q ULay, v UView)
+  s = q.s
+  s.must([v.base + 2], [1.0], 0.0, AT_LEAST, 1000.0)
+  s.must([v.base + 3], [1.0], 0.0, AT_LEAST, 1000.0)
+  z = _wish_of(q.k, v)
+  for i in 2
+    if z[i] < 0.0: continue
+    s.must([v.base + 2 + i], [1.0], -z[i], AT_MOST, v.hug[i])
+    s.must([v.base + 2 + i], [1.0], -z[i], AT_LEAST, v.firm[i])
+  end
+end
+fn _limits_into(q ULay, v UView)
+  if v.limits != null
+    for l in v.limits
+      if l.a == null: continue
+      if not below(l.a, q.root) or l.b != null and not below(l.b, q.root): continue
+      if l.a.free or l.a == q.root or l.a.kind == GUIDE or l.b != null: _tie(q, l.a, l.at1, l.how, l.b, l.at2, l.k, l.c, l.weight)
+    end
+  end
+  if v.kind == STACK: _stack(q, v)
+end
+
+# Places everything inside of the root that is placed by constraints. ask: only how big the root would like to be, [w, h, how strongly].
+fn solve_inside(k Phone, root UView, ask f64[] = null) f64[]
+  list = new UView[0]
+  _collect(root, list)
+  if len(list) == 0 and (root.kind != STACK or ask == null): ret null
+  out = null
+  for turn in 3
+    q = ULay(k, new_solver(), root, 0, 0, list, new Map<i32, i32>)
+    if ask != null
+      q.wide = q.s.variable()
+      q.high = q.s.variable()
+      q.s.must([q.wide], [1.0], 0.0, AT_LEAST, 1000.0)
+      q.s.must([q.high], [1.0], 0.0, AT_LEAST, 1000.0)
+      q.s.must([q.wide], [1.0], -ask[0], EQUAL, ask[2])
+      q.s.must([q.high], [1.0], -ask[1], EQUAL, ask[3])
+    end
+    for v in list
+      v.base = q.s.variable()
+      for i in 3: q.s.variable()
+    end
+    _limits_into(q, root)
+    for v in list
+      _own_places(q, v)
+      _limits_into(q, v)
+    end
+    for v in list                                # nothing says where: at the beginning
+      q.s.must([v.base], [1.0], 0.0, EQUAL, 1.0)
+      q.s.must([v.base + 1], [1.0], 0.0, EQUAL, 1.0)
+    end
+    more = false
+    for v in list                                # texts in several lines: their height depends on the width that came out
+      if v.kind == LABEL and v.lines != 1
+        w = q.s.value_of(v.base + 2)
+        if v.seen != w or v.wish == null
+          h = own_size(k, v, max(w, 1.0))[1]
+          v.seen = w
+          if v.wish == null: v.wish = own_size(k, v, 0.0)
+          if abs(h - v.wish[1]) > 0.5
+            v.wish = [v.wish[0], h]
+            more = true
+          end
+        end
+      end
+    end
+    if not more or turn == 2
+      if ask != null: out = [q.s.value_of(q.wide), q.s.value_of(q.high)]
+      else: _take_places(k, q)
+    end
+    for v in list: v.base = 0
+    if not more: break
+  end
+  ret out
+end
+fn _take_places(k Phone, q ULay)
+  all = new (f64[])[0]
+  for v in q.list
+    x = q.s.value_of(v.base)
+    y = q.s.value_of(v.base + 1)
+    x1 = floor(x + 0.5)
+    y1 = floor(y + 0.5)
+    push(all, [x1, y1, floor(x + q.s.value_of(v.base + 2) + 0.5) - x1, floor(y + q.s.value_of(v.base + 3) + 0.5) - y1])
+  end
+  for v in [q.root] + q.list
+    n = q.inner.get(v.number, 0)
+    if n != 0 and v.roll != null: set_content(k, v, floor(q.s.value_of(n) + 0.5), floor(q.s.value_of(n + 1) + 0.5))
+  end
+  for i, v in q.list
+    b = all[i]
+    if v.kind == GUIDE
+      v.w = b[2]
+      v.h = b[3]
+      v.cx = b[0] + b[2] / 2.0
+      v.cy = b[1] + b[3] / 2.0
+    else: give_box(k, v, b[0], b[1], b[2], b[3])
+  end
+end
+fn fit_inside(k Phone, v UView, w f64, h f64, wide_ f64, high_ f64) f64[]                # systemLayoutSizeFittingSize
+  r = solve_inside(k, v, [w, h, max(wide_, 1.0), max(high_, 1.0)])
+  if r != null: ret [ceil(r[0] - 0.01), ceil(r[1] - 0.01)]
+  z = _wish_of(k, v)
+  ret [z[0] if z[0] >= 0.0 else v.w, z[1] if z[1] >= 0.0 else v.h]
+end
+
+# --- constraints ---
+fn _new_limit(k Phone, a UView, at1, how, b UView, at2, m f64, c f64) Obj
+  o = make(k, "NSLayoutConstraint")
+  o.own = _limit_ptr(ULimit(o, a, at1, how, b, at2, m, c, 1000.0, null))
+  ret o
+end
+fn _together(a UView, b UView) UView             # the nearest view above both
+  x = a.up if a.kind == GUIDE else a
+  while x != null
+    if below(b, x): ret x
+    x = x.up
+  end
+  ret null
+end
+fn _turn_on(k Phone, l ULimit, home_ UView)
+  if l.home != null or l.a == null: ret
+  home = home_
+  if home == null: home = l.a.up if l.b == null and l.a.kind == GUIDE else l.a if l.b == null else _together(l.a, l.b)
+  if home == null
+    raise(k, "NSGenericException", "Unable to activate constraint with anchors because they have no common ancestor.")
+    ret
+  end
+  l.home = home
+  if home.limits == null: home.limits = new ULimit[0]
+  hold(k, l.o.at)
+  push(home.limits, l)
+  _again_around(k, l)
+end
+fn _again_around(k Phone, l ULimit)
+  again(k, l.home)
+  if l.a != null: again(k, l.a.up if l.a.kind == GUIDE else l.a)
+  if l.b != null: again(k, l.b.up if l.b.kind == GUIDE else l.b)
+end
+fn _turn_off(k Phone, l ULimit)
+  h = l.home
+  if h == null: ret
+  _again_around(k, l)
+  l.home = null
+  h.limits = [x for x in h.limits if x != l]
+  drop(k, l.o.at)
+end
+fn cut_limits(k Phone, w UView, v UView)         # v leaves the tree: what ties it to w goes
+  if w.limits == null: ret
+  for l in w.limits[:]: if below(l.a, v) or below(l.b, v) and l.b != null: _turn_off(k, l)
+end
+fn end_limits(k Phone, v UView)
+  if v.limits == null: ret
+  l = v.limits
+  v.limits = null
+  for x in l
+    x.home = null
+    drop(k, x.o.at)
+  end
+end
+fn _limit(k Phone, o Obj, s str) i64
+  l = _limit_of(o)
+  if l == null: ret quiet(k, o, s)
+  switch s
+    case "constant": ret real(k, l.c)
+    case "setConstant:"
+      if l.c != pd(k, 0)
+        l.c = pd(k, 0)
+        if l.home != null: _again_around(k, l)
+      end
+    case "priority": ret back_single(k, l.weight)
+    case "setPriority:"
+      l.weight = single(k, 0)
+      if l.home != null: _again_around(k, l)
+    case "multiplier": ret real(k, l.k)
+    case "isActive": ret yes(l.home != null)
+    case "setActive:"
+      if arg(k, 0) & 255 != 0: _turn_on(k, l, null)
+      else: _turn_off(k, l)
+    case "firstItem": ret id(l.a)
+    case "secondItem": ret id(l.b)
+    case "firstAttribute": ret l.at1
+    case "secondAttribute": ret l.at2
+    case "relation": ret l.how
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+fn _limit_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:": ret give(k, _new_limit(k, v_of(k, arg(k, 0)), int(arg(k, 1)), int(arg(k, 2)), v_of(k, arg(k, 3)), int(arg(k, 4)), pd(k, 0), pd(k, 1)))
+    case "activateConstraints:": for x in items(k, arg(k, 0)): _turn_on(k, _limit_of(obj_of(k, x)), null)
+    case "deactivateConstraints:": for x in items(k, arg(k, 0)): _turn_off(k, _limit_of(obj_of(k, x)))
+    case "constraintsWithVisualFormat:options:metrics:views:": ret _by_picture(k, sarg(k, 0), arg(k, 1), oarg(k, 2), oarg(k, 3))
+    else: ret miss(k)
+  end
+  ret 0
+end
+
+# --- anchors: own the view, kind the attribute ---
+fn _view_ptr(v UView) ptr = v
+fn anchor_id(k Phone, v UView, at) i64
+  o = make(k, "NSLayoutXAxisAnchor" if at == 1 or at == 2 or at == 5 or at == 6 or at == 9 else "NSLayoutDimension" if at == 7 or at == 8 else "NSLayoutYAxisAnchor")
+  o.own = _view_ptr(v)
+  o.kind = at
+  ret give(k, o)
+end
+fn _anchor(k Phone, o Obj, s str) i64
+  let v UView = view(o.own)
+  if starts(s, "constraint")
+    how = AT_LEAST if find(s, "GreaterThan") >= 0 else AT_MOST if find(s, "LessThan") >= 0 else EQUAL
+    if ends(s, "ToConstant:"): ret give(k, _new_limit(k, v, o.kind, how, null, 0, 0.0, pd(k, 0)))
+    q = oarg(k, 0)
+    if q == null
+      raise(k, "NSInvalidArgumentException", "an anchor is nil")
+      ret 0
+    end
+    let w UView = view(q.own)
+    m = pd(k, 0) if find(s, "multiplier:") >= 0 else 1.0
+    c = 0.0
+    if find(s, "constant:") >= 0: c = pd(k, 1) if find(s, "multiplier:") >= 0 else pd(k, 0)
+    if find(s, "SystemSpacing") >= 0
+      c = 8.0 * pd(k, 0)
+      m = 1.0
+    end
+    ret give(k, _new_limit(k, v, o.kind, how, w, q.kind, m, c))
+  end
+  if s == "anchorWithOffsetToAnchor:": ret o.at
+  ret miss(k)
+end
+
+# --- the visual format: "H:|-20-[a(>=100@750)]-[b(==a)]-|" ---
+fn _figure(k Phone, s str, metrics Obj) f64
+  t = trim(s)
+  if t == "": ret 0.0
+  if t[0] >= '0' and t[0] <= '9' or t[0] == '-' or t[0] == '.': ret real_in(t)
+  o = obj_of(k, text_get(k, metrics, t)) if metrics != null else null
+  if o == null: tell(k, "no metric " + t + " for the visual format")
+  ret real_of(o) if o != null else 0.0
+end
+fn _wish(k Phone, w_ str, a UView, at1, b UView, at2, turned_ bool, metrics Obj, views Obj, out i64[])     # one ">=20@750"
+  w = trim(w_)
+  weight = 1000.0
+  at = find(w, "@")
+  if at >= 0
+    weight = _figure(k, w[at + 1:], metrics)
+    w = w[:at]
+  end
+  how = EQUAL
+  if starts(w, ">="): how = AT_LEAST
+  if starts(w, "<="): how = AT_MOST
+  if starts(w, ">=") or starts(w, "<=") or starts(w, "=="): w = w[2:]
+  other = v_of(k, text_get(k, views, w)) if b == null else null
+  if other != null: o = _new_limit(k, a, at1, how, other, at1, 1.0, 0.0)
+  elif b == null: o = _new_limit(k, a, at1, how, null, 0, 0.0, _figure(k, w, metrics))
+  else: o = _new_limit(k, a, at1, how, b, at2, 1.0, _figure(k, w, metrics))
+  _limit_of(o).weight = weight
+  push(out, give(k, o))
+end
+fn _by_picture(k Phone, s_ str, options i64, metrics Obj, views Obj) i64
+  s = replace(s_, " ", "")
+  down = starts(s, "V:")
+  if starts(s, "V:") or starts(s, "H:"): s = s[2:]
+  a1 = 3 if down else 5
+  a2 = 4 if down else 6
+  size = 8 if down else 7
+  out = new i64[0]
+  before = null                                  # the view on the left, or what is above all
+  edge_ = false
+  gap = "0"
+  i = 0
+  first = null
+  for x in views.table.values: if v_of(k, x) != null: first = v_of(k, x)
+  above_ = first.up if first != null else null
+  names = new UView[0]
+  while i < len(s)
+    c = s[i]
+    if c == '|'
+      if before == null and not edge_
+        edge_ = true
+        i += 1
+        if i < len(s): if s[i] == '[': gap = "0"
+      else
+        if before != null and above_ != null: _wish_between(k, above_, a2, before, a2, "20" if gap == "" else gap, metrics, out)
+        i += 1
+      end
+    elif c == '-'
+      j = i + 1
+      if s[j] == '(' or s[j] != '[' and s[j] != '|'
+        e = j
+        if s[j] == '('
+          while e < len(s) and s[e] != ')': e += 1
+          gap = s[j + 1:e]
+          e += 1
+        else
+          while e < len(s) and s[e] != '-': e += 1
+          gap = s[j:e]
+        end
+        i = e + 1
+      else
+        gap = ""
+        i = j
+      end
+    elif c == '['
+      e = i
+      while e < len(s) and s[e] != ']': e += 1
+      t = s[i + 1:e]
+      name = t[:find(t, "(")] if find(t, "(") >= 0 else t
+      v = v_of(k, text_get(k, views, name))
+      if v == null
+        raise(k, "NSInvalidArgumentException", "Unable to parse constraint format: " + name + " is not a key in the views dictionary.")
+        ret 0
+      end
+      if find(t, "(") >= 0: for w in split(t[find(t, "(") + 1:len(t) - 1], ","): _wish(k, w, v, size, null, 0, false, metrics, views, out)
+      if before != null: for w in split("8" if gap == "" else gap, ","): _wish(k, w, v, a1, before, a2, false, metrics, views, out)
+      elif edge_ and above_ != null: for w in split("20" if gap == "" else gap, ","): _wish(k, w, v, a1, v.up if v.up != null else above_, a1, false, metrics, views, out)
+      before = v
+      push(names, v)
+      gap = "0"
+      i = e + 1
+    else: i += 1
+  end
+  for bit, at in [0, 1, 2, 3, 4, 5, 6, 0, 0, 9, 10, 11]
+    if at != 0 and options >> bit & 1 == 1: for n in 1..len(names): push(out, give(k, _new_limit(k, names[n], at, EQUAL, names[0], at, 1.0, 0.0)))
+  end
+  ret list_id(k, out)
+end
+fn _wish_between(k Phone, a UView, at1, b UView, at2, gap str, metrics Obj, out i64[])
+  for w in split(gap, ","): _wish(k, w, a, at1, b, at2, false, metrics, null, out)
+end
+
+# --- what a view says about all this ---
+fn guide_of(k Phone, v UView, mode) UView        # one of each kind
+  if v.guides == null: v.guides = new UView[0]
+  for g in v.guides: if g.mode == mode: ret g
+  o = make(k, "UILayoutGuide")
+  g = view_at(k, o)
+  g.mode = mode
+  g.up = v
+  push(v.guides, g)
+  ret g
+end
+fn _anchor_named(s str) i32
+  switch s
+    case "leadingAnchor": ret 5
+    case "trailingAnchor": ret 6
+    case "leftAnchor": ret 1
+    case "rightAnchor": ret 2
+    case "topAnchor": ret 3
+    case "bottomAnchor": ret 4
+    case "widthAnchor": ret 7
+    case "heightAnchor": ret 8
+    case "centerXAnchor": ret 9
+    case "centerYAnchor": ret 10
+    case "lastBaselineAnchor": ret 11
+    case "firstBaselineAnchor": ret 12
+  end
+  ret 0
+end
+fn limits_of_view(k Phone, v UView, s str) i64
+  n = _anchor_named(s)
+  if n != 0: ret anchor_id(k, v, n)
+  switch s
+    case "translatesAutoresizingMaskIntoConstraints": ret yes(not v.free)
+    case "setTranslatesAutoresizingMaskIntoConstraints:"
+      let free bool = arg(k, 0) & 255 == 0
+      if v.free != free
+        v.free = free
+        need(k, v)
+        if v.up != null: again(k, v.up)
+      end
+    case "addConstraint:": _turn_on(k, _limit_of(oarg(k, 0)), v)
+    case "addConstraints:": for x in items(k, arg(k, 0)): _turn_on(k, _limit_of(obj_of(k, x)), v)
+    case "removeConstraint:": if oarg(k, 0) != null: _turn_off(k, _limit_of(oarg(k, 0)))
+    case "removeConstraints:": for x in items(k, arg(k, 0)): _turn_off(k, _limit_of(obj_of(k, x)))
+    case "constraints": ret list_id(k, [l.o.at for l in v.limits] if v.limits != null else new i64[0])
+    case "setContentHuggingPriority:forAxis:"
+      v.hug = [v.hug[0], v.hug[1]]
+      v.hug[int(arg(k, 0)) & 1] = single(k, 0)
+      again(k, v)
+    case "setContentCompressionResistancePriority:forAxis:"
+      v.firm = [v.firm[0], v.firm[1]]
+      v.firm[int(arg(k, 0)) & 1] = single(k, 0)
+      again(k, v)
+    case "contentHuggingPriorityForAxis:": ret back_single(k, v.hug[int(arg(k, 0)) & 1])
+    case "contentCompressionResistancePriorityForAxis:": ret back_single(k, v.firm[int(arg(k, 0)) & 1])
+    case "safeAreaLayoutGuide": ret id(guide_of(k, v, G_SAFE))
+    case "layoutMarginsGuide", "readableContentGuide": ret id(guide_of(k, v, G_GAPS))
+    case "contentLayoutGuide": ret id(guide_of(k, v, G_INNER))
+    case "frameLayoutGuide": ret id(guide_of(k, v, G_FRAME))
+    case "addLayoutGuide:"
+      g = v_of(k, arg(k, 0))
+      if g == null: ret 0
+      if v.guides == null: v.guides = new UView[0]
+      hold(k, id(g))
+      push(v.guides, g)
+      g.up = v
+      g.free = true
+    case "removeLayoutGuide:"
+      g = v_of(k, arg(k, 0))
+      if g != null and v.guides != null: v.guides = [x for x in v.guides if x != g]
+    case "layoutGuides": ret list_id(k, [id(g) for g in v.guides if g.mode == 0] if v.guides != null else new i64[0])
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _guide(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  n = _anchor_named(s)
+  if n != 0: ret anchor_id(k, v, n)
+  switch s
+    case "init": ret o.at
+    case "owningView": ret id(v.up)
+    case "layoutFrame"
+      if v.mode == G_SAFE or v.mode == G_GAPS
+        z = safe_of(k, v.up) if v.mode == G_SAFE else v.up.gaps
+        ret four(k, z[1], z[0], v.up.w - z[1] - z[3], v.up.h - z[0] - z[2])
+      end
+      ret back4(k, box_of(v))
+    case "length": ret real(k, safe_of(k, v.up)[0 if v.mode == G_TOP else 2])
+  end
+  ret quiet(k, o, s)
+end
+
+# --- UIStackView ---
+fn _stack_view(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  if v.row == null: v.row = new UView[0]
+  switch s
+    case "initWithArrangedSubviews:"
+      l = items(k, arg(k, 0))[:]
+      me = send(k, o.at, "init")
+      for x in l: send(k, me, "addArrangedSubview:", [x])
+      ret me
+    case "addArrangedSubview:", "insertArrangedSubview:atIndex:"
+      x = v_of(k, arg(k, 0))
+      if x == null: ret 0
+      at = int(arg(k, 1)) if len(s) > 20 else len(v.row)
+      if x.up == v and at > 0: v.row = [y for y in v.row if y != x]
+      x.free = true
+      insert(k, v, x, -1)
+      at = min(max(at, 0), len(v.row))
+      rest = v.row[at:]
+      v.row = [y for y in v.row[:at] if y != x]
+      push(v.row, x)
+      for y in rest: if y != x: push(v.row, y)
+      again(k, v)
+    case "removeArrangedSubview:"
+      x = v_of(k, arg(k, 0))
+      v.row = [y for y in v.row if y != x]
+      again(k, v)
+    case "arrangedSubviews": ret views_id(k, v.row)
+    case "axis": ret v.lines
+    case "setAxis:": v.lines = int(arg(k, 0))
+    case "spacing": ret real(k, v.value)
+    case "setSpacing:": v.value = pd(k, 0)
+    case "alignment": ret v.align
+    case "setAlignment:": v.align = int(arg(k, 0))
+    case "distribution": ret v.mode
+    case "setDistribution:": v.mode = int(arg(k, 0))
+    case "isLayoutMarginsRelativeArrangement": ret yes(v.multi)
+    case "setLayoutMarginsRelativeArrangement:": v.multi = arg(k, 0) & 255 != 0
+    case "setCustomSpacing:afterView:"
+      x = oarg(k, 0)
+      if x == null: ret 0
+      keep(k, x, "gap after", 0, false)
+      x.kept["gap after"].f = [pd(k, 0), 0.0, 0.0, 0.0]
+    case "setBaselineRelativeArrangement:": ret 0
+    else: ret miss(k)
+  end
+  if starts(s, "set") : again(k, v)
+  ret 0
+end
+
+fn start_autolay()
+  system_class("NSLayoutConstraint", "NSObject", _limit, _limit_plain)
+  system_class("NSLayoutAnchor", "NSObject", _anchor, null)
+  for n in ["NSLayoutXAxisAnchor", "NSLayoutYAxisAnchor", "NSLayoutDimension"]: system_class(n, "NSLayoutAnchor", null, null)
+  system_class("UILayoutGuide", "NSObject", _guide, null)
+  system_class("UIStackView", "UIView", _stack_view, null)
+  system_function("_NSDictionaryOfVariableBindings", _bindings)
+end
+fn _bindings(k Phone) i64                        # (@"a, b", a, b, nil)
+  d = new_table(k)
+  names = [trim(x) for x in split(text_of_id(k, px(k, 0)), ",")]
+  l = listed_ids(k, px(k, 1))
+  for i, x in l: if i < len(names): table_put(k, d, string(k, names[i]), x)
+  ret give(k, d)
+end

@@ -1,0 +1,497 @@
+# A window with letters in rows, for programs that only write and read text. Understands the usual codes for colors and places.
+#   c = open_console("Title", icon("terminal", 48))      c.put_out("text\n")      line = c.read_line()  null when the window was closed
+#   c.put_bytes(p, n)       c.read_key()  a character or 0x10000 + code      c.color = 14
+use "std/text" "cpu" "gfx" "icons" "input" "desk"
+
+struct Console
+  w Window
+  columns i32
+  rows i32
+  cells i32[]                                    # letter in the low 21 bits, color above
+  colors i32[]
+  x i32
+  y i32
+  color i32                                      # 0..15 ink, 16..: paper * 16
+  first i32                                      # color at the start
+  typed str                                      # line that is being typed
+  at i32                                         # place in it
+  waiting str[]                                  # lines nobody has read yet
+  keys i32[]                                     # for programs that read single keys
+  raw bool                                       # single keys, not shown
+  old str[]                                      # lines typed before
+  old_at i32
+  escape str                                     # a code that has begun
+  in_escape bool
+  half str                                       # a letter that has begun
+  closed bool
+  ended bool                                     # the program is over, only the window is left
+  reader Task
+  saved_x i32
+  saved_y i32
+  hide bool
+  drawn i64
+  stop fn(Console)                               # Ctrl+C or the window was closed
+  interrupted bool
+  back i32[][]                                   # rows that went out at the top
+  back_colors i32[][]
+  look_back i32                                  # how many rows up the person looks
+  late bool
+  kept str[]                                     # what is written is kept here and not shown: "program > file"
+  given bool                                     # what is read comes from a file or a program, and ends
+end
+
+const CELL_WIDE = 8
+const CELL_HIGH = 17
+const _INKS = [0x0C0C0C, 0x3B78FF, 0x16C60C, 0x61D6D6, 0xE74856, 0xB4009E, 0xC19C00, 0xCCCCCC, 0x767676, 0x6CA0FF, 0x5FE05F, 0x8AEFEF, 0xFF7A85, 0xE06CE0, 0xF9F1A5, 0xF2F2F2]
+
+fn open_console(title str, picture Picture, columns = 96, rows = 28) Console
+  w = open_window(title, picture, columns * CELL_WIDE + 12, rows * CELL_HIGH + 8)
+  c = Console(w, columns, rows, new i32[columns * rows], new i32[columns * rows], 0, 0, 7, 7, "", 0, new str[0], new i32[0], false, new str[0], 0, "", false, "", false, false, null,
+              0, 0, false, 0, null, false, new i32[][0], new i32[][0], 0, false, null, false)
+  clear_console(c)
+  ret c
+end
+
+fn clear_console(c Console)
+  for i in len(c.cells)
+    c.cells[i] = ' '
+    c.colors[i] = c.color
+  end
+  c.x = 0
+  c.y = 0
+  _draw_all(c)
+end
+
+fn _draw_cell(c Console, x, y)
+  s = c.w.face
+  v = c.cells[y * c.columns + x]
+  k = c.colors[y * c.columns + x]
+  px = 6 + x * CELL_WIDE
+  py = 4 + y * CELL_HIGH
+  s.fill(px, py, CELL_WIDE, CELL_HIGH, _INKS[k >> 4 & 15])
+  if v != ' ' and v != 0: s.text(px, py, MONO, letter_text(v), _INKS[k & 15])
+end
+
+fn _draw_all(c Console)
+  s = c.w.face
+  s.fill(0, 0, s.width, s.height, _INKS[0])
+  up = min(c.look_back, len(c.back))
+  for y in c.rows
+    from = len(c.back) - up + y
+    if up > 0 and from < len(c.back)
+      for x in min(c.columns, len(c.back[from]))
+        v = c.back[from][x]
+        if v != ' ' and v != 0: s.text(6 + x * CELL_WIDE, 4 + y * CELL_HIGH, MONO, letter_text(v), _INKS[c.back_colors[from][x] & 15])
+      end
+    else
+      row = y - up
+      for x in c.columns
+        v = c.cells[row * c.columns + x]
+        k = c.colors[row * c.columns + x]
+        px = 6 + x * CELL_WIDE
+        if k >> 4 & 15 != 0: s.fill(px, 4 + y * CELL_HIGH, CELL_WIDE, CELL_HIGH, _INKS[k >> 4 & 15])
+        if v != ' ' and v != 0: s.text(px, 4 + y * CELL_HIGH, MONO, letter_text(v), _INKS[k & 15])
+      end
+    end
+  end
+  c.w.show()
+end
+
+fn redraw(c Console): _draw_all(c)
+
+fn go(c Console, x, y)                           # where the next letter comes
+  _cursor(c, false)
+  c.x = x
+  c.y = y
+  _cursor(c, true)
+  c.w.show()
+end
+
+fn _cursor(c Console, on bool)
+  if c.x >= c.columns or c.look_back > 0: ret
+  if on and not c.hide: c.w.face.fill(6 + c.x * CELL_WIDE, 4 + c.y * CELL_HIGH + 14, CELL_WIDE, 2, 0xE0E0E0)
+  else: _draw_cell(c, c.x, c.y)
+end
+
+fn _scroll(c Console)
+  n = c.columns
+  push(c.back, c.cells[:n])
+  push(c.back_colors, c.colors[:n])
+  if len(c.back) > 600
+    c.back = c.back[200:]
+    c.back_colors = c.back_colors[200:]
+  end
+  let p ptr = c.cells
+  let q ptr = c.colors
+  rest = n * (c.rows - 1)
+  copy_points(p, p + n * 4, i64(rest))
+  copy_points(q, q + n * 4, i64(rest))
+  for i in rest..rest + n
+    c.cells[i] = ' '
+    c.colors[i] = c.color
+  end
+  c.y -= 1
+  c.late = true
+end
+
+fn _new_line(c Console)
+  c.y += 1
+  if c.y >= c.rows: _scroll(c)
+end
+
+fn _put(c Console, v)
+  if v == '\n'
+    c.x = 0
+    _new_line(c)
+  elif v == '\r': c.x = 0
+  elif v == 8: c.x = max(c.x - 1, 0)
+  elif v == 9
+    for i in 8 - c.x % 8: _put(c, ' ')
+  elif v == 7: ret
+  elif v >= 32
+    if c.x >= c.columns
+      c.x = 0
+      _new_line(c)
+    end
+    at = c.y * c.columns + c.x
+    c.cells[at] = v
+    c.colors[at] = c.color
+    if not c.late: _draw_cell(c, c.x, c.y)
+    c.x += 1
+  end
+end
+
+const _ANSI = [0, 4, 2, 6, 1, 5, 3, 7]           # their colors in ours
+
+fn _code(c Console)                              # a whole code, such as "[1;32m"
+  t = c.escape
+  if t[0] != '[': ret
+  last = int(t[len(t) - 1])
+  body = t[1:len(t) - 1]
+  if body[:1] == "?"
+    if body == "?25": c.hide = last == 'l'
+    ret
+  end
+  n = [int(p) if p != "" else 0 for p in split(body, ";")]
+  a = n[0]
+  one = max(a, 1)
+  wide_ = c.columns
+  if last == 'm'
+    i = 0
+    while i < len(n)
+      v = n[i]
+      if v == 0: c.color = c.first
+      elif v == 1: c.color = c.color | 8
+      elif v == 22: c.color = c.color & ~8
+      elif v == 7: c.color = (c.color & 15) << 4 | c.color >> 4 & 15
+      elif v >= 30 and v < 38: c.color = c.color & 0xF8 | _ANSI[v - 30]
+      elif v == 39: c.color = c.color & 0xF0 | 7
+      elif v >= 40 and v < 48: c.color = c.color & 15 | _ANSI[v - 40] << 4
+      elif v == 49: c.color = c.color & 15
+      elif v >= 90 and v < 98: c.color = c.color & 0xF0 | _ANSI[v - 90] | 8
+      elif v == 38 or v == 48
+        i += 2 if i + 1 < len(n) and n[i + 1] == 5 else 4
+      end
+      i += 1
+    end
+  elif last == 'H' or last == 'f'
+    c.y = min(one, c.rows) - 1
+    c.x = min(max(n[1] if len(n) > 1 else 1, 1), wide_) - 1
+  elif last == 'A': c.y = max(c.y - one, 0)
+  elif last == 'B': c.y = min(c.y + one, c.rows - 1)
+  elif last == 'C': c.x = min(c.x + one, wide_ - 1)
+  elif last == 'D': c.x = max(c.x - one, 0)
+  elif last == 'G': c.x = min(one, wide_) - 1
+  elif last == 'd': c.y = min(one, c.rows) - 1
+  elif last == 'J' or last == 'K'
+    here = c.y * wide_ + min(c.x, wide_ - 1)
+    from = here
+    to = c.rows * wide_ if last == 'J' else (c.y + 1) * wide_
+    if a == 1
+      to = here + 1
+      from = 0 if last == 'J' else c.y * wide_
+    elif a >= 2: from = 0 if last == 'J' else c.y * wide_
+    for i in from..to
+      c.cells[i] = ' '
+      c.colors[i] = c.color
+    end
+    c.late = true
+  elif last == 's'
+    c.saved_x = c.x
+    c.saved_y = c.y
+  elif last == 'u'
+    c.x = c.saved_x
+    c.y = c.saved_y
+  end
+end
+
+fn put_out(c Console, t str)
+  if c.kept != null: push(c.kept, t)
+  else: c.show_out(t)
+end
+fn show_out(c Console, t str)                    # on the screen in any case
+  if c.closed: ret
+  if c.look_back > 0
+    c.look_back = 0
+    c.late = true
+  end
+  _cursor(c, false)
+  s = c.half + t
+  c.half = ""
+  i = 0
+  while i < len(s)
+    b = int(s[i])
+    if c.in_escape
+      i += 1
+      c.escape = c.escape + chr(b)
+      if len(c.escape) == 1 and b != '[' and b != ']' and b != '(' and b != ')': c.in_escape = false
+      elif len(c.escape) == 2 and (c.escape[0] == '(' or c.escape[0] == ')'): c.in_escape = false
+      elif c.escape[0] == ']'
+        if b == 7
+          at = find(c.escape, ";")
+          if at > 0: rename(c.w, c.escape[at + 1:len(c.escape) - 1])
+          c.in_escape = false
+        end
+      elif len(c.escape) > 1 and b >= 0x40 and b < 0x7F
+        c.in_escape = false
+        _code(c)
+      end
+      if len(c.escape) > 200: c.in_escape = false
+      continue
+    end
+    if b == 27
+      c.in_escape = true
+      c.escape = ""
+      i += 1
+      continue
+    end
+    need = 1 if b < 0xC0 else 2 if b < 0xE0 else 3 if b < 0xF0 else 4
+    if i + need > len(s)
+      c.half = s[i:]
+      break
+    end
+    _put(c, letter_from(s, i))
+    i += need
+  end
+  if c.late
+    c.late = false
+    _draw_all(c)
+  end
+  _cursor(c, true)
+  c.w.show()
+end
+
+fn put_bytes(c Console, p ptr, n): c.put_out(str_from(p, n))
+
+# --- reading ---
+fn _retype(c Console, line str)
+  back_ = ""
+  for i in len(letters(c.typed[:c.at])): back_ = back_ + "\x08"
+  gone = len(letters(c.typed)) - len(letters(line))
+  t = back_ + line
+  if gone > 0: t = t + times(" ", gone) + times("\x08", gone)
+  c.show_out(t)
+  c.typed = line
+  c.at = len(line)
+end
+
+fn _typed_key(c Console, k Key)
+  if k.control and k.code == 'C' and not k.shift
+    c.interrupted = true
+    if not c.raw: c.show_out("^C\n")
+    c.typed = ""
+    c.at = 0
+    if c.stop != null
+      f = c.stop
+      f(c)
+    end
+    if c.raw: push(c.keys, 3)
+    ret
+  end
+  if c.raw
+    if k.control and k.code >= 'A' and k.code <= 'Z': push(c.keys, k.code - 64)
+    elif k.letter != 0: push(c.keys, k.letter)
+    else: push(c.keys, 0x10000 + k.code)
+    ret
+  end
+  if k.control and k.code == 'V'
+    t = c.typed[:c.at] + split(clipboard, "\n")[0] + c.typed[c.at:]
+    _retype(c, t)
+    ret
+  end
+  if k.control and k.code == 'D' and c.typed == ""
+    push(c.waiting, "\x04")
+    ret
+  end
+  switch k.code
+    case 13:
+      line = c.typed
+      c.show_out(c.typed[c.at:] + "\n")
+      c.typed = ""
+      c.at = 0
+      push(c.waiting, line)
+      if trim(line) != "": push(c.old, line)
+      c.old_at = len(c.old)
+    case 8:
+      if c.at > 0
+        i = c.at - 1
+        while i > 0 and c.typed[i] & 0xC0 == 0x80: i -= 1
+        rest = c.typed[c.at:]
+        c.typed = c.typed[:i] + rest
+        c.at = i
+        c.show_out("\x08" + rest + " " + times("\x08", len(letters(rest)) + 1))
+      end
+    case 38:
+      if c.old_at > 0
+        c.old_at -= 1
+        _retype(c, c.old[c.old_at])
+      end
+    case 40:
+      if c.old_at < len(c.old)
+        c.old_at += 1
+        _retype(c, c.old[c.old_at] if c.old_at < len(c.old) else "")
+      end
+    case 37:
+      if c.at > 0
+        c.at -= 1
+        while c.at > 0 and c.typed[c.at] & 0xC0 == 0x80: c.at -= 1
+        c.show_out("\x08")
+      end
+    case 39:
+      if c.at < len(c.typed)
+        i = c.at + 1
+        while i < len(c.typed) and c.typed[i] & 0xC0 == 0x80: i += 1
+        t = c.typed[c.at:i]
+        c.at = i
+        c.show_out(t)
+      end
+    else
+      if k.letter >= 32
+        t = letter_text(k.letter)
+        rest = c.typed[c.at:]
+        c.typed = c.typed[:c.at] + t + rest
+        c.at += len(t)
+        c.show_out(t + rest + times("\x08", len(letters(rest))))
+      end
+  end
+end
+
+fn take_console_events(c Console)                # what happened to the window since
+  while true
+    e = take_event(c.w.box)
+    if e == null
+      if c.given and not c.raw and len(c.waiting) == 0: push(c.waiting, "\x04")
+      ret
+    end
+    if e.kind == CLOSE
+      c.closed = true
+      close_window(c.w)
+      if c.stop != null
+        f = c.stop
+        f(c)
+      end
+    elif e.kind == KEY and e.key.down: _typed_key(c, e.key)
+    elif e.kind == WHEEL
+      c.look_back = min(max(c.look_back - e.button * 3, 0), len(c.back))
+      _draw_all(c)
+    elif e.kind == SIZE: _new_size(c)
+    elif e.kind == UP and e.button == 2: open_menu(c.w, e.x, e.y, ["Қою\tCtrl+V", "Тазалау"], 9)
+    elif e.kind == COMMAND and e.b == 9
+      if e.a == 1: clear_console(c)
+      else: _typed_key(c, Key('V', 0, true, false, true, false, false))
+    end
+  end
+end
+
+fn _new_size(c Console)
+  columns = max((c.w.width - 12) / CELL_WIDE, 20)
+  rows = max((c.w.height - 8) / CELL_HIGH, 4)
+  if columns != c.columns or rows != c.rows
+    cells = new i32[columns * rows]
+    colors = new i32[columns * rows]
+    for i in len(cells)
+      cells[i] = ' '
+      colors[i] = c.first
+    end
+    up = max(c.y - rows + 1, 0)
+    for y in min(rows, c.rows - up)
+      for x in min(columns, c.columns)
+        cells[y * columns + x] = c.cells[(y + up) * c.columns + x]
+        colors[y * columns + x] = c.colors[(y + up) * c.columns + x]
+      end
+    end
+    c.cells = cells
+    c.colors = colors
+    c.columns = columns
+    c.rows = rows
+    c.y -= up
+    c.x = min(c.x, columns)
+  end
+  _draw_all(c)
+end
+
+fn read_line(c Console) str                      # without the end of the line
+  c.w.box.task = current
+  while len(c.waiting) == 0
+    if c.closed: ret null
+    take_console_events(c)
+    if len(c.waiting) == 0 and not c.closed: wait_awake()
+  end
+  t = c.waiting[0]
+  c.waiting = c.waiting[1:]
+  ret t
+end
+
+fn read_key_of(c Console, ms = 0) i32            # -1: the window was closed, or the time is over
+  c.w.box.task = current
+  until = clock_ms() + ms
+  while len(c.keys) == 0
+    if c.closed: ret -1
+    take_console_events(c)
+    if len(c.keys) > 0: break
+    if c.given: ret -1
+    left = 0
+    if ms > 0
+      left = int(until - clock_ms())
+      if left <= 0: ret -1
+    end
+    if not c.closed: wait_awake(left)
+  end
+  k = c.keys[0]
+  c.keys = c.keys[1:]
+  ret k
+end
+
+fn wait_closed(c Console, why str)               # the program is over; the window waits until somebody closes it
+  if c.closed: ret
+  c.color = 8
+  c.show_out("\n[" + why + "]")
+  c.hide = true
+  c.raw = true
+  c.keys = new i32[0]
+  while not c.closed
+    k = read_key_of(c)
+    if k == 13 or k == 27 or k == -1: break
+  end
+  if not c.closed: close_window(c.w)
+  c.closed = true
+end
+
+fn cut_words(line str) str[]                     # "..." is one word
+  out = new str[0]
+  now = ""
+  inside = false
+  any_ = false
+  for b in line
+    if b == '"'
+      inside = not inside
+      any_ = true
+    elif b == ' ' and not inside
+      if now != "" or any_: push(out, now)
+      now = ""
+      any_ = false
+    else: now = now + chr(b)
+  end
+  if now != "" or any_: push(out, now)
+  ret out
+end

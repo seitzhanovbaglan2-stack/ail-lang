@@ -1,0 +1,721 @@
+# The bar, the start menu, icons on the desktop, settings that stay, and what opens a file.
+use "std/text" "std/map" "std/png" "cpu" "gfx" "icons" "input" "disk" "desk"
+
+struct App
+  name str
+  kind str                                       # "own", "windows", "android", "linux", "ios"
+  picture Picture                                # 48 x 48
+  path str
+  run fn()
+end
+
+global apps App[]
+global settings Map<str, str>
+global openers Map<str, fn(str)>                 # by the end of the file name
+global app_maker fn(str) App                     # looks into a file of a program for its name and picture
+global argument = ""                             # what the task that starts now should open
+global _bar Picture                              # the wallpaper behind the bar, softened
+global _bar_hot = -1
+global _pinned = ["Файлдар", "Терминал", "Блокнот", "Параметрлер"]
+global _items BarItem[]
+global _start Window
+global _query = ""
+global _start_top = 0
+global _start_hot = -1
+global _icons_ DeskIcon[]
+global _chosen_icon = -1
+global _shown_minute = ""
+global on_order fn(str)                          # work for the desktop task: "off", "restart"
+
+struct BarItem
+  app App
+  window Window
+  count i32
+end
+
+struct DeskIcon
+  name str
+  picture Picture
+  path str
+  app App
+  x i32
+  y i32
+end
+
+const PROGRAMS = "C:\\Programs"
+const DESKTOP = "C:\\Desktop"
+const PICTURES = "C:\\Pictures"
+
+# --- settings ---
+fn load_settings()
+  settings = new Map<str, str>
+  text_ = read_all("C:\\System\\settings.txt")
+  if text_ == null: ret
+  for l in lines(text_)
+    at = find(l, "=")
+    if at > 0: settings.set(trim(l[:at]), trim(l[at + 1:]))
+  end
+end
+
+fn keep_setting(name str, value_ str)
+  settings.set(name, value_)
+  make_folder("C:\\System")
+  t = ""
+  for k, v in settings: t = t + k + "=" + v + "\n"
+  write_all("C:\\System\\settings.txt", t)
+end
+
+fn use_look()                                    # after the settings changed
+  set_look(settings.get("dark", "0") == "1", int(settings.get("accent", str(0x0067C0))))
+  p = wallpaper(int(settings.get("wallpaper", "1")), desk_width, desk_height)
+  _bar = new_picture(desk_width, BAR_HIGH)
+  _bar.copy(p, 0, desk_height - BAR_HIGH, desk_width, BAR_HIGH, 0, 0)
+  _bar.soften(14)
+  _bar.tint(0, 0, desk_width, BAR_HIGH, 0x1C1C1C if look.dark else 0xF3F6FA, 190)
+  _bar.tint(0, 0, desk_width, 1, 0x808080, 60)
+  _clean = p
+  find_icons()
+end
+
+global _clean Picture                            # the wallpaper without icons
+
+# --- programs ---
+fn add_app(name str, picture str, run fn()): push(apps, App(name, "own", icon(picture, 48), "", run))
+
+fn find_apps()                                   # own ones stay, those in C:\Programs are looked for
+  apps = [a for a in apps if a.kind == "own"]
+  _find_in(PROGRAMS, 0)
+  touch_bar()
+end
+
+fn _find_in(folder str, depth)
+  list = list_folder(folder)
+  if list == null: ret
+  for f in list
+    path = path_in(folder, f.name)
+    if f.folder
+      if depth < 2: _find_in(path, depth + 1)
+      continue
+    end
+    if app_maker == null: continue
+    a = app_maker(path)
+    if a != null: push(apps, a)
+  end
+end
+
+fn app_named(name str) App
+  for a in apps
+    if a.name == name: ret a
+  end
+  ret null
+end
+
+fn start_app(a App)
+  if a.kind == "own"
+    argument = ""
+    new_task(a.name, a.run)
+  else: open_path(a.path)
+end
+
+fn open_path(path str)
+  about = file_info(path)
+  if about == null
+    toast("Файл табылмады", path, icon("warning", 24))
+    ret
+  end
+  end_ = "folder" if about.folder else path_end(path)
+  f = openers.get(end_, null)
+  if f == null: f = openers.get("*", null)
+  if f != null: f(path)
+end
+
+fn start_with(name str, run fn(), what str) Task                      # a task that finds `what` in `argument`
+  t = new_task(name, run)
+  t.data = null
+  t.kind = what
+  ret t
+end
+
+# --- the bar ---
+fn _bar_items()
+  _items = new BarItem[0]
+  for name in _pinned
+    a = app_named(name)
+    if a != null: push(_items, BarItem(a, null, 0))
+  end
+  for w in windows
+    if not w.shown or w.above or w.bare: continue
+    found = false
+    for i in _items
+      if i.app != null and i.app.name == w.program or i.window != null and i.window == w
+        if i.window == null or w == focus: i.window = w
+        i.count += 1
+        found = true
+        break
+      end
+    end
+    if not found: push(_items, BarItem(null, w, 1))
+  end
+end
+
+fn _bar_start() i32 = (desk_width - (len(_items) + 1) * 44) / 2
+
+fn _draw_bar(s Picture)
+  y = desk_height - BAR_HIGH
+  s.copy(_bar, 0, 0, desk_width, BAR_HIGH, 0, y)
+  _bar_items()
+  x = _bar_start()
+  light = 0xFFFFFF
+  for i in len(_items) + 1
+    left = x + i * 44
+    it = null if i == 0 else _items[i - 1]
+    open = _start != null if i == 0 else it.window != null and it.window == focus
+    if _bar_hot == i or open: s.round(left + 2, y + 4, 40, 40, 5, light, (if_(look.dark, 28, 170) if open else if_(look.dark, 18, 110)))
+    if i == 0: s.put(icon("start", 26), left + 9, y + 11)
+    else
+      p = it.app.picture if it.app != null else it.window.icon
+      s.put_sized(p, left + 10, y + 11, 24, 24)
+      if it.count > 0
+        wide_ = 16 if it.window == focus else 6
+        s.round(left + 22 - wide_ / 2, y + 41, wide_, 3, 1, look.accent if it.window == focus else look.faint)
+      end
+    end
+  end
+  # the corner: language, time, date
+  c = clock()
+  if _bar_hot == 1000: s.round(desk_width - 96, y + 4, 84, 40, 5, light, if_(look.dark, 18, 110))
+  if _bar_hot == 1001: s.round(desk_width - 142, y + 4, 42, 40, 5, light, if_(look.dark, 18, 110))
+  s.text_in(desk_width - 96, y + 6, 78, 18, NORMAL, time_now(), look.text, 2)
+  s.text_in(desk_width - 96, y + 24, 78, 18, NORMAL, f"{pad_zeros(str(c.day), 2)}.{pad_zeros(str(c.month), 2)}.{c.year}", look.text, 2)
+  s.text_in(desk_width - 142, y + 4, 42, 40, NORMAL, layouts[layout].name, look.text, 1)
+  s.fill(desk_width - 5, y + 14, 1, 20, look.faint)
+end
+
+fn if_(a bool, b, c) i32 = b if a else c
+
+fn _bar_at(x, y) i32                             # 0 start, 1.. a program, 1000 clock, 1001 language, 1002 the end, -1 nothing
+  if y < desk_height - BAR_HIGH: ret -1
+  if x >= desk_width - 8: ret 1002
+  if x >= desk_width - 96: ret 1000
+  if x >= desk_width - 142: ret 1001
+  i = (x - _bar_start()) / 44
+  if x < _bar_start() or i > len(_items): ret -1
+  ret i
+end
+
+fn _tick()
+  if time_now() != _shown_minute
+    _shown_minute = time_now()
+    touch_bar()
+  end
+end
+
+# --- the start menu ---
+const START_WIDE = 620
+const START_HIGH = 640
+
+fn toggle_start()
+  if _start != null
+    close_start()
+    ret
+  end
+  close_menu()
+  _query = ""
+  _start_top = 0
+  _start_hot = -1
+  high = min(START_HIGH, desk_height - BAR_HIGH - 24)
+  w = new_window("", null, START_WIDE, high, PLAIN, null)
+  w.above = true
+  w.x = (desk_width - START_WIDE) / 2
+  w.y = desk_height - BAR_HIGH - high - 12
+  w.on_event = _start_event
+  _start = w
+  _draw_start()
+  show_window(w)
+end
+
+fn close_start()
+  if _start == null: ret
+  w = _start
+  _start = null
+  close_window(w)
+  touch_bar()
+end
+
+# The programs of the system, in the order of start_apps, are also found with letters of the other keyboard.
+const _ENGLISH = ["files explorer", "notepad", "calculator", "terminal cmd", "settings", "task manager", "pictures photos", "snake"]
+
+fn _found_apps() App[]
+  if _query == "": ret apps
+  q = lower(_query)
+  out = new App[0]
+  for i, a in apps
+    english = _ENGLISH[i] if a.kind == "own" and i < len(_ENGLISH) else ""
+    if find(lower(a.name), q) >= 0 or find(a.kind, q) >= 0 or find(lower(path_name(a.path)), q) >= 0 or find(english, q) >= 0: push(out, a)
+  end
+  ret out
+end
+
+fn kind_name(kind str) str
+  switch kind
+    case "windows": ret "Windows"
+    case "android": ret "Android"
+    case "linux": ret "Linux"
+    case "ios": ret "iOS"
+  end
+  ret ""
+end
+
+fn kind_color(kind str) i32
+  switch kind
+    case "windows": ret 0x2F80ED
+    case "android": ret 0x2E9E54
+    case "linux": ret 0xD9861A
+    case "ios": ret 0x8A5CF0
+  end
+  ret 0x888888
+end
+
+fn _draw_start()
+  s = _start.face
+  h = _start.height
+  s.fill(0, 0, s.width, h, look.back)
+  s.round(28, 24, s.width - 56, 36, 18, look.field)
+  s.ring(28, 24, s.width - 56, 36, 18, look.line)
+  s.put(icon("search", 20), 42, 32)
+  if _query == "": s.text(72, 34, NORMAL, "Бағдарлама іздеу", look.faint)
+  else
+    x = s.text(72, 34, NORMAL, _query, look.text)
+    s.fill(x + 1, 33, 1, 18, look.text)
+  end
+  s.text(36, 80, BOLD, "Бағдарламалар", look.text)
+  list = _found_apps()
+  s.clip(0, 104, s.width, h - 104 - 66)
+  for i, a in list
+    x = 28 + i % 6 * 94
+    y = 108 + i / 6 * 104 - _start_top * 104
+    if y < 0 or y > h: continue
+    if i == _start_hot: s.round(x, y, 90, 98, 6, look.hover)
+    s.put_sized(a.picture, x + 25, y + 8, 40, 40)
+    s.text_in(x + 2, y + 52, 86, 18, NORMAL, a.name, look.text, 1)
+    if a.kind != "own"
+      t = kind_name(a.kind)
+      wide_ = text_wide(SMALL, t) + 12
+      s.round(x + 45 - wide_ / 2, y + 74, wide_, 16, 8, kind_color(a.kind))
+      s.text(x + 51 - wide_ / 2, y + 75, SMALL, t, 0xFFFFFF)
+    end
+  end
+  if len(list) == 0: s.text_in(0, 160, s.width, 30, NORMAL, "Ештеңе табылмады", look.faint, 1)
+  s.no_clip()
+  s.fill(0, h - 62, s.width, 62, look.card)
+  s.fill(0, h - 62, s.width, 1, look.line)
+  s.disc(36, h - 47, 32, look.accent)
+  s.text_in(36, h - 47, 32, 32, BOLD, "Б", 0xFFFFFF, 1)
+  s.text(80, h - 40, NORMAL, "Қолданушы", look.text)
+  if _start_hot == 1000: s.round(s.width - 72, h - 51, 40, 40, 6, look.hover)
+  s.disc(s.width - 64, h - 43, 24, look.faint)
+  s.put(icon("power", 20), s.width - 62, h - 41)
+end
+
+fn _power_menu()
+  x = _start.x + _start.width - 180
+  y = _start.y + _start.height - 60
+  close_start()
+  menu_of(x, y - 64, ["Өшіру", "Қайта қосу"], n => on_order(["off", "restart"][n]))
+end
+
+fn _start_step(k Key, n)                         # 1000 is the power button, after the last program
+  i = _start_hot
+  c = k.code
+  if c == 9: c = 37 if k.shift else 39
+  if i == 1000 or n == 0: i = 1000 if c == 40 or n == 0 else 0 if c == 39 else n - 1
+  elif i < 0: i = 1000 if c == 37 or c == 38 else 0
+  elif c == 39: i = i + 1 if i + 1 < n else 1000
+  elif c == 37: i = i - 1 if i > 0 else 1000
+  elif c == 40: i = i + 6 if i + 6 < n else n - 1 if i / 6 < (n - 1) / 6 else 1000
+  elif i >= 6: i -= 6
+  _start_hot = i
+  rows = max((_start.height - 170) / 104, 1)
+  if i < 1000: _start_top = min(max(_start_top, i / 6 - rows + 1), i / 6)
+  _draw_start()
+  _start.show()
+end
+
+fn _start_event(e Event)
+  if _start == null: ret
+  list = _found_apps()
+  hot = -1
+  if e.y >= 104 and e.y < _start.height - 66 and e.x >= 28
+    c = (e.x - 28) / 94
+    i = (e.y - 108 + _start_top * 104) / 104 * 6 + c
+    if c < 6 and i >= 0 and i < len(list): hot = i
+  elif e.y >= _start.height - 56 and e.x >= _start.width - 76 and e.x < _start.width - 28: hot = 1000
+  switch e.kind
+    case MOVE:
+      if hot != _start_hot
+        _start_hot = hot
+        _draw_start()
+        _start.show()
+      end
+    case WHEEL:
+      rows = (len(list) + 5) / 6
+      _start_top = min(max(_start_top + e.button, 0), max(rows - 4, 0))
+      _draw_start()
+      _start.show()
+    case UP:
+      if hot == 1000
+        _power_menu()
+      elif hot >= 0
+        a = list[hot]
+        close_start()
+        start_app(a)
+      end
+    case BLUR: close_start()
+    case KEY:
+      if not e.key.down: ret
+      if e.key.code == 27
+        close_start()
+        ret
+      elif e.key.code == 9 or e.key.code >= 37 and e.key.code <= 40
+        _start_step(e.key, len(list))
+        ret
+      elif e.key.code == 13 and _start_hot == 1000
+        _power_menu()
+        ret
+      elif e.key.code == 13
+        if len(list) > 0
+          a = list[_start_hot if _start_hot >= 0 and _start_hot < len(list) else 0]
+          close_start()
+          start_app(a)
+        end
+        ret
+      elif e.key.code == 8
+        if len(_query) > 0
+          n = len(_query) - 1
+          while n > 0 and _query[n] & 0xC0 == 0x80: n -= 1
+          _query = _query[:n]
+        end
+      elif e.key.letter >= 32: _query = _query + letter_text(e.key.letter)
+      _start_hot = -1
+      _start_top = 0
+      _draw_start()
+      _start.show()
+  end
+end
+
+# --- the desktop ---
+fn find_icons()
+  _icons_ = new DeskIcon[0]
+  push(_icons_, DeskIcon("Бұл компьютер", icon("computer", 48), "", app_named("Файлдар"), 0, 0))
+  push(_icons_, DeskIcon("Бағдарламалар", icon("folder", 48), PROGRAMS, null, 0, 0))
+  list = list_folder(DESKTOP)
+  if list != null
+    for f in list: push(_icons_, DeskIcon(f.name, file_picture(f.name, f.folder, 48), path_in(DESKTOP, f.name), null, 0, 0))
+  end
+  rows = max((desk_height - BAR_HIGH - 20) / 96, 1)
+  for i, d in _icons_
+    d.x = 10 + i / rows * 92
+    d.y = 12 + i % rows * 96
+  end
+  _draw_icons()
+end
+
+fn file_picture(name str, folder bool, size) Picture
+  if folder: ret icon("folder", size)
+  switch path_end(name)
+    case "exe": ret icon("windows", size)
+    case "apk": ret icon("android", size)
+    case "ipa": ret icon("ios", size)
+    case "elf", "run": ret icon("linux", size)
+    case "txt", "md", "ail", "ini", "log", "json", "xml", "c", "py", "java", "sh": ret icon("notepad", size)
+    case "png", "bmp", "ppm": ret icon("picture", size)
+    case "wav", "mp3": ret icon("music", size)
+  end
+  ret icon("file", size)
+end
+
+fn _draw_icons(part = false)
+  s = new_picture(desk_width, desk_height)
+  s.copy(_clean, 0, 0, desk_width, desk_height, 0, 0)
+  for i, d in _icons_
+    if i == _chosen_icon
+      s.tint(d.x, d.y, 88, 90, 0xFFFFFF, 46)
+      s.ring(d.x, d.y, 88, 90, 4, 0xFFFFFF, 1, 90)
+    end
+    s.put_sized(d.picture, d.x + 20, d.y + 5, 48, 48)
+    parts = _two_lines(d.name, 82)
+    for k, t in parts
+      x = d.x + 44 - text_wide(NORMAL, t) / 2
+      for o in [[1, 1], [0, 1], [1, 0], [-1, 1]]: s.text(x + o[0], d.y + 56 + k * 15 + o[1], NORMAL, t, 0x000000, 120)
+      s.text(x, d.y + 56 + k * 15, NORMAL, t, 0xFFFFFF)
+    end
+  end
+  if part: set_behind_part(s, 0, 0, _icons_wide(), desk_height - BAR_HIGH)
+  else: set_behind(s)
+end
+
+fn _icons_wide() i32
+  n = 0
+  for d in _icons_: n = max(n, d.x + 92)
+  ret n
+end
+
+fn _two_lines(t str, width) str[]
+  if text_wide(NORMAL, t) <= width: ret [t]
+  n = text_fits(NORMAL, t, width)
+  k = n
+  while k > 0 and t[k] != ' ': k -= 1
+  if k > 0: ret [t[:k], text_cut(NORMAL, t[k + 1:], width)]
+  ret [t[:n], text_cut(NORMAL, t[n:], width)]
+end
+
+fn _icon_at(x, y) i32
+  for i, d in _icons_
+    if x >= d.x and x < d.x + 88 and y >= d.y and y < d.y + 90: ret i
+  end
+  ret -1
+end
+
+fn _open_icon(i)
+  d = _icons_[i]
+  if d.app != null: start_app(d.app)
+  else: open_path(d.path)
+end
+
+fn _desk_mouse(kind, x, y, button) bool
+  if kind == MOVE
+    hot = _bar_at(x, y) if x >= 0 else -1
+    if hot != _bar_hot
+      _bar_hot = hot
+      touch_bar()
+    end
+    ret true
+  end
+  at = _bar_at(x, y)
+  if y >= desk_height - BAR_HIGH
+    if kind == UP
+      if at == 0: toggle_start()
+      elif at == 1001: next_layout()
+      elif at == 1002: show_desktop()
+      elif at > 0 and at <= len(_items) and button == 1: _bar_click(_items[at - 1])
+      elif at > 0 and at <= len(_items) and button == 2: _bar_menu(_items[at - 1], x)
+    end
+    ret true
+  end
+  i = _icon_at(x, y)
+  if kind == DOWN and button == 1 or kind == DOWN and i >= 0
+    if i != _chosen_icon
+      _chosen_icon = i
+      _draw_icons(true)
+    end
+  end
+  if kind == DOUBLE and i >= 0: _open_icon(i)
+  if kind == UP and button == 2
+    if i >= 0: menu_of(x, y, ["Ашу"], n => _open_icon(_chosen_icon))
+    else: menu_of(x, y, ["Жаңарту", "-", "Жаңа бума", "Жаңа мәтін файлы", "-", "Келесі тұсқағаз", "Параметрлер"], _desk_chosen)
+  end
+  ret true
+end
+
+fn _desk_chosen(n)
+  switch n
+    case 0:
+      find_apps()
+      find_icons()
+    case 2:
+      make_folder(DESKTOP)
+      make_folder(free_name(DESKTOP, "Жаңа бума", ""))
+      find_icons()
+    case 3:
+      make_folder(DESKTOP)
+      write_all(free_name(DESKTOP, "Жаңа мәтін", ".txt"), "")
+      find_icons()
+    case 5:
+      keep_setting("wallpaper", str((int(settings.get("wallpaper", "1")) + 1) % 4))
+      use_look()
+    case 6: start_app(app_named("Параметрлер"))
+  end
+end
+
+fn free_name(folder str, name str, end_ str) str
+  path = path_in(folder, name + end_)
+  i = 2
+  while file_info(path) != null
+    path = path_in(folder, f"{name} {i}{end_}")
+    i += 1
+  end
+  ret path
+end
+
+fn _bar_click(it BarItem)
+  if it.window == null: start_app(it.app)
+  elif it.window == focus
+    if it.count > 1                              # the next window of the same program
+      for w in windows
+        if w != focus and w.program == focus.program and w.shown and not w.above
+          focus_on(w)
+          ret
+        end
+      end
+    end
+    put_away(it.window)
+  else: focus_on(it.window)
+end
+
+global _bar_item BarItem
+
+fn _bar_menu(it BarItem, x)
+  _bar_item = it
+  name = it.app.name if it.app != null else it.window.title
+  lines_ = [text_cut(NORMAL, name, 200)]
+  if it.window != null: push(lines_, "Терезені жабу")
+  menu_of(x - 60, desk_height - BAR_HIGH - 20 - len(lines_) * 28, lines_, n => _bar_chosen(n))
+end
+
+fn _bar_chosen(n)
+  it = _bar_item
+  if n == 0
+    if it.app != null: start_app(it.app)
+    else: focus_on(it.window)
+  else: send(it.window, Event(CLOSE, it.window, 0, 0, 0, null, 0, 0))
+end
+
+fn show_desktop()
+  any_ = false
+  for w in windows
+    if w.shown and not w.small and not w.above: any_ = true
+  end
+  for w in [x for x in windows]
+    if w.shown and not w.above
+      if any_: put_away(w)
+      else: focus_on(w)
+    end
+  end
+end
+
+# --- keys that belong to the system ---
+fn _desk_key(k Key) bool
+  if k.code == 91 and not k.down
+    toggle_start()
+    ret true
+  end
+  if not k.down: ret false
+  if k.code == 44 or k.win and k.code == 'P'
+    save_screen()
+    ret true
+  end
+  if k.control and not k.shift and not k.alt and k.code == 27
+    toggle_start()
+    ret true
+  end
+  if not k.win and not k.control and not k.alt and _desk_has_keys()
+    if _desk_step(k): ret true
+  end
+  if k.win
+    switch k.code
+      case 'D': show_desktop()
+      case 'E': start_app(app_named("Файлдар"))
+      case 'R', 'T': start_app(app_named("Терминал"))
+      case 'I': start_app(app_named("Параметрлер"))
+      case 37:
+        if focus != null: snap(focus, 1)
+      case 39:
+        if focus != null: snap(focus, 2)
+      case 38:
+        if focus != null: set_full(focus, true)
+      case 40:
+        if focus != null
+          if focus.full: set_full(focus, false)
+          else: put_away(focus)
+        end
+    end
+    ret k.code != 91
+  end
+  if k.alt and k.code == 9
+    for w in windows                             # the lowest one comes up, so that all have their turn
+      if w.shown and not w.above and w != focus
+        focus_on(w)
+        break
+      end
+    end
+    ret true
+  end
+  if k.control and k.shift and k.code == 27
+    start_app(app_named("Тапсырмалар"))
+    ret true
+  end
+  ret false
+end
+
+# --- the desktop without a mouse: Tab and arrows go over the icons, the start button and the bar; Enter opens ---
+global _key_at = -1                              # icons, then the start button, then the bar; -1: nowhere
+
+fn _desk_has_keys() bool                         # nobody else wants them
+  for w in windows
+    if w.shown and w.above and not w.quiet: ret false
+  end
+  ret focus == null or _key_at >= 0
+end
+
+fn _go_to(i)
+  n = len(_icons_)
+  _key_at = i
+  icon_ = i if i < n else -1
+  if icon_ != _chosen_icon
+    _chosen_icon = icon_
+    _draw_icons(true)
+  end
+  _bar_hot = i - n if i >= n else -1
+  touch_bar()
+end
+
+fn _desk_step(k Key) bool
+  n = len(_icons_)
+  all_ = n + 1 + len(_items)
+  rows = max((desk_height - BAR_HIGH - 20) / 96, 1)
+  at = _key_at
+  switch k.code
+    case 9: at = (at + all_ - 1) % all_ if k.shift and at >= 0 else (at + 1) % all_
+    case 40: at = at + 1 if at + 1 < n else n if at < n else at
+    case 38: at = n - 1 if at >= n else max(at - 1, 0)
+    case 39: at = 0 if at < 0 else min(at + 1, all_ - 1) if at >= n else min(at + rows, n - 1)
+    case 37: at = 0 if at < 0 else max(at - 1, n) if at >= n else max(at - rows, 0)
+    case 27:
+      if at < 0: ret false
+      at = -1
+    case 13, 32:
+      if at < 0: ret false
+      _go_to(-1)
+      if at < n: _open_icon(at)
+      elif at == n: toggle_start()
+      elif at - n - 1 < len(_items): _bar_click(_items[at - n - 1])
+      ret true
+    else:
+      if at < 0: ret false
+      _go_to(-1)
+      ret false
+  end
+  _go_to(at)
+  ret true
+end
+
+fn save_screen()
+  s = screen_picture()
+  p = new i32[s.width * s.height]
+  for i in len(p): p[i] = s.points[i] | -16777216
+  make_folder(PICTURES)
+  path = free_name(PICTURES, "Экран", ".png")
+  write_all(path, png(p, s.width, s.height, true, true))
+  toast("Экран суреті сақталды", path, icon("picture", 24))
+end
+
+fn start_shell()
+  apps = new App[0]
+  openers = new Map<str, fn(str)>
+  on_draw_bar = _draw_bar
+  on_desk_mouse = _desk_mouse
+  on_desk_key = _desk_key
+  on_tick = _tick
+  on_layout = touch_bar
+  load_settings()
+end

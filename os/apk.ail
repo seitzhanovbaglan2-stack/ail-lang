@@ -1,0 +1,682 @@
+# What lies in an .apk besides the program: AndroidManifest.xml and layouts in their binary form, the table resources.arsc, themes.
+#   k = open_apk(data)   k.manifest   k.value_of(id)   k.xml_of("res/layout/main.xml")   k.names of the system stand in android.txt
+use "std/text" "std/map" "std/zip" "cpu" "gfx" "image" "vec"
+
+struct RVal                                      # a value of an attribute or a resource
+  kind i32                                       # 0 none, 1 reference, 2 of the theme, 3 text, 4 number, 5 size, 6 part, 16 17 whole, 18 yes or no, 28..31 color
+  data i32
+  text str
+end
+
+struct Tag                                       # of an XML file
+  name str
+  names str[]
+  ids i32[]                                      # of the attributes, 0: of the program itself
+  vals RVal[]
+  kids Tag[]
+  up Tag
+  text str
+end
+
+struct Apk
+  data str
+  files str[]
+  arsc str
+  package str
+  main_pool ptr
+  packs i32[]                                    # number, where its table is, pool of kinds, pool of names
+  kinds i32[]                                    # number << 8 | kind, where, how well it suits; density
+  manifest Tag
+  trees Map<str, Tag>
+  pictures Map<str, Picture>
+  dark bool
+end
+
+struct Bag
+  parent i32
+  names i32[]
+  vals RVal[]
+end
+
+struct Theme
+  vals Map<i32, RVal>
+  dark bool
+  bar bool
+  full bool
+  dialog bool
+end
+
+struct Shades                                    # a color for every state
+  on i32[]
+  off i32[]
+  colors i32[]
+end
+
+const PRESSED = 1
+const FOCUSED = 2
+const SELECTED = 4
+const CHECKED = 8
+const ENABLED = 16
+const ACTIVE = 32
+
+global _names Map<i32, str>                      # of the system: 0x01010098 -> "textColor", 0x01080027 -> "drawable/ic_dialog_alert"
+global _numbers_ Map<str, i32>
+
+fn _read_names()
+  _names = new Map<i32, str>
+  _numbers_ = new Map<str, i32>
+  for line in split(embed("android.txt"), "\n")
+    kind = ""
+    n = 0
+    for w in words(line)
+      if kind == "": kind = w
+      elif w[0] == '@': n = _from_hex(w[1:]) - 1
+      else
+        n += 1
+        if w == "-": continue
+        _names.set(n, w if kind == "attr" else kind + "/" + w)
+        _numbers_.set(kind + "/" + w, n)
+      end
+    end
+  end
+end
+fn _from_hex(s str) i32
+  v = 0
+  for c in s: v = v * 16 + (int(c) - '0' if c <= '9' else int(c) - 'a' + 10)
+  ret v
+end
+fn system_name(id) str
+  if _names == null: _read_names()
+  ret _names.get(id, "")
+end
+fn system_number(name str) i32
+  if _names == null: _read_names()
+  ret _numbers_.get(name, 0)
+end
+
+# --- pools of texts ---
+fn pool_text(p ptr, i) str
+  if p == null or i < 0 or i >= load(p + 8): ret null
+  start = p + load(p + 20) + load(p + get16(p + 2) + i * 4)
+  if load(p + 16) & 256 != 0
+    q = start + (2 if start[0] & 128 != 0 else 1)
+    n = int(q[0])
+    if n & 128 != 0
+      n = (n & 127) << 8 | q[1]
+      q = q + 2
+    else: q = q + 1
+    ret str_from(q, n)
+  end
+  n = get16(start)
+  if n & 0x8000 != 0: ret _wide(start + 4, (n & 0x7FFF) << 16 | get16(start + 2))
+  ret _wide(start + 2, n)
+end
+fn _wide(p ptr, n) str
+  out = new_text()
+  i = 0
+  while i < n
+    c = get16(p + i * 2)
+    if c >= 0xD800 and c < 0xDC00 and i + 1 < n
+      i += 1
+      c = 0x10000 + (c - 0xD800 << 10) + get16(p + i * 2) - 0xDC00
+    end
+    out.add(letter_text(c))
+    i += 1
+  end
+  ret out.text_str()
+end
+
+# --- XML ---
+fn read_xml(data str) Tag                        # its first tag
+  let d ptr = data
+  if len(data) < 16 or get16(d) != 3: ret null
+  let pool ptr = null
+  let ids ptr = null
+  count = 0
+  let top Tag = null
+  let now Tag = null
+  at = get16(d + 2)
+  while at + 8 <= len(data)
+    p = d + at
+    size = load(p + 4)
+    if size < 8: break
+    switch get16(p)
+      case 1: pool = p
+      case 0x180
+        ids = p + get16(p + 2)
+        count = (size - get16(p + 2)) / 4
+      case 0x102
+        q = p + get16(p + 2)
+        tag = Tag(pool_text(pool, load(q + 4)), new str[0], new i32[0], new RVal[0], new Tag[0], now, "")
+        a = q + get16(q + 8)
+        for i in get16(q + 12)
+          k = load(a + 4)
+          push(tag.names, pool_text(pool, k))
+          push(tag.ids, load(ids + k * 4) if k < count and ids != null else 0)
+          kind = int(a[15])
+          push(tag.vals, RVal(kind, load(a + 16), pool_text(pool, load(a + 16)) if kind == 3 else pool_text(pool, load(a + 8))))
+          a = a + get16(q + 10)
+        end
+        if now != null: push(now.kids, tag)
+        else: top = tag
+        now = tag
+      case 0x103: if now != null: now = now.up
+      case 0x104: if now != null: now.text = now.text + pool_text(pool, load(p + get16(p + 2)))
+    end
+    at += size
+  end
+  ret top
+end
+fn attr(x Tag, name str) RVal
+  for i, n in x.names: if n == name: ret x.vals[i]
+  ret null
+end
+fn attr_text(x Tag, name str, other = "") str
+  v = attr(x, name)
+  ret v.text if v != null and v.text != null else other
+end
+
+# --- the table ---
+fn open_apk(data str) Apk
+  k = Apk(data, zip_names(data), "", "", null, new i32[0], new i32[0], null, new Map<str, Tag>, new Map<str, Picture>, false)
+  x = unzip(data, "AndroidManifest.xml")
+  if x == null: ret null
+  k.manifest = read_xml(x)
+  if k.manifest == null: ret null
+  k.package = attr_text(k.manifest, "package")
+  if "resources.arsc" in k.files
+    k.arsc = unzip(data, "resources.arsc")
+    _read_table(k)
+  end
+  ret k
+end
+
+fn _read_table(k Apk)
+  let d ptr = k.arsc
+  at = get16(d + 2)
+  while at + 8 <= len(k.arsc)
+    p = d + at
+    if get16(p) == 1: k.main_pool = p
+    elif get16(p) == 0x200
+      n = load(p + 8)
+      push(k.packs, n)
+      push(k.packs, at)
+      push(k.packs, at + load(p + 268))
+      push(k.packs, at + load(p + 276))
+      q = get16(p + 2)
+      while q + 8 <= load(p + 4)
+        c = p + q
+        if get16(c) == 0x201
+          s = _suits(k, c + 20)
+          if s >= 0
+            push(k.kinds, n << 8 | c[8])
+            push(k.kinds, at + q)
+            push(k.kinds, s)
+            push(k.kinds, get16(c + 34))
+          end
+        end
+        if load(c + 4) < 8: break
+        q += load(c + 4)
+      end
+    end
+    if load(p + 4) < 8: break
+    at += load(p + 4)
+  end
+end
+
+fn _suits(k Apk, c ptr) i32                      # -1: not for this phone; more is better
+  size = load(c)
+  s = 0
+  if get16(c + 8) != 0                           # language
+    if c[8] == 'k' and c[9] == 'k': s += 100000
+    else: ret -1
+  end
+  if get16(c + 10) != 0 and not (c[10] == 'K' and c[11] == 'Z'): ret -1
+  if c[12] == 2 or c[12] == 3: ret -1            # lies on its side
+  if c[12] == 1: s += 1000
+  if get16(c + 24) > 29: ret -1
+  s += get16(c + 24)
+  if size > 29
+    if c[28] & 15 > 2: ret -1                    # a big screen
+    if c[28] & 0xC0 == 0x80: ret -1              # from right to left
+    night = c[29] & 0x30
+    if night == 0x20 and not k.dark: ret -1
+    if night == 0x20: s += 5000
+    if c[29] & 15 > 1: ret -1                    # a car, a television, a watch
+  end
+  if size > 34
+    if get16(c + 30) > 360 or get16(c + 32) > 360 or get16(c + 34) > 640: ret -1
+    s += get16(c + 30) + get16(c + 32) + get16(c + 34)
+  end
+  density = get16(c + 14)                        # 160 is right; bigger ones are better than smaller ones
+  if density == 0xFFFE or density == 0xFFFF: s += 400
+  elif density >= 160: s += 300 - density / 8
+  elif density > 0: s += density
+  ret s
+end
+
+fn _entry_of(k Apk, id, density bool = false) ptr              # null if there is none; density: into _density
+  best = -1
+  let found ptr = null
+  let d ptr = k.arsc
+  for i in range(0, len(k.kinds), 4)
+    if k.kinds[i] != (id >> 16 & 0xFFFF) or k.kinds[i + 2] <= best: continue
+    c = d + k.kinds[i + 1]
+    n = id & 0xFFFF
+    list = c + get16(c + 2)
+    from = -1
+    if c[9] & 1 != 0                             # only those that are there
+      for j in load(c + 12): if get16(list + j * 4) == n: from = get16(list + j * 4 + 2) * 4
+    elif n < load(c + 12)
+      if c[9] & 2 != 0
+        from = get16(list + n * 2)
+        from = -1 if from == 0xFFFF else from * 4
+      else: from = load(list + n * 4)
+    end
+    if from == -1: continue
+    best = k.kinds[i + 2]
+    found = c + load(c + 16) + from
+    _density = k.kinds[i + 3]
+  end
+  ret found
+end
+global _density i32
+
+fn _value(k Apk, p ptr) RVal = RVal(p[3], load(p + 4), pool_text(k.main_pool, load(p + 4)) if p[3] == 3 else null)
+
+fn resource(k Apk, id) RVal                      # as it stands in the table
+  e = _entry_of(k, id)
+  if e == null: ret null
+  flags = get16(e + 2)
+  if flags & 8 != 0: ret RVal(flags >> 8, load(e + 4), pool_text(k.main_pool, load(e + 4)) if flags >> 8 == 3 else null)
+  if flags & 1 != 0: ret null
+  ret _value(k, e + get16(e))
+end
+
+fn bag(k Apk, id) Bag
+  e = _entry_of(k, id)
+  if e == null: ret null
+  if get16(e + 2) & 9 != 1: ret null
+  b = Bag(load(e + 8), new i32[0], new RVal[0])
+  p = e + get16(e)
+  for i in load(e + 12)
+    push(b.names, load(p))
+    push(b.vals, _value(k, p + 4))
+    p = p + 4 + get16(p + 4)
+  end
+  ret b
+end
+
+fn resource_name(k Apk, id) str                  # "layout/main"
+  if id >> 24 & 255 == 1
+    n = system_name(id)
+    ret n if find(n, "/") >= 0 else "attr/" + n
+  end
+  let d ptr = k.arsc
+  for i in range(0, len(k.packs), 4)
+    if k.packs[i] != (id >> 24 & 255): continue
+    e = _entry_of(k, id)
+    key = "" if e == null else pool_text(d + k.packs[i + 3], get16(e) if get16(e + 2) & 8 != 0 else load(e + 4))
+    ret pool_text(d + k.packs[i + 2], (id >> 16 & 255) - 1) + "/" + key
+  end
+  ret ""
+end
+
+fn resource_number(k Apk, name str) i32          # "layout/main" -> its number, 0: none
+  parts = split(name, "/")
+  if len(parts) < 2: ret 0
+  let d ptr = k.arsc
+  for i in range(0, len(k.packs), 4)
+    kinds = d + k.packs[i + 2]
+    for t in load(kinds + 8)
+      if pool_text(kinds, t) != parts[0]: continue
+      for j in range(0, len(k.kinds), 4)
+        if k.kinds[j] != (k.packs[i] << 8 | t + 1): continue
+        for n in load(d + k.kinds[j + 1] + 12)
+          id = k.packs[i] << 24 | t + 1 << 16 | n
+          e = _entry_of(k, id)
+          if e == null: continue
+          if pool_text(d + k.packs[i + 3], get16(e) if get16(e + 2) & 8 != 0 else load(e + 4)) == parts[1]: ret id
+        end
+        break
+      end
+    end
+  end
+  ret 0
+end
+
+# --- themes ---
+fn read_theme(k Apk, id) Theme
+  m = Theme(new Map<i32, RVal>, false, true, false, false)
+  _style_into(k, m, id, 0)
+  ret m
+end
+fn _style_into(k Apk, m Theme, id, deep)
+  if id == 0 or deep > 30: ret
+  if id >> 24 & 255 == 1
+    n = system_name(id)
+    m.dark = find(n, "Light") < 0 and (find(n, "Theme_Material") >= 0 or find(n, "Theme_Holo") >= 0 or find(n, "Theme_DeviceDefault") >= 0 or find(n, "Theme_Black") >= 0)
+    if find(n, "NoActionBar") >= 0 or find(n, "NoTitleBar") >= 0 or find(n, "Dialog") >= 0: m.bar = false
+    if find(n, "Fullscreen") >= 0: m.full = true
+    if find(n, "Dialog") >= 0: m.dialog = true
+    ret
+  end
+  b = bag(k, id)
+  if b == null: ret
+  _style_into(k, m, b.parent, deep + 1)
+  for i, a in b.names: m.vals.set(a, b.vals[i])
+  for i, a in b.names
+    yes_ = b.vals[i].data != 0
+    switch attr_name(k, a)
+      case "windowNoTitle": if yes_: m.bar = false
+      case "windowActionBar": m.bar = m.bar and yes_
+      case "windowFullscreen": m.full = yes_
+      case "isLightTheme": m.dark = not yes_
+      case "windowIsFloating": m.dialog = yes_
+    end
+  end
+end
+fn attr_name(k Apk, id) str
+  if id >> 24 & 255 == 1: ret system_name(id)
+  n = resource_name(k, id)
+  ret n[find(n, "/") + 1:]
+end
+
+fn theme_value(k Apk, m Theme, id) RVal          # ?attr/...
+  v = m.vals.get(id, null)
+  if v == null                                   # the same name in the system
+    name = attr_name(k, id)
+    for a, x in m.vals: if attr_name(k, a) == name: v = x
+    if v == null: v = _system_attr(m, name)
+  end
+  if v != null and v.kind == 2 and v.data != id: ret theme_value(k, m, v.data)
+  ret v
+end
+fn color_val(c) RVal = RVal(28, c, null)
+fn _system_attr(m Theme, name str) RVal
+  dark = m.dark
+  switch name
+    case "colorAccent", "colorControlActivated", "textColorLink", "colorSecondary", "colorActivatedHighlight": ret color_val(0xFF1A73E8 if not dark else 0xFF8AB4F8)
+    case "colorPrimary": ret color_val(0xFF3F51B5 if not dark else 0xFF212121)
+    case "colorPrimaryDark": ret color_val(0xFF303F9F if not dark else 0xFF000000)
+    case "colorOnPrimary", "colorOnSecondary": ret color_val(0xFFFFFFFF)
+    case "textColorPrimary", "textColor", "editTextColor", "colorForeground", "textColorPrimaryInverse", "colorOnSurface", "colorOnBackground": ret color_val(0xDE000000 if not dark else 0xFFFFFFFF)
+    case "textColorSecondary", "textColorTertiary", "textColorHint", "colorControlNormal": ret color_val(0x8A000000 if not dark else 0xB3FFFFFF)
+    case "windowBackground", "colorBackground", "colorBackgroundFloating", "colorSurface": ret color_val(0xFFFAFAFA if not dark else 0xFF303030)
+    case "colorButtonNormal": ret color_val(0xFFD6D7D7 if not dark else 0xFF5A595B)
+    case "colorError": ret color_val(0xFFB00020)
+    case "colorControlHighlight": ret color_val(0x1F000000 if not dark else 0x33FFFFFF)
+    case "divider", "dividerHorizontal", "listDivider", "dividerVertical": ret color_val(0x1F000000 if not dark else 0x1FFFFFFF)
+    case "selectableItemBackground", "selectableItemBackgroundBorderless", "actionBarItemBackground": ret color_val(0)
+    case "actionBarSize", "listPreferredItemHeight": ret RVal(5, (56 if name == "actionBarSize" else 64) << 8 | 1, null)
+    case "listPreferredItemHeightSmall": ret RVal(5, 48 << 8 | 1, null)
+    case "listPreferredItemPaddingLeft", "listPreferredItemPaddingRight", "listPreferredItemPaddingStart", "listPreferredItemPaddingEnd", "dialogPreferredPadding": ret RVal(5, 16 << 8 | 1, null)
+    case "textAppearanceLarge": ret RVal(1, system_number("style/TextAppearance_Large"), null)
+    case "textAppearanceMedium": ret RVal(1, system_number("style/TextAppearance_Medium"), null)
+    case "textAppearanceSmall": ret RVal(1, system_number("style/TextAppearance_Small"), null)
+    case "textAppearanceListItem", "textAppearanceListItemSmall": ret RVal(1, system_number("style/TextAppearance_Material_Subhead"), null)
+  end
+  ret null
+end
+
+# --- values as they are used: x may be a reference or of the theme ---
+fn settled(k Apk, m Theme, v_ RVal) RVal
+  v = v_
+  for i in 20
+    if v == null: ret null
+    if v.kind == 2
+      w = theme_value(k, m, v.data)
+      if w == null: ret null
+      if w.kind == 2 and w.data == v.data: ret null
+      v = w
+    elif v.kind == 1
+      if v.data == 0: ret null
+      if v.data >> 24 & 255 == 1: ret _system_value(v)
+      w = resource(k, v.data)
+      if w == null: ret v                        # a style or a list: the reference itself
+      if w.kind == 3 and w.text == null: ret null
+      if w.kind == 3 and starts(w.text, "res/"): ret RVal(3, v.data, w.text)
+      v = w
+    else: ret v
+  end
+  ret v
+end
+fn _system_value(v RVal) RVal
+  n = system_name(v.data)
+  switch n
+    case "color/white", "color/primary_text_dark", "color/background_light": ret color_val(0xFFFFFFFF)
+    case "color/black", "color/background_dark": ret color_val(0xFF000000)
+    case "color/primary_text_light": ret color_val(0xDE000000)
+    case "color/transparent": ret color_val(0)
+    case "color/darker_gray": ret color_val(0xFFAAAAAA)
+    case "color/secondary_text_dark", "color/secondary_text_light", "color/tertiary_text_light": ret color_val(0xFF808080)
+    case "color/holo_blue_light": ret color_val(0xFF33B5E5)
+    case "color/holo_blue_dark": ret color_val(0xFF0099CC)
+    case "color/holo_blue_bright": ret color_val(0xFF00DDFF)
+    case "color/holo_green_light": ret color_val(0xFF99CC00)
+    case "color/holo_green_dark": ret color_val(0xFF669900)
+    case "color/holo_red_light": ret color_val(0xFFFF4444)
+    case "color/holo_red_dark": ret color_val(0xFFCC0000)
+    case "color/holo_orange_light": ret color_val(0xFFFFBB33)
+    case "color/holo_orange_dark": ret color_val(0xFFFF8800)
+    case "color/holo_purple": ret color_val(0xFFAA66CC)
+    case "string/ok": ret RVal(3, 0, "ОК")
+    case "string/cancel", "string/no": ret RVal(3, 0, "Бас тарту" if n == "string/cancel" else "Жоқ")
+    case "string/yes": ret RVal(3, 0, "Иә")
+    case "string/copy": ret RVal(3, 0, "Көшіру")
+    case "string/paste": ret RVal(3, 0, "Қою")
+    case "string/cut": ret RVal(3, 0, "Қиып алу")
+    case "string/selectAll": ret RVal(3, 0, "Бәрін таңдау")
+    case "string/untitled": ret RVal(3, 0, "Атаусыз")
+    case "string/unknownName": ret RVal(3, 0, "Белгісіз")
+    case "string/emptyPhoneNumber": ret RVal(3, 0, "")
+    case "integer/config_shortAnimTime": ret RVal(16, 200, null)
+    case "integer/config_mediumAnimTime": ret RVal(16, 400, null)
+    case "integer/config_longAnimTime": ret RVal(16, 500, null)
+    case "dimen/app_icon_size": ret RVal(5, 48 << 8 | 1, null)
+  end
+  ret v
+end
+
+fn complex(v) f64 = float(v >> 8) * [1.0, 0.0078125, 0.000030517578125, 0.00000011920928955078125][v >> 4 & 3]
+fn size_from(v RVal, whole = 0.0) f64            # in points
+  if v == null: ret 0.0
+  switch v.kind
+    case 5
+      x = complex(v.data)
+      switch v.data & 15
+        case 3: ret x * 160.0 / 72.0
+        case 4: ret x * 160.0
+        case 5: ret x * 160.0 / 25.4
+      end
+      ret x
+    case 6: ret complex(v.data) * whole
+    case 4: ret number_in(v)
+    case 16, 17: ret float(v.data)
+  end
+  ret 0.0
+end
+fn number_in(v RVal) f64
+  if v == null: ret 0.0
+  if v.kind == 4
+    let s SlotOfNumber = view(pixels(8))
+    let p ptr = s
+    store(p, v.data)
+    ret s.v
+  end
+  ret float(v.data) if v.kind >= 16 else size_from(v)
+end
+struct SlotOfNumber
+  v f32
+end
+
+fn color_text(s_ str) i32                        # "#RGB", "#RRGGBB", "#AARRGGBB", "red"
+  if s_ == "" or s_ == null: ret 0
+  if s_[0] != '#'
+    switch lower(s_)
+      case "black": ret 0xFF000000
+      case "white": ret 0xFFFFFFFF
+      case "red": ret 0xFFFF0000
+      case "green": ret 0xFF00FF00
+      case "blue": ret 0xFF0000FF
+      case "yellow": ret 0xFFFFFF00
+      case "cyan", "aqua": ret 0xFF00FFFF
+      case "magenta", "fuchsia": ret 0xFFFF00FF
+      case "gray", "grey": ret 0xFF888888
+      case "darkgray", "darkgrey": ret 0xFF444444
+      case "lightgray", "lightgrey": ret 0xFFCCCCCC
+      case "maroon": ret 0xFF800000
+      case "navy": ret 0xFF000080
+      case "olive": ret 0xFF808000
+      case "purple": ret 0xFF800080
+      case "silver": ret 0xFFC0C0C0
+      case "teal": ret 0xFF008080
+      case "lime": ret 0xFF00FF00
+    end
+    ret 0
+  end
+  s = lower(s_[1:])
+  if len(s) == 3 or len(s) == 4
+    t = ""
+    for i in len(s): t = t + s[i:i + 1] + s[i:i + 1]
+    s = t
+  end
+  ret _from_hex(s) | (-0x1000000 if len(s) == 6 else 0)
+end
+
+fn is_color(v RVal) bool = v != null and v.kind >= 28 and v.kind <= 31
+
+fn state_bit(name str) i32
+  switch name
+    case "state_pressed": ret PRESSED
+    case "state_focused": ret FOCUSED
+    case "state_selected": ret SELECTED
+    case "state_checked": ret CHECKED
+    case "state_enabled": ret ENABLED
+    case "state_activated": ret ACTIVE
+  end
+  ret 64
+end
+
+fn shades_of(k Apk, m Theme, v_ RVal) Shades     # of one color or of a file with states; null: it is none
+  v = settled(k, m, v_)
+  if v == null: ret null
+  if is_color(v): ret Shades([0], [0], [v.data])
+  if v.kind == 3 and starts(v.text, "#"): ret Shades([0], [0], [color_text(v.text)])
+  if v.kind != 3 or not ends(v.text, ".xml"): ret null
+  x = k.xml_of(v.text)
+  if x == null or x.name != "selector": ret null
+  s = Shades(new i32[0], new i32[0], new i32[0])
+  for item in x.kids
+    on = 0
+    off = 0
+    color = 0
+    for i, n in item.names
+      if n == "color"
+        c = shades_of(k, m, item.vals[i])
+        if c != null: color = c.colors[len(c.colors) - 1]
+      elif starts(n, "state_")
+        if item.vals[i].data != 0: on = on | state_bit(n)
+        else: off = off | state_bit(n)
+      end
+    end
+    a = attr(item, "alpha")
+    if a != null: color = faded(color, int(number_in(settled(k, m, a)) * 255.0))
+    push(s.on, on)
+    push(s.off, off)
+    push(s.colors, color)
+  end
+  ret s
+end
+fn shade_in(s Shades, state) i32
+  for i, c in s.colors: if state & s.on[i] == s.on[i] and state & s.off[i] == 0: ret c
+  ret s.colors[len(s.colors) - 1]
+end
+fn color_of(k Apk, m Theme, v RVal, other = 0) i32
+  s = shades_of(k, m, v)
+  ret shade_in(s, ENABLED) if s != null else other
+end
+
+fn text_from(k Apk, m Theme, v_ RVal) str        # null: none
+  v = settled(k, m, v_)
+  if v == null: ret null
+  switch v.kind
+    case 3: ret v.text
+    case 16: ret str(v.data)
+    case 17: ret "0x" + lower(hex64(v.data & 0xFFFFFFFF))
+    case 18: ret "true" if v.data != 0 else "false"
+    case 4: ret str(number_in(v))
+    case 5: ret str(complex(v.data)) + ["px", "dip", "sp", "pt", "in", "mm"][min(v.data & 15, 5)]
+    case 28, 29, 30, 31: ret "#" + lower(hex64(v.data & 0xFFFFFFFF))
+  end
+  ret null
+end
+
+# --- files ---
+fn xml_of(k Apk, path str) Tag
+  x = k.trees.get(path, null)
+  if x == null
+    data = unzip(k.data, path) if path in k.files else null
+    if data == null: ret null
+    x = read_xml(data)
+    k.trees.set(path, x)
+  end
+  ret x
+end
+
+fn picture_at(k Apk, path str, id = 0) Picture   # as many points as it has on this phone
+  p = k.pictures.get(path, null)
+  if p != null: ret p
+  if not (path in k.files): ret null
+  p = read_picture(unzip(k.data, path))
+  if p == null: ret null
+  _density = 160
+  if id != 0: _entry_of(k, id)
+  if ends(path, ".9.png"): _mark_borders(k, path, p)
+  if _density > 160 and _density < 0xFFFE
+    if ends(path, ".9.png"): k.pictures.set("scale " + path, new_picture(_density, 1))
+    else: p = p.sized(max(p.width * 160 / _density, 1), max(p.height * 160 / _density, 1))
+  end
+  k.pictures.set(path, p)
+  ret p
+end
+
+# Pictures that are stretched (.9.png): the packer has taken their black border away and wrote it into the chunk npTc.
+fn _mark_borders(k Apk, path str, p Picture)
+  data = unzip(k.data, path)
+  at = 8
+  let d ptr = data
+  while at + 12 < len(data)
+    size = d[at] << 24 | d[at + 1] << 16 | d[at + 2] << 8 | d[at + 3]
+    if data[at + 4:at + 8] == "npTc"
+      n = 32 + (int(d[at + 9]) + int(d[at + 10])) * 4
+      out = new_picture(n / 4 + 2, 1)
+      for i in n / 4: out.points[i] = d[at + 8 + i * 4] << 24 | d[at + 9 + i * 4] << 16 | d[at + 10 + i * 4] << 8 | d[at + 11 + i * 4]
+      k.pictures.set("borders " + path, out)
+      ret
+    end
+    at += size + 12
+  end
+end
+
+fn icon_of(k Apk, size) Picture                  # of the program; null: none
+  for x in k.manifest.kids
+    if x.name != "application": continue
+    v = settled(k, read_theme(k, 0), attr(x, "icon"))
+    if v == null or v.kind != 3: continue
+    if ends(v.text, ".xml")                      # a picture of layers: droid.ail draws it
+      ret null
+    end
+    p = picture_at(k, v.text, v.data)
+    if p != null: ret p.sized(size, size)
+  end
+  ret null
+end
+fn label_of(k Apk) str
+  for x in k.manifest.kids
+    if x.name != "application": continue
+    s = text_from(k, read_theme(k, 0), attr(x, "label"))
+    if s != null and s != "": ret s
+  end
+  ret k.package
+end

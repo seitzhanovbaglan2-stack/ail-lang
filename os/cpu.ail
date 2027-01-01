@@ -1,0 +1,1017 @@
+# The processor: tasks with stacks of their own that take turns, programs in ring 3, memory of programs, faults.
+#   start_cpu()                      once, before anything else here
+#   t = new_task("name", f)          f runs beside the others from the next pause() on; `current` is the one that runs now
+#   pause()                          the others get their turn; every task calls this, or wait_ms, or next_event of desk.ail, often
+#   breathe()                        the same, but only if this task had its 15 ms; for long calculations
+#   stop_task(t)  end_task()         another one, or this one
+#   s = new_space()                  memory that only the programs of one task see:  add_region(s, address, size)  room_for(s, size)
+#   enter_program(place, rsp, a, b, c, d)   call code of a program; its calls come to t.on_call(frame)
+use "std/os"
+
+struct Word
+  v i64
+end
+
+struct Half
+  v i32
+end
+
+extern _read_msr "code" "0F32 48C1E220 4809D0 C3" (i64) i64
+extern _write_msr "code" "4889D0 48C1EA20 0F30 C3" (i64, i64)
+extern _cr0 "code" "0F20C0 C3" () i64
+extern _set_cr0 "code" "0F22C1 C3" (i64)
+extern _cr3 "code" "0F20D8 C3" () i64
+extern _set_cr3 "code" "0F22D9 C3" (i64)
+extern _cr4 "code" "0F20E0 C3" () i64
+extern _set_cr4 "code" "0F22E1 C3" (i64)
+extern _forget_page "code" "0F0139 C3" (i64)                     # INVLPG [RCX]
+extern _table_of_segments "code" "0F0101 C3" (ptr)               # SGDT
+extern _set_segments "code" "0F0111 C3" (ptr)                    # LGDT
+extern _table_of_faults "code" "0F0109 C3" (ptr)                 # SIDT
+extern _set_faults "code" "0F0119 C3" (ptr)                      # LIDT
+extern _set_task "code" "0F00D9 C3" (i32)                        # LTR CX
+extern _no_interrupts "code" "FA C3" ()
+extern _interrupts "code" "FB C3" ()
+extern _sleep "code" "FB F4 C3" ()                              # interrupts on, and sleep until one comes: the firmware may leave them off
+extern _keep_numbers "code" "480FAE01 C3" (ptr)                  # FXSAVE64 [RCX]
+extern cycles "code" "0F31 48C1E220 4809D0 C3" () i64
+extern copy_bytes "code" "4989F2 4989FB 4889CF 4889D6 4C89C1 F3A4 4C89D6 4C89DF C3" (ptr, ptr, i64)
+extern copy_points "code" "4989F2 4989FB 4889CF 4889D6 4C89C1 F3A5 4C89D6 4C89DF C3" (ptr, ptr, i64)
+extern fill_points "code" "4989FB 4889CF 89D0 4C89C1 F3AB 4C89DF C3" (ptr, i32, i64)
+extern move_up "code" "4989F2 4989FB 4A8D7C01FF 4A8D7402FF 4C89C1 FD F3A4 FC 4C89D6 4C89DF C3" (ptr, ptr, i64)     # from the last byte to the first
+
+fn log(s str)                                    # to the serial port, where a virtual computer keeps it
+  for c in s: port_out(0x3F8, c)
+  port_out(0x3F8, 10)
+end
+
+fn letter_text(c) str                            # a letter by its number, as UTF-8
+  let b bytes[4]
+  if c < 0x80
+    b[0] = c
+    ret str_from(b, 1)
+  end
+  if c < 0x800
+    b[0] = 0xC0 | c >> 6
+    b[1] = 0x80 | c & 63
+    ret str_from(b, 2)
+  end
+  if c < 0x10000
+    b[0] = 0xE0 | c >> 12
+    b[1] = 0x80 | c >> 6 & 63
+    b[2] = 0x80 | c & 63
+    ret str_from(b, 3)
+  end
+  b[0] = 0xF0 | c >> 18
+  b[1] = 0x80 | c >> 12 & 63
+  b[2] = 0x80 | c >> 6 & 63
+  b[3] = 0x80 | c & 63
+  ret str_from(b, 4)
+end
+
+fn clear_bytes(p ptr, n i64)
+  fill_points(p, 0, n >> 2)
+  for i in int(n & 3): p[int(n) - 1 - i] = 0
+end
+
+fn get64(p ptr) i64
+  let w Word = view(p)
+  ret w.v
+end
+
+fn put64(p ptr, v i64)
+  let w Word = view(p)
+  w.v = v
+end
+
+fn get16(p ptr) i32 = p[0] | p[1] << 8
+
+fn put16(p ptr, v)
+  p[0] = v
+  p[1] = v >> 8
+end
+
+# --- what the firmware has ---
+struct Boot                                      # the first services of the firmware, by their place
+  header1 i64
+  header2 i64
+  header3 i64
+  raise ptr
+  restore ptr
+  take_pages fn(i32, i32, i64, ptr) i64
+  free_pages fn(i64, i64) i64
+  map fn(ptr, ptr, ptr, ptr, ptr) i64
+  take_pool ptr
+  free_pool fn(ptr) i64
+  create_event ptr
+  set_timer ptr
+  wait ptr
+  signal ptr
+  close_event ptr
+  check_event fn(ptr) i64
+  install ptr
+  reinstall ptr
+  uninstall ptr
+  protocol fn(ptr, ptr, ptr) i64
+  reserved ptr
+  notify ptr
+  locate_handle ptr
+  locate_path ptr
+  install_table ptr
+  load_image ptr
+  start_image ptr
+  exit ptr
+  unload ptr
+  exit_boot ptr
+  count ptr
+  stall fn(i64) i64
+  watchdog fn(i64, i64, i64, ptr) i64
+  connect fn(ptr, ptr, ptr, i32) i64
+  disconnect fn(ptr, ptr, ptr) i64
+  open_protocol ptr
+  close_protocol ptr
+  open_information ptr
+  handle_protocols ptr
+  handle_buffer fn(i32, ptr, ptr, ptr, ptr) i64
+  locate fn(ptr, ptr, ptr) i64
+end
+
+fn boot() Boot
+  let b Boot = view(pointer(get64(firmware() + 96)))
+  ret b
+end
+
+# Everything that offers a protocol.
+fn handles_of(low i64, high i64) ptr[]
+  let guid i64[2]
+  guid[0] = low
+  guid[1] = high
+  let count i64[1]
+  let list i64[1]
+  out = new ptr[0]
+  if boot().handle_buffer(2, addr(guid), null, addr(count), addr(list)) == 0
+    for i in int(count[0]): push(out, pointer(get64(pointer(list[0]) + i * 8)))
+    boot().free_pool(pointer(list[0]))
+  end
+  ret out
+end
+
+fn protocol_of(handle ptr, low i64, high i64) ptr
+  let guid i64[2]
+  guid[0] = low
+  guid[1] = high
+  let found i64[1]
+  if boot().protocol(handle, addr(guid), addr(found)) != 0: ret null
+  ret pointer(found[0])
+end
+
+# --- pages of 4 KB ---
+global _free_page i64                            # each free page holds the address of the next one
+global pages_taken = 0
+global pages_used = 0
+
+fn _more_pages() bool
+  for size in [2048, 256, 16]                    # 8 MB, or what is left
+    let at i64[1]
+    if boot().take_pages(0, 2, i64(size), addr(at)) == 0
+      for i in size
+        put64(pointer(at[0] + (i64(i) << 12)), _free_page)
+        _free_page = at[0] + (i64(i) << 12)
+      end
+      pages_taken += size
+      ret true
+    end
+  end
+  ret false
+end
+
+fn take_page() i64                               # zeroed; 0 if there is no more memory
+  if _free_page == 0
+    if not _more_pages(): ret 0
+  end
+  at = _free_page
+  _free_page = get64(pointer(at))
+  fill_points(pointer(at), 0, 1024)
+  pages_used += 1
+  ret at
+end
+
+fn give_page(at i64)
+  put64(pointer(at), _free_page)
+  _free_page = at
+  pages_used -= 1
+end
+
+# May a program have these real addresses for itself? Only if there is no memory at all, or nobody uses it: then it is ours from now on.
+global _own_low i64[]
+
+fn own_low(at i64, size i64) bool
+  if _own_low == null: _own_low = new i64[0]
+  for i in range(0, len(_own_low), 2)
+    if at >= _own_low[i] and at + size <= _own_low[i] + _own_low[i + 1]: ret true
+  end
+  let map_size i64[1]
+  let key i64[1]
+  let step i64[1]
+  let version i64[1]
+  room = pixels(65536)
+  map_size[0] = 65536
+  if boot().map(addr(map_size), room, addr(key), addr(step), addr(version)) != 0: ret false
+  parts = new i64[0]
+  p = at
+  while p < at + size                            # page by page: which are free memory
+    here = -1
+    for i in int(map_size[0] / step[0])
+      e = room + i * int(step[0])
+      from = get64(e + 8)
+      if p >= from and p < from + (get64(e + 24) << 12): here = load(e)
+    end
+    if here == 7: push(parts, p)
+    elif here >= 0: ret false
+    p += 4096
+  end
+  for q in parts
+    let place i64[1]
+    place[0] = q
+    if boot().take_pages(2, 2, 1, addr(place)) != 0: ret false
+  end
+  push(_own_low, at)
+  push(_own_low, size)
+  ret true
+end
+
+# --- memory of a program ---
+struct Region
+  from i64
+  to i64
+  usable bool                                    # false: only kept free for later
+end
+
+struct Space
+  top i64                                        # the first table of the processor
+  regions Region[]
+  next i64                                       # where room_for looks next
+  users i32
+end
+
+const _MASK = 0x000FFFFFFFFFF000
+const _OWN = 0x200                               # a bit the processor leaves to us: the page belongs to this space
+
+fn new_space() Space
+  top = take_page()
+  copy_bytes(pointer(top), pointer(_first_top & _MASK), 4096)
+  ret Space(top, new Region[0], _first_room, 1)
+end
+
+global _first_room i64                           # where programs get memory if they do not say where: the firmware shows nothing from here on
+
+fn firmware_shows(from i64, to i64) bool         # in steps of 512 GB
+  for i in int(from >> 39)..int(to - 1 >> 39) + 1
+    if get64(pointer((_first_top & _MASK) + i * 8)) & 1 != 0: ret true
+  end
+  ret false
+end
+
+fn _find_room()
+  i = 4
+  while i < 200 and firmware_shows(i64(i) << 39, i64(i + 8) << 39): i += 1
+  _first_room = i64(i) << 39
+end
+
+# The last entry for an address. Tables of the firmware on the way are copied first, large pages cut.
+fn _entry(s Space, at i64) Word
+  table = s.top
+  for level in [39, 30, 21]
+    let e Word = view(pointer(table + ((at >> level & 511) << 3)))
+    if e.v & 1 == 0
+      e.v = take_page() | 0x207
+    elif e.v & _OWN == 0
+      t = take_page()
+      if e.v & 0x80 != 0
+        base = e.v & 0x000FFFFFFFE00000
+        flags = e.v & 0x800000000000007F
+        if level == 30: flags = flags | 0x80
+        for i in 512: put64(pointer(t + i * 8), base + (i64(i) << level - 9) | flags)
+      else: copy_bytes(pointer(t), pointer(e.v & _MASK), 4096)
+      e.v = t | 0x207
+    end
+    table = e.v & _MASK
+  end
+  let last Word = view(pointer(table + ((at >> 12 & 511) << 3)))
+  ret last
+end
+
+fn _region(s Space, at i64) Region
+  for r in s.regions
+    if at >= r.from and at < r.to: ret r
+  end
+  ret null
+end
+
+fn region_at(s Space, at i64) Region = _region(s, at)
+
+fn page_place(s Space, at i64) i64               # where a page of a program really lies; 0 if it has none
+  if not _bring_page(s, at): ret 0
+  ret _entry(s, at).v & _MASK
+end
+
+fn _give_tables(table i64, level)
+  for i in 512
+    v = get64(pointer(table + i * 8))
+    if v & (_OWN | 1) == _OWN | 1
+      if level > 0: _give_tables(v & _MASK, level - 1)
+      else: give_page(v & _MASK)
+    end
+  end
+  give_page(table)
+end
+
+fn end_space(s Space)
+  s.users -= 1
+  if s.users > 0 or s.top == 0: ret
+  if current.space == s: _use_space(null)
+  _give_tables(s.top, 3)
+  s.top = 0
+  s.regions = new Region[0]
+end
+
+fn copy_space(s Space) Space                      # with all that is in it
+  n = new_space()
+  for r in s.regions: add_region(n, r.from, r.to - r.from, r.usable)
+  n.next = s.next
+  _copy_tables(n, s.top, 3, 0)
+  ret n
+end
+
+fn _copy_tables(n Space, table i64, level, at i64)
+  for i in 512
+    v = get64(pointer(table + i * 8))
+    if v & (_OWN | 1) != _OWN | 1: continue
+    here = at | i64(i) << 12 + level * 9
+    if level > 0: _copy_tables(n, v & _MASK, level - 1, here)
+    else
+      page = take_page()
+      if page == 0: ret
+      copy_bytes(pointer(page), pointer(v & _MASK), 4096)
+      _entry(n, here).v = page | 0x207
+    end
+  end
+end
+
+# Pages appear when the program touches them for the first time.
+fn add_region(s Space, at i64, size i64, usable = true)
+  from = at & -4096
+  to = at + size + 4095 & -4096
+  cut_region(s, from, to, false)
+  push(s.regions, Region(from, to, usable))
+  if firmware_shows(from, to)                    # the real memory: hide it from this program
+    while from < to
+      e = _entry(s, from)
+      if e.v & _OWN == 0
+        e.v = 0
+        _forget_page(from)
+      end
+      from += 4096
+    end
+  end
+end
+
+# Take a part out of the regions; `clean` gives its pages back.
+fn cut_region(s Space, from i64, to i64, clean bool)
+  kept = new Region[0]
+  for r in s.regions
+    if r.to <= from or r.from >= to: push(kept, r)
+    else
+      if r.from < from: push(kept, Region(r.from, from, r.usable))
+      if r.to > to: push(kept, Region(to, r.to, r.usable))
+      if clean and r.usable: drop_pages(s, max(from, r.from), min(to, r.to))
+    end
+  end
+  s.regions = kept
+end
+
+fn _gap(s Space, at i64) i64                     # how much around it has no table yet
+  table = s.top & _MASK
+  for level in [39, 30, 21]
+    v = get64(pointer(table + ((at >> level & 511) << 3)))
+    if v & 1 == 0: ret i64(1) << level
+    if v & _OWN == 0: ret 0
+    table = v & _MASK
+  end
+  ret 0
+end
+
+fn drop_pages(s Space, from i64, to i64)
+  at = from
+  while at < to
+    gap = _gap(s, at)                            # nothing was ever used there
+    if gap > 0
+      at = (at & -gap) + gap
+      continue
+    end
+    e = _entry(s, at)
+    if e.v & (_OWN | 1) == _OWN | 1
+      give_page(e.v & _MASK)
+      e.v = 0
+      _forget_page(at)
+    end
+    at += 4096
+  end
+end
+
+fn is_free(s Space, from i64, to i64) bool
+  for r in s.regions
+    if r.to > from and r.from < to: ret false
+  end
+  ret true
+end
+
+# A free address range for `size` bytes, not yet a region.
+fn room_for(s Space, size i64, step = 65536) i64
+  at = s.next
+  s.next = at + size + step - 1 + 65536 & -i64(step)
+  ret at
+end
+
+fn new_memory(s Space, size i64) i64
+  at = room_for(s, size)
+  add_region(s, at, size)
+  ret at
+end
+
+# Put a page there now; false if the address belongs to nothing.
+fn _bring_page(s Space, at i64) bool
+  r = _region(s, at)
+  if r == null: ret false
+  if not r.usable: ret false
+  e = _entry(s, at)
+  if e.v & (_OWN | 1) != _OWN | 1
+    page = take_page()
+    if page == 0: ret false
+    e.v = page | 0x207
+    _forget_page(at)
+  end
+  ret true
+end
+
+fn _page_missing(at i64, error i64) i32
+  if current == null: ret 0
+  s = current.space
+  if s == null: ret 0
+  if error & 1 != 0: ret 0
+  if not _bring_page(s, at): ret 0
+  for i in 1..8                                  # the next ones are likely to follow
+    near = at + (i64(i) << 12)
+    r = _region(s, near)
+    if r == null: ret 1
+    if not r.usable or not _bring_page(s, near): ret 1
+  end
+  ret 1
+end
+
+# May a program use these addresses? For pointers it gives to the system.
+fn can_use(s Space, at i64, size i64) bool
+  p = at
+  while p < at + size
+    r = _region(s, p)
+    if r == null: ret false
+    if not r.usable: ret false
+    p = r.to
+  end
+  ret true
+end
+
+# --- tasks ---
+struct Task
+  number i32
+  name str
+  run fn()
+  stack ptr
+  size i32
+  slot i64[]                                     # where its stack ends while it waits
+  space Space
+  kernel_rsp i64
+  tss i64
+  fs i64
+  gs i64
+  on_call fn(ptr)
+  on_end fn(Task)                                # tidies up
+  on_fault fn(Task, str)
+  on_slice fn()                                  # it was stopped in the middle of its work: slice_state() are its registers
+  over bool
+  waiting bool                                   # until something happens to it
+  wake i64                                       # or until this time, in ms; 0: no such time
+  busy i64                                       # cycles it had
+  since i64
+  data ptr                                       # what it is a task of: a Program of win.ail, a Linux of linux.ail, ...
+  kind str
+end
+
+const _TASK_STACK = 0x80000
+global tasks Task[]
+global current Task
+global _cpu ptr
+global _blank ptr                                # the state of the numbers of a new task
+global _blank_all ptr
+global _first_top i64
+global _tss ptr
+global _slice i64 = 45000000                     # cycles in 15 ms, measured at the start
+global _number = 0
+global user_cs = 0
+global user_ss = 0
+
+extern _call_switch "code" "41FFE0" (ptr, i64, ptr)              # JMP R8
+extern _call_enter "code" "41FFE1" (i64, i64, ptr, ptr) i64      # JMP R9
+extern _call_one "code" "FFE2" (i64, ptr)                        # JMP RDX
+
+fn _place(at) ptr = _cpu + int(get64(_cpu + at))
+fn usb_callback() ptr = _place(344)               # for mice.ail
+
+fn _new(name str, f fn()) Task
+  _number += 1
+  ret Task(_number, name, f, null, 0, new i64[1], null, 0, 0, 0, 0, null, null, null, null, false, false, 0, 0, 0, null, "")
+end
+
+fn new_task(name str, f fn()) Task
+  t = _new(name, f)
+  t.stack = alloc(_TASK_STACK)
+  t.size = _TASK_STACK
+  p = t.stack + (_TASK_STACK - 64)               # RSP + 8 can be divided by 16 where a function starts
+  put64(p, address(_begin))
+  put64(p + -8, address(_cpu + 200))             # a RET, which goes on to the address above
+  copy_bytes(p + -592, _blank, 512)
+  t.slot[0] = address(p + -592)
+  push(tasks, t)
+  ret t
+end
+
+fn _begin()
+  current.run()
+  end_task()
+end
+
+fn _use_space(s Space)
+  _set_cr3(_first_top if s == null else s.top)
+end
+
+fn switch_space(): _use_space(current.space)     # after current.space was changed
+
+fn switch_to(t Task)
+  old = current
+  if t == old: ret
+  now = cycles()
+  old.busy += now - old.since
+  t.since = now
+  old.kernel_rsp = get64(_cpu)
+  old.tss = get64(_tss + 4)
+  current = t
+  if t.space != old.space: _use_space(t.space)
+  if t.fs != old.fs: _write_msr(0xC0000100, t.fs)
+  if t.gs != old.gs: _write_msr(0xC0000101, t.gs)
+  put64(_cpu, t.kernel_rsp)
+  put64(_tss + 4, t.tss)
+  put64(_cpu + 48, now + _slice)
+  let here i64 = 0
+  jump = _place(280)
+  if t.stack == null: firmware_stack(0, 0, 0)
+  elif old.stack == null: firmware_stack(address(t.stack), address(t.stack) + t.size, address(addr(here)) - 2048)
+  else: firmware_stack(address(t.stack), address(t.stack) + t.size, 0)
+  _call_switch(old.slot, t.slot[0], jump)
+end
+
+fn ready(t Task) bool
+  if t.over: ret false
+  if not t.waiting: ret true
+  if t.wake != 0 and clock_ms() >= t.wake: ret true
+  ret false
+end
+
+fn pause()
+  if tasks == null: ret
+  at = 0
+  for i, t in tasks
+    if t == current: at = i
+  end
+  for i in 1..len(tasks) + 1
+    t = tasks[(at + i) % len(tasks)]
+    if t == current: ret
+    if ready(t)
+      switch_to(t)
+      ret
+    end
+  end
+end
+
+fn breathe()
+  if _cpu == null: ret                           # a part of the system that is tried under Windows
+  if cycles() > get64(_cpu + 48)
+    pause()
+    put64(_cpu + 48, cycles() + _slice)
+  end
+end
+
+fn others_ready() bool
+  for t in tasks
+    if t != current and ready(t): ret true
+  end
+  ret false
+end
+
+fn wait_ms(ms)
+  t = current
+  t.wake = clock_ms() + max(ms, 0)
+  t.waiting = true
+  until = t.wake
+  pause()
+  while clock_ms() < until
+    t.waiting = true
+    t.wake = until
+    pause()
+  end
+  t.waiting = false
+  t.wake = 0
+end
+
+# Until somebody calls awake(t), or for so many milliseconds (0: without end).
+fn wait_awake(ms = 0)
+  t = current
+  t.waiting = true
+  t.wake = clock_ms() + ms if ms > 0 else 0
+  pause()
+  t.waiting = false
+  t.wake = 0
+end
+
+fn awake(t Task): t.waiting = false
+
+fn clock_ms() i64 = cycles() / (_slice / 15)
+
+# How fast does the processor count? The timer of ACPI counts 3579545 times in a second, whatever happens in between. Waiting with the
+# firmware is the second choice: it may take longer than it says.
+extern _port_in32 "code" "89CA ED C3" (i32) i32
+global clock_text = ""
+
+fn _acpi_timer() i32                             # its port, 0: none
+  t = pointer(get64(firmware() + 112))
+  for i in int(get64(firmware() + 104))
+    e = t + i * 24
+    if get64(e) != 0x11D3E4F18868E871 or get64(e + 8) != 0x81883CC7800022BC: continue
+    root = pointer(get64(e + 16))
+    wide_ = root[15] >= 2 and get64(root + 24) != 0
+    list = pointer(get64(root + 24)) if wide_ else pointer(i64(load(root + 16)) & 0xFFFFFFFF)
+    size = 8 if wide_ else 4
+    for k in (load(list + 4) - 36) / size
+      at = list + 36 + k * size
+      a = pointer(get64(at)) if wide_ else pointer(i64(load(at)) & 0xFFFFFFFF)
+      if load(a) == 0x50434146 and load(a + 4) >= 92 and a[91] == 4: ret load(a + 76)
+    end
+  end
+  ret 0
+end
+
+fn _measure_clock()
+  port = _acpi_timer()
+  best = i64(0)
+  clock_text = "by the firmware"
+  if port > 0 and port < 0x10000
+    began = _port_in32(port) & 0xFFFFFF
+    from = cycles()
+    ticks = 0
+    while ticks < 107386                         # 30 ms
+      ticks = (_port_in32(port) - began) & 0xFFFFFF
+      if cycles() - from > 1000000000 and ticks < 1000: break                # it stands still
+    end
+    if ticks >= 107386 and ticks < 3000000
+      best = (cycles() - from) * 3579545 / i64(ticks) / 1000                 # in a millisecond
+      clock_text = f"by the timer of ACPI at {port}"
+    end
+  end
+  from = cycles()
+  boot().stall(10000)
+  took_ = cycles() - from
+  if best < 100000
+    best = took_ / 10
+    for i in 3
+      from = cycles()
+      boot().stall(10000)
+      best = min(best, (cycles() - from) / 10)
+    end
+  end
+  _slice = best * 15
+  clock_text += f", 10 ms of the firmware take {took_ * 10 / best / 10}.{took_ * 10 / best % 10}"
+end
+
+# How long things take, for C:\System\devices.txt: a computer that is not virtual may be slow where nobody expects it.
+const MEASURED = ["round", "keys", "mice", "screen", "sleep", "programs", "file"]
+global longest i64[]
+global sum_ i64[]
+global took_times i32[]
+
+fn took(what, from i64)                          # `from`: cycles() at its beginning
+  if longest == null
+    longest = new i64[len(MEASURED)]
+    sum_ = new i64[len(MEASURED)]
+    took_times = new i32[len(MEASURED)]
+  end
+  n = cycles() - from
+  if n > longest[what]: longest[what] = n
+  sum_[what] += n
+  took_times[what] += 1
+end
+
+fn measured_text() str
+  out = f"processor: {_slice / 15} cycles in a ms {clock_text}; timer {timer_was / 10} us, now {timer_now / 10} us\n"
+  if longest == null: ret out
+  one = max(_slice / 15000, i64(1))              # cycles in a microsecond
+  for i, n in MEASURED
+    out += f"{n}: {took_times[i]} times, {sum_[i] / one / max(took_times[i], 1)} us each, longest {longest[i] / one} us\n"
+    longest[i] = 0
+    sum_[i] = 0
+    took_times[i] = 0
+  end
+  ret out
+end
+
+fn rest(): _sleep()
+
+# The clock that wakes everything up, also the USB of the firmware. That of AMI ticks only 18 times in a second (54.9 ms, ASRock H81M-VG4), and
+# so often did the desktop wake up.
+global timer_was i64
+global timer_now i64
+
+fn quick_timer()
+  p = firmware_service(0x11D46F4226BACCB3, 0x81883CC78000E7BC)
+  if p == null: ret
+  let get_ fn(ptr, ptr) i64 = view(pointer(get64(p + 16)))
+  let set_ fn(ptr, i64) i64 = view(pointer(get64(p + 8)))
+  let t i64[1]
+  get_(p, addr(t))
+  timer_was = t[0]
+  if t[0] == 0 or t[0] > 60000: set_(p, 50000)   # 5 ms
+  get_(p, addr(t))
+  timer_now = t[0]
+end
+
+fn clock_cycles() i64 = _slice / 15               # in a millisecond
+
+fn stop_task(t Task)
+  if t.over: ret
+  t.over = true
+  f = t.on_end
+  t.on_end = null
+  if f != null: f(t)
+  if t.space != null: end_space(t.space)
+  t.space = null
+  if t == current: _use_space(null)
+  for i in len(tasks)
+    if tasks[i] == t
+      tasks = tasks[:i] + tasks[i + 1:]
+      break
+    end
+  end
+  if t == current: switch_to(tasks[0])
+end
+
+fn end_task(): stop_task(current)
+
+# --- programs ---
+fn _called(frame ptr)
+  t = current
+  t.on_call(frame)
+  if cycles() > get64(_cpu + 48): pause()
+end
+
+fn _slice_over()
+  pause()
+  if current.on_slice != null: current.on_slice()
+  put64(_cpu + 48, cycles() + _slice)
+end
+
+fn enter_program(place i64, rsp i64, a i64, b i64, c i64, d i64) i64
+  let r i64[6]
+  r[0] = a
+  r[1] = b
+  r[2] = c
+  r[3] = d
+  r[4] = a
+  r[5] = b
+  put64(_cpu + 48, cycles() + _slice)
+  ret _call_enter(place, rsp, addr(r), _place(264))
+end
+
+fn leave_program(value i64): _call_one(value, _place(272))        # enter_program returns this
+
+fn resume_program(frame ptr): _call_one(address(frame), _place(288))
+
+# All registers of a program: 512 bytes of FXSAVE, r15 r14 r13 r12 r11 r10 r9 r8 rbp rdi rsi rdx rcx rbx rax, place, segment, flags, rsp, segment.
+const ALL_REGISTERS = 672
+fn slice_state() ptr = pointer(get64(_cpu) - ALL_REGISTERS)          # in a function on_slice; may be changed
+fn fault_state() ptr = _place(336)                                   # at the last fault
+fn fault_in_program() bool = get64(_cpu + 120) & 3 != 0
+fn keep_numbers(to ptr): _keep_numbers(to)
+
+fn go_on_program(all ptr)                        # with all these registers, from anywhere; does not return
+  put64(all + 640, get64(_cpu + 80))
+  put64(all + 664, get64(_cpu + 88))
+  put64(all + 648, get64(all + 648) & 0xCD5 | 0x202)
+  _call_one(address(all), _place(328))
+end
+
+fn set_fs(at i64)
+  current.fs = at
+  _write_msr(0xC0000100, at)
+end
+
+fn set_gs(at i64)
+  current.gs = at
+  _write_msr(0xC0000101, at)
+end
+
+# --- faults ---
+global _restarts = 0
+global on_system_fault fn(str)
+global on_task_fault fn(Task, str)              # if the task has no on_fault of its own
+
+fn fault_text() str
+  vector = int(get64(_cpu + 96))
+  place = get64(_cpu + 112)
+  why = f"processor fault {vector}"
+  if vector == 0: why = "division by zero"
+  elif vector == 6: why = "unknown instruction"
+  elif vector == 3: why = "breakpoint"
+  elif vector == 14: why = "no memory at 0x" + hex64(get64(_cpu + 136))
+  elif vector == 13: why = "a forbidden instruction or address"
+  if get64(_cpu + 120) & 3 == 0 and vector == 6
+    p = pointer(place)
+    why = "array index out of range"
+    if p[1] == 0xFF: why = "null value used"
+    elif p[1] == 0xB9 and p[2] == 0xC1: why = "stack overflow"
+    elif p[1] == 0xB9: why = "assertion failed"
+  end
+  where = " in the system" if get64(_cpu + 120) & 3 == 0 else ""
+  ret why + where + " (at 0x" + hex64(place) + ")"
+end
+
+fn hex64(v i64) str
+  let b bytes[16]
+  n = 0
+  let x = v
+  while true
+    d = int(x & 15)
+    b[15 - n] = d + ('0' if d < 10 else 'A' - 10)
+    n += 1
+    x = x >> 4 & 0x0FFFFFFFFFFFFFFF
+    if x == 0: break
+  end
+  ret str_from(b + (16 - n), n)
+end
+
+fn program_state() ptr = _cpu                     # what the processor said about the last fault, see os/make/cpu.s
+
+fn program_base() i64                            # to find a place in the listing of the compiler
+  ret _base
+end
+
+global _base i64
+
+# The place and the likely callers, from start_cpu on: os/make/where.py turns them into lines of the program.
+fn _way() str
+  base = address(start_cpu)
+  out = hex64(get64(_cpu + 112) - base)
+  stack = get64(_cpu + 128)
+  n = 0
+  for i in 400
+    if stack + i * 8 >= stack + 0xFFF - (stack & 0xFFF) + 0x1000: break
+    v = get64(pointer(stack + i * 8))
+    if v > base - 0x100000 and v < base + 0x180000 and n < 24
+      out = out + " " + hex64(v - base)
+      n += 1
+    end
+  end
+  ret out
+end
+
+fn _faulted()
+  why = fault_text()
+  t = current
+  if get64(_cpu + 120) & 3 == 0: why = why + " [" + _way() + "]"
+  log("fault in " + t.name + ": " + why)
+  if t.stack == null
+    _restarts += 1
+    if on_system_fault != null and _restarts < 20: on_system_fault(why)
+    while true: rest()
+  end
+  f = t.on_fault
+  t.on_fault = null
+  if f == null: f = on_task_fault
+  if f != null: f(t, why)
+  end_task()
+end
+
+# --- start ---
+fn _segment(table ptr, at, access, flags)
+  put64(table + at, 0x0000FFFF)
+  table[at + 5] = access
+  table[at + 6] = flags << 4 | 15
+end
+
+fn start_cpu()
+  # the state of the numbers: rounding to nearest, no traps
+  _blank_all = alloc(512 + 16)                   # AIL frees what only a pointer into the middle leads to
+  _blank = pointer(address(_blank_all) + 15 & -16)
+  _set_cr4(_cr4() | 0x600)
+  _keep_numbers(_blank)
+  clear_bytes(_blank + 32, 480)
+  _first_top = _cr3()
+  _find_room()
+  _set_cr0(_cr0() & ~0x10000)                    # so that the tables of the firmware can be changed
+
+  code = embed("cpu.bin")
+  let at i64[1]
+  boot().take_pages(0, 1, 4, addr(at))           # 8 KB of code, tables for segments, faults
+  _cpu = pointer(at[0])
+  clear_bytes(_cpu, 16384)
+  copy_bytes(_cpu, code, i64(len(code)))
+  _cpu[200] = 0xC3
+  put64(_cpu + 16, address(_called))
+  put64(_cpu + 24, address(_slice_over))
+  put64(_cpu + 32, address(_faulted))
+  put64(_cpu + 40, address(_page_missing))
+
+  # Segments: those of the firmware stay, ours follow: code and data of the system, unused, data and code of programs, the task.
+  segments = _cpu + 8192
+  let old bytes[16]
+  _table_of_segments(old)
+  size = min(get16(old) + 1, 512)
+  copy_bytes(segments, pointer(get64(old + 2)), i64(size))
+  size = size + 15 & -16
+  _segment(segments, size, 0x9B, 10)
+  _segment(segments, size + 8, 0x93, 12)
+  _segment(segments, size + 16, 0xFB, 12)
+  _segment(segments, size + 24, 0xF3, 12)
+  _segment(segments, size + 32, 0xFB, 10)
+  _tss = _cpu + 8192 + 1024
+  place = address(_tss)
+  task = size + 48
+  put64(segments + task, 103 | (place & 0xFFFFFF) << 16 | i64(0x89) << 40 | (place >> 24 & 255) << 56)
+  put64(segments + task + 8, place >> 32 & 0xFFFFFFFF)
+  put16(_tss + 102, 104)
+  let new_ bytes[16]
+  put16(new_, task + 15)
+  put64(new_ + 2, address(segments))
+  _no_interrupts()
+  _set_segments(new_)
+  _set_task(task)
+  user_ss = size + 24 | 3
+  user_cs = size + 32 | 3
+  put64(_cpu + 56, address(_tss + 4))
+  put64(_cpu + 64, i64(size))
+  put64(_cpu + 72, i64(size + 8))
+  put64(_cpu + 80, i64(user_cs))
+  put64(_cpu + 88, i64(user_ss))
+
+  # Faults and interrupts go through us; what is not ours goes on to the firmware.
+  table = _cpu + 12288
+  _table_of_faults(old)
+  let before = pointer(get64(old + 2))
+  copy_bytes(table, before, min(i64(get16(old)) + 1, 4096))
+  stubs = _place(296)
+  for i in 256
+    gate = table + i * 16
+    handler = i64(get16(gate)) | i64(get16(gate + 6)) << 16 | i64(load(gate + 8)) << 32
+    if gate[5] & 0x80 == 0: handler = 0
+    if handler == 0 and i >= 32: continue
+    target = _place(304)
+    if i < 32: target = _place(312) if i == 8 or i >= 10 and i <= 14 or i == 17 or i == 21 else _place(320)
+    if i == 2 or i == 18: continue               # memory errors of the machine stay with the firmware
+    stub = stubs + i * 16
+    stub[0] = 0xE8
+    store(stub + 1, int(address(target) - address(stub + 5)))
+    put64(stub + 5, handler)
+    stub[13] = i
+    a = address(stub)
+    put16(gate, int(a & 0xFFFF))
+    put16(gate + 2, size)
+    put16(gate + 4, 0x8E00)
+    put16(gate + 6, int(a >> 16 & 0xFFFF))
+    put64(gate + 8, a >> 32 & 0xFFFFFFFF)
+  end
+  put16(new_, 4095)
+  put64(new_ + 2, address(table))
+  _set_faults(new_)
+  _interrupts()
+
+  # The instruction SYSCALL
+  _write_msr(0xC0000080, _read_msr(0xC0000080) | 1)
+  _write_msr(0xC0000081, i64(size) << 32 | i64(size + 16) << 48)
+  _write_msr(0xC0000082, address(_place(256)))
+  _write_msr(0xC0000084, 0x47700)
+
+  _measure_clock()
+  tasks = new Task[0]
+  first = _new("Жұмыс үстелі", null)
+  first.fs = _read_msr(0xC0000100)
+  first.gs = _read_msr(0xC0000101)
+  push(tasks, first)
+  current = first
+end

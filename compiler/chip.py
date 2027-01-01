@@ -43,8 +43,8 @@ def library(board):
     usual = re.sub(r'^global __in bytes\[4096\]', 'global __in bytes[256]', usual[:a] + usual[b:], flags=re.M)
     usual = usual.replace('__in, 4096,', '__in, 256,').replace('__seed = __GetTickCount() | 1', '__seed = __board_random() | 1')
     numbers = read('uefi.ail')
-    numbers = numbers[numbers.index('# --- numbers ---'):]
-    return usual + read('chip.ail') + read(f'chip_{board.name}.ail') + numbers
+    numbers = numbers[numbers.index('# --- numbers ---'):numbers.index('# --- with the floating point unit')]
+    return usual + read('chip.ail') + read(f'chip_{board.name}.ail') + numbers + read('chip_series.ail')
 
 
 def startup(begin, main):

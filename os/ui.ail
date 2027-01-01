@@ -1,0 +1,245 @@
+# The inside of a window for programs of the system. The whole window is drawn again after each event, and a button says at once if it was clicked:
+#   u = new_ui(w)
+#   while u.wait()                                                  false when the window was closed
+#     if u.button(20, 20, 90, 32, "Open"): ...
+#     u.label(20, 70, "text")
+#     u.done()
+#   end
+use "std/text" "gfx" "icons" "input" "desk" "edit"
+
+struct Ui
+  w Window
+  s Picture
+  x i32                                          # the mouse; -1: elsewhere
+  y i32
+  held bool
+  from_x i32                                     # where the button went down
+  from_y i32
+  clicked bool                                   # it went up in this round
+  twice bool
+  right bool
+  wheel i32
+  key Key
+  command i32                                    # line of a menu that was chosen, -1: none
+  menu i32
+  tick i32                                       # wake up after so many ms
+  event Event
+  field Edit                                     # the one that gets the keys
+  places i32[]
+  hot i32
+  stops i32[]                                    # where Tab stops: indexes in `places`
+  mark i32                                       # which one it is at, -1: none
+  tabbed bool                                    # it came there in this round
+  field_at i32                                   # the field that gets the keys, as an index in `stops`
+  keeps_tab bool                                 # the window wants Tab for itself
+end
+
+fn new_ui(w Window) Ui = Ui(w, w.face, -1, -1, false, -1, -1, false, false, false, 0, null, -1, 0, 0, null, null, new i32[0], -1, new i32[0], -1, false, 0, false)
+
+fn _hot_place(u Ui, x, y) i32
+  for i in range(0, len(u.places), 4)
+    if x >= u.places[i] and x < u.places[i] + u.places[i + 2] and y >= u.places[i + 1] and y < u.places[i + 1] + u.places[i + 3]: ret i
+  end
+  ret -1
+end
+
+# Keys instead of the mouse: Tab goes to the next place that can be clicked, Enter or Space clicks there.
+fn _walk(u Ui, k Key)
+  if k.control or k.alt or k.win: ret
+  if k.code == 9 and not u.keeps_tab and len(u.stops) > 0
+    n = len(u.stops)
+    if u.field != null: u.mark = u.field_at      # from the field on
+    if k.shift: u.mark = u.mark - 1 if u.mark > 0 else n - 1
+    else: u.mark = (u.mark + 1) % n
+    u.field = null
+    u.tabbed = true
+    u.key = null
+    _to_mark(u)
+  elif u.mark >= 0 and u.field == null and (k.code == 13 or k.code == 32)
+    _to_mark(u)
+    u.from_x = u.x
+    u.from_y = u.y
+    u.clicked = true
+    u.twice = k.code == 13
+    u.key = null
+  elif u.field == null and u.mark >= 0
+    u.mark = -1
+    u.x = -1
+    u.y = -1
+  end
+end
+
+fn _to_mark(u Ui)
+  if u.mark >= len(u.stops): u.mark = len(u.stops) - 1
+  i = u.stops[u.mark]
+  u.x = u.places[i] + u.places[i + 2] / 2
+  u.y = u.places[i + 1] + u.places[i + 3] / 2
+end
+
+fn wait(u Ui) bool
+  first = u.event == null
+  while true
+    e = Event(SIZE, u.w, 0, 0, 0, null, 0, 0) if first else next_event(u.w.box, u.tick)
+    u.clicked = false
+    u.twice = false
+    u.right = false
+    u.wheel = 0
+    u.key = null
+    u.tabbed = false
+    u.command = -1
+    if e == null: break
+    u.event = e
+    if e.kind == DOWN or e.kind == MOVE and (e.x != u.x or e.y != u.y): u.mark = -1
+    switch e.kind
+      case CLOSE:
+        close_window(u.w)
+        ret false
+      case MOVE:
+        u.x = e.x
+        u.y = e.y
+        hot = _hot_place(u, e.x, e.y)
+        if hot == u.hot and not u.held: continue
+        u.hot = hot
+      case DOWN:
+        u.x = e.x
+        u.y = e.y
+        if e.button == 1
+          u.held = true
+          u.from_x = e.x
+          u.from_y = e.y
+        elif e.button == 2: u.right = true
+      case DOUBLE:
+        u.x = e.x
+        u.y = e.y
+        u.twice = true
+        u.held = true
+        u.from_x = e.x
+        u.from_y = e.y
+      case UP:
+        u.x = e.x
+        u.y = e.y
+        if e.button == 1
+          u.clicked = u.held
+          u.held = false
+        end
+      case WHEEL: u.wheel = e.button
+      case KEY:
+        if not e.key.down: continue
+        u.key = e.key
+        _walk(u, e.key)
+      case COMMAND:
+        u.command = int(e.a)
+        u.menu = int(e.b)
+    end
+    break
+  end
+  u.s = u.w.face
+  u.places = new i32[0]
+  u.stops = new i32[0]
+  u.s.fill(0, 0, u.w.width, u.w.height, look.back)
+  ret true
+end
+
+fn done(u Ui)
+  # what a key or a click has changed may be drawn already: once more
+  if u.key != null or u.clicked or u.twice or u.command >= 0: send(u.w, Event(FOCUS, u.w, 0, 0, 0, null, 0, 0))
+  if u.mark >= 0 and len(u.stops) > 0 and focus == u.w
+    _to_mark(u)
+    i = u.stops[u.mark]
+    if u.field == null: u.s.ring(u.places[i] - 2, u.places[i + 1] - 2, u.places[i + 2] + 4, u.places[i + 3] + 4, 6, look.accent, 2)
+  end
+  u.hot = _hot_place(u, u.x, u.y)
+  u.w.show()
+end
+
+fn over(u Ui, x, y, w, h) bool = u.x >= x and u.x < x + w and u.y >= y and u.y < y + h
+
+fn area(u Ui, x, y, w, h, stop = true) bool      # true if the mouse is over it; the window is drawn again when that changes
+  if stop: push(u.stops, len(u.places))
+  for v in [x, y, w, h]: push(u.places, v)
+  ret u.over(x, y, w, h)
+end
+
+fn hit(u Ui, x, y, w, h) bool                    # clicked: went down and up in there
+  ret u.clicked and u.over(x, y, w, h) and u.from_x >= x and u.from_x < x + w and u.from_y >= y and u.from_y < y + h
+end
+
+fn button(u Ui, x, y, w, h, t str, main_ = false) bool
+  hot = u.area(x, y, w, h)
+  c = look.accent if main_ else look.card
+  if hot: c = mix(c, look.text, 40 if u.held else 20)
+  u.s.round(x, y, w, h, 5, c)
+  if not main_: u.s.ring(x, y, w, h, 5, look.line)
+  u.s.text_in(x + 4, y, w - 8, h, NORMAL, t, 0xFFFFFF if main_ else look.text, 1)
+  ret u.hit(x, y, w, h)
+end
+
+fn icon_button(u Ui, x, y, size, name str) bool
+  if u.area(x, y, size, size): u.s.round(x, y, size, size, 5, look.press if u.held else look.hover)
+  k = size * 6 / 10
+  u.s.put(icon(name, k), x + (size - k) / 2, y + (size - k) / 2)
+  ret u.hit(x, y, size, size)
+end
+
+fn label(u Ui, x, y, t str, font = NORMAL, color = -1) i32 = u.s.text(x, y, font, t, look.text if color == -1 else color)
+
+fn switch_button(u Ui, x, y, on bool) bool       # true: clicked
+  hot = u.area(x, y, 40, 20)
+  if on
+    u.s.round(x, y, 40, 20, 10, mix(look.accent, 0xFFFFFF, 30) if hot else look.accent)
+    u.s.disc(x + 23, y + 3, 14, 0xFFFFFF)
+  else
+    u.s.ring(x, y, 40, 20, 10, look.faint)
+    u.s.disc(x + 4, y + 4, 12, look.faint)
+  end
+  ret u.hit(x, y, 40, 20)
+end
+
+# A line to type in. True when Enter was pressed.
+fn line_edit(u Ui, e Edit, x, y, w, h, hint = "") bool
+  u.area(x, y, w, h)
+  if u.field == e: u.field_at = len(u.stops) - 1
+  active = u.field == e and focus == u.w
+  if u.tabbed and u.over(x, y, w, h)
+    u.field = e
+    active = true
+    e.choose_all()
+  end
+  if u.over(x, y, w, h)
+    if u.held and u.from_x == u.x and u.from_y == u.y and u.key == null and u.event.kind != MOVE
+      u.field = e
+      active = true
+      e.press(u.x - x - 8, 0)
+      if u.twice: e.choose_all()
+    elif u.held and active: e.pull(u.x - x - 8, 0)
+  end
+  entered = false
+  if active and u.key != null
+    if u.key.code == 13: entered = true
+    else
+      if e.key(u.key): e.changed = true
+      e.show_cursor()
+    end
+  end
+  u.s.round(x, y, w, h, 5, look.field)
+  u.s.ring(x, y, w, h, 5, look.line)
+  if active: u.s.fill(x + 3, y + h - 2, w - 6, 2, look.accent)
+  high = text_high(e.font)
+  if e.value() == "" and hint != "": u.s.text(x + 9, y + (h - high) / 2, e.font, hint, look.faint)
+  e.draw(u.s, x + 8, y + (h - high) / 2, w - 16, high, active)
+  ret entered
+end
+
+# A bar for scrolling at the right; returns the new first line. `all` lines, `seen` of them fit.
+fn scroll_bar(u Ui, x, y, h, top_, all_, seen) i32
+  if all_ <= seen: ret 0
+  t = min(max(top_ + u.wheel * 3, 0), all_ - seen)
+  size = max(h * seen / all_, 24)
+  if u.held and u.from_x >= x - 2 and u.from_x < x + 14 and u.from_y >= y and u.from_y < y + h
+    t = min(max((u.y - y - size / 2) * (all_ - seen) / max(h - size, 1), 0), all_ - seen)
+  end
+  at = y + (h - size) * t / (all_ - seen)
+  hot = u.area(x, y, 12, h, false)
+  u.s.round(x + (3 if hot else 5), at, 6 if hot else 3, size, 3, look.faint)
+  ret t
+end

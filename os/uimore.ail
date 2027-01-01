@@ -1,0 +1,2916 @@
+# Screens of iOS programs: view controllers, navigation, tabs, dialogs, bars, search, windows and UIApplication.
+use "std/text" "std/map" "std/math" "cpu" "gfx" "vec" "input" "edit" "arm" "objc" "found" "foundmore" "uibase" "uikit" "uiparts" "uilist" "autolay"
+
+const PLAIN_CON = 0                              # kinds of view controllers
+const NAV = 1
+const TABS_CON = 2
+const ALERT = 3
+const TABLE_CON = 4
+const GRID_CON = 5
+const LEAVES = 6                                 # UIPageViewController
+
+struct UCon
+  o Obj
+  kind i32
+  view UView                                     # held
+  loaded bool
+  kids Obj[]                                     # held
+  up Obj                                         # the container
+  item Obj                                       # UINavigationItem, held
+  tab Obj                                        # UITabBarItem, held
+  shown Obj                                      # what it presents, held
+  by Obj                                         # who presents it
+  cover UView                                    # what it lies on while it is presented
+  state i32                                      # 0 away, 1 coming, 2 there, 3 going
+  style i32                                      # how it is presented
+  fade i32                                       # modalTransitionStyle
+  look i32                                       # of an alert: 0 from below, 1 in the middle; of a table: its style
+  bar UView
+  tools UView
+  bar_hidden bool
+  tools_shown bool
+  chosen i32
+  title str
+  words str
+  texts UView[]                                  # of an alert
+  acts Obj[]                                     # of an alert, held
+  delegate i64
+  source i64
+  going Post                                     # a transition that is not over
+  auto bool                                      # automaticallyAdjustsScrollViewInsets
+  edges i32
+  extra f64[]                                    # additionalSafeAreaInsets
+  hide_tabs bool
+  editing bool
+  size f64[]                                     # preferredContentSize
+  layout Obj
+end
+struct UItem                                     # UIBarButtonItem, UITabBarItem
+  o Obj
+  s str
+  pic Obj
+  pic2 Obj
+  sys i32
+  inner UView
+  target i64
+  sel str
+  style i32
+  on bool
+  tint i32
+  wide f64
+  badge str
+  tag i64
+  block i64
+end
+struct UBar                                      # what a bar knows
+  items i64[]                                    # held
+  made UView[]
+  con i64                                        # who has it
+  fresh bool
+  title UView
+  field UView                                    # of a search bar
+  stop UView
+end
+global _came UCon[]
+
+fn _con_ptr(c UCon) ptr = c
+fn _item_ptr(i UItem) ptr = i
+fn _bar_ptr(b UBar) ptr = b
+fn con_at(o Obj) UCon                            # null: it is no view controller
+  if o == null: ret null
+  if o.at == 0 or not is_kind(o.cls, "UIViewController"): ret null
+  if o.own == null
+    c = new UCon
+    c.o = o
+    for i, n in ["UINavigationController", "UITabBarController", "UIAlertController", "UITableViewController", "UICollectionViewController", "UIPageViewController"]: if is_kind(o.cls, n): c.kind = i + 1
+    c.kids = new Obj[0]
+    c.acts = new Obj[0]
+    c.texts = new UView[0]
+    c.title = ""
+    c.words = ""
+    c.style = -2
+    c.auto = true
+    c.edges = 15
+    o.own = _con_ptr(c)
+    ret c
+  end
+  let c2 UCon = view(o.own)
+  ret c2
+end
+fn con_of(k Phone, a i64) UCon = con_at(obj_of(k, a))
+fn item_of(o Obj) UItem
+  if o == null: ret null
+  if not is_kind(o.cls, "UIBarItem"): ret null
+  if o.own == null
+    i = new UItem
+    i.o = o
+    i.sys = -1
+    i.on = true
+    i.s = ""
+    i.sel = ""
+    i.badge = ""
+    o.own = _item_ptr(i)
+    ret i
+  end
+  let i2 UItem = view(o.own)
+  ret i2
+end
+fn bar_of(v UView) UBar
+  if v == null: ret null
+  if v.more == null: ret null
+  let b UBar = view(v.more)
+  ret b
+end
+fn gone_other(k Phone, o Obj)                    # from _gone_view: things that are no views
+  if o.own == null: ret
+  if is_kind(o.cls, "UIViewController")
+    c = con_at(o)
+    if c.view != null
+      c.view.con = null
+      drop(k, id(c.view))
+    end
+    for x in c.kids
+      y = con_at(x)
+      if y != null: y.up = null
+      drop(k, x.at)
+    end
+    for x in c.acts: drop(k, x.at)
+    if c.item != null: drop(k, c.item.at)
+    if c.tab != null: drop(k, c.tab.at)
+    if c.shown != null: drop(k, c.shown.at)
+    o.own = null
+  elif is_kind(o.cls, "UIBarItem")
+    i = item_of(o)
+    for x in [i.pic, i.pic2]: if x != null: drop(k, x.at)
+    if i.inner != null: drop(k, id(i.inner))
+    if i.block != 0: drop(k, i.block)
+    o.own = null
+  end
+end
+
+# --- the view of a controller ---
+fn con_view(k Phone, c UCon) UView
+  if c == null: ret null
+  if c.view == null
+    o = c.o
+    send(k, o.at, "loadView")
+    if c.view == null and k.thrown == 0: _load_view(k, c)
+    if c.view == null: ret null
+    c.loaded = true
+    need(k, c.view)
+    send(k, o.at, "viewDidLoad")
+  end
+  ret c.view
+end
+fn set_con_view(k Phone, c UCon, v UView)
+  if c.view == v: ret
+  if v != null
+    hold(k, id(v))
+    v.con = c.o
+    watch_for(k, v, c.o.at)
+  end
+  if c.view != null
+    c.view.con = null
+    drop(k, id(c.view))
+  end
+  c.view = v
+end
+fn _load_view(k Phone, c UCon)
+  u = ui(k)
+  name = "UIView"
+  if c.kind == TABLE_CON
+    t = make(k, "UITableView")
+    send(k, t.at, "initWithFrame:style:", [i64(c.look)], [0.0, 0.0, u.w, u.h])
+    v = view_at(k, t)
+    v.delegate = c.o.at
+    v.source = c.o.at
+    watch_for(k, v, c.o.at)
+  elif c.kind == GRID_CON
+    t = make(k, "UICollectionView")
+    if c.layout == null: c.layout = make(k, "UICollectionViewFlowLayout")
+    send(k, t.at, "initWithFrame:collectionViewLayout:", [c.layout.at], [0.0, 0.0, u.w, u.h])
+    v = view_at(k, t)
+    v.delegate = c.o.at
+    v.source = c.o.at
+    watch_for(k, v, c.o.at)
+  else: v = new_view(k, name)
+  put_box(k, v, 0.0, 0.0, u.w, u.h)
+  v.mask = 18
+  set_con_view(k, c, v)
+  drop(k, id(v))
+  if c.kind == NAV
+    v.clips = true
+    c.view.back = 0
+    b = nav_bar(k, c)
+    insert(k, v, b, -1)
+    h = make(k, "UIScreenEdgePanGestureRecognizer")
+    send(k, h.at, "initWithTarget:action:", [c.o.at, sel_of(k, "\x01edge")])
+    send(k, id(v), "addGestureRecognizer:", [h.at])
+    keep(k, c.o, "interactivePopGestureRecognizer", h.at)
+    drop(k, h.at)
+  elif c.kind == TABS_CON: insert(k, v, tabs_bar(k, c), -1)
+end
+fn nav_bar(k Phone, c UCon) UView
+  if c.bar == null
+    name = "UINavigationBar"
+    if kept(c.o, "bar class") != 0: name = class_at(k, kept(c.o, "bar class")).name
+    c.bar = new_view(k, name)
+    bar_of(c.bar).con = c.o.at
+  end
+  ret c.bar
+end
+fn tabs_bar(k Phone, c UCon) UView
+  if c.bar == null
+    c.bar = new_view(k, "UITabBar")
+    bar_of(c.bar).con = c.o.at
+  end
+  ret c.bar
+end
+fn tools_of(k Phone, c UCon) UView
+  if c.tools == null
+    c.tools = new_view(k, "UIToolbar")
+    if c.view != null: insert(k, c.view, c.tools, -1)
+  end
+  ret c.tools
+end
+
+# --- coming and going ---
+fn _ready(k Phone, c UCon)                       # the inner screen that is seen lies in its place
+  t = top_kid(c)
+  if t == null: ret
+  v = con_view(k, c)
+  w = con_view(k, t)
+  if v == null or w == null: ret
+  if w.up != v
+    if c.going == null: for x in v.kids[:]: if x.con != null and x != w: take_out(k, x)
+    insert(k, v, w, 0)
+    put_box(k, w, 0.0, 0.0, v.w, v.h)
+    need(k, v)
+  end
+end
+fn top_kid(c UCon) UCon
+  if c == null: ret null
+  if len(c.kids) == 0: ret null
+  if c.kind == NAV: ret con_at(c.kids[len(c.kids) - 1])
+  if c.kind == TABS_CON: ret con_at(c.kids[min(c.chosen, len(c.kids) - 1)])
+  ret null
+end
+fn _cons(k Phone, v UView, out UCon[])
+  if v == null: ret
+  if v.con != null
+    c = con_at(v.con)
+    if c != null
+      _ready(k, c)
+      push(out, c)
+    end
+  end
+  for x in v.kids[:]: _cons(k, x, out)
+end
+fn will(k Phone, v UView, on bool, soft bool)    # viewWillAppear: of everything in it
+  l = new UCon[0]
+  _cons(k, v, l)
+  for c in l
+    if on and (c.state == 0 or c.state == 3)
+      c.state = 1
+      need(k, c.view)
+      send(k, c.o.at, "viewWillAppear:", [yes(soft)])
+    elif not on and (c.state == 1 or c.state == 2)
+      c.state = 3
+      send(k, c.o.at, "viewWillDisappear:", [yes(soft)])
+    end
+    if k.thrown != 0: ret
+  end
+end
+fn did(k Phone, v UView, on bool, soft bool)
+  l = new UCon[0]
+  _cons(k, v, l)
+  for c in l
+    if on and c.state == 1
+      c.state = 2
+      send(k, c.o.at, "viewDidAppear:", [yes(soft)])
+    elif not on and c.state == 3
+      c.state = 0
+      send(k, c.o.at, "viewDidDisappear:", [yes(soft)])
+    end
+    if k.thrown != 0: ret
+  end
+end
+fn seen(v UView) bool                            # in a window that is on the screen
+  w = window_of(v)
+  ret w != null and not w.hidden
+end
+fn con_seen(k Phone, v UView)                    # its view came into a window or left it
+  c = con_at(v.con)
+  if c == null: ret
+  if seen(v) and c.state == 0
+    will(k, v, true, false)
+    if _came == null: _came = new UCon[0]
+    push(_came, c)
+  elif window_of(v) == null and c.state == 2
+    will(k, v, false, false)
+    did(k, v, false, false)
+  end
+end
+fn after_layout(k Phone) bool                    # was there anybody to tell?
+  if _came == null: ret false
+  if len(_came) == 0: ret false
+  l = _came
+  _came = new UCon[0]
+  for c in l: if c.view != null: did(k, c.view, true, false)
+  status_look(k)
+  ret true
+end
+fn _over(k Phone, c UCon)                        # ends a transition at once
+  p = c.going
+  if p == null: ret
+  c.going = null
+  f = p.act
+  p.act = _no_act
+  f(k, p)
+  end_post(k, p)
+end
+fn _no_act(k Phone, p Post)
+  ret
+end
+fn all_need(k Phone, v UView)
+  need(k, v)
+  for x in v.kids: all_need(k, x)
+end
+
+# --- UINavigationController ---
+fn nav_go(k Phone, c UCon, old UCon, new_ UCon, way, soft bool)        # way 1: deeper, -1: back
+  bar_of(nav_bar(k, c)).fresh = true
+  if c.delegate != 0 and has(k, c.delegate, "navigationController:willShowViewController:animated:") and seen(c.view): send(k, c.delegate, "navigationController:willShowViewController:animated:", [c.o.at, new_.o.at, yes(soft)])
+  if c.view == null: ret
+  need(k, c.bar)
+  need(k, c.view)
+  if not seen(c.view)
+    _ready(k, c)
+    ret
+  end
+  a = old.view if old != null else null
+  b = con_view(k, new_)
+  if b == null: ret
+  if a != null: will(k, a, false, soft)
+  will(k, b, true, soft)
+  if k.thrown != 0: ret
+  put_box(k, b, 0.0, 0.0, c.view.w, c.view.h)
+  if a == null: insert(k, c.view, b, 0)
+  elif way > 0: insert(k, c.view, b, place_of(a) + 1)
+  else: insert(k, c.view, b, max(place_of(a), 0))
+  lay_tree(k, c.view)
+  if soft and a != null
+    w = c.view.w
+    y = b.cy
+    set_center(k, b, b.cx + (w if way > 0 else -w * 0.3), y)
+    g = begin_group(k, 0.32, 0.0, 0, -1.0)
+    g.curve = 2
+    set_center(k, b, w / 2.0, y)
+    set_center(k, a, a.cx + (-w * 0.3 if way > 0 else w), a.cy)
+    if c.bar != null and not c.bar_hidden: for x in bar_of(c.bar).made: _come(k, x, (60.0 if way > 0 else -60.0))
+    ui(k).anim = g.old
+  end
+  p = post_act(k, 330 if soft and a != null else 0, (k2, p2) => _nav_end(k2, p2))
+  p.target = hold(k, c.o.at)
+  p.what = hold(k, old.o.at) if old != null else 0
+  c.going = p
+  status_look(k)
+end
+fn _come(k Phone, v UView, from f64)             # a new thing in the bar glides in
+  g = ui(k).anim
+  ui(k).anim = null
+  x = v.cx
+  v.alpha = 0.0
+  v.cx = x + from
+  ui(k).anim = g
+  set_alpha(k, v, 1.0)
+  set_center(k, v, x, v.cy)
+end
+fn _nav_end(k Phone, p Post)
+  c = con_of(k, p.target)
+  if c == null: ret
+  c.going = null
+  old = con_of(k, p.what)
+  t = top_kid(c)
+  if old != null and old != t and old.view != null
+    if old.view.up == c.view: take_out(k, old.view)
+    did(k, old.view, false, true)
+    old.state = 0
+  end
+  if t != null and t.view != null
+    did(k, t.view, true, true)
+    if c.delegate != 0 and has(k, c.delegate, "navigationController:didShowViewController:animated:"): send(k, c.delegate, "navigationController:didShowViewController:animated:", [c.o.at, t.o.at, i64(1)])
+  end
+  redraw(k)
+end
+fn _adopt(k Phone, c UCon, x UCon)
+  if x == null: ret
+  try_send(k, x.o.at, "willMoveToParentViewController:", [c.o.at])
+  hold(k, x.o.at)
+  push(c.kids, x.o)
+  x.up = c.o
+end
+fn _let_go_of(k Phone, c UCon, x UCon)
+  c.kids = [y for y in c.kids if y != x.o]
+  x.up = null
+  try_send(k, x.o.at, "didMoveToParentViewController:", [i64(0)])
+  drop(k, x.o.at)
+end
+fn push_con(k Phone, c UCon, x UCon, soft bool)
+  if x == null: ret
+  if len([y for y in c.kids if y == x.o]) > 0
+    raise(k, "NSInvalidArgumentException", "Pushing the same view controller instance more than once is not supported")
+    ret
+  end
+  _over(k, c)
+  if ui(k).first != null and soft: leave_first(k)
+  old = top_kid(c)
+  _adopt(k, c, x)
+  nav_go(k, c, old, x, 1, soft)
+  try_send(k, x.o.at, "didMoveToParentViewController:", [c.o.at])
+end
+fn pop_to(k Phone, c UCon, n, soft bool) i64[]   # until n are left
+  out = new i64[0]
+  if len(c.kids) <= n or n < 1: ret out
+  _over(k, c)
+  if ui(k).first != null: leave_first(k)
+  old = top_kid(c)
+  gone = c.kids[n:]
+  c.kids = c.kids[:n]
+  for x in gone
+    push(out, x.at)
+    con_at(x).up = null
+  end
+  nav_go(k, c, old, top_kid(c), -1, soft)
+  for x in gone
+    later(k, x.at)
+    try_send(k, x.at, "didMoveToParentViewController:", [i64(0)])
+  end
+  ret out
+end
+fn set_kids(k Phone, c UCon, l i64[], soft bool)
+  _over(k, c)
+  old = top_kid(c)
+  for a in l: hold(k, a)
+  if c.kind == NAV and old != null
+    now = [obj_of(k, a) for a in l]
+    if len(now) > 0 and c.view != null and seen(c.view) and now[len(now) - 1] != old.o
+      hold(k, old.o.at)
+      was = c.kids
+      c.kids = now
+      for x in now: con_at(x).up = c.o
+      nav_go(k, c, old, top_kid(c), 1, soft)
+      for x in was
+        if len([y for y in now if y == x]) == 0: con_at(x).up = null
+        drop(k, x.at)
+      end
+      later(k, old.o.at)
+      ret
+    end
+  end
+  for x in c.kids
+    con_at(x).up = null
+    if len([a for a in l if a == x.at]) == 0 and con_at(x).view != null: if con_at(x).view.up == c.view and c.view != null: take_out(k, con_at(x).view)
+    drop(k, x.at)
+  end
+  c.kids = [obj_of(k, a) for a in l]
+  for x in c.kids: con_at(x).up = c.o
+  if c.kind == TABS_CON: _tab_items(k, c)
+  if c.bar != null: bar_of(c.bar).fresh = true
+  if c.view != null
+    _ready(k, c)
+    need(k, c.view)
+    need(k, c.bar)
+  end
+end
+fn _big(c UCon) bool                             # with the large title
+  if c.bar == null: ret false
+  if kept(c.bar.o, "prefersLargeTitles") & 255 == 0: ret false
+  t = top_kid(c)
+  if t == null: ret false
+  how = kept(t.item, "largeTitleDisplayMode")
+  if how == 2: ret false
+  ret how == 1 or len(c.kids) == 1 or kept(con_at(c.kids[0]).item, "largeTitleDisplayMode") != 2
+end
+fn _search_of(k Phone, c UCon) UView             # the search bar below the title
+  t = top_kid(c)
+  if t == null: ret null
+  s = kept(t.item, "searchController")
+  if s == 0: ret null
+  ret v_of(k, send(k, s, "searchBar"))
+end
+fn bar_high(k Phone, c UCon) f64 = 0.0 if c.bar_hidden else 44.0 + (52.0 if _big(c) else 0.0) + (52.0 if _search_of(k, c) != null else 0.0)
+fn _clear_bar(c UCon) bool                       # the screen goes on under it
+  if c.bar == null: ret true
+  ret not has_kept(c.bar.o, "translucent") or kept(c.bar.o, "translucent") & 255 != 0
+end
+fn _first_roll(v UView, depth) UView
+  if v == null: ret null
+  if v.roll != null: ret v
+  if depth > 2: ret null
+  for x in v.kids
+    r = _first_roll(x, depth + 1)
+    if r != null: ret r
+  end
+  ret null
+end
+fn _tabs_above(c_ UCon) UCon                     # the tab bar whose bar is seen
+  c = c_
+  while c != null
+    if c.kind == TABS_CON: ret c
+    c = con_at(c.up)
+  end
+  ret null
+end
+fn _tabs_hidden(c UCon) bool
+  t = top_kid(c)
+  if t == null: ret kept(c.o, "tabs hidden") != 0
+  if t.kind == NAV: for x in t.kids: if con_at(x).hide_tabs: ret true
+  ret t.hide_tabs or c.bar != null and c.bar.hidden
+end
+fn lay_con(k Phone, c UCon)
+  v = c.view
+  if c.kind == NAV
+    _ready(k, c)
+    s = safe_of(k, v)
+    high = bar_high(k, c)
+    b = nav_bar(k, c)
+    b.hidden = c.bar_hidden
+    if b.up != v: insert(k, v, b, -1)
+    pull = 0.0
+    if _big(c)                                   # the large title goes up with what is below
+      r = _first_roll(con_view(k, top_kid(c)), 0)
+      if r != null: pull = min(max(r.by + r.roll.auto[0] + r.roll.inset[0], 0.0), 52.0)
+    end
+    if not c.bar_hidden: put_box(k, b, 0.0, s[0], v.w, high - pull)
+    t = top_kid(c)
+    if t != null and t.view != null
+      top = 0.0 if c.bar_hidden or _clear_bar(c) and t.edges & 1 != 0 or kept(t.o, "extendedLayoutIncludesOpaqueBars") & 255 != 0 and t.edges & 1 != 0 else s[0] + high
+      w = t.view
+      if c.going == null or w.moves == null or len(w.moves) == 0: put_box(k, w, 0.0, top, v.w, v.h - top - (0.0 if t.edges & 4 != 0 else s[2]))
+      else: set_size(k, w, v.w, v.h - top)
+    end
+    if c.tools_shown and c.tools != null
+      c.tools.hidden = false
+      put_box(k, c.tools, 0.0, v.h - 44.0 - s[2], v.w, 44.0)
+    elif c.tools != null: c.tools.hidden = true
+  elif c.kind == TABS_CON
+    _ready(k, c)
+    b = tabs_bar(k, c)
+    let off bool = _tabs_hidden(c)
+    if b.up != v: insert(k, v, b, -1)
+    put_box(k, b, 0.0, v.h if off else v.h - 49.0, v.w, 49.0)
+    t = top_kid(c)
+    if t != null and t.view != null: put_box(k, t.view, 0.0, 0.0, v.w, v.h)
+  elif c.kind == LEAVES: lay_leaves(k, c)
+end
+fn con_edges(k Phone, c UCon) f64[]              # what the container covers of it
+  r = [0.0, 0.0, 0.0, 0.0]
+  p = con_at(c.up)
+  if p != null and c.view != null and p.view != null and c.view.up == p.view
+    if p.kind == NAV
+      if c.view.cy - c.view.h / 2.0 < 1.0: r[0] = bar_high(k, p)
+      if p.tools_shown: r[2] = 44.0
+    elif p.kind == TABS_CON and not _tabs_hidden(p): r[2] = 49.0
+  end
+  if c.extra != null: for i in 4: r[i] = r[i] + c.extra[i]
+  ret r
+end
+fn safe_of(k Phone, v UView) f64[]               # what bars cover of it: top, left, bottom, right
+  if v == null: ret [0.0, 0.0, 0.0, 0.0]
+  if v.kind == WINDOW: ret [0.0 if ui(k).bar_hidden else 20.0, 0.0, 0.0, 0.0]
+  if v.up == null: ret [0.0, 0.0, 0.0, 0.0]
+  p = safe_of(k, v.up)
+  if v.up.roll != null: p = [0.0, 0.0, 0.0, 0.0]
+  x = v.cx - v.w * v.ax
+  y = v.cy - v.h * v.ay
+  c = con_at(v.con) if v.con != null else null
+  if c != null and c.up != null and v.moves != null and len(v.moves) > 0: x = 0.0
+  r = [max(p[0] - y, 0.0), max(p[1] - x, 0.0), max(p[2] - (v.up.h - y - v.h), 0.0), max(p[3] - (v.up.w - x - v.w), 0.0)]
+  if c != null
+    e = con_edges(k, c)
+    for i in 4: r[i] = r[i] + e[i]
+  end
+  ret r
+end
+fn fit_roll(k Phone, v UView)                    # contentInsetAdjustmentBehavior
+  r = v.roll
+  old = r.auto
+  new_ = [0.0, 0.0, 0.0, 0.0]
+  if r.adjust != 2 and v.kind != WRITING
+    s = safe_of(k, v)
+    c = _con_above(v)
+    let in_bar bool = c != null and c.up != null and (c.view == v or c.view == v.up)
+    if c == null or c.auto
+      if r.adjust == 3 or in_bar or v.kind == TABLE or r.always or r.ch > v.h: new_ = [s[0], 0.0, s[2], 0.0]
+    end
+  end
+  if new_[0] == old[0] and new_[2] == old[2]: ret
+  let top bool = v.by <= -r.inset[0] - old[0] + 0.5
+  r.auto = new_
+  if top and not r.held: set_inside(k, v, v.bx, -r.inset[0] - new_[0])
+end
+fn _con_above(v_ UView) UCon
+  v = v_
+  while v != null
+    if v.con != null: ret con_at(v.con)
+    v = v.up
+  end
+  ret null
+end
+fn rolled(k Phone, v UView)                      # the large title follows
+  c = _con_above(v)
+  if c == null: ret
+  p = con_at(c.up)
+  if p != null and p.kind == NAV and p.view != null: if _big(p): need(k, p.view)
+end
+
+# --- bars ---
+fn _system_item(n) str
+  switch n
+    case 0: ret "=Done"
+    case 1: ret "=Cancel"
+    case 2: ret "=Edit"
+    case 3: ret "=Save"
+    case 4: ret "plus"
+    case 7: ret "square.and.pencil"
+    case 8: ret "arrow.left"
+    case 9: ret "square.and.arrow.up"
+    case 10: ret "folder"
+    case 11: ret "bookmark"
+    case 12: ret "magnifyingglass"
+    case 13: ret "arrow.clockwise"
+    case 14: ret "xmark"
+    case 15: ret "camera"
+    case 16: ret "trash"
+    case 17: ret "play.fill"
+    case 18: ret "pause.fill"
+    case 19: ret "chevron.left"
+    case 20: ret "chevron.right"
+    case 21: ret "=Undo"
+    case 22: ret "=Redo"
+    case 24: ret "xmark"
+  end
+  ret "="
+end
+fn _item_view(k Phone, i UItem) UView            # held once; its size is set
+  if i.inner != null
+    v = i.inner
+    hold(k, id(v))
+    if v.w < 1.0 or v.h < 1.0 or v.free
+      z = asked_size(k, v, 200.0, 44.0) if v.kind != VIEW and v.kind != STACK else fit_inside(k, v, 0.0, 0.0, 50.0, 50.0)
+      v.free = false
+      set_size(k, v, max(z[0], v.w), max(z[1], v.h))
+    end
+    ret v
+  end
+  o = obj_of(k, hold(k, send(k, class_named(k, "UIButton").at, "buttonWithType:", [i64(1)])))
+  v = view_at(k, o)
+  s = i.s
+  p = i.pic
+  if i.sys >= 0
+    t = _system_item(i.sys)
+    if t[0] == '=': s = t[1:]
+    else: p = obj_of(k, symbol_id(k, t, 22.0))
+  end
+  v.words.size = 17.0
+  v.words.looks = F_BOLD if i.style == 2 or i.sys == 0 or i.sys == 3 else 0
+  if s != "": keep(k, o, "title0", string(k, s))
+  if p != null and (s == "" or i.sys >= 0): keep(k, o, "image0", p.at)
+  if i.tint != 0: v.tint = i.tint
+  v.on = i.on
+  keep(k, o, "from", i.o.at, false)
+  add_act(k, v, i.o.at, "\x01item", UP_IN)
+  z = _button_need(k, v)
+  set_size(k, v, z[0], 44.0)
+  ret v
+end
+fn _button_need(k Phone, v UView) f64[]
+  z = own_size(k, v, 0.0)
+  ret [max(z[0], 24.0), z[1]]
+end
+fn _look_note(k Phone, v UView, name str) i64    # said to this bar, or to all of them
+  a = kept(v.o, name)
+  if a != 0: ret a
+  c = v.o.cls
+  while c != null and c.name != "UIView"
+    a = kept(obj_of(k, k.names.get("look " + c.name, 0)), name)
+    if a != 0: ret a
+    c = c.parent
+  end
+  ret 0
+end
+fn _bar_looks(k Phone, v UView) Obj = obj_of(k, _look_note(k, v, "standardAppearance"))
+fn _title_look(k Phone, v UView, base ULook, name str) ULook
+  d = _look_note(k, v, name)
+  p = _bar_looks(k, v)
+  if d == 0 and p != null: d = kept(p, name)
+  ret look_from(k, obj_of(k, d), base) if d != 0 else base
+end
+fn _put_item(k Phone, t UBar, v UView, x UView, at f64, y f64)
+  insert(k, v, x, -1)
+  drop(k, id(x))
+  push(t.made, x)
+  put_box(k, x, floor(at), floor(y), x.w, x.h)
+end
+fn _lay_bar(k Phone, v UView)                    # UINavigationBar
+  t = bar_of(v)
+  c = con_of(k, t.con)
+  if c != null                                   # what is shown comes from the screens
+    want = new i64[0]
+    for x in c.kids: push(want, nav_item(k, con_at(x)).at)
+    if str(want) != str(t.items)
+      for a in want: hold(k, a)
+      for a in t.items: drop(k, a)
+      t.items = want
+      t.fresh = true
+    end
+  end
+  if not t.fresh and kept_real(v.o, "laid for", 0.0) == v.w
+    if t.title != null and v.h >= 44.0: _place_title(v, t)
+    ret
+  end
+  t.fresh = false
+  keep(k, v.o, "laid for", 0, false)
+  v.o.kept["laid for"].f = [v.w, 0.0, 0.0, 0.0]
+  for x in t.made: if x.up == v: take_out(k, x)
+  t.made = new UView[0]
+  t.title = null
+  n = len(t.items)
+  if n == 0: ret
+  item = obj_of(k, t.items[n - 1])
+  tint = _look_note(k, v, "tintColor")
+  if tint != 0 and v.tint == 0: v.tint = color_of(k, tint)
+  left = 16.0
+  l = items(k, kept(item, "leftBarButtonItems"))
+  if n > 1 and kept(item, "hidesBackButton") & 255 == 0 and (len(l) == 0 or kept(item, "leftItemsSupplementBackButton") & 255 != 0)
+    before = obj_of(k, t.items[n - 2])
+    own_ = item_of(obj_of(k, kept(before, "backBarButtonItem")))
+    words = own_.s if own_ != null else text_of_id(k, kept(before, "title")) if kept(before, "title") != 0 else "Back"
+    if kept(before, "backButtonTitle") != 0: words = text_of_id(k, kept(before, "backButtonTitle"))
+    o = obj_of(k, hold(k, send(k, class_named(k, "UIButton").at, "buttonWithType:", [i64(1)])))
+    b = view_at(k, o)
+    b.words.size = 17.0
+    if len(letters(words)) > 14: words = "Back"
+    if words != "": keep(k, o, "title0", string(k, words))
+    keep(k, o, "image0", symbol_id(k, "chevron.left", 22.0))
+    add_act(k, b, t.con if t.con != 0 else id(v), "\x01back", UP_IN)
+    set_size(k, b, _button_need(k, b)[0], 44.0)
+    _put_item(k, t, v, b, 4.0, 0.0)
+    left = 4.0 + b.w + 8.0
+  end
+  for a in l
+    i = item_of(obj_of(k, a))
+    if i == null: continue
+    if i.sys == 5: continue
+    if i.sys == 6
+      left += i.wide
+      continue
+    end
+    b = _item_view(k, i)
+    _put_item(k, t, v, b, left, (44.0 - b.h) / 2.0)
+    left += b.w + 12.0
+  end
+  right = v.w - 16.0
+  for a in items(k, kept(item, "rightBarButtonItems"))
+    i = item_of(obj_of(k, a))
+    if i == null: continue
+    if i.sys == 5: continue
+    if i.sys == 6
+      right -= i.wide
+      continue
+    end
+    b = _item_view(k, i)
+    right -= b.w
+    _put_item(k, t, v, b, right, (44.0 - b.h) / 2.0)
+    right -= 12.0
+  end
+  w = v_of(k, kept(item, "titleView"))
+  title = text_of_id(k, kept(item, "title")) if kept(item, "title") != 0 else ""
+  if w != null
+    hold(k, id(w))
+    if w.w < 1.0 or w.free
+      z = fit_inside(k, w, 0.0, 0.0, 50.0, 50.0)
+      w.free = false
+      set_size(k, w, max(z[0], w.w), max(z[1], w.h))
+    end
+    if w.kind == SEARCH: set_size(k, w, right - left, 44.0)
+    if w.w > right - left: set_size(k, w, max(right - left, 10.0), w.h)
+    x = (v.w - w.w) / 2.0
+    _put_item(k, t, v, w, min(max(x, left), max(right - w.w, left)), (44.0 - w.h) / 2.0)
+  else
+    lk = _title_look(k, v, plain_look(17.0, true, label_color(k)), "titleTextAttributes")
+    if kept(v.o, "barStyle") == 1 and lk.color == label_color(k): lk.color = WHITE
+    q = new_view(k, "UILabel")
+    q.s = title
+    q.size = lk.size
+    q.looks = (F_BOLD if lk.bold else 0) | (F_SLANT if lk.slant else 0)
+    q.ink = lk.color
+    z = own_size(k, q, 0.0)
+    room = max(right - left, 0.0)
+    set_size(k, q, min(z[0], room), 44.0)
+    x = (v.w - q.w) / 2.0
+    _put_item(k, t, v, q, min(max(x, left), max(right - q.w, left)), 0.0)
+    if c != null: if _big(c)
+      big = new_view(k, "UILabel")
+      big.s = title
+      lk = _title_look(k, v, plain_look(34.0, true, label_color(k)), "largeTitleTextAttributes")
+      big.size = lk.size
+      big.looks = F_BOLD
+      big.ink = lk.color
+      set_size(k, big, v.w - 32.0, 44.0)
+      _put_item(k, t, v, big, 16.0, 46.0)
+      t.title = big
+      big.up = v
+      q.tag = -34
+      keep(k, v.o, "small title", id(q), false)
+    end
+  end
+  if c != null
+    s = _search_of(k, c)
+    if s != null
+      hold(k, id(s))
+      set_size(k, s, v.w, 52.0)
+      _put_item(k, t, v, s, 0.0, 44.0 + (52.0 if _big(c) else 0.0))
+    end
+  end
+  if t.title != null: _place_title(v, t)
+  redraw(k)
+end
+fn _place_title(v UView, t UBar)                 # the large one goes, the small one comes
+  gone = 96.0 - v.h if v.h < 97.0 else 148.0 - v.h
+  t.title.cy = 46.0 + 22.0 - gone
+  t.title.alpha = min(max(1.0 - gone / 26.0, 0.0), 1.0)
+  for x in t.made: if x.tag == -34: x.alpha = min(max((gone - 30.0) / 20.0, 0.0), 1.0)
+end
+fn _lay_tools(k Phone, v UView)                  # UIToolbar
+  t = bar_of(v)
+  if not t.fresh and kept_real(v.o, "laid for", 0.0) == v.w: ret
+  t.fresh = false
+  keep(k, v.o, "laid for", 0, false)
+  v.o.kept["laid for"].f = [v.w, 0.0, 0.0, 0.0]
+  for x in t.made: if x.up == v: take_out(k, x)
+  t.made = new UView[0]
+  l = [item_of(obj_of(k, a)) for a in t.items]
+  l = [i for i in l if i != null]
+  if len(l) == 0: ret
+  views = [_item_view(k, i) if i.sys != 5 and i.sys != 6 else null for i in l]
+  sum = 0.0
+  soft_ = 0
+  for i, x in l
+    if x.sys == 5: soft_ += 1
+    elif x.sys == 6: sum += x.wide
+    else: sum += views[i].w
+  end
+  gaps = 0
+  for i in len(l) - 1: if l[i].sys != 5 and l[i].sys != 6 and l[i + 1].sys != 5 and l[i + 1].sys != 6: gaps += 1
+  sum += float(gaps) * 12.0
+  room = max(v.w - 32.0 - sum, 0.0)
+  x = 16.0
+  for i, q in l
+    if q.sys == 5: x += room / float(soft_)
+    elif q.sys == 6: x += q.wide
+    else
+      _put_item(k, t, v, views[i], x, (44.0 - views[i].h) / 2.0)
+      x += views[i].w
+      if i + 1 < len(l): if l[i + 1].sys != 5 and l[i + 1].sys != 6: x += 12.0
+    end
+  end
+end
+fn _tab_items(k Phone, c UCon)
+  b = bar_of(tabs_bar(k, c))
+  want = [tab_item(k, con_at(x)).at for x in c.kids]
+  for a in want: hold(k, a)
+  for a in b.items: drop(k, a)
+  b.items = want
+  c.bar.value = float(c.chosen)
+  redraw(k)
+end
+fn nav_item(k Phone, c UCon) Obj
+  if c.item == null
+    c.item = make(k, "UINavigationItem")
+    if c.title != "": keep(k, c.item, "title", string(k, c.title))
+  end
+  ret c.item
+end
+fn tab_item(k Phone, c UCon) Obj
+  if c.tab == null
+    if c.kind == NAV and len(c.kids) > 0
+      t = con_at(c.kids[0])
+      if t.tab != null or c.title == ""
+        c.tab = tab_item(k, t)
+        hold(k, c.tab.at)
+        ret c.tab
+      end
+    end
+    c.tab = make(k, "UITabBarItem")
+    item_of(c.tab).s = c.title
+  end
+  ret c.tab
+end
+fn bars_again(k Phone, o Obj)                    # an item has changed: whoever shows it draws it anew
+  for w in ui(k).windows: _bars_with(k, w, o)
+end
+fn _bars_with(k Phone, v UView, o Obj)
+  if v.kind == BAR or v.kind == TOOLS or v.kind == TABS
+    t = bar_of(v)
+    t.fresh = true
+    need(k, v)
+  end
+  for x in v.kids: _bars_with(k, x, o)
+end
+fn choose_tab(k Phone, c UCon, i, tell_ bool)
+  if i < 0 or i >= len(c.kids): ret
+  if tell_ and c.delegate != 0 and has(k, c.delegate, "tabBarController:shouldSelectViewController:"): if send(k, c.delegate, "tabBarController:shouldSelectViewController:", [c.o.at, c.kids[i].at]) & 255 == 0: ret
+  old = top_kid(c)
+  let same_ bool = i == c.chosen
+  c.chosen = i
+  if c.bar != null: c.bar.value = float(i)
+  if not same_ and c.view != null
+    new_ = top_kid(c)
+    live = seen(c.view)
+    if live and old.view != null: will(k, old.view, false, false)
+    if live: will(k, con_view(k, new_), true, false)
+    if old.view != null
+      take_out(k, old.view)
+      if live: did(k, old.view, false, false)
+    end
+    _ready(k, c)
+    all_need(k, c.view)
+    if live
+      lay_all(k)
+      did(k, new_.view, true, false)
+    end
+    status_look(k)
+  elif same_ and tell_ and old != null and old.kind == NAV and len(old.kids) > 1: pop_to(k, old, 1, true)
+  redraw(k)
+  if tell_ and c.delegate != 0 and has(k, c.delegate, "tabBarController:didSelectViewController:"): send(k, c.delegate, "tabBarController:didSelectViewController:", [c.o.at, c.kids[i].at])
+end
+fn track_tabs(k Phone, v UView, q f64[], begin bool, over bool)
+  t = bar_of(v)
+  n = len(t.items)
+  if not over or n == 0: ret
+  i = min(max(int(q[0] / max(v.w, 1.0) * float(n)), 0), n - 1)
+  if not item_of(obj_of(k, t.items[i])).on: ret
+  c = con_of(k, t.con)
+  if c != null
+    choose_tab(k, c, i, true)
+    ret
+  end
+  v.value = float(i)
+  redraw(k)
+  if v.delegate != 0 and has(k, v.delegate, "tabBar:didSelectItem:"): send(k, v.delegate, "tabBar:didSelectItem:", [id(v), t.items[i]])
+end
+fn _bar_color(k Phone, v UView) i32
+  p = _bar_looks(k, v)
+  if p != null
+    if kept(p, "clear") != 0: ret 0
+    if kept(p, "backgroundColor") != 0: ret color_of(k, kept(p, "backgroundColor"))
+  end
+  a = _look_note(k, v, "barTintColor")
+  if a != 0: ret color_of(k, a)
+  if kept(v.o, "ground picture") != 0 and image_size(obj_of(k, kept(v.o, "ground picture")))[0] < 2.0: ret 0
+  if kept(v.o, "barStyle") == 1 or ui(k).dark: ret 0xF41C1C1E
+  ret 0xF7F9F9F9
+end
+fn _draw_bar(k Phone, b Board, v UView, w f64, h f64)
+  top = v.cy - v.h / 2.0
+  low = 0.0
+  if v.kind == BAR and top > 0.0 and top < 50.0: low = -top
+  high = h - low
+  if v.kind != BAR and v.up != null: if v.up.h - top - h > 0.0 and v.up.h - top - h < 50.0: high = v.up.h - top
+  c = _bar_color(k, v)
+  if c >> 24 != 0: b.fill_path(box_path(0.0, low, w, high), solid_brush(c))
+  p = obj_of(k, kept(v.o, "ground picture"))
+  if p != null and image_size(p)[0] >= 1.0 and c >> 24 != 0: draw_image(b, p, 0.0, low, w, high)
+  if c >> 24 != 0 and kept(v.o, "shadowImage") == 0
+    line = 0x4C000000 if not ui(k).dark else 0x4CFFFFFF
+    b.fill_path(box_path(0.0, h if v.kind == BAR else -0.5, w, 0.5), solid_brush(line))
+  end
+  if v.kind != TABS: ret
+  t = bar_of(v)
+  n = len(t.items)
+  on = tint_of(v)
+  off = color_of(k, _look_note(k, v, "unselectedItemTintColor"), 0xFF929292)
+  for i in n
+    q = item_of(obj_of(k, t.items[i]))
+    x = w * (float(i) + 0.5) / float(n)
+    chosen = float(i) == v.value
+    color = on if chosen else off
+    s = q.s
+    pic = q.pic2 if chosen and q.pic2 != null else q.pic
+    if q.sys >= 0
+      s = ["More", "Favorites", "Featured", "Top Rated", "Recents", "Contacts", "History", "Bookmarks", "Search", "Downloads", "Most Recent", "Most Viewed"][min(q.sys, 11)]
+      pic = obj_of(k, symbol_id(k, ["ellipsis", "star.fill", "star", "star", "clock", "person.fill", "clock", "bookmark", "magnifyingglass", "arrow.down", "clock", "list.bullet"][min(q.sys, 11)], 25.0))
+    end
+    if pic != null
+      z = image_size(pic)
+      r = min(28.0 / max(z[1], 1.0), 1.0)
+      draw_image(b, pic, floor(x - z[0] * r / 2.0), floor((33.0 if s != "" else 49.0) / 2.0 - z[1] * r / 2.0) + (2.0 if s != "" else 0.0), z[0] * r, z[1] * r, 255 if q.on else 100, color if pic.kind != 1 else 0)
+    end
+    f = font_for(10.0, false)
+    s = text_cut(f, s, int(w / float(n)) - 4)
+    b.put_text(s, x - float(text_wide(f, s)) / 2.0, 44.0 if pic != null else 30.0, 10.0, false, false, color)
+    if q.badge != ""
+      wide_ = max(float(text_wide(font_for(13.0), q.badge)) + 10.0, 18.0)
+      b.fill_path(rounded(x + 6.0, 2.0, wide_, 18.0, 9.0, 15), solid_brush(named_color(k, "systemRedColor")))
+      b.put_text(q.badge, x + 6.0 + (wide_ - float(text_wide(font_for(13.0), q.badge))) / 2.0, 15.5, 13.0, false, false, WHITE)
+    end
+  end
+end
+
+# --- what the system itself does when something is touched: messages that begin with \x01 ---
+fn own_act(k Phone, target i64, what str, sender i64)
+  switch what
+    case "item":
+      i = item_of(obj_of(k, target))
+      if i == null: ret
+      if i.block != 0: call_block(k, i.block, [target])
+      elif i.sel != "": send_act(k, i.target, i.sel, target)
+    case "back":
+      c = con_of(k, target)
+      if c != null
+        send(k, c.o.at, "popViewControllerAnimated:", [i64(1)])
+        ret
+      end
+      v = v_of(k, target)
+      if v != null: send(k, target, "popNavigationItemAnimated:", [i64(1)])
+    case "edge":
+      c = con_of(k, target)
+      h = hand_of(obj_of(k, sender))
+      t = ui(k).touch
+      if c != null and t != null and h.state == 3 and t.x - h.x > 60.0 and len(c.kids) > 1 and c.going == null: send(k, target, "popViewControllerAnimated:", [i64(1)])
+    case "alert": _alert_done(k, obj_of(k, target))
+    case "outside":
+      c = con_of(k, target)
+      if c == null: ret
+      if c.kind == ALERT
+        for x in c.acts
+          if x.n == 1
+            _alert_done(k, x)
+            ret
+          end
+        end
+        ret
+      end
+      if kept(c.o, "modalInPresentation") & 255 == 0
+        d = kept(c.o, "presentation delegate")
+        dismiss(k, c, true, 0)
+        if d != 0 and has(k, d, "presentationControllerDidDismiss:"): send(k, d, "presentationControllerDidDismiss:", [i64(0)])
+      end
+    case "clear": _search_stop(k, v_of(k, target))
+    case "flap": flap_done(k, obj_of(k, target))
+    case "minus": minus_done(k, v_of(k, target))
+    case "detail": detail_done(k, v_of(k, target))
+    case "pages": leaf_drag(k, con_of(k, target), hand_of(obj_of(k, sender)))
+    case "menu": ret
+  end
+end
+
+# --- presenting ---
+fn _root_of(c_ UCon) UCon
+  c = c_
+  while c.up != null: c = con_at(c.up)
+  ret c
+end
+fn main_window(k Phone) UView
+  u = ui(k)
+  v = v_of(k, u.main)
+  if v != null and not v.hidden: ret v
+  for w in u.windows: if not w.hidden: ret w
+  ret null
+end
+fn top_con(k Phone) UCon                         # the one that lies above all others
+  w = main_window(k)
+  if w == null: ret null
+  c = con_of(k, kept(w.o, "rootViewController"))
+  if c == null: ret null
+  while c.shown != null: c = con_at(c.shown)
+  ret c
+end
+fn present(k Phone, from_ UCon, c UCon, soft bool, block i64)
+  u = ui(k)
+  if c == null: ret
+  from = _root_of(from_)
+  if from.shown != null
+    if con_at(from.shown).state == 3: _over(k, con_at(from.shown))
+    if from.shown != null
+      tell(k, f"Attempt to present {c.o.cls.name} which is already presenting {from.shown.cls.name}")
+      ret
+    end
+  end
+  if c.by != null: ret
+  if u.first != null: leave_first(k)
+  hold(k, c.o.at)
+  from.shown = c.o
+  c.by = from.o
+  w = window_of(from.view) if from.view != null else null
+  if w == null: w = main_window(k)
+  if w == null: ret
+  cover = add_new(k, w, "UITransitionView")
+  put_box(k, cover, 0.0, 0.0, w.w, w.h)
+  c.cover = cover
+  if c.kind == ALERT
+    _build_alert(k, c, cover)
+    will(k, c.view, true, soft)
+  else
+    whole = c.style == 0 or c.style == 3 or c.style >= 4 and c.style != 7
+    v = con_view(k, c)
+    if v == null: ret
+    top = 0.0 if whole else 38.0
+    if whole and (c.style == 0): will(k, from.view, false, soft)
+    will(k, v, true, soft)
+    if not whole
+      v.clips = true
+      v.round = 10.0
+      v.corners = 3
+      for n in ["\x01outside UITapGestureRecognizer", "\x01outside UISwipeGestureRecognizer"]
+        h = make(k, split(n, " ")[1])
+        send(k, h.at, "initWithTarget:action:", [c.o.at, sel_of(k, split(n, " ")[0])])
+        hand_of(h).way = 8
+        send(k, id(cover) if ends(n, "TapGestureRecognizer") else id(v), "addGestureRecognizer:", [h.at])
+        if ends(n, "TapGestureRecognizer"): hand_of(h).kind = 1
+        drop(k, h.at)
+      end
+    end
+    insert(k, cover, v, -1)
+    v.mask = 18
+    v.free = false
+    put_box(k, v, 0.0, top, w.w, w.h - top)
+    need(k, v)
+    lay_tree(k, cover)
+    if soft
+      y = v.cy
+      if c.fade == 2: v.alpha = 0.0
+      else: v.cy = y + w.h
+    end
+    g = begin_group(k, 0.36, 0.0, 0, -1.0)
+    g.curve = 2
+    if not soft: u.anim = null
+    if not whole: set_ground(k, cover, 0x33000000)
+    if soft and c.fade == 2: set_alpha(k, v, 1.0)
+    elif soft: set_center(k, v, v.cx, y)
+    u.anim = g.old
+  end
+  p = post_act(k, 370 if soft else 0, (k2, p2) => _present_end(k2, p2))
+  p.what = hold(k, c.o.at)
+  p.block = copy_block(k, block)
+  c.going = p
+  status_look(k)
+end
+fn _present_end(k Phone, p Post)
+  c = con_of(k, p.what)
+  if c == null: ret
+  c.going = null
+  if c.view != null: did(k, c.view, true, true)
+  from = con_at(c.by)
+  if from != null and from.view != null and c.style == 0 and c.kind != ALERT: did(k, from.view, false, true)
+  if p.block != 0: call_block(k, p.block)
+end
+fn dismiss(k Phone, c UCon, soft bool, block i64)                      # c is the presented one
+  u = ui(k)
+  if c.by == null: ret
+  _over(k, c)
+  if c.by == null: ret
+  if c.shown != null: dismiss(k, con_at(c.shown), false, 0)
+  if u.first != null: leave_first(k)
+  from = con_at(c.by)
+  if c.view != null: will(k, c.view, false, soft)
+  let whole bool = c.kind != ALERT and c.style == 0
+  if whole and from.view != null: will(k, from.view, true, soft)
+  from.shown = null
+  c.by = null
+  if soft and c.view != null
+    g = begin_group(k, 0.2 if c.kind == ALERT else 0.32, 0.0, 0, -1.0)
+    g.curve = 1
+    if c.kind == ALERT and c.look == 1 or c.fade == 2: set_alpha(k, c.cover, 0.0)
+    else
+      set_ground(k, c.cover, 0x00000000)
+      set_center(k, c.view, c.view.cx, c.view.cy + c.cover.h)
+    end
+    u.anim = g.old
+    c.cover.user = false
+  end
+  p = post_act(k, (210 if c.kind == ALERT else 330) if soft else 0, (k2, p2) => _dismiss_end(k2, p2))
+  p.what = c.o.at                                # held by the one who presented it until now
+  p.target = hold(k, from.o.at)
+  p.block = copy_block(k, block)
+  c.going = p
+  if not soft: _over(k, c)
+  status_look(k)
+end
+fn _dismiss_end(k Phone, p Post)
+  c = con_of(k, p.what)
+  from = con_of(k, p.target)
+  if c != null
+    c.going = null
+    if c.cover != null
+      if c.view != null
+        did(k, c.view, false, true)
+        c.state = 0
+        take_out(k, c.view)
+      end
+      take_out(k, c.cover)
+    end
+    c.cover = null
+  end
+  if from != null and from.view != null: did(k, from.view, true, true)
+  if p.block != 0: call_block(k, p.block)
+  redraw(k)
+end
+
+# --- UIAlertController ---
+fn _line(k Phone, up UView, x f64, y f64, w f64, h f64)
+  v = add_new(k, up, "UIView")
+  v.back = 0x4C3C3C43 if not ui(k).dark else 0x66545458
+  put_box(k, v, x, y, w, h)
+end
+fn _alert_button(k Phone, up UView, act Obj, x f64, y f64, w f64, h f64, size f64, bold bool)
+  b = add_new(k, up, "UIButton")
+  put_box(k, b, x, y, w, h)
+  b.value = 77.0
+  b.words.size = size
+  b.words.looks = F_BOLD if bold else 0
+  b.words.shrink = 0.6
+  keep(k, b.o, "title0", string(k, act.s))
+  tint = tint_of(up)
+  c = named_color(k, "systemRedColor") if act.n == 2 else tint
+  if kept(act, "enabled") == 0 and has_kept(act, "enabled")
+    c = named_color(k, "tertiaryLabelColor")
+    b.on = false
+  end
+  keep(k, b.o, "ink0", color_id(k, c))
+  add_act(k, b, act.at, "\x01alert", UP_IN)
+  refresh_button(k, b)
+end
+fn _alert_label(k Phone, up UView, s str, size f64, bold bool, color, w f64, y f64) f64
+  l = add_new(k, up, "UILabel")
+  l.s = s
+  l.size = size
+  l.looks = F_BOLD if bold else 0
+  l.ink = color
+  l.lines = 0
+  l.align = 1
+  h = own_size(k, l, w - 32.0)[1]
+  put_box(k, l, 16.0, y, w - 32.0, h)
+  ret h
+end
+fn _build_alert(k Phone, c UCon, cover UView)
+  u = ui(k)
+  middle = c.look == 1
+  root = new_view(k, "UIView")
+  set_con_view(k, c, root)
+  drop(k, id(root))
+  c.loaded = true
+  put_box(k, root, 0.0, 0.0, cover.w, cover.h)
+  insert(k, cover, root, -1)
+  send(k, c.o.at, "viewDidLoad")
+  ground = 0xFAF9F9F9 if not u.dark else 0xFA2C2C2E
+  w = 270.0 if middle else cover.w - 16.0
+  card = add_new(k, root, "UIView")
+  card.back = ground
+  card.round = 14.0
+  card.clips = true
+  let words_ bool = c.title != "" or c.words != ""
+  y = 20.0 if middle else 14.0 if words_ else 0.0
+  gray = named_color(k, "secondaryLabelColor")
+  if c.title != "": y += _alert_label(k, card, c.title, 17.0 if middle else 13.0, true, label_color(k) if middle else gray, w, y) + 3.0
+  if c.words != "": y += _alert_label(k, card, c.words, 13.0, false, label_color(k) if middle else gray, w, y)
+  for i, f in c.texts
+    if i == 0: y += 16.0
+    f.fit = 0
+    f.size = 13.0
+    f.edit.font = font_for(13.0)
+    box_ = add_new(k, card, "UIView")
+    box_.back = named_color(k, "systemBackgroundColor")
+    box_.edge = 0.5
+    box_.edge_color = 0x66888888
+    put_box(k, box_, 16.0, y, w - 32.0, 26.0)
+    insert(k, box_, f, -1)
+    put_box(k, f, 6.0, 0.0, w - 44.0, 26.0)
+    y += 26.0
+  end
+  if words_ or len(c.texts) > 0: y += 20.0 if middle else 14.0
+  cancel = null
+  for x in c.acts: if x.n == 1: cancel = x
+  best = obj_of(k, kept(c.o, "preferredAction"))
+  if middle
+    l = [x for x in c.acts if x != cancel]
+    two = len(c.acts) == 2
+    if two
+      f = font_for(17.0, true)
+      for x in c.acts: if float(text_wide(f, x.s)) > w / 2.0 - 12.0: two = false
+    end
+    if len(c.acts) > 0: _line(k, card, 0.0, y, w, 0.5)
+    if two
+      a = cancel if cancel != null else c.acts[0]
+      b = l[0] if cancel != null else c.acts[1]
+      _alert_button(k, card, a, 0.0, y + 0.5, w / 2.0 - 0.25, 44.0, 17.0, best == a or best == null and a == cancel)
+      _alert_button(k, card, b, w / 2.0 + 0.25, y + 0.5, w / 2.0 - 0.25, 44.0, 17.0, best == b)
+      _line(k, card, w / 2.0 - 0.25, y, 0.5, 44.5)
+      y += 44.5
+    else
+      if cancel != null: push(l, cancel)
+      for i, x in l
+        if i > 0: _line(k, card, 0.0, y, w, 0.5)
+        _alert_button(k, card, x, 0.0, y + 0.5, w, 44.0, 17.0, best == x or best == null and x == cancel)
+        y += 44.5
+      end
+    end
+    put_box(k, card, floor((cover.w - w) / 2.0), floor(max((cover.h - y) / (2.0 if len(c.texts) == 0 else 2.6), 8.0)), w, min(y, cover.h - 16.0))
+  else
+    l = [x for x in c.acts if x != cancel]
+    for i, x in l
+      if i > 0 or words_: _line(k, card, 0.0, y, w, 0.5)
+      _alert_button(k, card, x, 0.0, y + 0.5, w, 56.5, 20.0, best == x)
+      y += 57.0
+    end
+    low = 8.0 + (65.0 if cancel != null else 0.0)
+    if y > cover.h - low - 30.0                  # too many of them: they can be moved
+      roll = add_new(k, root, "UIScrollView")
+      roll.clips = true
+      roll.round = 14.0
+      put_box(k, roll, 8.0, 30.0, w, cover.h - low - 30.0)
+      insert(k, roll, card, -1)
+      put_box(k, card, 0.0, 0.0, w, y)
+      set_content(k, roll, w, y)
+      roll.roll.adjust = 2
+    else: put_box(k, card, 8.0, cover.h - low - y, w, y)
+    if cancel != null
+      other = add_new(k, root, "UIView")
+      other.back = WHITE if not u.dark else 0xFF2C2C2E
+      other.round = 14.0
+      other.clips = true
+      put_box(k, other, 8.0, cover.h - 65.0, w, 57.0)
+      _alert_button(k, other, cancel, 0.0, 0.0, w, 57.0, 20.0, true)
+    end
+    h = make(k, "UITapGestureRecognizer")
+    send(k, h.at, "initWithTarget:action:", [c.o.at, sel_of(k, "\x01outside")])
+    send(k, id(root), "addGestureRecognizer:", [h.at])
+    drop(k, h.at)
+  end
+  # it comes in
+  g = begin_group(k, 0.25, 0.0, 0, -1.0)
+  g.curve = 2
+  old = u.anim
+  u.anim = null
+  if middle
+    card.m = [1.15, 0.0, 0.0, 1.15, 0.0, 0.0]
+    cover.alpha = 0.0
+  else: root.cy = root.cy + cover.h
+  u.anim = old
+  set_ground(k, cover, 0x33000000 if not u.dark else 0x7A000000)
+  if middle
+    set_alpha(k, cover, 1.0)
+    set_turn(k, card, PLAIN())
+  else: set_center(k, root, root.cx, root.cy - cover.h)
+  u.anim = g.old
+  if len(c.texts) > 0: become_first(k, c.texts[0])
+end
+fn _alert_done(k Phone, act Obj)
+  if act == null: ret
+  c = con_of(k, kept(act, "alert"))
+  if c == null: ret
+  if c.by == null: ret
+  hold(k, act.at)
+  hold(k, c.o.at)
+  dismiss(k, c, true, 0)
+  old = kept(act, "old")
+  if old != 0                                    # UIAlertView, UIActionSheet
+    d = kept(obj_of(k, old), "delegate")
+    i = act.x
+    name = "alertView:" if is_kind(class_of(k, old), "UIAlertView") else "actionSheet:"
+    for n in ["clickedButtonAtIndex:", "willDismissWithButtonIndex:", "didDismissWithButtonIndex:"]: if d != 0 and has(k, d, name + n): send(k, d, name + n, [old, i64(i)])
+  elif kept(act, "handler") != 0: call_block(k, kept(act, "handler"), [act.at])
+  for x in c.acts: keep(k, x, "handler", 0)      # what they took along may hold the dialog itself
+  later(k, c.o.at)
+  drop(k, act.at)
+end
+fn alert_key(k Phone, e Key) bool                # Enter and Esc in a dialog
+  c = top_con(k)
+  if c == null: ret false
+  if c.kind != ALERT or not e.down or e.code != 13 and e.code != 27: ret false
+  best = null
+  for x in c.acts
+    if has_kept(x, "enabled") and kept(x, "enabled") == 0: continue
+    if e.code == 27 and x.n == 1: best = x
+    if e.code == 13 and x.n != 1: best = x
+  end
+  if e.code == 13 and kept(c.o, "preferredAction") != 0: best = obj_of(k, kept(c.o, "preferredAction"))
+  if best == null and len(c.acts) == 1: best = c.acts[0]
+  if best != null: _alert_done(k, best)
+  ret true
+end
+fn new_alert(k Phone, title str, words str, lk) UCon                 # for the system itself; held once
+  o = make(k, "UIAlertController")
+  c = con_at(o)
+  c.title = title
+  c.words = words
+  c.look = lk
+  ret c
+end
+fn alert_act(k Phone, c UCon, s str, style, handler i64) Obj
+  a = make(k, "UIAlertAction")
+  a.s = s
+  a.n = i64(style)
+  if handler != 0
+    b = copy_block(k, handler)
+    keep(k, a, "handler", b)
+    drop(k, b)
+  end
+  keep(k, a, "alert", c.o.at, false)
+  push(c.acts, a)
+  ret a
+end
+fn show_alert(k Phone, c UCon)
+  t = top_con(k)
+  if t == null: ret
+  if t.kind == ALERT                             # one after the other
+    p = post_act(k, 250, (k2, p2) => show_alert(k2, con_of(k2, p2.what)))
+    p.what = hold(k, c.o.at)
+    ret
+  end
+  present(k, t, c, true, 0)
+end
+fn menu_of_button(k Phone, v UView, begin bool)  # a button with a menu
+  if begin: ret
+  m = obj_of(k, kept(v.o, "menu"))
+  if m == null or kept(v.o, "showsMenuAsPrimaryAction") & 255 == 0: ret
+  c = new_alert(k, m.s, "", 0)
+  _menu_into(k, c, m)
+  alert_act(k, c, "Cancel", 1, 0)
+  show_alert(k, c)
+  drop(k, c.o.at)
+end
+fn _menu_into(k Phone, c UCon, m Obj)
+  for x in items(k, kept(m, "children"))
+    o = obj_of(k, x)
+    if is_kind(o.cls, "UIMenu"): _menu_into(k, c, o)
+    else
+      a = alert_act(k, c, ("✓ " if kept(o, "state") == 1 else "") + o.s, 2 if kept(o, "attributes") & 2 != 0 else 0, 0)
+      keep(k, a, "handler", kept(o, "handler"))
+      keep(k, a, "menu", x)
+    end
+  end
+end
+
+fn _alert_action(k Phone, o Obj, s str) i64
+  switch s
+    case "title": ret string(k, o.s)
+    case "style": ret o.n
+    case "isEnabled": ret 1 if not has_kept(o, "enabled") else kept(o, "enabled") & 255
+    case "setEnabled:"
+      keep(k, o, "enabled", arg(k, 0) & 255, false)
+      _enable_buttons(k, o)
+      ret 0
+  end
+  ret quiet(k, o, s)
+end
+fn _enable_buttons(k Phone, act Obj)
+  c = con_of(k, kept(act, "alert"))
+  if c == null: ret
+  if c.view != null: _enable_in(k, c.view, act)
+end
+fn _enable_in(k Phone, v UView, act Obj)
+  if v.kind == BUTTON and v.acts != null
+    if v.acts[0].target == act.at
+      v.on = kept(act, "enabled") != 0
+      keep(k, v.o, "ink0", color_id(k, named_color(k, "tertiaryLabelColor") if not v.on else named_color(k, "systemRedColor") if act.n == 2 else tint_of(v)))
+      refresh_button(k, v)
+    end
+  end
+  for x in v.kids: _enable_in(k, x, act)
+end
+fn _alert_action_plain(k Phone, c OClass, s str) i64
+  if s != "actionWithTitle:style:handler:": ret miss(k)
+  a = make(k, "UIAlertAction")
+  a.s = sarg(k, 0) if arg(k, 0) != 0 else ""
+  a.n = arg(k, 1)
+  if arg(k, 2) != 0
+    b = copy_block(k, arg(k, 2))
+    keep(k, a, "handler", b)
+    drop(k, b)
+  end
+  ret give(k, a)
+end
+fn _alert(k Phone, o Obj, s str) i64
+  c = con_at(o)
+  switch s
+    case "addAction:"
+      a = oarg(k, 0)
+      if a == null: ret 0
+      hold(k, a.at)
+      push(c.acts, a)
+      keep(k, a, "alert", o.at, false)
+    case "actions": ret list_id(k, [x.at for x in c.acts])
+    case "addTextFieldWithConfigurationHandler:"
+      f = new_view(k, "UITextField")
+      push(c.texts, f)
+      keep(k, o, "field" + str(len(c.texts)), id(f))
+      drop(k, id(f))
+      if arg(k, 0) != 0: call_block(k, arg(k, 0), [id(f)])
+    case "textFields": ret list_id(k, [id(f) for f in c.texts]) if len(c.texts) > 0 else 0
+    case "message": ret string(k, c.words) if c.words != "" else 0
+    case "setMessage:": c.words = sarg(k, 0) if arg(k, 0) != 0 else ""
+    case "preferredStyle": ret c.look
+    case "preferredAction", "setPreferredAction:": ret quiet(k, o, s)
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _alert_plain(k Phone, c OClass, s str) i64
+  if s != "alertControllerWithTitle:message:preferredStyle:": ret miss(k)
+  o = new_obj(k, c)
+  t = con_at(o)
+  t.title = sarg(k, 0) if arg(k, 0) != 0 else ""
+  t.words = sarg(k, 1) if arg(k, 1) != 0 else ""
+  t.look = iarg(k, 2)
+  ret give(k, o)
+end
+fn _old_alert(k Phone, o Obj, s str) i64         # UIAlertView, UIActionSheet; list: the titles, x the number of Cancel
+  if o.list == null
+    o.list = new i64[0]
+    o.x = -1.0
+    o.n = -1
+  end
+  switch s
+    case "initWithTitle:message:delegate:cancelButtonTitle:otherButtonTitles:", "initWithTitle:delegate:cancelButtonTitle:destructiveButtonTitle:otherButtonTitles:"
+      let sheet bool = find(s, "destructive") >= 0
+      others = listed_ids(k, arg(k, 4))
+      keep(k, o, "title", arg(k, 0))
+      if not sheet: keep(k, o, "message", arg(k, 1))
+      keep(k, o, "delegate", arg(k, 1 if sheet else 2), false)
+      if sheet and arg(k, 3) != 0
+        o.n = 0
+        push(o.list, hold(k, arg(k, 3)))
+      end
+      a = arg(k, 2 if sheet else 3)
+      if a != 0 and not sheet
+        o.x = 0.0
+        push(o.list, hold(k, a))
+      end
+      for x in others: push(o.list, hold(k, x))
+      if a != 0 and sheet
+        o.x = float(len(o.list))
+        push(o.list, hold(k, a))
+      end
+      ret o.at
+    case "addButtonWithTitle:"
+      push(o.list, hold(k, arg(k, 0)))
+      ret len(o.list) - 1
+    case "show", "showInView:", "showFromTabBar:", "showFromToolbar:", "showFromRect:inView:animated:", "showFromBarButtonItem:animated:"
+      c = new_alert(k, text_of_id(k, kept(o, "title")) if kept(o, "title") != 0 else "", text_of_id(k, kept(o, "message")) if kept(o, "message") != 0 else "", 1 if isa(o, "UIAlertView") else 0)
+      for i, x in o.list
+        a = alert_act(k, c, text_of_id(k, x), 1 if i64(i) == i64(o.x) else 2 if i64(i) == o.n else 0, 0)
+        a.x = float(i)
+        keep(k, a, "old", o.at)
+      end
+      style = kept(o, "alertViewStyle")
+      for i in (2 if style == 3 else 1 if style > 0 else 0)
+        f = v_of(k, _old_field(k, o, i))
+        push(c.texts, f)
+        if style == 1 or style == 3 and i == 1: f.edit.hidden = true
+      end
+      show_alert(k, c)
+      keep(k, o, "shown", c.o.at, false)
+      drop(k, c.o.at)
+    case "textFieldAtIndex:": ret _old_field(k, o, iarg(k, 0))
+    case "buttonTitleAtIndex:": ret o.list[iarg(k, 0)] if iarg(k, 0) < len(o.list) else 0
+    case "numberOfButtons": ret len(o.list)
+    case "cancelButtonIndex": ret i64(o.x)
+    case "setCancelButtonIndex:": o.x = float(iarg(k, 0))
+    case "destructiveButtonIndex": ret o.n
+    case "setDestructiveButtonIndex:": o.n = arg(k, 0)
+    case "firstOtherButtonIndex": ret (1 if len(o.list) > 1 else -1) if o.x == 0.0 else 0
+    case "dismissWithClickedButtonIndex:animated:"
+      c = con_of(k, kept(o, "shown"))
+      if c != null: dismiss(k, c, true, 0)
+    case "isVisible": ret yes(con_of(k, kept(o, "shown")) != null and con_of(k, kept(o, "shown")).by != null)
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+fn _old_field(k Phone, o Obj, i) i64
+  name = "field" + str(i)
+  if kept(o, name) == 0
+    f = new_view(k, "UITextField")
+    keep(k, o, name, id(f))
+    drop(k, id(f))
+  end
+  ret kept(o, name)
+end
+
+# --- UIViewController ---
+fn _con(k Phone, o Obj, s str) i64
+  c = con_at(o)
+  u = ui(k)
+  switch s
+    case "init": ret send(k, o.at, "initWithNibName:bundle:", [i64(0), i64(0)])
+    case "initWithNibName:bundle:"
+      if arg(k, 0) != 0: tell(k, "the screen " + sarg(k, 0) + " is in a .nib file, these cannot be read here")
+      ret o.at
+    case "initWithCoder:": ret o.at
+    case "view": ret id(con_view(k, c))
+    case "viewIfLoaded": ret id(c.view)
+    case "setView:": set_con_view(k, c, v_of(k, arg(k, 0)))
+    case "loadViewIfNeeded": con_view(k, c)
+    case "isViewLoaded": ret yes(c.view != null)
+    case "loadView": _load_view(k, c)
+    case "viewDidLoad", "viewDidAppear:", "viewWillDisappear:", "viewDidDisappear:", "viewWillLayoutSubviews", "viewDidLayoutSubviews", "didReceiveMemoryWarning", "willMoveToParentViewController:", "didMoveToParentViewController:", "updateViewConstraints", "viewWillTransitionToSize:withTransitionCoordinator:", "traitCollectionDidChange:", "viewSafeAreaInsetsDidChange", "setNeedsUpdateOfHomeIndicatorAutoHidden", "setNeedsUpdateOfSupportedInterfaceOrientations", "viewIsAppearing:", "beginAppearanceTransition:animated:", "endAppearanceTransition", "prepareForSegue:sender:", "applicationFinishedRestoringState", "registerForPreviewingWithDelegate:sourceView:", "setRestorationIdentifier:", "setContentScrollView:forEdge:": ret 0
+    case "viewWillAppear:": if c.kind == TABLE_CON or c.kind == GRID_CON: clear_chosen(k, c)
+    case "title": ret string(k, c.title) if c.title != "" else 0
+    case "setTitle:"
+      c.title = sarg(k, 0) if arg(k, 0) != 0 else ""
+      if c.kind != ALERT
+        keep(k, nav_item(k, c), "title", arg(k, 0))
+        if c.kind != NAV or c.tab != null
+          if c.tab != null or c.up != null and con_at(c.up).kind == TABS_CON: item_of(tab_item(k, c)).s = c.title
+        end
+        bars_again(k, c.item)
+      end
+    case "navigationItem": ret nav_item(k, c).at
+    case "tabBarItem": ret tab_item(k, c).at
+    case "setTabBarItem:"
+      c.tab = swap(k, c.tab, oarg(k, 0))
+      p = _tabs_above(c)
+      if p != null: _tab_items(k, p)
+    case "navigationController", "tabBarController", "splitViewController"
+      name = {"navigationController": "UINavigationController", "tabBarController": "UITabBarController", "splitViewController": "UISplitViewController"}[s]
+      p = c.up
+      while p != null
+        if isa(p, name): ret p.at
+        p = con_at(p).up
+      end
+      ret 0
+    case "parentViewController": ret id_of(c.up)
+    case "childViewControllers": ret list_id(k, [x.at for x in c.kids])
+    case "addChildViewController:"
+      x = con_of(k, arg(k, 0))
+      if x == null: ret 0
+      if x.up != null: _let_go_of(k, con_at(x.up), x)
+      _adopt(k, c, x)
+    case "removeFromParentViewController": if c.up != null: _let_go_of(k, con_at(c.up), c)
+    case "transitionFromViewController:toViewController:duration:options:animations:completion:"
+      a = con_of(k, arg(k, 0))
+      b = con_of(k, arg(k, 1))
+      if a != null and b != null and a.view != null and a.view.up != null
+        insert(k, a.view.up, con_view(k, b), -1)
+        g = begin_group(k, pd(k, 0), 0.0, 0, -1.0)
+        block = arg(k, 4)
+        if arg(k, 3) != 0: call_block(k, arg(k, 3))
+        close_group(k, g, block)
+        take_out(k, a.view)
+      end
+    case "presentViewController:animated:completion:", "presentModalViewController:animated:": present(k, c, con_of(k, arg(k, 0)), arg(k, 1) & 255 != 0, arg(k, 2) if starts(s, "presentV") else 0)
+    case "dismissViewControllerAnimated:completion:", "dismissModalViewControllerAnimated:"
+      let soft bool = arg(k, 0) & 255 != 0
+      block = arg(k, 1) if starts(s, "dismissV") else 0
+      r = c
+      while r != null and r.shown == null and r.by == null: r = con_at(r.up)
+      if r == null: ret 0
+      dismiss(k, con_at(r.shown) if r.shown != null else r, soft, block)
+    case "presentedViewController": ret id_of(_root_of(c).shown)
+    case "presentingViewController": ret id_of(_root_of(c).by)
+    case "modalPresentationStyle": ret c.style
+    case "setModalPresentationStyle:": c.style = iarg(k, 0)
+    case "modalTransitionStyle": ret c.fade
+    case "setModalTransitionStyle:": c.fade = iarg(k, 0)
+    case "showViewController:sender:", "showDetailViewController:sender:"
+      p = con_at(c.up) if c.kind != NAV else c
+      x = arg(k, 0)
+      if p != null and p.kind == NAV: send(k, p.o.at, "pushViewController:animated:", [x, i64(1)])
+      else: present(k, c, con_of(k, x), true, 0)
+    case "isEditing": ret yes(c.editing)
+    case "setEditing:": ret send(k, o.at, "setEditing:animated:", [arg(k, 0) & 255, i64(0)])
+    case "setEditing:animated:"
+      c.editing = arg(k, 0) & 255 != 0
+      soft_ = arg(k, 1)
+      e = item_of(obj_of(k, kept(o, "edit button")))
+      if e != null
+        e.sys = 0 if c.editing else 2
+        bars_again(k, e.o)
+      end
+      if c.kind == TABLE_CON and c.view != null: send(k, id(c.view), "setEditing:animated:", [yes(c.editing), soft_])
+    case "editButtonItem"
+      if kept(o, "edit button") == 0
+        e = make(k, "UIBarButtonItem")
+        i = item_of(e)
+        i.sys = 2
+        i.target = o.at
+        i.sel = "\x02edit"
+        keep(k, o, "edit button", e.at)
+        drop(k, e.at)
+      end
+      ret kept(o, "edit button")
+    case "\x02edit": send(k, o.at, "setEditing:animated:", [yes(not c.editing), i64(1)])
+    case "toolbarItems": ret kept(o, "toolbarItems")
+    case "setToolbarItems:", "setToolbarItems:animated:"
+      keep(k, o, "toolbarItems", arg(k, 0))
+      p = con_at(c.up)
+      if p != null and p.kind == NAV: _nav_tools(k, p)
+    case "hidesBottomBarWhenPushed": ret yes(c.hide_tabs)
+    case "setHidesBottomBarWhenPushed:": c.hide_tabs = arg(k, 0) & 255 != 0
+    case "edgesForExtendedLayout": ret c.edges
+    case "setEdgesForExtendedLayout:"
+      c.edges = iarg(k, 0)
+      if c.up != null and con_at(c.up).view != null: need(k, con_at(c.up).view)
+    case "automaticallyAdjustsScrollViewInsets": ret yes(c.auto)
+    case "setAutomaticallyAdjustsScrollViewInsets:": c.auto = arg(k, 0) & 255 != 0
+    case "additionalSafeAreaInsets": ret back4(k, c.extra if c.extra != null else [0.0, 0.0, 0.0, 0.0])
+    case "setAdditionalSafeAreaInsets:"
+      c.extra = four_of(k)
+      if c.view != null: all_need(k, c.view)
+    case "topLayoutGuide", "bottomLayoutGuide"
+      v = con_view(k, c)
+      ret id(guide_of(k, v, 6 if s == "topLayoutGuide" else 7))
+    case "setNeedsStatusBarAppearanceUpdate": status_look(k)
+    case "preferredStatusBarStyle": ret (1 if c.bar != null and kept(c.bar.o, "barStyle") == 1 else 0) if c.kind == NAV else 0
+    case "prefersStatusBarHidden", "prefersHomeIndicatorAutoHidden", "modalPresentationCapturesStatusBarAppearance", "isBeingPresented", "isMovingToParentViewController", "definesPresentationContext", "canPerformUnwindSegueAction:fromViewController:withSender:": ret yes(c.going != null) if s == "isBeingPresented" else yes(c.state == 1) if s == "isMovingToParentViewController" else 0
+    case "isBeingDismissed", "isMovingFromParentViewController": ret yes(c.state == 3 and c.up == null)
+    case "childViewControllerForStatusBarStyle", "childViewControllerForStatusBarHidden": ret id_of(top_kid(c).o) if c.kind == TABS_CON and top_kid(c) != null else 0
+    case "preferredStatusBarUpdateAnimation": ret 1
+    case "shouldAutorotate", "shouldAutomaticallyForwardAppearanceMethods": ret 1
+    case "supportedInterfaceOrientations": ret 30
+    case "preferredInterfaceOrientationForPresentation", "interfaceOrientation": ret 1
+    case "preferredContentSize": ret back2(k, c.size[0], c.size[1]) if c.size != null else back2(k, 0.0, 0.0)
+    case "setPreferredContentSize:": c.size = [pd(k, 0), pd(k, 1)]
+    case "traitCollection": ret traits_id(k)
+    case "nibName", "storyboard", "transitionCoordinator", "extensionContext": ret 0
+    case "nibBundle": ret send(k, class_named(k, "NSBundle").at, "mainBundle")
+    case "performSegueWithIdentifier:sender:": tell(k, "storyboards are not read here: " + sarg(k, 0))
+    case "presentationController", "popoverPresentationController", "sheetPresentationController"
+      q = obj_of(k, kept(o, "presentation"))
+      if q == null
+        q = make(k, "UIPresentationController")
+        keep(k, o, "presentation", q.at)
+        keep(k, q, "con", o.at, false)
+        drop(k, q.at)
+      end
+      ret q.at
+    case "setModalInPresentation:", "isModalInPresentation", "setDefinesPresentationContext:", "setExtendedLayoutIncludesOpaqueBars:", "extendedLayoutIncludesOpaqueBars", "setTransitioningDelegate:", "transitioningDelegate", "setOverrideUserInterfaceStyle:", "setModalPresentationCapturesStatusBarAppearance:", "restorationIdentifier", "setProvidesPresentationContextTransitionStyle:": ret quiet(k, o, s)
+    case "nextResponder": ret next_of(k, o.at)
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _presentation(k Phone, o Obj, s str) i64
+  if s == "setDelegate:": keep(k, obj_of(k, kept(o, "con")), "presentation delegate", arg(k, 0), false)
+  if s == "presentedViewController": ret kept(o, "con")
+  ret quiet(k, o, s)
+end
+
+fn _nav_tools(k Phone, c UCon)
+  t = top_kid(c)
+  if t == null: ret
+  if not c.tools_shown: ret
+  l = items(k, kept(t.o, "toolbarItems"))
+  v = tools_of(k, c)
+  b = bar_of(v)
+  for a in l: hold(k, a)
+  for a in b.items: drop(k, a)
+  b.items = l[:]
+  b.fresh = true
+  need(k, v)
+end
+fn _nav(k Phone, o Obj, s str) i64
+  c = con_at(o)
+  switch s
+    case "initWithRootViewController:"
+      a = arg(k, 0)
+      hold(k, a)
+      me = send(k, o.at, "initWithNibName:bundle:", [i64(0), i64(0)])
+      if me != 0 and a != 0: _adopt(k, con_of(k, me), con_of(k, a))
+      if a != 0: try_send(k, a, "didMoveToParentViewController:", [me])
+      drop(k, a)
+      ret me
+    case "initWithNavigationBarClass:toolbarClass:"
+      a = arg(k, 0)
+      keep(k, o, "bar class", a, false)
+      ret send(k, o.at, "initWithNibName:bundle:", [i64(0), i64(0)])
+    case "pushViewController:animated:"
+      push_con(k, c, con_of(k, arg(k, 0)), arg(k, 1) & 255 != 0)
+      _nav_tools(k, c)
+    case "popViewControllerAnimated:"
+      l = pop_to(k, c, len(c.kids) - 1, arg(k, 0) & 255 != 0)
+      _nav_tools(k, c)
+      ret l[0] if len(l) > 0 else 0
+    case "popToRootViewControllerAnimated:"
+      l = pop_to(k, c, 1, arg(k, 0) & 255 != 0)
+      _nav_tools(k, c)
+      ret list_id(k, l)
+    case "popToViewController:animated:"
+      n = 0
+      for i, x in c.kids: if x.at == arg(k, 0): n = i + 1
+      l = pop_to(k, c, n, arg(k, 1) & 255 != 0)
+      _nav_tools(k, c)
+      ret list_id(k, l)
+    case "viewControllers": ret list_id(k, [x.at for x in c.kids])
+    case "setViewControllers:", "setViewControllers:animated:": set_kids(k, c, items(k, arg(k, 0))[:], len(s) > 22 and arg(k, 1) & 255 != 0)
+    case "topViewController": ret top_kid(c).o.at if len(c.kids) > 0 else 0
+    case "visibleViewController": ret c.shown.at if c.shown != null else top_kid(c).o.at if len(c.kids) > 0 else 0
+    case "navigationBar": ret id(nav_bar(k, c))
+    case "toolbar": ret id(tools_of(k, c))
+    case "isNavigationBarHidden": ret yes(c.bar_hidden)
+    case "setNavigationBarHidden:", "setNavigationBarHidden:animated:"
+      c.bar_hidden = arg(k, 0) & 255 != 0
+      if c.view != null: all_need(k, c.view)
+    case "isToolbarHidden": ret yes(not c.tools_shown)
+    case "setToolbarHidden:", "setToolbarHidden:animated:"
+      c.tools_shown = arg(k, 0) & 255 == 0
+      tools_of(k, c)
+      _nav_tools(k, c)
+      if c.view != null: all_need(k, c.view)
+    case "delegate": ret c.delegate
+    case "setDelegate:": c.delegate = arg(k, 0)
+    case "interactivePopGestureRecognizer"
+      con_view(k, c)
+      ret kept(o, s)
+    case "setHidesBarsOnSwipe:", "setHidesBarsOnTap:", "setHidesBarsWhenKeyboardAppears:", "hidesBarsOnSwipe": ret 0
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _tabs_con(k Phone, o Obj, s str) i64
+  c = con_at(o)
+  switch s
+    case "viewControllers": ret list_id(k, [x.at for x in c.kids])
+    case "setViewControllers:", "setViewControllers:animated:": set_kids(k, c, items(k, arg(k, 0))[:], false)
+    case "addChildViewController:"
+      _adopt(k, c, con_of(k, arg(k, 0)))
+      _tab_items(k, c)
+      if c.view != null: _ready(k, c)
+    case "selectedIndex": ret c.chosen
+    case "setSelectedIndex:": choose_tab(k, c, iarg(k, 0), false)
+    case "selectedViewController": ret top_kid(c).o.at if len(c.kids) > 0 else 0
+    case "setSelectedViewController:": for i, x in c.kids: if x.at == arg(k, 0): choose_tab(k, c, i, false)
+    case "tabBar": ret id(tabs_bar(k, c))
+    case "delegate": ret c.delegate
+    case "setDelegate:": c.delegate = arg(k, 0)
+    case "moreNavigationController", "customizableViewControllers": ret 0
+    case "setCustomizableViewControllers:": ret 0
+    else: ret miss(k)
+  end
+  ret 0
+end
+
+# --- UIPageViewController ---
+fn lay_leaves(k Phone, c UCon)
+  if len(c.kids) == 0 or c.going != null: ret
+  t = con_at(c.kids[len(c.kids) - 1])
+  w = con_view(k, t)
+  if w.up != c.view: insert(k, c.view, w, 0)
+  put_box(k, w, 0.0, 0.0, c.view.w, c.view.h)
+end
+fn _show_leaf(k Phone, c UCon, x UCon, way, soft bool, block i64)      # way 1: the next one
+  _over(k, c)
+  old = con_at(c.kids[0]) if len(c.kids) > 0 else null
+  if x == null or x == old: ret
+  hold(k, x.o.at)
+  x.up = c.o
+  v = con_view(k, c)
+  b = con_view(k, x)
+  let live bool = seen(v)
+  if live and old != null and old.view != null: will(k, old.view, false, soft)
+  if live: will(k, b, true, soft)
+  insert(k, v, b, -1)
+  put_box(k, b, 0.0, 0.0, v.w, v.h)
+  c.kids = [x.o]
+  if soft and live and old != null
+    from = old.view.cx - v.w / 2.0
+    b.cx = v.w / 2.0 + from + (v.w if way > 0 else -v.w)
+    g = begin_group(k, 0.3, 0.0, 0, -1.0)
+    g.curve = 2
+    set_center(k, b, v.w / 2.0, b.cy)
+    set_center(k, old.view, v.w / 2.0 - (v.w if way > 0 else -v.w), old.view.cy)
+    ui(k).anim = g.old
+  end
+  p = post_act(k, 310 if soft and live else 0, (k2, p2) => _leaf_end(k2, p2))
+  p.target = hold(k, c.o.at)
+  p.what = old.o.at if old != null else 0
+  p.block = copy_block(k, block)
+  c.going = p
+end
+fn _leaf_end(k Phone, p Post)
+  c = con_of(k, p.target)
+  if c == null: ret
+  c.going = null
+  old = con_of(k, p.what)
+  if old != null and old.view != null
+    old.up = null
+    if old.view.up == c.view: take_out(k, old.view)
+    did(k, old.view, false, true)
+  end
+  if len(c.kids) > 0: if con_at(c.kids[0]).view != null: did(k, con_at(c.kids[0]).view, true, true)
+  if p.block != 0: call_block(k, p.block, [i64(1)])
+end
+fn leaf_drag(k Phone, c UCon, h UHand)           # the finger pulls a page
+  t = ui(k).touch
+  if c == null or t == null: ret
+  if c.source == 0 or len(c.kids) == 0: ret
+  if h.state != 3: ret
+  d = t.x - h.x
+  if abs(d) < 40.0: ret
+  now = c.kids[0].at
+  name = "pageViewController:viewControllerAfterViewController:" if d < 0.0 else "pageViewController:viewControllerBeforeViewController:"
+  x = con_of(k, send(k, c.source, name, [c.o.at, now]))
+  if x == null: ret
+  d1 = c.delegate
+  if d1 != 0 and has(k, d1, "pageViewController:willTransitionToViewControllers:"): send(k, d1, "pageViewController:willTransitionToViewControllers:", [c.o.at, list_id(k, [x.o.at])])
+  hold(k, now)
+  _show_leaf(k, c, x, 1 if d < 0.0 else -1, true, 0)
+  if d1 != 0 and has(k, d1, "pageViewController:didFinishAnimating:previousViewControllers:transitionCompleted:"): send(k, d1, "pageViewController:didFinishAnimating:previousViewControllers:transitionCompleted:", [c.o.at, i64(1), list_id(k, [now]), i64(1)])
+  later(k, now)
+end
+fn _leaves(k Phone, o Obj, s str) i64
+  c = con_at(o)
+  switch s
+    case "initWithTransitionStyle:navigationOrientation:options:"
+      me = send(k, o.at, "initWithNibName:bundle:", [i64(0), i64(0)])
+      ret me
+    case "viewDidLoad"
+      h = make(k, "UIPanGestureRecognizer")
+      send(k, h.at, "initWithTarget:action:", [o.at, sel_of(k, "\x01pages")])
+      send(k, id(c.view), "addGestureRecognizer:", [h.at])
+      drop(k, h.at)
+      c.view.clips = true
+    case "setViewControllers:direction:animated:completion:"
+      l = items(k, arg(k, 0))
+      if len(l) > 0: _show_leaf(k, c, con_of(k, l[0]), 1 if arg(k, 1) == 0 else -1, arg(k, 2) & 255 != 0, arg(k, 3))
+    case "viewControllers": ret list_id(k, [x.at for x in c.kids])
+    case "dataSource": ret c.source
+    case "setDataSource:": c.source = arg(k, 0)
+    case "delegate": ret c.delegate
+    case "setDelegate:": c.delegate = arg(k, 0)
+    case "gestureRecognizers": ret list_id(k, new i64[0])
+    else: ret miss(k)
+  end
+  ret 0
+end
+
+# --- items and bars as the program sees them ---
+fn _bar_item(k Phone, o Obj, s str) i64
+  i = item_of(o)
+  switch s
+    case "init": ret o.at
+    case "initWithTitle:style:target:action:", "initWithImage:style:target:action:"
+      if s[8] == 'T': i.s = sarg(k, 0) if arg(k, 0) != 0 else ""
+      else: i.pic = swap(k, i.pic, oarg(k, 0))
+      i.style = iarg(k, 1)
+      i.target = arg(k, 2)
+      i.sel = c_text(k, arg(k, 3)) if arg(k, 3) != 0 else ""
+      ret o.at
+    case "initWithBarButtonSystemItem:target:action:"
+      i.sys = iarg(k, 0)
+      i.target = arg(k, 1)
+      i.sel = c_text(k, arg(k, 2)) if arg(k, 2) != 0 else ""
+      ret o.at
+    case "initWithCustomView:"
+      i.inner = v_of(k, arg(k, 0))
+      hold(k, arg(k, 0))
+      ret o.at
+    case "initWithPrimaryAction:", "initWithBarButtonSystemItem:primaryAction:"
+      a = oarg(k, 0 if s == "initWithPrimaryAction:" else 1)
+      if s != "initWithPrimaryAction:": i.sys = iarg(k, 0)
+      if a != null
+        i.s = a.s
+        i.pic = swap(k, i.pic, obj_of(k, kept(a, "image")))
+        i.block = copy_block(k, kept(a, "handler"))
+      end
+      ret o.at
+    case "initWithTitle:menu:", "initWithImage:menu:"
+      i.s = sarg(k, 0) if s[8] == 'T' else ""
+      if s[8] == 'I': i.pic = swap(k, i.pic, oarg(k, 0))
+      keep(k, o, "menu", arg(k, 1))
+      ret o.at
+    case "initWithTitle:image:tag:", "initWithTitle:image:selectedImage:"
+      i.s = sarg(k, 0) if arg(k, 0) != 0 else ""
+      i.pic = swap(k, i.pic, oarg(k, 1))
+      if ends(s, "tag:"): i.tag = arg(k, 2)
+      else: i.pic2 = swap(k, i.pic2, oarg(k, 2))
+      ret o.at
+    case "initWithTabBarSystemItem:tag:"
+      i.sys = iarg(k, 0)
+      i.tag = arg(k, 1)
+      ret o.at
+    case "title": ret string(k, i.s) if i.s != "" else 0
+    case "setTitle:": i.s = sarg(k, 0) if arg(k, 0) != 0 else ""
+    case "image": ret id_of(i.pic)
+    case "setImage:": i.pic = swap(k, i.pic, oarg(k, 0))
+    case "selectedImage": ret id_of(i.pic2)
+    case "setSelectedImage:": i.pic2 = swap(k, i.pic2, oarg(k, 0))
+    case "isEnabled": ret yes(i.on)
+    case "setEnabled:": i.on = arg(k, 0) & 255 != 0
+    case "tag": ret i.tag
+    case "setTag:": i.tag = arg(k, 0)
+    case "style": ret i.style
+    case "setStyle:": i.style = iarg(k, 0)
+    case "target": ret i.target
+    case "setTarget:": i.target = arg(k, 0)
+    case "action": ret sel_of(k, i.sel) if i.sel != "" else 0
+    case "setAction:": i.sel = c_text(k, arg(k, 0)) if arg(k, 0) != 0 else ""
+    case "width": ret real(k, i.wide)
+    case "setWidth:": i.wide = pd(k, 0)
+    case "customView": ret id(i.inner)
+    case "setCustomView:"
+      if i.inner != null: drop(k, id(i.inner))
+      hold(k, arg(k, 0))
+      i.inner = v_of(k, arg(k, 0))
+    case "tintColor": ret color_id(k, i.tint) if i.tint != 0 else 0
+    case "setTintColor:": i.tint = color_of(k, arg(k, 0))
+    case "badgeValue": ret string(k, i.badge) if i.badge != "" else 0
+    case "setBadgeValue:": i.badge = sarg(k, 0) if arg(k, 0) != 0 else ""
+    case "setTitleTextAttributes:forState:", "setBackgroundImage:forState:barMetrics:", "setImageInsets:", "setTitlePositionAdjustment:", "setFinishedSelectedImage:withFinishedUnselectedImage:", "setBadgeColor:", "setPossibleTitles:", "setLandscapeImagePhone:": ret 0
+    else: ret quiet(k, o, s)
+  end
+  bars_again(k, o)
+  redraw(k)
+  ret 0
+end
+fn _bar_item_plain(k Phone, c OClass, s str) i64
+  if s == "appearance": ret _look_of_class(k, c)
+  if s == "flexibleSpaceItem" or s == "fixedSpaceItemOfWidth:"
+    o = make(k, "UIBarButtonItem")
+    item_of(o).sys = 5 if s == "flexibleSpaceItem" else 6
+    item_of(o).wide = pd(k, 0) if s != "flexibleSpaceItem" else 0.0
+    ret give(k, o)
+  end
+  ret miss(k)
+end
+fn _look_of_class(k Phone, c OClass) i64
+  o = obj_of(k, k.names.get("look " + c.name, 0))
+  if o == null
+    o = fixed_obj(k, "UIAppearanceNote")
+    k.names.set("look " + c.name, o.at)
+  end
+  ret o.at
+end
+fn _nav_item(k Phone, o Obj, s str) i64
+  switch s
+    case "initWithTitle:"
+      keep(k, o, "title", arg(k, 0))
+      ret o.at
+    case "leftBarButtonItem", "rightBarButtonItem"
+      l = items(k, kept(o, s + "s"))
+      ret l[0] if len(l) > 0 else 0
+    case "setLeftBarButtonItem:", "setRightBarButtonItem:", "setLeftBarButtonItem:animated:", "setRightBarButtonItem:animated:"
+      keep(k, o, "leftBarButtonItems" if s[3] == 'L' else "rightBarButtonItems", list_id(k, [arg(k, 0)]) if arg(k, 0) != 0 else 0)
+    case "setLeftBarButtonItems:", "setRightBarButtonItems:", "setLeftBarButtonItems:animated:", "setRightBarButtonItems:animated:"
+      keep(k, o, "leftBarButtonItems" if s[3] == 'L' else "rightBarButtonItems", arg(k, 0))
+    case "setHidesBackButton:animated:": keep(k, o, "hidesBackButton", arg(k, 0) & 255, false)
+    case "setTitle:", "setTitleView:", "setBackBarButtonItem:": keep(k, o, lower(s[3:4]) + s[4:len(s) - 1], arg(k, 0))
+    else
+      r = quiet(k, o, s)
+      if not starts(s, "set"): ret r
+  end
+  bars_again(k, o)
+  ret 0
+end
+fn _bar_view(k Phone, o Obj, s str) i64          # UINavigationBar, UIToolbar, UITabBar
+  v = view_at(k, o)
+  t = bar_of(v)
+  switch s
+    case "items": ret list_id(k, t.items)
+    case "setItems:", "setItems:animated:"
+      l = items(k, arg(k, 0))[:]
+      for a in l: hold(k, a)
+      for a in t.items: drop(k, a)
+      t.items = l
+      t.fresh = true
+    case "pushNavigationItem:animated:"
+      push(t.items, hold(k, arg(k, 0)))
+      t.fresh = true
+    case "popNavigationItemAnimated:"
+      if len(t.items) < 2: ret 0
+      a = pop(t.items)
+      t.fresh = true
+      need(k, v)
+      if v.delegate != 0 and has(k, v.delegate, "navigationBar:didPopItem:"): send(k, v.delegate, "navigationBar:didPopItem:", [o.at, a])
+      ret later(k, a)
+    case "topItem": ret t.items[len(t.items) - 1] if len(t.items) > 0 else 0
+    case "backItem": ret t.items[len(t.items) - 2] if len(t.items) > 1 else 0
+    case "selectedItem": ret t.items[int(v.value)] if v.value >= 0.0 and int(v.value) < len(t.items) else 0
+    case "setSelectedItem:"
+      v.value = -1.0
+      for i, a in t.items: if a == arg(k, 0): v.value = float(i)
+    case "delegate": ret v.delegate
+    case "setDelegate:"
+      v.delegate = arg(k, 0)
+      watch_for(k, v, v.delegate)
+    case "setBackgroundImage:forBarMetrics:", "setBackgroundImage:": keep(k, o, "ground picture", arg(k, 0))
+    case "setBackgroundImage:forToolbarPosition:barMetrics:", "setBackgroundImage:forBarPosition:barMetrics:": keep(k, o, "ground picture", arg(k, 0))
+    case "setShadowImage:forToolbarPosition:": keep(k, o, "shadowImage", arg(k, 0))
+    case "backgroundImageForBarMetrics:": ret kept(o, "ground picture")
+    case "sizeThatFits:": ret back2(k, pd(k, 0), 49.0 if v.kind == TABS else 44.0)
+    case "setTitleVerticalPositionAdjustment:forBarMetrics:": ret 0
+    case "barTintColor", "titleTextAttributes", "largeTitleTextAttributes", "barStyle", "isTranslucent", "shadowImage", "standardAppearance", "scrollEdgeAppearance", "compactAppearance", "prefersLargeTitles", "backIndicatorImage", "unselectedItemTintColor", "itemPositioning": ret quiet(k, o, s)
+    case "setBarTintColor:", "setTitleTextAttributes:", "setLargeTitleTextAttributes:", "setBarStyle:", "setTranslucent:", "setShadowImage:", "setStandardAppearance:", "setScrollEdgeAppearance:", "setCompactAppearance:", "setPrefersLargeTitles:", "setBackIndicatorImage:", "setBackIndicatorTransitionMaskImage:", "setUnselectedItemTintColor:", "setSelectedImageTintColor:", "setItemPositioning:", "setItemWidth:", "setItemSpacing:", "setSelectionIndicatorImage:"
+      quiet(k, o, s)
+      t.fresh = true
+      if s == "setPrefersLargeTitles:" or s == "setTranslucent:": if v.up != null: all_need(k, v.up)
+      if s == "setBarStyle:": status_look(k)
+    else: ret miss(k)
+  end
+  need(k, v)
+  ret 0
+end
+fn _bar_looks_obj(k Phone, o Obj, s str) i64     # UIBarAppearance
+  switch s
+    case "configureWithTransparentBackground": keep(k, o, "clear", 1, false)
+    case "configureWithOpaqueBackground", "configureWithDefaultBackground"
+      keep(k, o, "clear", 0, false)
+      if s == "configureWithOpaqueBackground" and kept(o, "backgroundColor") == 0: keep(k, o, "backgroundColor", color_id(k, named_color(k, "systemBackgroundColor")))
+    case "setBackgroundColor:"
+      keep(k, o, "clear", 0, false)
+      keep(k, o, "backgroundColor", arg(k, 0))
+    case "buttonAppearance", "doneButtonAppearance", "backButtonAppearance", "stackedLayoutAppearance", "inlineLayoutAppearance", "compactInlineLayoutAppearance", "normal", "highlighted", "selected", "disabled", "focused"
+      if kept(o, s) == 0
+        q = make(k, "UIBarAppearance")
+        keep(k, o, s, q.at)
+        drop(k, q.at)
+      end
+      ret kept(o, s)
+    case "copyWithZone:"
+      q = make(k, o.cls.name)
+      if o.kept != null: for n, x in o.kept: keep(k, q, n, x.v, x.held)
+      ret q.at
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+
+# --- UISearchBar, UISearchController ---
+fn field_inside(v UView) UView = bar_of(v).field if v.kind == SEARCH else null
+fn _bar_with(k Phone, v UView) UView             # the search bar around this field
+  if v == null: ret null
+  if v.up == null: ret null
+  ret v.up if v.up.kind == SEARCH and bar_of(v.up).field == v else null
+end
+fn _lay_search(k Phone, v UView)
+  t = bar_of(v)
+  wide = 0.0
+  let on bool = kept(v.o, "showsCancelButton") & 255 != 0
+  if on and t.stop == null
+    b = view_at(k, obj_of(k, send(k, class_named(k, "UIButton").at, "buttonWithType:", [i64(1)])))
+    b.words.size = 17.0
+    keep(k, b.o, "title0", string(k, "Cancel"))
+    add_act(k, b, id(v), "\x01clear", UP_IN)
+    insert(k, v, b, -1)
+    t.stop = b
+  end
+  if t.stop != null
+    t.stop.hidden = not on
+    if on
+      wide = own_size(k, t.stop, 0.0)[0] + 10.0
+      put_box(k, t.stop, v.w - wide - 6.0, (v.h - 36.0) / 2.0, wide, 36.0)
+    end
+  end
+  put_box(k, t.field, 8.0, floor((v.h - 36.0) / 2.0), v.w - 16.0 - wide, 36.0)
+end
+fn first_changed(k Phone, v UView, on bool)
+  b = _bar_with(k, v)
+  if b == null: ret
+  d = b.delegate
+  name = "searchBarTextDidBeginEditing:" if on else "searchBarTextDidEndEditing:"
+  s = obj_of(k, kept(b.o, "controller"))
+  if s != null and on and kept(s, "active") == 0 and has_kept(s, "searchBar"): _search_on(k, s, true)
+  if d != 0 and has(k, d, name): send(k, d, name, [id(b)])
+end
+fn field_changed(k Phone, v UView)
+  b = _bar_with(k, v)
+  if b == null: ret
+  if b.delegate != 0 and has(k, b.delegate, "searchBar:textDidChange:"): send(k, b.delegate, "searchBar:textDidChange:", [id(b), string(k, value(v.edit))])
+  s = obj_of(k, kept(b.o, "controller"))
+  if s != null: _search_again(k, s)
+end
+fn search_done(k Phone, v UView) bool
+  b = _bar_with(k, v)
+  if b == null: ret false
+  if b.delegate != 0 and has(k, b.delegate, "searchBarSearchButtonClicked:"): send(k, b.delegate, "searchBarSearchButtonClicked:", [id(b)])
+  elif ui(k).first == v: leave_first(k)
+  ret true
+end
+fn _search_stop(k Phone, v UView)
+  if v == null: ret
+  s = obj_of(k, kept(v.o, "controller"))
+  if v.delegate != 0 and has(k, v.delegate, "searchBarCancelButtonClicked:"): send(k, v.delegate, "searchBarCancelButtonClicked:", [id(v)])
+  if s != null: _search_on(k, s, false)
+end
+fn _search_on(k Phone, s Obj, on bool)
+  b = v_of(k, kept(s, "searchBar"))
+  if b == null or (kept(s, "active") & 255 != 0) == on: ret
+  keep(k, s, "active", yes(on), false)
+  keep(k, b.o, "showsCancelButton", yes(on), false)
+  need(k, b)
+  if not on
+    if ui(k).first == bar_of(b).field: leave_first(k)
+    set_value(bar_of(b).field.edit, "")
+  end
+  redraw(k)
+  _search_again(k, s)
+  d = kept(s, "delegate")
+  n = "willPresentSearchController:" if on else "didDismissSearchController:"
+  if d != 0 and has(k, d, n): send(k, d, n, [s.at])
+end
+fn _search_again(k Phone, s Obj)
+  a = kept(s, "searchResultsUpdater")
+  if a != 0: send(k, a, "updateSearchResultsForSearchController:", [s.at])
+end
+fn _search(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  t = bar_of(v)
+  f = t.field
+  switch s
+    case "text": ret string(k, value(f.edit))
+    case "setText:"
+      set_value(f.edit, sarg(k, 0) if arg(k, 0) != 0 else "")
+      go_to_byte(f.edit, 1 << 30, true)
+      field_changed(k, f)
+    case "placeholder": ret string(k, f.s) if f.s != "" else 0
+    case "setPlaceholder:": f.s = sarg(k, 0) if arg(k, 0) != 0 else ""
+    case "delegate": ret v.delegate
+    case "setDelegate:"
+      v.delegate = arg(k, 0)
+      watch_for(k, v, v.delegate)
+    case "searchTextField", "textField": ret id(f)
+    case "setShowsCancelButton:", "setShowsCancelButton:animated:": keep(k, o, "showsCancelButton", arg(k, 0) & 255, false)
+    case "becomeFirstResponder": ret yes(become_first(k, f))
+    case "resignFirstResponder"
+      if ui(k).first == f: leave_first(k)
+      ret 1
+    case "isFirstResponder": ret yes(ui(k).first == f)
+    case "setSearchBarStyle:", "setBarStyle:", "setBarTintColor:", "setPrompt:", "setScopeButtonTitles:", "setShowsScopeBar:", "setSelectedScopeButtonIndex:", "setKeyboardType:", "setReturnKeyType:", "setAutocapitalizationType:", "setAutocorrectionType:", "setEnablesReturnKeyAutomatically:", "setTranslucent:", "setBackgroundImage:", "setInputAccessoryView:", "setShowsBookmarkButton:", "setSpellCheckingType:": quiet(k, o, s)
+    case "setSearchFieldBackgroundImage:forState:", "setImage:forSearchBarIcon:state:", "setPositionAdjustment:forSearchBarIcon:": ret 0
+    else: ret quiet(k, o, s)
+  end
+  need(k, v)
+  ret 0
+end
+fn _search_con(k Phone, o Obj, s str) i64
+  switch s
+    case "initWithSearchResultsController:"
+      a = arg(k, 0)
+      keep(k, o, "searchResultsController", a)
+      ret send(k, o.at, "init")
+    case "searchBar"
+      if kept(o, "searchBar") == 0
+        b = new_view(k, "UISearchBar")
+        put_box(k, b, 0.0, 0.0, ui(k).w, 52.0)
+        keep(k, o, "searchBar", id(b))
+        keep(k, b.o, "controller", o.at, false)
+        drop(k, id(b))
+      end
+      ret kept(o, "searchBar")
+    case "isActive": ret kept(o, "active")
+    case "setActive:"
+      send(k, o.at, "searchBar")
+      _search_on(k, o, arg(k, 0) & 255 != 0)
+      ret 0
+    case "searchResultsController", "searchResultsUpdater", "delegate", "setSearchResultsUpdater:", "setDelegate:", "setDimsBackgroundDuringPresentation:", "setObscuresBackgroundDuringPresentation:", "setHidesNavigationBarDuringPresentation:", "setAutomaticallyShowsCancelButton:": ret quiet(k, o, s)
+  end
+  ret miss(k)
+end
+
+# --- windows, the status bar ---
+fn status_look(k Phone)
+  u = ui(k)
+  c = top_con(k)
+  if c != null and c.kind == ALERT and c.by != null: c = con_at(c.by)
+  if c != null and c.by != null and c.style != 0 and c.style != 5: c = con_at(c.by)
+  if c == null: ret
+  hide = c
+  for i in 10
+    x = con_of(k, send(k, c.o.at, "childViewControllerForStatusBarStyle"))
+    if x == null: break
+    c = x
+  end
+  for i in 10
+    x = con_of(k, send(k, hide.o.at, "childViewControllerForStatusBarHidden"))
+    if x == null: break
+    hide = x
+  end
+  u.bar_style = int(send(k, c.o.at, "preferredStatusBarStyle"))
+  let off bool = send(k, hide.o.at, "prefersStatusBarHidden") & 255 != 0
+  if info_text(k, "UIStatusBarHidden") == "1": off = true
+  if off != u.bar_hidden
+    u.bar_hidden = off
+    for w in u.windows: all_need(k, w)
+  end
+  u.drawn = false
+end
+fn draw_status(k Phone, b Board)
+  u = ui(k)
+  color = WHITE if u.bar_style == 1 or u.dark and u.bar_style == 0 else BLACK
+  d = date_pieces(now_1970(), k_zone(0))
+  s = f"{int(d[3])}:{pad_zeros(str(int(d[4])), 2)}"
+  f = font_for(12.0, true)
+  b.put_text(s, (u.w - float(text_wide(f, s))) / 2.0, 14.5, 12.0, true, false, color)
+  for i in 4: b.fill_path(rounded(7.0 + float(i) * 4.5, 13.5 - float(i) * 2.0 - 2.0, 3.2, 3.0 + float(i) * 2.0, 1.0, 15), solid_brush(color))
+  at = rounded(u.w - 32.5, 5.5, 22.0, 10.0, 3.0, 15)
+  close_piece(at)
+  b.stroke_path(at, 1.0, solid_brush(color & 0x7FFFFFFF))
+  b.fill_path(rounded(u.w - 30.5, 7.5, 18.0, 6.0, 1.5, 15), solid_brush(color))
+  b.fill_path(rounded(u.w - 9.5, 8.5, 1.5, 4.0, 0.7, 15), solid_brush(color & 0x7FFFFFFF))
+end
+fn show_window(k Phone, v UView, main bool)
+  u = ui(k)
+  if len([w for w in u.windows if w == v]) == 0
+    hold(k, id(v))
+    push(u.windows, v)
+  end
+  if main: u.main = id(v)
+  if not v.hidden: ret
+  v.hidden = false
+  c = con_of(k, kept(v.o, "rootViewController"))
+  if c != null: _root_view(k, v, c)
+  all_need(k, v)
+  redraw(k)
+end
+fn _root_view(k Phone, v UView, c UCon)
+  w = con_view(k, c)
+  if w == null: ret
+  put_box(k, w, 0.0, 0.0, v.w, v.h)
+  if w.up != v: insert(k, v, w, 0)
+  elif c.state == 0: con_seen(k, w)
+end
+fn _window(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  u = ui(k)
+  switch s
+    case "initWithFrame:"
+      put_box(k, v, 0.0, 0.0, pd(k, 2) if pd(k, 2) > 0.0 else u.w, pd(k, 3) if pd(k, 3) > 0.0 else u.h)
+      v.hidden = true
+      ret o.at
+    case "initWithWindowScene:": ret send(k, o.at, "initWithFrame:", null, [0.0, 0.0, u.w, u.h])
+    case "makeKeyAndVisible", "makeKeyWindow"
+      if s == "makeKeyAndVisible": show_window(k, v, true)
+      u.main = o.at
+    case "setHidden:"
+      if arg(k, 0) & 255 != 0
+        v.hidden = true
+        u.windows = [w for w in u.windows if w != v]
+        redraw(k)
+      else: show_window(k, v, false)
+    case "isKeyWindow": ret yes(u.main == o.at)
+    case "rootViewController": ret kept(o, "rootViewController")
+    case "setRootViewController:"
+      old = con_of(k, kept(o, "rootViewController"))
+      c = con_of(k, arg(k, 0))
+      if old == c: ret 0
+      if old != null
+        while old.shown != null: dismiss(k, con_at(old.shown), false, 0)
+        if old.view != null: take_out(k, old.view)
+      end
+      keep(k, o, "rootViewController", arg(k, 0))
+      if c != null and not v.hidden: _root_view(k, v, c)
+    case "windowLevel": ret real(k, v.value)
+    case "setWindowLevel:": v.value = pd(k, 0)
+    case "screen": ret one_of(k, "UIScreen")
+    case "setScreen:", "resignKeyWindow", "becomeKeyWindow": ret 0
+    case "windowScene": ret _scene_id(k)
+    case "setWindowScene:": ret 0
+    case "sendEvent:": ret 0
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _scene_id(k Phone) i64 = one_of(k, "UIWindowScene")
+fn _scene(k Phone, o Obj, s str) i64
+  u = ui(k)
+  switch s
+    case "screen": ret one_of(k, "UIScreen")
+    case "windows": ret views_id(k, u.windows)
+    case "keyWindow": ret u.main
+    case "delegate": ret kept(o, "delegate")
+    case "activationState": ret 0
+    case "interfaceOrientation": ret 1
+    case "statusBarManager": ret o.at
+    case "statusBarFrame": ret four(k, 0.0, 0.0, u.w, 0.0 if u.bar_hidden else 20.0)
+    case "isStatusBarHidden": ret yes(u.bar_hidden)
+    case "statusBarStyle": ret u.bar_style
+    case "session": ret one_of(k, "UISceneSession")
+    case "traitCollection": ret traits_id(k)
+    case "openURL:options:completionHandler:": ret _open_url(k, arg(k, 0), arg(k, 2))
+  end
+  ret quiet(k, o, s)
+end
+fn _screen(k Phone, o Obj, s str) i64
+  u = ui(k)
+  switch s
+    case "bounds", "nativeBounds", "applicationFrame"
+      if s == "applicationFrame": ret four(k, 0.0, 20.0, u.w, u.h - 20.0)
+      ret four(k, 0.0, 0.0, u.w, u.h)
+    case "scale", "nativeScale": ret real(k, 1.0)
+    case "maximumFramesPerSecond": ret 60
+    case "brightness": ret real(k, 1.0)
+    case "coordinateSpace", "fixedCoordinateSpace": ret o.at
+    case "traitCollection": ret traits_id(k)
+    case "currentMode": ret 0
+  end
+  ret quiet(k, o, s)
+end
+fn _device(k Phone, o Obj, s str) i64
+  switch s
+    case "name", "model", "localizedModel": ret string(k, "iPhone")
+    case "systemName": ret string(k, "iOS")
+    case "systemVersion": ret string(k, "15.0")
+    case "identifierForVendor"
+      a = obj_of(k, kept(o, "vendor"))
+      if a == null
+        b = make(k, "NSUUID")
+        keep(k, o, "vendor", send(k, b.at, "initWithUUIDString:", [string(k, "6F9619FF-8B86-D011-B42D-00C04FC964FF")]))
+      end
+      ret kept(o, "vendor")
+    case "userInterfaceIdiom": ret 0
+    case "orientation": ret 1
+    case "batteryLevel": ret back_single(k, 1.0)
+    case "batteryState": ret 3
+    case "isMultitaskingSupported": ret 1
+    case "proximityState", "isBatteryMonitoringEnabled", "isGeneratingDeviceOrientationNotifications": ret 0
+    case "beginGeneratingDeviceOrientationNotifications", "endGeneratingDeviceOrientationNotifications", "setBatteryMonitoringEnabled:", "setProximityMonitoringEnabled:", "playInputClick": ret 0
+  end
+  ret miss(k)
+end
+fn _single_plain(k Phone, c OClass, s str) i64   # [UIScreen mainScreen] and the like
+  if s == "mainScreen" or s == "currentDevice" or s == "generalPasteboard": ret one_of(k, c.name)
+  if s == "screens": ret list_id(k, [one_of(k, c.name)])
+  ret miss(k)
+end
+fn _pasteboard(k Phone, o Obj, s str) i64
+  switch s
+    case "string": ret string(k, copied()) if copied() != "" else 0
+    case "setString:": copy_words(sarg(k, 0) if arg(k, 0) != 0 else "")
+    case "hasStrings": ret yes(copied() != "")
+    case "strings": ret strings_id(k, [copied()] if copied() != "" else new str[0])
+    case "setStrings:": copy_words(join([text_of_id(k, x) for x in items(k, arg(k, 0))], "\n"))
+    case "URL": ret url_id(k, copied()) if starts(copied(), "http") else 0
+    case "hasURLs": ret yes(starts(copied(), "http"))
+    case "changeCount": ret 1
+    case "hasImages", "image", "images", "color", "items": ret kept(o, s)
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+
+# --- keys that the program knows: UIKeyCommand ---
+fn _input_of(e Key) str
+  switch e.code
+    case 37: ret "UIKeyInputLeftArrow"
+    case 38: ret "UIKeyInputUpArrow"
+    case 39: ret "UIKeyInputRightArrow"
+    case 40: ret "UIKeyInputDownArrow"
+    case 27: ret "UIKeyInputEscape"
+    case 33: ret "UIKeyInputPageUp"
+    case 34: ret "UIKeyInputPageDown"
+    case 36: ret "UIKeyInputHome"
+    case 35: ret "UIKeyInputEnd"
+    case 46: ret "UIKeyInputDelete"
+    case 13: ret "\r"
+    case 9: ret "\t"
+    case 8: ret "\x08"
+  end
+  if e.code >= 112 and e.code <= 123: ret "UIKeyInputF" + str(e.code - 111)
+  if e.code >= 'A' and e.code <= 'Z': ret letter_text(e.code + 32)
+  if e.code >= '0' and e.code <= '9': ret letter_text(e.code)
+  ret letter_text(e.letter) if e.letter >= 32 else ""
+end
+fn _speaker(k Phone) i64                         # who hears keys if no field does
+  c = top_con(k)
+  if c == null: ret 0
+  for i in 20
+    if c.kind == NAV and len(c.kids) > 0: c = con_at(c.kids[len(c.kids) - 1])
+    elif c.kind == TABS_CON and len(c.kids) > 0: c = con_at(c.kids[min(max(c.chosen, 0), len(c.kids) - 1)])
+    elif c.kind == LEAVES and len(c.kids) > 0: c = con_at(c.kids[0])
+    else: break
+  end
+  ret c.o.at
+end
+fn command_key(k Phone, e Key) bool
+  s = _input_of(e)
+  if s == "": ret false
+  let how i64 = 0
+  if e.shift: how |= i64(1) << 17
+  if e.control: how |= i64(1) << 20              # the key of the Mac
+  if e.alt: how |= i64(1) << 19
+  a = id(ui(k).first) if ui(k).first != null else _speaker(k)
+  let field bool = ui(k).first != null and ui(k).first.edit != null
+  for i in 100
+    if a == 0: ret false
+    if has(k, a, "keyCommands")
+      for x in items(k, send(k, a, "keyCommands"))
+        o = obj_of(k, x)
+        q = obj_of(k, kept(o, "input"))
+        if q == null: continue
+        want = kept(o, "modifierFlags")
+        if lower(q.s) != lower(s): continue
+        if want & 0x1E0000 != how and not (want & (i64(1) << 18) != 0 and e.control): continue
+        if field and how == 0 and not starts(s, "UIKeyInput"): continue            # it is being written
+        to = find_who(k, a, o.s)
+        if to != 0: send(k, to, o.s, [x])
+        ret true
+      end
+    end
+    a = next_of(k, a)
+  end
+  ret false
+end
+fn _command_plain(k Phone, c OClass, s str) i64
+  o = new_obj(k, c)
+  if starts(s, "keyCommandWithInput:modifierFlags:action:")
+    keep(k, o, "input", arg(k, 0))
+    keep(k, o, "modifierFlags", arg(k, 1), false)
+    o.s = c_text(k, arg(k, 2))
+    if ends(s, "discoverabilityTitle:"): keep(k, o, "discoverabilityTitle", arg(k, 3))
+    ret give(k, o)
+  end
+  if starts(s, "commandWithTitle:image:action:input:modifierFlags:propertyList:")
+    keep(k, o, "title", arg(k, 0))
+    keep(k, o, "input", arg(k, 3))
+    keep(k, o, "modifierFlags", arg(k, 4), false)
+    o.s = c_text(k, arg(k, 2))
+    ret give(k, o)
+  end
+  ret miss(k)
+end
+fn _command(k Phone, o Obj, s str) i64
+  if s == "action": ret sel_of(k, o.s)
+  ret quiet(k, o, s)
+end
+
+# --- UIApplication ---
+fn _open_url(k Phone, url i64, block i64) i64
+  if url == 0: ret 0
+  ui(k).asked = text_of_id(k, send(k, url, "absoluteString"))
+  if block != 0: post_block(k, 1, block)
+  ret 1
+end
+fn _app(k Phone, o Obj, s str) i64
+  u = ui(k)
+  switch s
+    case "delegate": ret u.delegate
+    case "setDelegate:": u.delegate = arg(k, 0)
+    case "windows": ret views_id(k, u.windows)
+    case "keyWindow": ret u.main
+    case "openURL:", "openURL:options:completionHandler:": ret _open_url(k, arg(k, 0), arg(k, 2) if len(s) > 10 else 0)
+    case "canOpenURL:"
+      t = text_of_id(k, send(k, arg(k, 0), "scheme")) if arg(k, 0) != 0 else ""
+      ret yes(t == "http" or t == "https")
+    case "applicationState": ret 0
+    case "statusBarStyle": ret u.bar_style
+    case "setStatusBarStyle:", "setStatusBarStyle:animated:"
+      u.bar_style = iarg(k, 0)
+      redraw(k)
+    case "isStatusBarHidden": ret yes(u.bar_hidden)
+    case "setStatusBarHidden:", "setStatusBarHidden:withAnimation:"
+      u.bar_hidden = arg(k, 0) & 255 != 0
+      for w in u.windows: all_need(k, w)
+    case "statusBarFrame": ret four(k, 0.0, 0.0, u.w, 0.0 if u.bar_hidden else 20.0)
+    case "statusBarOrientation": ret 1
+    case "connectedScenes", "openSessions"
+      q = new_table(k, "NSSet")
+      a = _scene_id(k) if s == "connectedScenes" else one_of(k, "UISceneSession")
+      table_put(k, q, a, a)
+      ret give(k, q)
+    case "supportsMultipleScenes", "isRegisteredForRemoteNotifications", "isProtectedDataAvailable", "supportsAlternateIcons", "isIgnoringInteractionEvents": ret yes(s == "isProtectedDataAvailable")
+    case "sendAction:to:from:forEvent:": ret yes(send_act(k, arg(k, 1), c_text(k, arg(k, 0)), arg(k, 2)))
+    case "beginBackgroundTaskWithExpirationHandler:", "beginBackgroundTaskWithName:expirationHandler:": ret 1
+    case "endBackgroundTask:", "registerForRemoteNotifications", "unregisterForRemoteNotifications", "registerUserNotificationSettings:", "registerForRemoteNotificationTypes:", "setMinimumBackgroundFetchInterval:", "beginReceivingRemoteControlEvents", "endReceivingRemoteControlEvents", "beginIgnoringInteractionEvents", "endIgnoringInteractionEvents", "cancelAllLocalNotifications", "scheduleLocalNotification:", "extendStateRestoration", "completeStateRestoration", "setShortcutItems:", "ignoreSnapshotOnNextApplicationLaunch", "setAlternateIconName:completionHandler:", "requestSceneSessionActivation:userActivity:options:errorHandler:": ret 0
+    case "backgroundTimeRemaining": ret real(k, 1.0e9)
+    case "backgroundRefreshStatus": ret 2
+    case "userInterfaceLayoutDirection": ret 0
+    case "preferredContentSizeCategory": ret string(k, "UICTContentSizeCategoryL")
+    case "sendEvent:": ret 0
+    case "shortcutItems", "scheduledLocalNotifications", "currentUserNotificationSettings", "alternateIconName": ret 0
+    case "applicationIconBadgeNumber", "setApplicationIconBadgeNumber:", "isIdleTimerDisabled", "setIdleTimerDisabled:", "isNetworkActivityIndicatorVisible", "setNetworkActivityIndicatorVisible:", "applicationSupportsShakeToEdit", "setApplicationSupportsShakeToEdit:": ret quiet(k, o, s)
+    case "nextResponder": ret next_of(k, o.at)
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _app_plain(k Phone, c OClass, s str) i64
+  if s == "sharedApplication": ret ui(k).app
+  ret miss(k)
+end
+fn _scene_config(k Phone, o Obj, s str) i64
+  if s == "initWithName:sessionRole:"
+    keep(k, o, "name", arg(k, 0))
+    ret o.at
+  end
+  if s == "setDelegateClass:"
+    keep(k, o, "delegateClass", arg(k, 0), false)
+    ret 0
+  end
+  ret quiet(k, o, s)
+end
+fn _first_scene(k Phone) Obj                     # the description of the scene in Info.plist
+  a = obj_of(k, text_get(k, info(k), "UIApplicationSceneManifest"))
+  if a == null: ret null
+  b = obj_of(k, text_get(k, a, "UISceneConfigurations"))
+  if b == null: ret null
+  l = items(k, text_get(k, b, "UIWindowSceneSessionRoleApplication"))
+  ret obj_of(k, l[0]) if len(l) > 0 else null
+end
+fn app_note(k Phone, name str)                   # didBecomeActive and the like
+  u = ui(k)
+  d = u.delegate
+  s = kept(obj_of(k, _scene_id(k)), "delegate")
+  if s != 0
+    n = {"DidBecomeActive": "sceneDidBecomeActive:", "WillResignActive": "sceneWillResignActive:", "DidEnterBackground": "sceneDidEnterBackground:", "WillEnterForeground": "sceneWillEnterForeground:"}.get(name, "")
+    if n != "" and has(k, s, n): send(k, s, n, [_scene_id(k)])
+  elif d != 0 and has(k, d, "application" + name + ":"): send(k, d, "application" + name + ":", [u.app])
+  post_note(k, "UIApplication" + name + "Notification", u.app, 0)
+end
+fn end_app(k Phone)                              # its window is closed
+  if ui(k).app == 0 or k.thrown != 0 or k.arm.bad != 0: ret
+  pool_begin(k)
+  app_note(k, "WillResignActive")
+  app_note(k, "DidEnterBackground")
+  d = ui(k).delegate
+  if d != 0 and has(k, d, "applicationWillTerminate:"): send(k, d, "applicationWillTerminate:", [ui(k).app])
+  post_note(k, "UIApplicationWillTerminateNotification", ui(k).app, 0)
+  pool_end(k)
+end
+fn _app_main(k Phone) i64                        # UIApplicationMain(argc, argv, class of the application, class of the delegate)
+  u = ui(k)
+  name = text_of_id(k, px(k, 2)) if px(k, 2) != 0 else "UIApplication"
+  who = text_of_id(k, px(k, 3)) if px(k, 3) != 0 else ""
+  if info_text(k, "NSPrincipalClass") != "" and px(k, 2) == 0: name = info_text(k, "NSPrincipalClass")
+  if class_named(k, name) == null: name = "UIApplication"
+  pool_begin(k)
+  u.app = make(k, name).at
+  send(k, u.app, "init")
+  if who != ""
+    c = class_named(k, who)
+    if c == null
+      raise(k, "NSInternalInconsistencyException", "Unable to instantiate the UIApplication delegate instance. No class named " + who + " is loaded.")
+      ret 0
+    end
+    d = make(k, who)
+    u.delegate = send(k, d.at, "init")
+  elif u.delegate == 0: u.delegate = u.app
+  board_ = info_text(k, "UIMainStoryboardFile")
+  scene = _first_scene(k)
+  if scene != null: if text_get(k, scene, "UISceneStoryboardFile") != 0: board_ = text_of_id(k, text_get(k, scene, "UISceneStoryboardFile"))
+  d = u.delegate
+  options = give(k, new_table(k))
+  for n in ["application:willFinishLaunchingWithOptions:", "application:didFinishLaunchingWithOptions:"]
+    if has(k, d, n): send(k, d, n, [u.app, options])
+    elif ends(n, "didFinishLaunchingWithOptions:") and has(k, d, "applicationDidFinishLaunching:"): send(k, d, "applicationDidFinishLaunching:", [u.app])
+    if k.thrown != 0 or k.arm.bad != 0: ret 0
+  end
+  post_note(k, "UIApplicationDidFinishLaunchingNotification", u.app, 0)
+  if scene != null or has(k, d, "application:configurationForConnectingSceneSession:options:")
+    s = obj_of(k, _scene_id(k))
+    session = one_of(k, "UISceneSession")
+    keep(k, obj_of(k, session), "role", fixed_string(k, "UIWindowSceneSessionRoleApplication"))
+    keep(k, obj_of(k, session), "scene", s.at, false)
+    more = one_of(k, "UISceneConnectionOptions")
+    c = null
+    if has(k, d, "application:configurationForConnectingSceneSession:options:")
+      q = obj_of(k, send(k, d, "application:configurationForConnectingSceneSession:options:", [u.app, session, more]))
+      if q != null and kept(q, "delegateClass") != 0: c = class_at(k, kept(q, "delegateClass"))
+    end
+    if c == null and scene != null
+      n = text_of_id(k, text_get(k, scene, "UISceneDelegateClassName")) if text_get(k, scene, "UISceneDelegateClassName") != 0 else ""
+      if starts(n, "$(PRODUCT_MODULE_NAME)."): n = n[23:]
+      if n != "": c = class_named(k, n)
+    end
+    if c != null
+      q = new_obj(k, c)
+      send(k, q.at, "init")
+      keep(k, s, "delegate", q.at)
+      drop(k, q.at)
+      if has(k, q.at, "scene:willConnectToSession:options:"): send(k, q.at, "scene:willConnectToSession:options:", [s.at, session, more])
+    end
+    if k.thrown == 0: app_note(k, "WillEnterForeground")
+  end
+  if k.thrown == 0 and len(u.windows) == 0 and board_ != "": tell(k, "\x01the first screen is in the storyboard " + board_)
+  u.begun = true
+  if k.thrown == 0: app_note(k, "DidBecomeActive")
+  status_look(k)
+  pool_end(k)
+  if k.thrown != 0: ret 0
+  f = ui_loop
+  if f != null: f(k)
+  k.over = true
+  ret 0
+end
+
+# --- what other files ask ---
+fn start_more(k Phone, v UView)
+  switch v.kind
+    case BAR, TOOLS, TABS, SEARCH
+      b = UBar(new i64[0], new UView[0], 0, true, null, null, null)
+      v.more = _bar_ptr(b)
+      if v.kind == TABS: v.value = -1.0
+      if v.kind == SEARCH
+        f = add_new(k, v, "UISearchTextField")
+        b.field = f
+        f.size = 17.0
+        f.edit.font = font_for(17.0)
+        f.fit = 0
+        f.round = 10.0
+        f.back = named_color(k, "tertiarySystemFillColor")
+        g = make(k, "UIView")
+        w = view_at(k, g)
+        set_size(k, w, 32.0, 36.0)
+        q = add_new(k, w, "UIImageView")
+        q.pic = obj_of(k, hold(k, symbol_id(k, "magnifyingglass", 18.0)))
+        q.tint = named_color(k, "secondaryLabelColor")
+        put_box(k, q, 8.0, 9.0, 18.0, 18.0)
+        keep(k, f.o, "leftView", g.at)
+        keep(k, f.o, "leftViewMode", 3, false)
+        keep(k, f.o, "clearButtonMode", 1, false)
+        drop(k, g.at)
+      end
+    case GLASS: v.back = 0
+    case REFRESH
+      w = add_new(k, v, "UIActivityIndicatorView")
+      v.words = w
+      put_box(k, v, 0.0, -60.0, ui(k).w, 60.0)
+    else: start_list(k, v)
+  end
+end
+fn gone_more(k Phone, v UView)
+  if v.kind == BAR or v.kind == TOOLS or v.kind == TABS or v.kind == SEARCH
+    for a in bar_of(v).items: drop(k, a)
+  else: gone_list(k, v)
+end
+fn lay_more(k Phone, v UView)
+  if v.con != null
+    c = con_at(v.con)
+    if c != null and c.view == v and c.kind != PLAIN_CON and v.roll == null: lay_con(k, c)
+  end
+  if v.roll != null: fit_roll(k, v)
+  switch v.kind
+    case BAR: _lay_bar(k, v)
+    case TOOLS: _lay_tools(k, v)
+    case SEARCH: _lay_search(k, v)
+    case GLASS: if v.words != null: put_box(k, v.words, 0.0, 0.0, v.w, v.h)
+    case REFRESH: put_box(k, v.words, v.w / 2.0 - 10.0, 20.0, 20.0, 20.0)
+    else: lay_list(k, v)
+  end
+end
+fn draw_more(k Phone, b Board, v UView, w f64, h f64, bx f64, by f64)
+  switch v.kind
+    case BAR, TOOLS, TABS: _draw_bar(k, b, v, w, h)
+    case SEARCH:
+      if v.up != null and v.up.kind != BAR and kept(v.o, "searchBarStyle") != 2
+        c = kept(v.o, "barTintColor")
+        b.fill_path(box_path(0.0, 0.0, w, h), solid_brush(color_of(k, c) if c != 0 else named_color(k, "secondarySystemBackgroundColor")))
+      end
+    case GLASS:
+      n = kept(obj_of(k, kept(v.o, "effect")), "style")
+      dark = n == 2 or n >= 16 and n <= 20 or ui(k).dark and n != 1 and n != 0
+      if kept(v.o, "effect") != 0: b.fill_path(rounded(0.0, 0.0, w, h, v.round if not v.clips else 0.0, v.corners), solid_brush(0xC01E1E1E if dark else 0xD0F8F8F8))
+    else: draw_list(k, b, v, w, h, bx, by)
+  end
+end
+fn _blur(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  switch s
+    case "initWithEffect:"
+      e = arg(k, 0)
+      keep(k, o, "effect", e)
+      ret send(k, o.at, "initWithFrame:", null, [0.0, 0.0, 0.0, 0.0])
+    case "contentView"
+      if v.words == null
+        v.words = add_new(k, v, "UIView")
+        put_box(k, v.words, 0.0, 0.0, v.w, v.h)
+      end
+      ret id(v.words)
+    case "effect": ret kept(o, "effect")
+    case "setEffect:"
+      keep(k, o, "effect", arg(k, 0))
+      redraw(k)
+      ret 0
+  end
+  ret miss(k)
+end
+fn _effect_plain(k Phone, c OClass, s str) i64
+  o = make(k, c.name)
+  keep(k, o, "style", arg(k, 0), false)
+  ret give(k, o)
+end
+fn pulled(k Phone, v UView)                      # let go while it was pulled down
+  r = v_of(k, kept(v.o, "refreshControl"))
+  if r == null: for x in v.kids: if x.kind == REFRESH: r = x
+  if r == null: ret
+  if v.by > -v.roll.inset[0] - v.roll.auto[0] - 60.0 or r.chosen: ret
+  _refresh_on(k, r, true)
+  fire(k, r, VALUE)
+end
+fn _refresh_on(k Phone, r UView, on bool)
+  if r.chosen == on: ret
+  r.chosen = on
+  send(k, id(r.words), "startAnimating" if on else "stopAnimating")
+  v = r.up
+  if v == null: ret
+  if v.roll == null: ret
+  i = v.roll.inset
+  let top bool = v.by <= -i[0] - v.roll.auto[0] + 1.0
+  v.roll.inset = [i[0] + (60.0 if on else -60.0), i[1], i[2], i[3]]
+  if top or not on and v.by < -v.roll.inset[0] - v.roll.auto[0]: go_to(k, v, v.bx, -v.roll.inset[0] - v.roll.auto[0], 250.0)
+end
+fn _refresh(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  switch s
+    case "init", "initWithFrame:": ret o.at
+    case "beginRefreshing": _refresh_on(k, v, true)
+    case "endRefreshing": _refresh_on(k, v, false)
+    case "isRefreshing": ret yes(v.chosen)
+    case "attributedTitle", "setAttributedTitle:": ret quiet(k, o, s)
+    else: ret miss(k)
+  end
+  ret 0
+end
+fn _menu_plain(k Phone, c OClass, s str) i64
+  o = make(k, "UIMenu")
+  if starts(s, "menuWithTitle:")
+    o.s = sarg(k, 0) if arg(k, 0) != 0 else ""
+    keep(k, o, "children", arg(k, 1 if s == "menuWithTitle:children:" else 4))
+  elif s == "menuWithChildren:": keep(k, o, "children", arg(k, 0))
+  ret give(k, o)
+end
+fn _share(k Phone, o Obj, s str) i64             # UIActivityViewController: what it was given can be copied
+  if s == "initWithActivityItems:applicationActivities:"
+    c = con_at(o)
+    c.kind = ALERT
+    c.look = 0
+    t = new str[0]
+    for x in items(k, arg(k, 0))
+      q = obj_of(k, x)
+      if isa(q, "NSString"): push(t, q.s)
+      elif isa(q, "NSURL"): push(t, text_of_id(k, send(k, x, "absoluteString")))
+    end
+    c.title = join(t, "\n")
+    if len(c.title) > 200: c.title = text_cut(font_for(13.0), c.title, 1000)
+    a = alert_act(k, c, "Copy", 0, 0)
+    a.x = 1.0
+    keep(k, o, "words", string(k, join(t, "\n")))
+    keep(k, a, "copy", o.at, false)
+    alert_act(k, c, "Cancel", 1, 0)
+    ret o.at
+  end
+  ret quiet(k, o, s)
+end
+fn _no_plain(k Phone, c OClass, s str) i64       # things that are not here: cameras, photos, mail
+  if starts(s, "is") or starts(s, "can"): ret 0
+  if starts(s, "available"): ret list_id(k, new i64[0])
+  ret miss(k)
+end
+
+fn start_uimore()
+  system_class("UIKeyCommand", "NSObject", _command, _command_plain)
+  for n in ["UpArrow", "DownArrow", "LeftArrow", "RightArrow", "Escape", "PageUp", "PageDown", "Home", "End", "Delete"]: system_texts("UIKeyInput" + n + " UIKeyInput" + n)
+  system_class("UITransitionView", "UIView", null, null)
+  system_class("UIWindow", "UIView", _window, null)
+  system_class("UIViewController", "UIResponder", _con, null)
+  system_class("UINavigationController", "UIViewController", _nav, null)
+  system_class("UITabBarController", "UIViewController", _tabs_con, null)
+  system_class("UISplitViewController", "UITabBarController", null, null)
+  system_class("UIPageViewController", "UIViewController", _leaves, null)
+  system_class("UISearchController", "UIViewController", _search_con, null)
+  system_class("UIAlertController", "UIViewController", _alert, _alert_plain)
+  system_class("UIActivityViewController", "UIAlertController", _share, null)
+  system_class("UIImagePickerController", "UINavigationController", null, _no_plain)
+  system_class("MFMailComposeViewController", "UINavigationController", null, _no_plain)
+  system_class("UIPresentationController", "NSObject", _presentation, null)
+  system_class("UIAlertAction", "NSObject", _alert_action, _alert_action_plain)
+  for n in ["UIAlertView", "UIActionSheet"]: system_class(n, "UIView", _old_alert, null)
+  system_class("UIBarItem", "NSObject", _bar_item, _bar_item_plain)
+  system_class("UIBarButtonItem", "UIBarItem", null, null)
+  system_class("UITabBarItem", "UIBarItem", null, null)
+  system_class("UINavigationItem", "NSObject", _nav_item, null)
+  for n in ["UINavigationBar", "UIToolbar", "UITabBar"]: system_class(n, "UIView", _bar_view, null)
+  system_class("UIBarAppearance", "NSObject", _bar_looks_obj, null)
+  for n in ["UINavigationBarAppearance", "UITabBarAppearance", "UIToolbarAppearance"]: system_class(n, "UIBarAppearance", null, null)
+  system_class("UISearchBar", "UIView", _search, null)
+  system_class("UISearchTextField", "UITextField", null, null)
+  system_class("UIVisualEffectView", "UIView", _blur, null)
+  system_class("UIVisualEffect", "NSObject", quiet, null)
+  system_class("UIBlurEffect", "UIVisualEffect", null, _effect_plain)
+  system_class("UIVibrancyEffect", "UIVisualEffect", null, _effect_plain)
+  system_class("UIRefreshControl", "UIControl", _refresh, null)
+  system_class("UIMenu", "UIMenuElement", null, _menu_plain)
+  system_class("UIApplication", "UIResponder", _app, _app_plain)
+  system_class("UIScene", "UIResponder", _scene, null)
+  system_class("UIWindowScene", "UIScene", null, null)
+  system_class("UISceneSession", "NSObject", quiet, null)
+  system_class("UISceneConnectionOptions", "NSObject", quiet, null)
+  system_class("UISceneConfiguration", "NSObject", _scene_config, (k, c, s) => send(k, new_obj(k, c).at, "initWithName:sessionRole:", [arg(k, 0), arg(k, 1)]) if s == "configurationWithName:sessionRole:" else miss(k))
+  system_class("UIScreen", "NSObject", _screen, _single_plain)
+  system_class("UIDevice", "NSObject", _device, _single_plain)
+  system_class("UIPasteboard", "NSObject", _pasteboard, _single_plain)
+  system_class("UIFeedbackGenerator", "NSObject", quiet, null)
+  for n in ["UIImpactFeedbackGenerator", "UINotificationFeedbackGenerator", "UISelectionFeedbackGenerator"]: system_class(n, "UIFeedbackGenerator", _no_shake, null)
+  system_function("UIApplicationMain", _app_main)
+  system_function("UIAccessibilityIsVoiceOverRunning UIAccessibilityIsReduceMotionEnabled UIAccessibilityIsBoldTextEnabled UIAccessibilityIsReduceTransparencyEnabled UIAccessibilityPostNotification AudioServicesPlaySystemSound AudioServicesPlayAlertSound", k => i64(0))
+  for n in ["DidBecomeActive", "WillResignActive", "DidEnterBackground", "WillEnterForeground", "WillTerminate", "DidFinishLaunching", "DidReceiveMemoryWarning", "SignificantTimeChange"]: system_texts("UIApplication" + n + "Notification UIApplication" + n + "Notification")
+  for n in ["UIKeyboardWillShow", "UIKeyboardDidShow", "UIKeyboardWillHide", "UIKeyboardDidHide", "UIKeyboardWillChangeFrame", "UIKeyboardDidChangeFrame", "UITextFieldTextDidChange", "UITextFieldTextDidBeginEditing", "UITextFieldTextDidEndEditing", "UITextViewTextDidChange", "UITextViewTextDidBeginEditing", "UITextViewTextDidEndEditing", "UIDeviceOrientationDidChange", "UIDeviceBatteryLevelDidChange", "UIContentSizeCategoryDidChange", "UIPasteboardChanged"]: system_texts(n + "Notification " + n + "Notification")
+  for n in ["UIKeyboardFrameEndUserInfoKey", "UIKeyboardFrameBeginUserInfoKey", "UIKeyboardAnimationDurationUserInfoKey", "UIKeyboardAnimationCurveUserInfoKey", "UIApplicationLaunchOptionsURLKey", "UIApplicationOpenSettingsURLString", "UIWindowSceneSessionRoleApplication", "UIImagePickerControllerOriginalImage", "UIImagePickerControllerEditedImage"]: system_texts(n + " " + n)
+  start_uilist()
+end
+fn _no_shake(k Phone, o Obj, s str) i64
+  if starts(s, "init"): ret o.at
+  ret 0
+end

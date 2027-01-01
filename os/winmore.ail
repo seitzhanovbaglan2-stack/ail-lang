@@ -1,0 +1,359 @@
+# Less common functions of Windows: resources, versions, letters of old tables, processes, names. What is not there answers with an error.
+use "std/text" "std/map" "cpu" "gfx" "icons" "disk" "desk" "image" "console" "win" "winc" "wingdi" "winui" "winplus"
+
+fn _find_resource(c Call, ex bool) i64           # FindResource(module, name, kind), FindResourceEx(module, kind, name, language)
+  m = module_at(c.win, c.a(0))
+  if m == null: ret c.error(1812)
+  name = c.a(2) if ex else c.a(1)
+  kind = c.a(1) if ex else c.a(2)
+  let r Resource = null
+  if kind >= 0 and kind < 65536: r = resource_at(m, int(kind), name, c.wide)
+  else
+    k = from_wide(pointer(kind)) if c.wide else text_at(pointer(kind))
+    number = 0
+    if k[:1] == "#": number = int(k[1:])
+    t = "" if name < 65536 else from_wide(pointer(name)) if c.wide else text_at(pointer(name))
+    r = resource_of(m, number, null if number > 0 else k, name if name < 65536 else i64(0), null if name < 65536 else t)
+  end
+  if r == null: ret c.error(1813)
+  at = c.win.data.get("resource " + str(address(r.at)), 0)
+  if at == 0
+    at = give_memory(c.win, 16)
+    put64(pointer(at), address(r.at))
+    put64(pointer(at) + 8, r.size)
+    c.win.data.set("resource " + str(address(r.at)), at)
+  end
+  ret at
+end
+
+fn _version_of(c Call, path str) Resource
+  data = read_all(whole_path(c.win, path))
+  if data == null: ret null
+  m = module_of_file(data, path_name(path))
+  if m == null: ret null
+  ret resource_of(m, 16, null, 1, null)
+end
+
+fn _version_size(c Call, at) i64
+  r = _version_of(c, c.t(at))
+  if r == null: ret c.error(1812)
+  ret r.size + 16
+end
+
+fn _version_data(c Call, at) i64
+  r = _version_of(c, c.t(at))
+  if r == null: ret c.error(1812)
+  copy_bytes(c.p(at + 3), r.at, min(i64(r.size), c.a(at + 2) & 0xFFFFFFFF))
+  ret 1
+end
+
+fn _version_value(c Call) i64                    # VerQueryValue(data, "\StringFileInfo\040904B0\FileVersion", to, size)
+  at = c.p(0)
+  base = at
+  for part in split(c.t(1), "\\")
+    if part == "": continue
+    end_ = at + get16(at)
+    value = get16(at + 2)
+    kind = get16(at + 4)
+    k = at + 6 + wide_size(at + 6) * 2 + 2
+    k = _even(k, base) + (value * 2 if kind == 1 else value)
+    let found ptr = null
+    while address(k) < address(end_)
+      k = _even(k, base)
+      if get16(k) == 0: break
+      if lower(from_wide(k + 6)) == lower(part)
+        found = k
+        break
+      end
+      k = k + get16(k)
+    end
+    if found == null: ret 0
+    at = found
+  end
+  q = _even(at + 6 + wide_size(at + 6) * 2 + 2, base)
+  if c.wide or get16(at + 4) != 1: put64(c.p(2), address(q))
+  else: put64(c.p(2), keep_text(c.win, from_wide(q)))
+  store(c.p(3), get16(at + 2))
+  ret 1
+end
+
+fn _even(p ptr, base ptr) ptr = base + int(address(p) - address(base) + 3 & -4)
+
+fn _window_facts(c Call) i64                     # GetWindowInfo
+  w = wnd_of(c.a(0))
+  p = c.p(1)
+  if w == null: ret 0
+  put_rect(p + 4, w.x, w.y, w.x + w.width, w.y + w.height)
+  s = screen_of(w)
+  k = inside_of(w)
+  put_rect(p + 20, s[0], s[1], s[0] + k[2], s[1] + k[3])
+  store(p + 36, w.style)
+  store(p + 40, w.ex)
+  store(p + 44, 1)
+  store(p + 48, 1)
+  store(p + 52, 1)
+  put16(p + 56, w.cls.atom)
+  put16(p + 58, 0x500)
+  ret 1
+end
+
+fn _previous_letter(c Call, at) i64              # CharPrev(start, now)
+  if c.a(at + 1) <= c.a(at): ret c.a(at)
+  if c.wide: ret c.a(at + 1) - 2
+  q = c.a(at + 1) - 1
+  while q > c.a(at) and pointer(q)[0] & 0xC0 == 0x80: q -= 1
+  ret q
+end
+
+fn _same_text(c Call) i64                        # CharToOem and OemToChar: only the kinds of letters may differ
+  if c.name == "CharToOemW" or c.name == "CharToOemBuffW"
+    t = c.w(0)
+    put_text(c.p(1), t, len(t) + 1)
+  elif c.name == "OemToCharW" or c.name == "OemToCharBuffW"
+    t = c.s(0)
+    put_wide(c.p(1), t, len(t) + 1)
+  else
+    t = c.s(0)
+    put_text(c.p(1), t, len(t) + 1)
+  end
+  ret 1
+end
+
+fn _change_bytes(c Call, up bool) i64            # CharUpperBuffA
+  p = c.p(0)
+  for i in c.i(1)
+    v = int(p[i])
+    if v < 128: p[i] = letter_case(v, up)
+  end
+  ret c.i(1)
+end
+
+fn _shell_place(c Call) i64                      # SHGetSpecialFolderPath(h, to, which, make)
+  c.out(1, folder_of(c.win, c.i(2) & 255), 260)
+  ret 1
+end
+
+fn _text_copy(c Call) i64                        # SHStrDupW(text, to)
+  put64(c.p(1), keep_wide(c.win, c.w(0)))
+  ret 0
+end
+
+fn _digits_of(t str, at, n) i64
+  let v i64 = 0
+  for i in n
+    k = t[at + i]
+    v = v << 4 | i64(k - '0' if k <= '9' else (k | 32) - 'a' + 10)
+  end
+  ret v
+end
+
+fn _name_from(c Call) i64                        # CLSIDFromString("{...}", to)
+  t = c.w(0)
+  if len(t) != 38: ret 0x800401F3
+  p = c.p(1)
+  store(p, int(_digits_of(t, 1, 8)))
+  put16(p + 4, int(_digits_of(t, 10, 4)))
+  put16(p + 6, int(_digits_of(t, 15, 4)))
+  for i in 2: p[8 + i] = int(_digits_of(t, 20 + i * 2, 2))
+  for i in 6: p[10 + i] = int(_digits_of(t, 25 + i * 2, 2))
+  ret 0
+end
+
+fn _same_names(c Call) i64 = yes(get64(c.p(0)) == get64(c.p(1)) and get64(c.p(0) + 8) == get64(c.p(1) + 8))
+
+fn _dos_time(c Call) i64                         # DosDateTimeToFileTime(date, time, to)
+  d = c.i(0) & 0xFFFF
+  t = c.i(1) & 0xFFFF
+  put64(c.p(2), file_time((d >> 9) + 1980, d >> 5 & 15, d & 31, t >> 11, t >> 5 & 63, (t & 31) * 2))
+  ret 1
+end
+
+fn _time_dos(c Call) i64
+  k = time_parts(get64(c.p(0)))
+  put16(c.p(1), k[0] - 1980 << 9 | k[1] << 5 | k[2])
+  put16(c.p(2), k[3] << 11 | k[4] << 5 | k[5] / 2)
+  ret 1
+end
+
+fn _run_line(c Call) i64                         # WinExec(line, how)
+  line = c.s(0)
+  parts = split(line, " ")
+  name = replace(parts[0], "\"", "")
+  ret 33 if run_command(c.win, name, line, c.win.place) != null else 2
+end
+
+fn _old_file_size(c Call) i64                    # GetCompressedFileSize(name, high)
+  f = file_info(whole_path(c.win, c.t(0)))
+  if f == null: ret c.error(2) - 1
+  if c.a(1) != 0: store(c.p(1), int(f.size >> 32))
+  ret f.size & 0xFFFFFFFF
+end
+
+fn _program_name(c Call) i64                     # QueryFullProcessImageName(process, how, to, room)
+  c.out(2, c.win.path, load(c.p(3)))
+  store(c.p(3), c.long(c.win.path))
+  ret 1
+end
+
+fn _number_text(c Call) i64                      # GetNumberFormat(place, how, text, form, to, room)
+  t = c.t(2)
+  at = find(t, ".")
+  whole = t if at < 0 else t[:at]
+  out = ""
+  while len(whole) > 3 and whole[len(whole) - 4] != '-'
+    out = " " + whole[len(whole) - 3:] + out
+    whole = whole[:len(whole) - 3]
+  end
+  t = whole + out + ("" if at < 0 else "," + (t[at + 1:] + "00")[:2])
+  if c.i(5) == 0: ret c.long(t) + 1
+  ret c.out(4, t, c.i(5)) + 1
+end
+
+fn _work_item(c Call) i64                        # QueueUserWorkItem(function, parameter, how)
+  new_thread(c.win, c.a(0), c.a(1), 0, c.win.name)
+  ret 1
+end
+
+fn _profile(c Call) i64 = c.out(3, c.t(2) if c.a(2) != 0 else "", c.i(4))
+
+fn _text_handle(c Call) i64                      # WindowsCreateString(text, size, to)
+  put64(c.p(2), keep_wide(c.win, from_wide_part(c.p(0), c.i(1))))
+  ret 0
+end
+
+fn _text_reference(c Call) i64
+  put64(c.p(3), c.a(0))
+  ret 0
+end
+
+fn _text_of_handle(c Call) i64
+  if c.a(1) != 0: store(c.p(1), 0 if c.a(0) == 0 else wide_size(c.p(0)))
+  ret c.a(0) if c.a(0) != 0 else keep_wide(c.win, "")
+end
+
+fn _path_pieces(c Call) i64                      # _splitpath_s(path, drive, room, folder, room, name, room, end, room)
+  t = c.t(0)
+  drive = t[:2] if len(t) > 1 and t[1] == ':' else ""
+  rest = t[len(drive):]
+  at = max(find_last(rest, "\\"), find_last(rest, "/")) + 1
+  name = rest[at:]
+  dot_ = find_last(name, ".")
+  if dot_ < 0: dot_ = len(name)
+  for i, x in [drive, rest[:at], name[:dot_], name[dot_:]]
+    if c.a(1 + i * 2) != 0: c.out(1 + i * 2, x, c.i(2 + i * 2))
+  end
+  ret 0
+end
+
+fn _copy_ex(c Call) i64
+  data = read_all(whole_path(c.win, c.t(0)))
+  if data == null: ret c.error(2)
+  ret c.done(write_all(whole_path(c.win, c.t(1)), data), 5)
+end
+
+fn start_winmore()
+  both("FindResource", c => _find_resource(c, false))
+  both("FindResourceEx", c => _find_resource(c, true))
+  api("LoadResource", c => c.a(1))
+  api("SizeofResource", c => get64(c.p(1) + 8) if c.a(1) != 0 else i64(0))
+  api("LockResource", c => get64(c.p(0)) if c.a(0) != 0 else i64(0))
+  same_result("FreeResource EnumResourceNamesA EnumResourceNamesW EnumResourceTypesA EnumResourceTypesW EnumResourceLanguagesA EnumResourceLanguagesW UpdateResourceW BeginUpdateResourceW EndUpdateResourceW", 0)
+  both("GetFileVersionInfoSize", c => _version_size(c, 0))
+  both("GetFileVersionInfoSizeEx", c => _version_size(c, 1))
+  both("GetFileVersionInfo", c => _version_data(c, 0))
+  both("GetFileVersionInfoEx", c => _version_data(c, 1))
+  both("VerQueryValue", _version_value)
+  both("VerLanguageName", c => c.out(1, "Қазақша", c.i(2)))
+
+  same_result("IsBadReadPtr IsBadWritePtr IsBadStringPtrA IsBadStringPtrW IsBadCodePtr IsDBCSLeadByte IsDBCSLeadByteEx DebugBreak FindNextChangeNotification GetOverlappedResult GetProcessMitigationPolicy SetProcessMitigationPolicy RegisterApplicationRecoveryCallback ApplicationRecoveryInProgress ApplicationRecoveryFinished ResolveDelayLoadedAPI DelayLoadFailureHook EnumSystemCodePagesW EnumSystemCodePagesA IsValidLanguageGroup FindNLSString FoldStringW ReadProcessMemory WriteProcessMemory EnumCalendarInfoA TransactNamedPipe QueryDosDeviceW SetVolumeLabelA SetVolumeLabelW HeapWalk", 0)
+  same_result("CreateToolhelp32Snapshot", -1)
+  same_result("Process32FirstW Process32NextW Process32First Process32Next Thread32First Thread32Next Module32FirstW Module32NextW EnumProcesses EnumProcessModules GetModuleFileNameExW GetProcessMemoryInfo K32GetProcessMemoryInfo K32EnumProcesses K32GetModuleFileNameExW", 0)
+  same_result("FindCloseChangeNotification EncryptFileW DecryptFileW", 1)
+  api("DosDateTimeToFileTime", _dos_time)
+  api("FileTimeToDosDateTime", _time_dos)
+  api("WinExec", _run_line)
+  both("CopyFileEx", _copy_ex)
+  both("GetCompressedFileSize", _old_file_size)
+  both("QueryFullProcessImageName", _program_name)
+  both("GetNumberFormat", _number_text)
+  api("GetNumberFormatEx", c => _wide_number(c))
+  api("QueueUserWorkItem", _work_item)
+  both("GetProfileString", _profile)
+  both("GetProfileInt", c => i64(c.i(2)))
+  same_result("CreateThreadpoolTimer SetThreadpoolTimer CloseThreadpoolTimer WaitForThreadpoolTimerCallbacks CreateThreadpoolWork SubmitThreadpoolWork CloseThreadpoolWork WaitForThreadpoolWorkCallbacks CreateThreadpoolWait CloseThreadpoolWait SetThreadpoolWait", 0)
+
+  api("CharPrevW", c => _previous_letter(c, 0))
+  api("CharPrevA", c => _previous_letter(c, 0))
+  api("CharPrevExA", c => _previous_letter(c, 1))
+  api("CharNextExA", c => c.a(1) + (1 if c.p(1)[0] != 0 else 0))
+  apis_of("CharToOemA CharToOemW CharToOemBuffA CharToOemBuffW OemToCharA OemToCharW OemToCharBuffA OemToCharBuffW", _same_text)
+  api("CharUpperBuffA", c => _change_bytes(c, true))
+  api("CharLowerBuffA", c => _change_bytes(c, false))
+  api("GetWindowInfo", _window_facts)
+  same_result("LookupIconIdFromDirectoryEx LookupIconIdFromDirectory EnumPropsA EnumPropsW EnumDesktopWindows EnumDesktopsW EnumWindowStationsW GetUserObjectSecurity OpenDesktopA OpenDesktopW ToAsciiEx SetGestureConfig GetGestureInfo SetDialogControlDpiChangeBehavior SetDialogDpiChangeBehavior GetComboBoxInfo GetTitleBarInfo GetPointerType", 0)
+  api("GetDpiForMonitor", c => _two_numbers(c, 2, 96))
+
+  same_result("GetTokenInformation LookupAccountNameW LookupAccountNameA LookupAccountSidW LookupAccountSidA OpenThreadToken AccessCheck AllocateAndInitializeSid EqualSid IsValidSid GetLengthSid InitializeAcl AddAccessAllowedAce InitializeSecurityDescriptor SetSecurityDescriptorDacl GetSecurityDescriptorOwner IsValidSecurityDescriptor OpenSCManagerA OpenSCManagerW OpenServiceA OpenServiceW CreateServiceA CreateServiceW StartServiceA StartServiceW ControlService DeleteService QueryServiceConfigA QueryServiceStatus CloseServiceHandle StartServiceCtrlDispatcherW ImpersonateSelf RevertToSelf EventActivityIdControl GetAce GetAclInformation GetSidSubAuthority GetSidSubAuthorityCount ConvertStringSecurityDescriptorToSecurityDescriptorW ConvertSidToStringSidW CheckTokenMembership", 0)
+  same_result("FreeSid LsaClose", 0)
+  same_result("RegDeleteKeyExW RegEnumKeyA RegEnumKeyW RegQueryValueA RegQueryValueW RegSetValueA RegSetValueW RegDeleteTreeW RegLoadMUIStringW RegSaveKeyW LsaOpenPolicy LsaAddAccountRights GetNamedSecurityInfoW SetNamedSecurityInfoW GetSecurityInfo SetSecurityInfo", 2)
+  same_result("EventRegister EventUnregister EventWrite EventWriteTransfer EventSetInformation EventProviderEnabled EventEnabled", 0)
+
+  both("SHGetSpecialFolderPath", _shell_place)
+  api("SHStrDupW", _text_copy)
+  both("ExtractAssociatedIcon", c => new_icon(c.win, picture_of_program(whole_path(c.win, c.t(1)))))
+  same_result("SHCreateShellItem SHCreateItemFromIDList SHCreateShellItemArrayFromShellItem SHOpenFolderAndSelectItems", 0x80004005)
+
+  api("SysAllocStringByteLen", _bstr_bytes)
+  api("SysReAllocStringLen", _bstr_again)
+  api("CLSIDFromString", _name_from)
+  api("IIDFromString", _name_from)
+  api("IsEqualGUID", _same_names)
+  same_result("ReleaseStgMedium CoWaitForMultipleHandles CoCreateFreeThreadedMarshaler CoReleaseMarshalData RoInitialize RoUninitialize WindowsDeleteString SetRestrictedErrorInfo RoGetMatchingRestrictedErrorInfo RoOriginateError WriteClassStg WriteFmtUserTypeStg", 0)
+  same_result("RoGetActivationFactory RoActivateInstance RoGetAgileReference CreateItemMoniker StgOpenStorage StgCreateStorageEx SafeArrayCreate SafeArrayCreateVector SafeArrayAccessData SafeArrayUnaccessData SafeArrayDestroy SafeArrayGetLBound SafeArrayGetUBound SafeArrayGetElement SafeArrayPutElement VariantChangeType VariantChangeTypeEx", 0x80040154)
+  api("WindowsCreateString", _text_handle)
+  api("WindowsCreateStringReference", _text_reference)
+  api("WindowsGetStringRawBuffer", _text_of_handle)
+
+  api("_wsplitpath_s", c => _wide_pieces(c))
+  api("_splitpath_s", _path_pieces)
+  same_result("_callnewh _cexit _c_exit _configthreadlocale _invalid_parameter_noinfo _register_thread_local_exe_atexit_callback _ismbblead", 0)
+  api("__p__commode", c => data_of(c.win, "_commode"))
+  api("GetRandomRgn", c => i64(0))
+  same_result("AbortDoc SetAbortProc CreateDCW_ PlayMetaFile CreateMetaFileW CloseMetaFile CreateEnhMetaFileW CloseEnhMetaFile PlayEnhMetaFile GetEnhMetaFileW", 0)
+  same_result("GetSystemPaletteEntries GetPaletteEntries SetPaletteEntries ResizePalette GetNearestPaletteIndex UnrealizeObject UpdateColors", 0)
+end
+
+fn _bstr_bytes(c Call) i64                       # SysAllocStringByteLen(bytes, count): how many lies before it
+  n = c.a(1) & 0xFFFFFFFF
+  at = give_memory(c.win, n + 16, true) + 8
+  store(pointer(at - 4), int(n))
+  if c.a(0) != 0: copy_bytes(pointer(at), c.p(0), n)
+  ret at
+end
+
+fn _bstr_again(c Call) i64                       # SysReAllocStringLen(place, text, count)
+  n = (c.a(2) & 0xFFFFFFFF) * 2
+  at = give_memory(c.win, n + 16, true)
+  store(pointer(at) + 4, int(n))
+  if c.a(1) != 0: copy_bytes(pointer(at) + 8, c.p(1), n)
+  old = get64(c.p(0))
+  put64(c.p(0), at + 8)
+  if old != 0: take_memory(c.win, old - 8)
+  ret 1
+end
+
+fn _wide_number(c Call) i64
+  c.wide = true
+  ret _number_text(c)
+end
+
+fn _wide_pieces(c Call) i64
+  c.wide = true
+  ret _path_pieces(c)
+end
+
+fn _two_numbers(c Call, i, v) i64
+  store(c.p(i), v)
+  store(c.p(i + 1), v)
+  ret 0
+end
