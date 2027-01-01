@@ -1227,7 +1227,8 @@ class FunctionCodeGenerator:
             self._emit_rsp32(0xFF, 2, function)            # CALL [slot]
         elif e.fn.kind == 'extern':
             self.emit(0xFF, 0x15)                          # CALL [RIP+disp32] through the import table
-            self.fixup('import', (e.fn.dll, e.fn.symbol))
+            types = '/' + ''.join('d' if a.type in LOAD else 'i' for a in args) if '.so' in e.fn.dll else ''        # elf64.py wants to know
+            self.fixup('import', (e.fn.dll, e.fn.symbol + types))
         else:
             self.emit(0xE8)
             self.fixup('fn', e.fn.id)

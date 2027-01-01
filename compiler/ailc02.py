@@ -23,6 +23,7 @@ from function_parser import FOREIGN_TYPES, AilError, FunctionParser, Node, calls
 from pe64_compact import link
 
 PRELUDE = os.path.join(cache.ROOT, 'runtime', 'prelude.ail')
+LINUX = os.path.join(cache.ROOT, 'runtime', 'linux.ail')
 # A function or test that can be compiled alone: one line, or an indented body closed by `end` in the first column.
 CHUNK = re.compile(r'''^fn[ \t]+\w[^\n(=\#]*(?:\((?:[^()\n\#"]|"[^"\n]*"|\((?:[^()\n]|\([^()\n]*\))*\))*\))?[^\n=\#:{(]*(?:=|:)[ \t]*[^\s\#=][^\n]*(?:(?:(?<=[,(\[+*/%=&|-])|(?<=[ \t]or)|(?<=[ \t]and))\n[^\n]*|\n[ \t]*[\])][^\n]*)*$
                      |^fn[ \t][^\n]*\n(?:(?:[ \t\#][^\n]*)?\n)*end[ \t]*(?:\#[^\n]*)?$
@@ -157,7 +158,7 @@ STD = os.path.normcase(os.path.join(cache.ROOT, 'std', ''))
 class SourceFile:
     def __init__(self, path, stored):
         self.path = path
-        self.trusted = bool(path) and (os.path.normcase(path).startswith(STD) or path == PRELUDE)
+        self.trusted = bool(path) and (os.path.normcase(path).startswith(STD) or path in (PRELUDE, LINUX))
         self.stored = stored or {}  # cached functions of the previous build
         self.kept = {}              # those of this build
         self.checks, self.kept_checks = {}, {}  # the same for tests, and for generic functions that only tests use
@@ -1062,6 +1063,32 @@ def load_firmware_library(megabytes):
         FirmwareCompiler.library = library
 
 
+class LinuxCompiler(Compiler):
+    """For programs that run on Linux: the same code, but the library has runtime/linux.ail in place of Windows; see elf64.py."""
+    library = None
+
+
+def linux_library():
+    """The usual library, with what runtime/linux.ail does in its own way left out, and the texts and numbers of runtime/uefi.ail."""
+    usual, other = read_source(PRELUDE), read_source(os.path.join(cache.ROOT, 'runtime', 'uefi.ail'))
+    for name in ('read_file', 'args'):
+        usual = re.sub(rf'^fn {name}\(.*?^end\n', '', usual, flags=re.M | re.S)
+    usual = re.sub(r'^const on_linux = false\n', '', usual, flags=re.M)
+    part = lambda begin, end: other[other.index(begin):other.index(end) if end else None]
+    return usual + part('extern __copy_down', 'extern __on_stack') + part('fn __os_MultiByteToWideChar', '# --- time ---') + \
+        part('# --- numbers ---', None) + read_source(LINUX)
+
+
+def load_linux_library(version):
+    if LinuxCompiler.library is None:
+        library = LinuxCompiler(version)
+        library.add_file(LINUX, linux_library(), prefix='lib')
+        library.compile_all()
+        if library.errors:
+            raise CompileErrors(library.errors)
+        LinuxCompiler.library = library
+
+
 class ChipCompiler(Compiler):
     """For programs that run on a RISC-V chip: see chip.py."""
     library = None
@@ -1179,13 +1206,14 @@ def drop_loops(node, found):
                 drop_loops(value, found)
 
 
-def compile_program(source, path=None, version=None, functions=None, tests=None, testing=None, firmware=0, safe=None, chip=None, web=False):
+def compile_program(source, path=None, version=None, functions=None, tests=None, testing=None, firmware=0, safe=None, chip=None, web=False, linux=False):
     """Return (EXE bytes, source files used). Raises CompileErrors listing every problem found.
     `functions`, if given, receives (start, end, name, file or None for the library, [(offset, line)]) for each one.
     `testing` makes an EXE that runs the tests, whose (file, line, name) go to `tests`; without any it is None.
     `firmware` makes a program that UEFI starts without Windows, with so many megabytes for its objects.
     `safe`, a collection of ABILITIES, refuses all others and everything that is not checked.
-    `chip`, the name of one of chip.BOARDS, makes a program for that instead of Windows; `web` one for a browser."""
+    `chip`, the name of one of chip.BOARDS, makes a program for that instead of Windows; `web` one for a browser,
+    `linux` one for Linux."""
     if web:
         import wasm
         checker.ADDRESS = 4
@@ -1196,8 +1224,9 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
     collecting = gc.isenabled()
     gc.disable()  # trees are short-lived; scanning them costs a third of the time
     try:
-        kind = WebCompiler if web else ChipCompiler if chip else FirmwareCompiler if firmware else Compiler
-        load_web_library() if web else load_chip_library(board) if chip else load_firmware_library(firmware) if firmware else load_library(version)
+        kind = WebCompiler if web else ChipCompiler if chip else FirmwareCompiler if firmware else LinuxCompiler if linux else Compiler
+        load_web_library() if web else load_chip_library(board) if chip else load_firmware_library(firmware) if firmware else \
+            load_linux_library(version) if linux else load_library(version)
         library = kind.library
         program = kind(None if safe is not None or web else version)
         program.safe = safe
@@ -1296,9 +1325,22 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
             program.refuse_calls(entries, main, lambda dll, symbol: None if f'lib:__os_{symbol}' in entries else (
                 'E020', f"needs {symbol} of {dll}, but there is no Windows here",
                 "std/window, std/3d, std/net and other modules made for Windows cannot be used with --os; see std/os"))
+        if linux:
+            from elf64 import library_of
+            program.refuse_calls(entries, main, lambda dll, symbol: None if library_of(dll) or f'lib:__os_{symbol}' in entries else (
+                'E020', f"needs {symbol} of {dll}, but there is no Windows on Linux",
+                "std/window, std/3d, std/sound and what belongs to them cannot be used there; files, std/net, std/server, std/process, std/sql can"))
+        elif not firmware:
+            program.refuse_calls(entries, main, lambda dll, symbol: '.so' in dll and (
+                'E020', f"needs {dll}, a library of Linux", "build it with --linux, or ask first: if on_linux"))
         if safe is not None:
             program.refuse_calls(entries, main, lambda dll, symbol: refused(dll, symbol, safe))
-        exe = link(entries, storage, main.id, places, rank, bool(firmware), BEGIN if program.late and not testing else None)
+        begin = BEGIN if program.late and not testing else None
+        if linux:
+            import elf64
+            exe = elf64.link(entries, storage, main.id, places, rank, begin)
+        else:
+            exe = link(entries, storage, main.id, places, rank, bool(firmware), begin)
         if functions is not None:
             for item in library.functions + program.functions:
                 file = item.file.path if item.file is not library.main else None
@@ -1320,11 +1362,11 @@ def compile_source(source, path=None):
     return compile_program(source, path)[0]
 
 
-def code_map(path, data, testing=None, firmware=0, safe=None):
+def code_map(path, data, testing=None, firmware=0, safe=None, linux=False):
     """The functions of the EXE `data`, built from `path`, by address. Empty if the source has changed since."""
     functions = []
     try:
-        same = compile_program(read_source(path), path, None, functions, [], testing, firmware, safe)[0] == data
+        same = compile_program(read_source(path), path, None, functions, [], testing, firmware, safe, linux=linux)[0] == data
         return sorted(functions, key=lambda f: f[0]) if same else []
     except CompileErrors:
         return []
@@ -1338,24 +1380,37 @@ def web_lines(path, places):
             for at in places for start, end, name, file, lines in spans if start <= at < end]
 
 
-def compile_path(path, firmware=0, safe=None, chip=None, web=False):
+def linux_lines(path, places, safe=None):
+    """The lines of an error that a program for Linux told, as 'a.ail:3 in f: x = y[i]'."""
+    return linux_lines_of(read_source(path), places, path, safe)
+
+
+def linux_lines_of(source, places, path=os.path.join(cache.ROOT, 'x.ail'), safe=None):
+    from crash_linux import Stop, describe
+    functions = []
+    data = compile_program(source, path, functions=functions, safe=safe, linux=True)[0]
+    places = [p for p in places if 5 < p < len(data)]
+    return describe(1, Stop('', places, data), 0, path, lambda: sorted(functions, key=lambda f: f[0]))[1]
+
+
+def compile_path(path, firmware=0, safe=None, chip=None, web=False, linux=False):
     """Compile a file, reusing everything that has not changed."""
-    version, suffix = cache.compiler_version(), cache.build_suffix(firmware, safe, 'web' if web else chip)
+    version, suffix = cache.compiler_version(), cache.build_suffix(firmware, safe, 'web' if web else 'linux' if linux else chip)
     data = cache.finished_build(path, version, suffix)
     if data is None:
         data, files = compile_program(read_source(path), path, None if firmware or chip or web else version, firmware=firmware, safe=safe,
-                                       chip=chip, web=web)
+                                       chip=chip, web=web, linux=linux)
         cache.save(path, suffix, version, (stamps(files), data))
     return data
 
 
 def compile_tests(path, testing):
     """Return (an EXE that runs the tests of `path`, or None without any; their (file, line, name))."""
-    version = cache.compiler_version()
+    version, linux = cache.compiler_version(), os.name != 'nt'
     build = cache.finished_build(path, version, '.' + testing)
     if build is None:
         tests = []
-        data, files = compile_program(read_source(path), path, version, None, tests, testing)
+        data, files = compile_program(read_source(path), path, version, None, tests, testing, linux=linux)
         build = data, tests
         cache.save(path, '.' + testing, version, (stamps(files), build))
     return build

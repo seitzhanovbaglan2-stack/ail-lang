@@ -84,7 +84,7 @@ def section(title):
 
 def explain(words, usage):
     if not words:
-        print("AIL compiles to small programs for Windows, or for a computer without it. The quickest way to write one:\n"
+        print("AIL compiles to small programs for Windows, for Linux (--linux), or for a computer without a system. The quickest way to write one:\n"
               "  1. ail new              shows ready programs: window, game, 3d, model, film, game3d, city3d, server, os ...\n"
               "  2. ail new game my.ail  writes one that works; change it\n"
               "  3. ail my.ail           runs it, or lists every mistake with its line and how to fix it\n")

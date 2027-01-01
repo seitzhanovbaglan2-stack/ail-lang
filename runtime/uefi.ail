@@ -825,9 +825,29 @@ end
 
 # --- with the floating point unit of x64; chips have runtime/chip_series.ail instead ---
 fn __wave_ok(x f64) bool = x - x == 0.0 and x < 9.0e18 and x > -9.0e18
-fn __os_sin(x f64) f64 = __x_sin(x) if __wave_ok(x) else 0.0 / 0.0
-fn __os_cos(x f64) f64 = __x_cos(x) if __wave_ok(x) else 0.0 / 0.0
-fn __os_tan(x f64) f64 = __x_tan(x) if __wave_ok(x) else 0.0 / 0.0
+fn __os_sin(x f64) f64 = __wave(x, 0)
+fn __os_cos(x f64) f64 = __wave(x, 1)
+fn __os_tan(x f64) f64
+  if x < 0.7 and x > -0.7: ret __x_tan(x)
+  ret __wave(x, 0) / __wave(x, 1)
+end
+
+# The unit knows pi with 66 bits only, too few near its multiples. So whole quarters of a turn are taken off here, with 150 bits.
+fn __wave(x f64, quarter) f64
+  if not __wave_ok(x): ret 0.0 / 0.0
+  if x < 0.7 and x > -0.7 or x > 500000.0 or x < -500000.0: ret __x_sin(x) if quarter == 0 else __x_cos(x)
+  k = __os_floor(x * 0.6366197723675814 + 0.5)
+  a = x - k * 1.5707963267341256
+  w = k * 6.077100506303966e-11
+  b = a - w
+  rest = a - b - w
+  w = k * 2.0222662487111665e-21
+  r = b - w
+  rest += b - r - w - k * 8.4784276603689e-32
+  n = quarter + int(k) & 3
+  v = __x_sin(r) + rest * __x_cos(r) if n & 1 == 0 else __x_cos(r) - rest * __x_sin(r)
+  ret v if n < 2 else -v
+end
 
 fn __os_sqrt(x f64) f64 = __root(x)
 fn __sqrt(x f64) f64 = __root(x)

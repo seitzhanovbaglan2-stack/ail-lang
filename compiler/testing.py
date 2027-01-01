@@ -10,7 +10,10 @@ import sys
 import time
 
 import cache
-import crash
+if os.name == 'nt':
+    import crash
+else:
+    import crash_linux as crash
 
 
 def find_files(folder):
@@ -115,7 +118,7 @@ def run_file(path, testing, timeout, root, cases=100, seed=0, again=False):
     def functions():
         if not lines:
             from ailc02 import code_map
-            lines.append(code_map(path, data, testing))
+            lines.append(code_map(path, data, testing, linux=os.name != 'nt'))
         return lines[0]
 
     def judge(test, printed, complete, code, stop):

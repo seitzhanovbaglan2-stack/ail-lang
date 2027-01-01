@@ -1,7 +1,7 @@
 # AIL
 
-A compact language for AI-written code. It compiles straight to small Windows x64 EXE files ("Hello" is 1024 bytes), or to a program
-that starts a computer without any system, and needs only Python 3.10+.
+A compact language for AI-written code. It compiles straight to small Windows x64 EXE files ("Hello" is 1024 bytes), to programs
+for Linux, or to a program that starts a computer without any system, and needs only Python 3.10+.
 
 ```
 print("Hello")
@@ -233,6 +233,7 @@ This does not work, and the error says what to write:
 .\ail check prog.ail       list errors
 .\ail test prog.ail        run its tests, and those of the files it uses; a folder or nothing: of all files there
 .\ail build prog.ail -o a.exe
+.\ail build prog.ail --linux   a program for Linux
 ```
 
 Each error is one line with its position and a fix, and several are reported at once. A program that crashes, or that `--timeout SECONDS`
@@ -360,13 +361,32 @@ Split code into files and join them with `use`; each file is loaded once, and ci
 statements outside functions. Every function is cached on its own (in the `ail-cache` temp folder), so an edit recompiles just that function
 and those that depend on a changed signature. This works for functions that start with `fn` and end with `end` in the first column.
 
+## For Linux
+
+`.\ail build prog.ail --linux` makes one file, `prog`, for 64-bit Linux on x86-64. It needs no libraries there ("Hello" is about 8 KB).
+Take it to the computer and run it:
+
+```
+chmod +x prog
+./prog
+```
+
+On Linux itself `./ail.sh` is the same command as `.\ail`; there `--linux` goes without saying, and `--windows` makes an EXE.
+On Windows `.\ail prog.ail --linux` runs the program at once if Linux for Windows (WSL) is installed.
+
+- The language, files, `std/net`, `std/server`, `std/process`, `std/tasks`, `std/crypto`, `std/time` and `std/sql` work as on Windows.
+- `https://` needs the program `curl` there, and `std/sql` the library `libsqlite3.so.0`.
+- Windows, 3D, sound, printing and the PDF files of `std/paper` are not there yet: the compiler says so (E020), or `std/paper` when it runs.
+- `if on_linux` asks where the program is running. Functions of Linux libraries: `extern getpid "libc.so.6" () i32`.
+- A crash prints the reason and some numbers. `.\ail where prog.ail --linux NUMBERS` turns them into lines of the source.
+
 ## Folders
 
 | | |
 |---|---|
-| `ail.py` `ail.cmd` | the command |
-| `compiler/` | makes programs out of AIL code: x64 for Windows, RISC-V for chips, WebAssembly for browsers |
-| `runtime/` | what every program can use without `use`: for Windows, for computers without it, for chips, for browsers |
+| `ail.py` `ail.cmd` `ail.sh` | the command |
+| `compiler/` | makes programs out of AIL code: x64 for Windows and Linux, RISC-V for chips, WebAssembly for browsers |
+| `runtime/` | what every program can use without `use`: for Windows, for Linux, for computers without a system, for chips, for browsers |
 | `std/` | the modules: `use "std/window"` |
 | `templates/` | the programs of `ail new` |
 | `os/` | an operating system written in AIL |
@@ -375,9 +395,9 @@ and those that depend on a changed signature. This works for functions that star
 ## Changing the compiler
 
 `ail.py` is the command, `compiler/ailc02.py` the driver. The steps are `function_parser.py` → `checker.py` → `function_codegen.py` →
-`pe64_compact.py`. `crash.py` runs a program and finds the lines of a crash; `testing.py` is `ail test`, `guide.py` is `ail new` and
+`pe64_compact.py` (`elf64.py` for Linux). `crash.py` (`crash_linux.py`) runs a program and finds the lines of a crash; `testing.py` is `ail test`, `guide.py` is `ail new` and
 `ail help`, `friendly.py` and `habits.py` know how other languages say it, `firmware.py` imitates a computer without Windows, `disk.py` makes a disk.
-Built-ins are AIL code in `runtime/prelude.ail` and, without Windows, `runtime/uefi.ail`; modules are in `std/`, programs of `ail new` in `templates/`.
+Built-ins are AIL code in `runtime/prelude.ail` and, without Windows, `runtime/uefi.ail`; Linux adds `runtime/linux.ail`; modules are in `std/`, programs of `ail new` in `templates/`.
 The people of `std/person` are calculated from `std/human.dat`; it was made once from the human shape of
 [MakeHuman](http://www.makehumancommunity.org), which its authors gave to everybody (CC0). Programs do not need MakeHuman.
 

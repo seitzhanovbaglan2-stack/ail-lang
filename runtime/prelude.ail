@@ -1240,6 +1240,9 @@ fn firmware_service(low i64, high i64) ptr = null
 fn firmware_key(wait bool) i32 = -1
 fn firmware_stack(low i64, high i64, at i64): ret
 
+# Is this a program for Linux? runtime/linux.ail says true.
+const on_linux = false
+
 # 0: not a chip.
 fn board() i32 = 0
 

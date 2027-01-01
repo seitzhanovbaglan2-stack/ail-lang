@@ -24,7 +24,7 @@ def compiler_version():
     """Changes whenever the compiler or its library does."""
     parts = [sys.version, ROOT]                                     # another copy of AIL has its own library
     for name in ('compiler/cache.py', 'compiler/checker.py', 'compiler/friendly.py', 'compiler/habits.py', 'compiler/function_parser.py', 'compiler/function_codegen.py',
-                 'compiler/ailc02.py', 'compiler/riscv.py', 'compiler/chip.py', 'compiler/pe64_compact.py', 'runtime/prelude.ail', 'runtime/uefi.ail',
+                 'compiler/ailc02.py', 'compiler/riscv.py', 'compiler/chip.py', 'compiler/pe64_compact.py', 'compiler/elf64.py', 'runtime/linux.ail', 'runtime/prelude.ail', 'runtime/uefi.ail',
                  'runtime/chip.ail', 'runtime/chip_series.ail', 'runtime/chip_virt.ail', 'runtime/chip_c6.ail', 'compiler/wasm.py', 'runtime/web.ail', 'runtime/web.js'):
         info = os.stat(os.path.join(ROOT, name))
         parts.append(f'{info.st_mtime_ns}.{info.st_size}')
@@ -82,15 +82,17 @@ def build_suffix(firmware=0, safe=None, chip=None):
     return ('.build' if not firmware and not chip else f'.{chip}' if chip else f'.os{firmware}') + ('' if safe is None else '.safe-' + '-'.join(sorted(safe)))
 
 
-def executable(data, kind='.exe'):
+def executable(data, kind='.exe' if os.name == 'nt' else '.run'):
     """A path holding exactly `data`, reused between runs."""
     path = os.path.join(FOLDER, digest(data) + kind)
     if os.path.exists(path):
         return path
     if not write(path, data):
         return None
+    if os.name != 'nt':
+        os.chmod(path, 0o755)
     for entry in os.scandir(FOLDER):  # drop programs not built for a day
-        if entry.name.endswith(('.exe', '.bin')) and entry.stat().st_mtime < time.time() - 86400:
+        if entry.name.endswith(('.exe', '.run', '.bin')) and entry.stat().st_mtime < time.time() - 86400:
             try:
                 os.remove(entry.path)
             except OSError:

@@ -1,0 +1,1991 @@
+# What the library and std need from Windows, done with calls of the Linux kernel instead, for programs that run on Linux (x86-64).
+# The linker replaces a call of, say, ExitProcess in kernel32.dll by one of __os_ExitProcess here. Nothing else is needed: no libc, no other file.
+# Only https:// starts another program, curl, as that checks certificates with those of the system.
+const on_linux = true
+
+extern __kernel "code" "57564889C84889D74C89C64C89CA4C8B5424384C8B4424404C8B4C24480F055E5FC3" (i64, i64, i64, i64, i64, i64, i64) i64
+extern __cpu_abilities "code" "53B80100000031C90FA289C85BC3" () i32
+extern __copy_up "code" "4989F2 4989FB 4A8D7C01FF 4A8D7402FF 4C89C1 FD F3A4 FC 4C89D6 4C89DF C3" (ptr, ptr, i64)        # when the goal begins inside of the source
+extern __save_registers "code" "4889194889690848897110488979184C8961204C8969284C8971304C897938C3" (ptr)
+extern __change_stack "code" "5355575641544155415641574881ECA80000000F1134240F117C2410440F11442420440F114C2430440F11542440440F115C2450440F11642460440F116C2470440F11B42480000000440F11BC24900000004889214889D40F1034240F107C2410440F10442420440F104C2430440F10542440440F105C2450440F10642460440F106C2470440F10B42480000000440F10BC24900000004881C4A8000000415F415E415D415C5E5F5D5B4889D9C3" (ptr, i64)
+extern __sha_block "code" "5355575641544155415641574881EC0001000031C08B1C820FCB891C84FFC083F81075F18B5C84C489DE89DFC1CE07C1CF12C1EB0331F331FB8B5484F889D689D7C1CE11C1CF13C1EA0A31F231FA01D3035C84C0035C84E4891C84FFC083F84075C2448B09448B5104448B5908448B610C448B6910448B7114448B79188B691C31D24489E8C1C80E4431E8C1C8054431E8C1C8064489F34431FB4421EB4431FB01C501DD41032C90032C944489C8C1C8094431C8C1C80B4431C8C1C8024489CE4489CF4409D64421D74421DE09FE01F001E84101EC4489FD4589F74589EE4589E54589DC4589D34589CA4189C1FFC283FA40758E44010944015104440159084401610C44016910440171144401791801691C4881C400010000415F415E415D415C5E5F5D5BC3" (ptr, ptr, ptr)
+extern __aes_block "code" "0F10010F100A660FEFC1B80D0000004883C2100F100A660F38DCC1FFC875F00F104A10660F38DDC1410F1100C3" (ptr, ptr, ptr)
+extern __aes_sub "code" "660F6EC1660F70C000660FEFC9660F38DDC1660F7EC0C3" (i32) i32
+
+fn __call0(n i64) i64 = __kernel(n, 0, 0, 0, 0, 0, 0)
+fn __call1(n i64, a i64) i64 = __kernel(n, a, 0, 0, 0, 0, 0)
+fn __call2(n i64, a i64, b i64) i64 = __kernel(n, a, b, 0, 0, 0, 0)
+fn __call3(n i64, a i64, b i64, c i64) i64 = __kernel(n, a, b, c, 0, 0, 0)
+fn __call4(n i64, a i64, b i64, c i64, d i64) i64 = __kernel(n, a, b, c, d, 0, 0)
+
+fn __long_at(p ptr) i64
+  let w __Word = p
+  ret w.v
+end
+
+fn __put_long(p ptr, v i64)
+  let w __Word = p
+  w.v = v
+end
+
+const __STACK = 0x800000
+const __GUARD = 0x10000
+global __image ptr
+global __words ptr             # of the command line: addresses, ended by 0
+global __environment ptr
+global __stack i64
+global __stack_end i64         # not looked at here: the page below the stack is guarded
+global __signal_stack i64
+global __no_overcommit = false
+
+# --- start and end ---
+# The first code to run, on the stack that the kernel gives. Returns the top of a bigger one.
+fn __os_start(words ptr, image ptr, handler ptr) i64
+  __image = image
+  __words = words + 8
+  __environment = __words + (load(words) + 1) * 8
+  __stack = __room(__STACK + __GUARD)
+  if __stack < 0: __call1(231, 3)
+  __call3(10, __stack, __GUARD, 0)
+  __signal_stack = __room(65536)
+  let about i64[3]
+  about[0] = __signal_stack
+  about[2] = 65536
+  __call2(131, address(about), 0)
+  let act i64[4]
+  act[0] = address(handler)
+  act[1] = 0x8C000004                            # tell me where, on the other stack, only once
+  act[2] = address(handler)
+  for signal in [4, 5, 7, 8, 11]: __call4(13, signal, address(act), 0, 8)
+  ret __stack + __STACK + __GUARD
+end
+
+fn __room(size i64) i64 = __kernel(9, 0, size, 3, 0x4022, -1, 0)      # mmap: private, without a file, not reserved
+
+fn __os_ExitProcess(code)
+  shown = code & 255
+  if shown == 0 and code != 0: shown = 1         # Linux keeps only 8 bits
+  __call1(231, shown)
+end
+
+fn __say(s str): __call3(1, 2, address(s), len(s))
+
+fn __hex_text(n i64) str
+  let b bytes[20]
+  i = 19
+  v = n
+  while true
+    b[i] = "0123456789ABCDEF"[int(v & 15)]
+    v = v >> 4
+    if v == 0: break
+    i -= 1
+  end
+  ret str_from(b + i, 20 - i)
+end
+
+# The kernel stopped the program: say why, and where, as numbers that `ail where` turns into lines.
+fn __fault(signal, about ptr, context ptr)
+  __limit = 0x7FFFFFFFFFFFFFFF                    # nothing is collected any more
+  at = __long_at(context + 168)
+  sp = __long_at(context + 160)
+  let base i64 = address(__image)
+  let size i64 = load(__image + 384)
+  inside = at >= base and at < base + size
+  bad = __long_at(about + 16)
+  low = __stack
+  if __fiber != null: low = __fiber.low
+  why = "invalid memory access (null value, freed memory, bad pointer, or writing to a string constant)"
+  if signal == 8: why = "division by zero, or -2147483648 / -1"
+  elif signal == 4: why = "array index out of range"
+  elif inside
+    let code ptr = pointer(at)
+    if code[0] == 0xCD: why = "assertion failed"
+    elif signal == 11 and bad >= low and bad < low + __GUARD + 4096: why = "stack overflow (endless recursion?)"
+    elif bad >= 0 and bad < 65536 and load(about + 8) == 1: why = "null value used (null has no fields, elements or functions)"
+  elif at < 65536: why = "null value used (null has no fields, elements or functions)"
+  text = ""
+  if inside: text = " " + __hex_text(at - base)
+  count = 0
+  let before i64 = 0
+  sp = sp + 7 & -8
+  let top i64 = low + __GUARD + __STACK
+  if __fiber != null: top = __fiber.high
+  if sp < low + __GUARD: sp = low + __GUARD
+  while sp < top and count < 40
+    back = __long_at(pointer(sp)) - base
+    if back > 400 and back < size
+      let code ptr = pointer(base + back)
+      let goal i64 = back + load(code + -4)
+      if back != before and (code[-5] == 0xE8 and goal >= 400 and goal < size or code[-2] == 0xFF and code[-1] & 0xF8 == 0xD0)
+        text = text + " " + __hex_text(back)
+        before = back
+        count += 1
+      end
+    end
+    sp += 8
+  end
+  watcher = __variable("AIL_TRACE")              # a file of compiler/crash_linux.py
+  if watcher != ""
+    text = "\x01" + str(int(__call0(39))) + " " + why + "\n" + text + "\n"
+    __call3(1, int(watcher), address(text), len(text))
+  else: __say("\nruntime error: " + why + "\n  at" + text + "   (the lines: ail where FILE.ail --linux" + text + ")\n")
+  __os_ExitProcess(1)
+end
+
+fn __os_GetModuleHandleW(name ptr) ptr = __image
+fn __os_GetLastError() i32 = 0
+
+# --- memory ---
+fn __os_RtlZeroMemory(p ptr, n i64): __fill_zero(p, n)
+fn __os_RtlMoveMemory(to ptr, from ptr, n i64)
+  if address(to) - address(from) > 0 and address(to) - address(from) < n: __copy_up(to, from, n)
+  else: __copy_down(to, from, n)
+end
+
+# The heap is reserved as one range; the kernel gives memory to a page when it is touched first.
+fn __os_VirtualAlloc(p ptr, size i64, kind, access) ptr
+  if kind == 0x2000
+    at = __room(size)
+    if at < 0                                    # a computer that wants to know everything in advance
+      __no_overcommit = true
+      at = __kernel(9, 0, size, 0, 0x4022, -1, 0)
+      if at < 0: ret null
+    end
+    ret pointer(at)
+  end
+  if __no_overcommit
+    from = address(p) & -4096
+    if __call3(10, from, address(p) + size - from + 4095 & -4096, 3) != 0: ret null
+  end
+  ret p
+end
+
+fn __os_VirtualFree(p ptr, size i64, kind) i32
+  __call3(28, address(p), size, 4)               # its pages are empty again when they are touched
+  ret 1
+end
+
+# --- stacks for std/tasks ---
+struct __Fiber
+  at i64                       # how far its stack is filled while it waits
+  low i64
+  high i64
+end
+
+global __fiber __Fiber = null  # null: the first stack
+global __first_fiber __Fiber = null
+
+fn __os_GetCurrentThreadStackLimits(low ptr, high ptr)
+  if __fiber != null
+    __put_long(low, __fiber.low + __GUARD)
+    __put_long(high, __fiber.high)
+  else
+    __put_long(low, __stack + __GUARD)
+    __put_long(high, __stack + __GUARD + __STACK)
+  end
+end
+
+fn __os_RtlCaptureContext(p ptr): __save_registers(p)
+
+fn __os_ConvertThreadToFiber(given ptr) ptr
+  if __first_fiber == null: __first_fiber = __Fiber(0, 0, 0)
+  ret __first_fiber
+end
+
+fn __os_CreateFiberEx(used i64, size i64, flags, run fn(ptr), given ptr) ptr
+  whole = size + __GUARD
+  low = __room(whole)
+  if low < 0: __no_memory()
+  __call3(10, low, __GUARD, 0)
+  let high i64 = low + whole
+  at = high - 304                                # what __change_stack takes from there: registers, then where to go
+  __put_long(pointer(at + 224), address(given))
+  __put_long(pointer(at + 232), address(run))
+  ret __Fiber(at, low, high)
+end
+
+fn __os_SwitchToFiber(p ptr)
+  let to __Fiber = view(p)
+  from = __fiber
+  if from == null: from = __first_fiber
+  __fiber = to
+  if to == __first_fiber: __fiber = null
+  let place ptr = from
+  __change_stack(place, to.at)
+end
+
+fn __os_DeleteFiber(p ptr)
+  let f __Fiber = view(p)
+  if f.low != 0: __call2(11, f.low, f.high - f.low)
+  f.low = 0
+end
+
+# --- files ---
+# Handles of files are their number + 1, so that 0 is none; those of programs are objects.
+fn __file_of(h ptr) i64 = address(h) - 1
+fn __handle(n i64) ptr = pointer(n + 1)
+fn __is_number(h ptr) bool = address(h) > 0 and address(h) < 0x10000000
+
+fn __os_GetStdHandle(n) ptr = __handle(-10 - n)
+fn __os_SetConsoleOutputCP(n) i32 = 1
+
+fn __os_WriteFile(h ptr, p ptr, n, done ptr, unused ptr) i32
+  sent = __write_all(__file_of(h), p, n)
+  store(done, int(sent))
+  ret int(sent == n)
+end
+
+fn __write_all(file i64, p ptr, n i64) i64
+  let at i64 = 0
+  while at < n
+    got = __call3(1, file, address(p) + at, n - at)
+    if got == -4: continue
+    if got <= 0: break
+    at += got
+  end
+  ret at
+end
+
+fn __read_some(file i64, p ptr, n i64) i64
+  while true
+    got = __call3(0, file, address(p), n)
+    if got != -4: ret got
+  end
+  ret 0
+end
+
+# Files give all that is asked for, as on Windows; pipes and the keyboard what is there.
+fn __os_ReadFile(h ptr, p ptr, n, done ptr, unused ptr) i32
+  got = __read_some(__file_of(h), p, n)
+  if got > 0 and got < n
+    let about bytes[144]
+    if __call2(5, __file_of(h), address(about)) == 0 and load(about + 24) & 0xF000 == 0x8000
+      while got < n
+        more = __read_some(__file_of(h), pointer(address(p) + got), n - got)
+        if more <= 0: break
+        got += more
+      end
+    end
+  end
+  store(done, int(got) if got > 0 else 0)
+  ret int(got >= 0)
+end
+
+fn __plain_path(s str) ptr                       # a\b is a/b here
+  let p ptr = str_from(s, len(s))
+  for i in len(s): if p[i] == '\\': p[i] = '/'
+  ret p
+end
+
+fn __path(w ptr) ptr = __plain_path(from_wide(w))
+
+fn __open_file(path ptr, flags i64) i64 = __call3(2, address(path), flags | 0x80000, 0x1B6)    # closed in other programs; rw-rw-rw-
+
+fn __is_folder(file i64) bool
+  let about bytes[144]
+  ret __call2(5, file, address(about)) == 0 and load(about + 24) & 0xF000 == 0x4000
+end
+
+fn __os_CreateFileW(name ptr, access, share, security ptr, mode, flags, template ptr) ptr
+  let how i64 = 0
+  if access & 0x40000000 != 0: how = 2 if access < 0 else 1
+  elif access & 4 != 0: how = 0x401              # only at the end
+  if mode == 1: how = how | 0xC0
+  elif mode == 2: how = how | 0x240
+  elif mode == 4: how = how | 0x40
+  elif mode == 5: how = how | 0x200
+  file = __open_file(__path(name), how)
+  if file < 0: ret null + -1
+  if __is_folder(file)
+    __call1(3, file)
+    ret null + -1
+  end
+  ret __handle(file)
+end
+
+fn __os_GetFileSize(h ptr, high ptr) i32
+  let about bytes[144]
+  if __call2(5, __file_of(h), address(about)) != 0: ret -1
+  if high != null: store(high, load(about + 52))
+  ret load(about + 48)
+end
+
+fn __os_CloseHandle(h ptr) i32
+  if __is_number(h): __call1(3, __file_of(h))
+  elif address(h) > 0: __forget_child(view(h))
+  ret 1
+end
+
+fn read_file(path str) str
+  file = __open_file(__plain_path(path if path != null else ""), 0)
+  if file < 0: ret null
+  if __is_folder(file)
+    __call1(3, file)
+    ret null
+  end
+  let about bytes[144]
+  __call2(5, file, address(about))
+  size = min(max(__long_at(about + 48), i64(0)), i64(2147480000))
+  p = __new_text(int(size))
+  let used i64 = 0
+  while true
+    if used == size                              # those of /proc say 0, and a pipe too
+      let more bytes[4096]
+      got = __read_some(file, more, 4096)
+      if got <= 0: break
+      if used + got > 2147480000: __no_memory()
+      size = min(size * 2 + 4096, i64(2147480000))
+      bigger = __new_text(int(size))
+      __copy_down(bigger, p, used)
+      __copy_down(bigger + int(used), more, got)
+      __free_array(p)
+      p = bigger
+      used += got
+    else
+      got = __read_some(file, p + int(used), size - used)
+      if got <= 0: break
+      used += got
+    end
+  end
+  __call1(3, file)
+  store(p + -8, int(used))
+  p[int(used)] = 0
+  ret p
+end
+
+fn args() str[]
+  let list str[] = new str[0]
+  i = 0
+  while __long_at(__words + i * 8) != 0
+    p = pointer(__long_at(__words + i * 8))
+    push(list, str_from(p, __strlen(p)))
+    i += 1
+  end
+  ret list
+end
+
+fn __variable(name str) str                      # of the environment; "" without it
+  i = 0
+  while __long_at(__environment + i * 8) != 0
+    p = pointer(__long_at(__environment + i * 8))
+    k = 0
+    while k < len(name) and p[k] == name[k]: k += 1
+    if k == len(name) and p[k] == '=': ret str_from(p + k + 1, __strlen(p + k + 1))
+    i += 1
+  end
+  ret ""
+end
+
+# Kind and size of a file: 0 none, 1 file, 2 folder. `about` gets what the kernel knows, 144 bytes.
+fn __look_at(path ptr, about ptr) i32
+  if __call2(4, address(path), address(about)) != 0: ret 0
+  ret 2 if load(about + 24) & 0xF000 == 0x4000 else 1
+end
+
+fn __os_GetFileAttributesW(name ptr) i32
+  let about bytes[144]
+  kind = __look_at(__path(name), about)
+  ret [-1, 128, 16][kind]
+end
+
+fn __windows_time(seconds i64, parts i64) i64 = (seconds + 11644473600) * 10000000 + parts / 100
+
+fn __os_GetFileAttributesExW(name ptr, level, out ptr) i32
+  let about bytes[144]
+  kind = __look_at(__path(name), about)
+  if kind == 0: ret 0
+  store(out, 16 if kind == 2 else 128)
+  __put_long(out + 4, __windows_time(__long_at(about + 104), __long_at(about + 112)))
+  __put_long(out + 12, __windows_time(__long_at(about + 72), __long_at(about + 80)))
+  __put_long(out + 20, __windows_time(__long_at(about + 88), __long_at(about + 96)))
+  store(out + 28, load(about + 52))
+  store(out + 32, load(about + 48))
+  ret 1
+end
+
+struct __Look
+  folder str
+  file i64
+  part ptr
+  at i32
+  size i32
+end
+
+# All of a folder: the name ends with /*
+fn __os_FindFirstFileW(name ptr, out ptr) ptr
+  let p ptr = __path(name)
+  n = __strlen(p)
+  while n > 0 and p[n - 1] != '/': n -= 1
+  folder = str_from(p, n) if n > 0 else "./"
+  file = __open_file(folder, 0x10000)
+  if file < 0: ret null + -1
+  look = __Look(folder, file, alloc(32768), 0, 0)
+  if __os_FindNextFileW(look, out) == 0
+    __call1(3, file)
+    ret null + -1
+  end
+  ret look
+end
+
+fn __os_FindNextFileW(h ptr, out ptr) i32
+  let look __Look = view(h)
+  if look.at >= look.size
+    look.at = 0
+    look.size = int(__call3(217, look.file, address(look.part), 32768))
+    if look.size <= 0: ret 0
+  end
+  let p ptr = look.part + look.at
+  look.at += p[16] | p[17] << 8
+  name = str_from(p + 19, __strlen(p + 19))
+  folder = p[18] == 4
+  if p[18] == 0 or p[18] == 10                   # not told, or a link
+    let about bytes[144]
+    folder = __look_at(look.folder + name, about) == 2
+  end
+  store(out, 16 if folder else 128)
+  w = wide(name)
+  n = 0
+  while n < 518 and (w[n] != 0 or w[n + 1] != 0): n += 2
+  __copy_down(out + 44, w, n)
+  store(out + 44 + n, 0)
+  ret 1
+end
+
+fn __os_FindClose(h ptr) i32
+  let look __Look = view(h)
+  __call1(3, look.file)
+  ret 1
+end
+
+fn __copy_contents(from ptr, to ptr, replace bool) bool
+  let about bytes[144]
+  let other bytes[144]
+  if __look_at(from, about) != 1: ret false
+  kind = __look_at(to, other)
+  if kind == 2 or kind == 1 and (not replace or __long_at(about) == __long_at(other) and __long_at(about + 8) == __long_at(other + 8)): ret false
+  source = __open_file(from, 0)
+  if source < 0: ret false
+  goal = __open_file(to, 0x241)
+  if goal < 0
+    __call1(3, source)
+    ret false
+  end
+  part = alloc(65536)
+  ok = true
+  while ok
+    got = __read_some(source, part, 65536)
+    if got == 0: break
+    ok = got > 0 and __write_all(goal, part, got) == got
+  end
+  if kind == 0: __call2(91, goal, load(about + 24) & 0x1FF)            # a program stays one
+  __call1(3, source)
+  if __call1(3, goal) != 0: ok = false
+  ret ok
+end
+
+fn __os_CopyFileW(from ptr, to ptr, keep) i32 = int(__copy_contents(__path(from), __path(to), keep == 0))
+
+fn __os_MoveFileExW(from_ ptr, to_ ptr, flags) i32
+  from = __path(from_)
+  to = __path(to_)
+  let about bytes[144]
+  if flags & 1 == 0 and __look_at(to, about) != 0: ret 0
+  got = __call2(82, address(from), address(to))
+  if got == -18 and flags & 2 != 0 and __copy_contents(from, to, true): got = __call1(87, address(from))       # another disk
+  ret int(got == 0)
+end
+
+fn __os_DeleteFileW(name ptr) i32 = int(__call1(87, address(__path(name))) == 0)
+fn __os_CreateDirectoryW(name ptr, security ptr) i32 = int(__call2(83, address(__path(name)), 0x1FF) == 0)
+fn __os_RemoveDirectoryW(name ptr) i32 = int(__call1(84, address(__path(name))) == 0)
+
+# --- time ---
+fn __clock(which) i64                            # nanoseconds: 0 since 1970, 1 since the computer was started
+  let t i64[2]
+  __call2(228, which, address(t))
+  ret t[0] * 1000000000 + t[1]
+end
+
+fn __os_GetTickCount() i32 = int(__clock(1) / 1000000)
+fn __os_GetTickCount64() i64 = __clock(1) / 1000000
+
+fn __os_QueryPerformanceCounter(p ptr) i32
+  __put_long(p, __clock(1))
+  ret 1
+end
+
+fn __os_QueryPerformanceFrequency(p ptr) i32
+  __put_long(p, 1000000000)
+  ret 1
+end
+
+fn __os_Sleep(ms)
+  end_ = __clock(1) + i64(max(ms, 0)) * 1000000
+  while __asked != null                          # answers from the network come meanwhile
+    left = end_ - __clock(1)
+    __hear(int((max(left, i64(0)) + 999999) / 1000000))
+    if left <= 0: ret
+  end
+  let t i64[2]
+  left = max(end_ - __clock(1), i64(0))
+  t[0] = left / 1000000000
+  t[1] = left % 1000000000
+  while __call2(35, address(t), address(t)) == -4: continue
+end
+
+fn __os_GetSystemTimeAsFileTime(p ptr)
+  now = __clock(0)
+  __put_long(p, __windows_time(now / 1000000000, now % 1000000000))
+end
+
+fn __os_GetLocalTime(p ptr)
+  now = __clock(0)
+  seconds = now / 1000000000
+  seconds += __zone_at(seconds)
+  days = int(seconds / 86400)
+  left = int(seconds % 86400)
+  let d i32[3]
+  __day(days, d)
+  store(p, d[0] | d[1] << 16)
+  store(p + 4, (days + 4) % 7 | d[2] << 16)
+  store(p + 8, left / 3600 | left / 60 % 60 << 16)
+  store(p + 12, left % 60 | int(now / 1000000 % 1000) << 16)
+end
+
+fn __day(days, out i32[])                        # since 1970: year, month, day
+  z = days + 719468
+  era = z / 146097
+  of_era = z - era * 146097
+  y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+  of_year = of_era - (365 * y + y / 4 - y / 100)
+  m = (5 * of_year + 2) / 153
+  out[2] = of_year - (153 * m + 2) / 5 + 1
+  out[1] = m + 3 if m < 10 else m - 9
+  out[0] = y + era * 400 + int(m >= 10)
+end
+
+fn __days_to(year, month, day) i32
+  y = year - int(month <= 2)
+  era = y / 400
+  of_era = y - era * 400
+  of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+  ret era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+end
+
+global __zone str = null       # the file that tells when clocks are changed here, or a rule as text
+global __zone_is_rule = false
+
+fn __read_zone()
+  name = __variable("TZ")
+  if name != "" and name[0] == ':': name = name[1:]
+  if name == "": __zone = read_file("/etc/localtime")
+  elif name[0] == '/': __zone = read_file(name)
+  else
+    if find(name, "..") < 0: __zone = read_file("/usr/share/zoneinfo/" + name)
+    if __zone == null
+      __zone = name
+      __zone_is_rule = true
+    end
+  end
+  if __zone == null: __zone = ""
+end
+
+fn __big(s str, at) i32 = s[at] << 24 | s[at + 1] << 16 | s[at + 2] << 8 | s[at + 3]
+fn __big_long(s str, at) i64 = i64(__big(s, at)) << 32 | i64(__big(s, at + 4)) & 0xFFFFFFFF
+
+# How many seconds local clocks are ahead of UTC.
+fn __zone_at(t i64) i32
+  if __zone == null: __read_zone()
+  s = __zone
+  if __zone_is_rule: ret __rule(s, t)
+  if len(s) < 88 or find(s, "TZif") != 0: ret 0
+  if s[4] < '2': ret 0
+  first = 44 + __big(s, 32) * 5 + __big(s, 36) * 6 + __big(s, 40) + __big(s, 28) * 8 + __big(s, 24) + __big(s, 20)        # the old part
+  count = __big(s, first + 32)
+  kinds = __big(s, first + 36)
+  times = first + 44
+  ways = times + count * 9
+  rule = ways + kinds * 6 + __big(s, first + 40) + __big(s, first + 28) * 12 + __big(s, first + 24) + __big(s, first + 20) + 1
+  i = count - 1
+  while i >= 0 and __big_long(s, times + i * 8) > t: i -= 1
+  if i == count - 1 and rule < len(s) - 1: ret __rule(s[rule:len(s) - 1], t)
+  ret __big(s, ways + (s[times + count * 8 + i] if i >= 0 else 0) * 6)
+end
+
+global __rule_at = 0
+
+fn __rule_name(s str)
+  if __rule_at < len(s) and s[__rule_at] == '<'
+    while __rule_at < len(s) and s[__rule_at] != '>': __rule_at += 1
+    __rule_at += 1
+  else
+    while __rule_at < len(s) and (s[__rule_at] >= 'A' and s[__rule_at] <= 'Z' or s[__rule_at] >= 'a' and s[__rule_at] <= 'z'): __rule_at += 1
+  end
+end
+
+fn __rule_number(s str) i32
+  n = 0
+  while __rule_at < len(s) and s[__rule_at] >= '0' and s[__rule_at] <= '9'
+    n = n * 10 + s[__rule_at] - '0'
+    __rule_at += 1
+  end
+  ret n
+end
+
+fn __rule_time(s str) i32                        # [-]hours[:minutes[:seconds]]
+  sign = 1
+  if __rule_at < len(s) and (s[__rule_at] == '-' or s[__rule_at] == '+')
+    if s[__rule_at] == '-': sign = -1
+    __rule_at += 1
+  end
+  n = __rule_number(s) * 3600
+  each = 60
+  while __rule_at < len(s) and s[__rule_at] == ':' and each > 0
+    __rule_at += 1
+    n += __rule_number(s) * each
+    each = each / 60
+  end
+  ret sign * n
+end
+
+fn __rule_day(s str, year) i64                   # ,M3.5.0/2 as seconds since 1970, by the local clock
+  __rule_at += 1
+  days = __days_to(year, 1, 1)
+  if __rule_at < len(s) and s[__rule_at] == 'M'
+    __rule_at += 1
+    month = __rule_number(s)
+    __rule_at += 1
+    week = __rule_number(s)
+    __rule_at += 1
+    weekday = __rule_number(s)
+    first = __days_to(year, month, 1)
+    days = first + (weekday - (first + 4) % 7 + 7) % 7 + (week - 1) * 7
+    next = __days_to(year + int(month == 12), month % 12 + 1, 1)
+    if days >= next: days -= 7
+  elif __rule_at < len(s) and s[__rule_at] == 'J'
+    __rule_at += 1
+    n = __rule_number(s)
+    days += n - 1
+    if n > 59 and __days_to(year, 3, 1) - __days_to(year, 2, 1) == 29: days += 1
+  else: days += __rule_number(s)
+  time = 7200
+  if __rule_at < len(s) and s[__rule_at] == '/'
+    __rule_at += 1
+    time = __rule_time(s)
+  end
+  ret i64(days) * 86400 + time
+end
+
+fn __rule(s str, t i64) i32                      # such as CET-1CEST,M3.5.0,M10.5.0/3
+  __rule_at = 0
+  __rule_name(s)
+  usual = -__rule_time(s)
+  if __rule_at >= len(s): ret usual
+  __rule_name(s)
+  summer = usual + 3600
+  if __rule_at < len(s) and s[__rule_at] != ',': summer = -__rule_time(s)
+  if __rule_at >= len(s): ret usual
+  let d i32[3]
+  __day(int((t + usual) / 86400), d)
+  from = __rule_day(s, d[0]) - usual
+  until = __rule_day(s, d[0]) - summer
+  on = t >= from and t < until if from < until else t >= from or t < until
+  ret summer if on else usual
+end
+
+# --- other programs ---
+struct __Child
+  next __Child
+  pid i64
+  done bool
+  code i32
+end
+
+global __children __Child = null
+
+fn __forget_child(c __Child)
+  __look_after(c, true)
+  if __children == c: __children = c.next
+  else
+    at = __children
+    while at != null
+      if at.next == c: at.next = c.next
+      at = at.next
+    end
+  end
+end
+
+fn __look_after(c __Child, hurry bool)           # did it end?
+  if c.done: ret
+  let status = 0
+  let way i64 = 1 if hurry else 0
+  got = __call4(61, c.pid, address(addr(status)), way, 0)
+  while got == -4: got = __call4(61, c.pid, address(addr(status)), way, 0)
+  if got == 0: ret
+  c.done = true
+  c.code = status >> 8 & 255
+  if status & 127 != 0: c.code = 128 + (status & 127)
+end
+
+fn __os_CreatePipe(from ptr, to ptr, security ptr, size) i32
+  let two i32[2]
+  if __call2(293, address(two), 0x80000) != 0: ret 0
+  __put_long(from, two[0] + 1)
+  __put_long(to, two[1] + 1)
+  ret 1
+end
+
+fn __os_SetHandleInformation(h ptr, mask, flags) i32 = 1
+
+# Words as Windows programs split their command line: "a b" is one, \" a quote.
+fn __split_command(line str) str[]
+  list = new str[0]
+  i = 0
+  n = len(line)
+  while true
+    while i < n and (line[i] == ' ' or line[i] == '\t'): i += 1
+    if i >= n: break
+    let word ptr = __new_text(n)
+    size = 0
+    quoted = false
+    while i < n and (quoted or line[i] != ' ' and line[i] != '\t')
+      j = i
+      while j < n and line[j] == '\\': j += 1
+      if j < n and line[j] == '"' and j > i
+        for k in (j - i) / 2
+          word[size] = '\\'
+          size += 1
+        end
+        if (j - i) % 2 == 1
+          word[size] = '"'
+          size += 1
+          j += 1
+        end
+        i = j
+      elif line[i] == '"'
+        quoted = not quoted
+        i += 1
+      else
+        word[size] = line[i]
+        size += 1
+        i += 1
+      end
+    end
+    push(list, str_from(word, size))
+  end
+  ret list
+end
+
+fn __find_program(name str) str                  # "" if there is none
+  if name == "": ret ""
+  if find(name, "/") >= 0: ret name
+  places = __variable("PATH")
+  if places == "": places = "/usr/local/bin:/usr/bin:/bin"
+  for place in split(places, ":")
+    path = (place if place != "" else ".") + "/" + name
+    let about bytes[144]
+    if __look_at(path, about) == 1 and __call2(21, address(path), 1) == 0: ret path
+  end
+  ret ""
+end
+
+fn __addresses(words str[]) ptr
+  p = alloc((len(words) + 1) * 8)
+  for i in len(words): __put_long(p + i * 8, address(words[i]))
+  ret p
+end
+
+# Starts a program with these as its input, output and errors. Returns its number, or 0.
+fn __launch(path str, words str[], in_ i64, out i64, errors i64) i64
+  let two i32[2]
+  if path == "" or __call2(293, address(two), 0x80000) != 0: ret 0
+  list = __addresses(words)
+  pid = __call0(57)
+  if pid == 0
+    if in_ < 0: in_ = __call3(2, address("/dev/null"), 0, 0)
+    __call2(33, in_, 0)
+    __call2(33, out, 1)
+    __call2(33, errors, 2)
+    __call3(59, address(path), address(list), address(__environment))
+    __call3(1, two[1], address(list), 1)         # still here: it could not be started
+    __call1(231, 127)
+  end
+  __call1(3, two[1])
+  let word bytes[4]
+  failed = pid < 0
+  if not failed: failed = __read_some(two[0], word, 1) > 0
+  __call1(3, two[0])
+  if failed
+    if pid > 0: __call4(61, pid, 0, 0, 0)
+    ret 0
+  end
+  ret pid
+end
+
+fn __os_CreateProcessW(program ptr, command ptr, a ptr, b ptr, inherit, flags, environment ptr, folder ptr, start i64[], made i64[]) i32
+  words = __split_command(from_wide(command))
+  if len(words) == 0: ret 0
+  let errors i64 = start[12] - 1
+  pid = __launch(__find_program(words[0]), words, start[10] - 1, start[11] - 1, errors)
+  if pid <= 0: ret 0
+  __children = __Child(__children, pid, false, 0)
+  let c ptr = __children
+  made[0] = address(c)
+  made[1] = 0
+  made[2] = pid
+  ret 1
+end
+
+fn __os_WaitForSingleObject(h ptr, ms) i32
+  let c __Child = view(h)
+  if ms < 0: __look_after(c, false)
+  end_ = __clock(1) + i64(ms) * 1000000
+  while true
+    __look_after(c, true)
+    if c.done: ret 0
+    if __clock(1) >= end_: ret 258
+    __os_Sleep(1)
+  end
+  ret 258
+end
+
+fn __os_GetExitCodeProcess(h ptr, code ptr) i32
+  let c __Child = view(h)
+  __look_after(c, true)
+  store(code, c.code if c.done else 259)
+  ret 1
+end
+
+fn __os_TerminateProcess(h ptr, code) i32
+  let c __Child = view(h)
+  if not c.done: __call2(62, c.pid, 9)
+  ret 1
+end
+
+fn __poll_one(file i64, what, ms) i32            # 1 can be read, 4 written, 8 error, 16 the other side is gone; 0: not in this time
+  let about i32[2]
+  about[0] = int(file)
+  about[1] = what
+  got = __call3(7, address(about), 1, ms)
+  while got == -4: got = __call3(7, address(about), 1, ms)
+  ret about[1] >> 16 if got > 0 else 0
+end
+
+fn __os_PeekNamedPipe(h ptr, p ptr, n, got ptr, there ptr, left ptr) i32
+  let count = 0
+  __call3(16, __file_of(h), 0x541B, address(addr(count)))
+  if count == 0 and __poll_one(__file_of(h), 1, 0) & 1 == 0 and __poll_one(__file_of(h), 1, 0) != 0: ret 0
+  if there != null: store(there, count)
+  ret 1
+end
+
+# --- network ---
+fn __os_WSAStartup(version, about ptr) i32 = 0
+fn __os_socket(family, kind, protocol) i64 = __call3(41, 10 if family == 23 else family, kind | 0x80000, protocol)
+
+fn __os_setsockopt(s i64, level, name, value ptr, size) i32
+  let v i64[2]
+  let p ptr = value
+  n = name
+  let how i64 = level
+  let many i64 = size
+  if level == 0xFFFF
+    how = 1
+    if name == 0x1005 or name == 0x1006          # milliseconds
+      n = 21 if name == 0x1005 else 20
+      v[0] = load(value) / 1000
+      v[1] = load(value) % 1000 * 1000
+      p = addr(v)
+      many = 16
+    elif name == -5 or name == 4: n = 2          # also right after another program had the port; two at once are refused anyway
+    elif name == 8: n = 9
+    elif name == 0x20: n = 6
+  end
+  ret int(__kernel(54, s, how, n, address(p), many, 0))
+end
+
+fn __os_bind(s i64, address_ ptr, size) i32 = int(__call3(49, s, address(address_), size))
+fn __os_listen(s i64, waiting) i32 = int(__call2(50, s, waiting))
+fn __os_connect(s i64, address_ ptr, size) i32 = int(__call3(42, s, address(address_), size))
+fn __os_getsockname(s i64, address_ ptr, size ptr) i32 = int(__call3(51, s, address(address_), address(size)))
+
+fn __os_accept(s i64, address_ ptr, size ptr) i64
+  got = __call4(288, s, address(address_), address(size), 0x80000)
+  if got == -24 or got == -23: __os_Sleep(20)    # too many open files: wait for some to be closed
+  ret got if got >= 0 else -1
+end
+
+fn __os_recv(s i64, p ptr, n, flags) i32
+  got = __kernel(45, s, address(p), n, flags, 0, 0)
+  while got == -4: got = __kernel(45, s, address(p), n, flags, 0, 0)
+  ret int(got) if got >= 0 else -1
+end
+
+fn __os_send(s i64, p ptr, n, flags) i32
+  got = __kernel(44, s, address(p), n, flags | 0x4000, 0, 0)           # no signal if nobody listens any more
+  while got == -4: got = __kernel(44, s, address(p), n, flags | 0x4000, 0, 0)
+  ret int(got) if got >= 0 else -1
+end
+
+fn __os_shutdown(s i64, how) i32 = int(__call2(48, s, how))
+fn __os_closesocket(s i64) i32 = int(__call1(3, s))
+
+fn __os_gethostname(p ptr, size) i32
+  name = read_file("/proc/sys/kernel/hostname")
+  if name == null: name = "linux"
+  name = split(name, "\n")[0]
+  n = min(len(name), size - 1)
+  __copy_down(p, name, n)
+  p[n] = 0
+  ret 0
+end
+
+# --- names of computers ---
+# An address is 4 or 16 bytes. Asks /etc/hosts first and then the servers of /etc/resolv.conf, as programs on Linux do.
+fn __addresses_of(host str) str[]
+  found = new str[0]
+  if find(host, ":") >= 0
+    six = __six_numbers(host)
+    if six != "": push(found, six)
+    ret found
+  end
+  four = __four_numbers(host)
+  if four != ""
+    push(found, four)
+    ret found
+  end
+  name = __small(host)
+  if len(name) > 1 and name[len(name) - 1] == '.': name = name[:len(name) - 1]
+  hosts = read_file("/etc/hosts")
+  if hosts != null
+    for line in split(hosts, "\n")
+      words = __words_of(split(line, "#")[0])
+      for i in 1..len(words)
+        if __small(words[i]) == name
+          one = __four_numbers(words[0])
+          if one == "": one = __six_numbers(words[0])
+          if one != "": push(found, one)
+        end
+      end
+    end
+  end
+  if len(found) > 0: ret found
+  if name == "localhost"
+    push(found, "\x7F\0\0\x01")
+    ret found
+  end
+  servers = new str[0]
+  search = new str[0]
+  dots = 1
+  settings = read_file("/etc/resolv.conf")
+  if settings != null
+    for line in split(settings, "\n")
+      words = __words_of(split(split(line, "#")[0], ";")[0])
+      if len(words) < 2: continue
+      if words[0] == "nameserver"
+        one = __four_numbers(words[1])
+        if one == "": one = __six_numbers(words[1])
+        if one != "": push(servers, one)
+      elif words[0] == "search" or words[0] == "domain": search = words[1:]
+      elif words[0] == "options"
+        for w in words: if find(w, "ndots:") == 0: dots = int(w[6:])
+      end
+    end
+  end
+  if len(servers) == 0: push(servers, "\x7F\0\0\x01")
+  names = new str[0]
+  many = len(split(name, ".")) - 1 >= dots
+  if many: push(names, name)
+  for s in search: if s != ".": push(names, name + "." + s)
+  if not many: push(names, name)
+  for n in names
+    for kind in [1, 28]
+      found = __ask_name(servers, n, kind)
+      if len(found) > 0: ret found
+    end
+  end
+  ret found
+end
+
+fn __small(s str) str
+  let p ptr = str_from(s, len(s))
+  for i in len(s): if p[i] >= 'A' and p[i] <= 'Z': p[i] = p[i] + 32
+  ret __text(p)
+end
+
+fn __words_of(line str) str[]
+  list = new str[0]
+  i = 0
+  while i < len(line)
+    while i < len(line) and line[i] <= ' ': i += 1
+    from = i
+    while i < len(line) and line[i] > ' ': i += 1
+    if i > from: push(list, line[from:i])
+  end
+  ret list
+end
+
+fn __four_numbers(s str) str                     # "10.0.0.1", or ""
+  parts = split(s, ".")
+  if len(parts) != 4: ret ""
+  let b bytes[4]
+  for i in 4
+    if len(parts[i]) == 0 or len(parts[i]) > 3: ret ""
+    for c in parts[i]: if c < '0' or c > '9': ret ""
+    if int(parts[i]) > 255: ret ""
+    b[i] = int(parts[i])
+  end
+  ret str_from(b, 4)
+end
+
+fn __six_numbers(s_ str) str                     # "fe80::1", or ""
+  s = split(s_, "%")[0]
+  let b bytes[16]
+  halves = split(s, "::")
+  if len(halves) > 2 or find(s, ":") < 0: ret ""
+  for i in 16: b[i] = 0
+  for half, text in halves
+    if text == "": continue
+    parts = split(text, ":")
+    if len(parts) > 8: ret ""
+    at = 0 if half == 0 else 16 - len(parts) * 2
+    for part in parts
+      if len(part) == 0 or len(part) > 4: ret ""
+      v = 0
+      for c in __small(part)
+        if c >= '0' and c <= '9': v = v * 16 + c - '0'
+        elif c >= 'a' and c <= 'f': v = v * 16 + c - 'a' + 10
+        else: ret ""
+      end
+      b[at] = v >> 8
+      b[at + 1] = v
+      at += 2
+    end
+    if len(halves) == 1 and len(parts) != 8: ret ""
+  end
+  ret str_from(b, 16)
+end
+
+fn __place(number str, port, out ptr) i32        # what the kernel calls an address: fills 28 bytes, returns how many count
+  for i in 28: out[i] = 0
+  out[0] = 2 if len(number) == 4 else 10
+  out[2] = port >> 8
+  out[3] = port
+  __copy_down(out + (4 if len(number) == 4 else 8), number, len(number))
+  ret 16 if len(number) == 4 else 28
+end
+
+fn __ask_name(servers str[], name str, kind) str[]           # an array grows in one function only here: the library does not look where it went
+  found = new str[0]
+  let question bytes[512]
+  if len(name) > 250: ret found
+  for i in 512: question[i] = 0
+  __call3(318, address(question), 2, 0)
+  question[2] = 1                                # please ask others too
+  question[5] = 1
+  at = 12
+  for part in split(name, ".")
+    if len(part) == 0 or len(part) > 63: ret found
+    question[at] = len(part)
+    __copy_down(question + at + 1, part, len(part))
+    at += len(part) + 1
+  end
+  question[at + 2] = kind
+  question[at + 4] = 1
+  size = at + 5
+  answer = alloc(4096)
+  for turn in 2
+    for server in servers
+      let place bytes[28]
+      long = __place(server, 53, place)
+      s = __call3(41, place[0], 0x80002, 0)
+      if s < 0: continue
+      n = 0
+      if __call3(42, s, address(place), long) == 0
+        __call3(1, s, address(question), size)
+        if __poll_one(s, 1, 3000) & 1 != 0: n = int(__read_some(s, answer, 4096))
+      end
+      __call1(3, s)
+      if n < 12 or answer[0] != question[0] or answer[1] != question[1] or answer[2] & 0x80 == 0: continue
+      if answer[3] & 15 == 3: ret found          # there is no such name
+      if answer[3] & 15 != 0: continue
+      p = 12
+      for i in answer[4] << 8 | answer[5]: p = __after_name(answer, p, n) + 4
+      for i in answer[6] << 8 | answer[7]
+        p = __after_name(answer, p, n)
+        if p + 10 > n: break
+        type = answer[p] << 8 | answer[p + 1]
+        many = answer[p + 8] << 8 | answer[p + 9]
+        p += 10
+        if p + many > n: break
+        if type == kind and many == (4 if kind == 1 else 16): push(found, str_from(answer + p, many))
+        p += many
+      end
+      ret found
+    end
+  end
+  ret found
+end
+
+fn __after_name(p ptr, from, n) i32
+  at = from
+  while at < n
+    if p[at] == 0: ret at + 1
+    if p[at] & 0xC0 == 0xC0: ret at + 2
+    at += p[at] + 1
+  end
+  ret n
+end
+
+fn __dial(host str, port) i64                    # a connection, or -1
+  for number in __addresses_of(host)
+    let place bytes[28]
+    size = __place(number, port, place)
+    s = __call3(41, place[0], 0x80801, 0)        # does not wait for now
+    if s < 0: continue
+    got = __call3(42, s, address(place), size)
+    if got == -115
+      if __poll_one(s, 4, 10000) != 0
+        let error = 0
+        let many = 4
+        __kernel(55, s, 1, 4, address(addr(error)), address(addr(many)), 0)
+        got = error
+      end
+    end
+    if got == 0
+      __call3(72, s, 4, 2)                       # waits again, but not for ever
+      let v i64[2]
+      v[0] = 30
+      v[1] = 0
+      __kernel(54, s, 1, 20, address(v), 16, 0)
+      __kernel(54, s, 1, 21, address(v), 16, 0)
+      ret s
+    end
+    __call1(3, s)
+  end
+  ret -1
+end
+
+# --- HTTP, by the names of winhttp.dll ---
+# A request runs in a copy of this program, which writes the answer into a pipe: first the body, at the end 3 digits with its status.
+# So several can be under way, and a name that nobody answers for holds nothing up. That copy turns into curl for https.
+struct __Web
+  above __Web                  # of a request: its connection; of that: the session
+  together bool                # the answer is told to `tell`
+  tell fn(ptr, ptr, i32, ptr, i32)
+  host str
+  port i32
+  secure bool
+  method str
+  path str
+  headers str
+  state ptr
+  next __Web                   # in __asked
+  pipe i64
+  pid i64
+  data ptr
+  size i32
+  room i32
+  at i32
+  status i32
+end
+
+global __asked __Web = null    # requests whose answers are awaited
+
+fn __web(above __Web) __Web
+  w = new __Web
+  w.above = above
+  w.pipe = -1
+  ret w
+end
+
+fn __os_WinHttpOpen(name ptr, kind, a ptr, b ptr, flags) ptr
+  w = __web(null)
+  w.together = flags & 0x10000000 != 0
+  ret w
+end
+
+fn __os_WinHttpSetTimeouts(h ptr, a, b, c, d) i32 = 1
+
+fn __os_WinHttpSetStatusCallback(h ptr, tell fn(ptr, ptr, i32, ptr, i32), flags, more i64) ptr
+  let w __Web = view(h)
+  w.tell = tell
+  ret null
+end
+
+fn __os_WinHttpConnect(h ptr, host ptr, port, flags) ptr
+  w = __web(view(h))
+  w.host = from_wide(host)
+  w.port = port
+  ret w
+end
+
+fn __os_WinHttpOpenRequest(h ptr, method ptr, path ptr, version ptr, from ptr, types ptr, flags) ptr
+  let c __Web = view(h)
+  w = __web(c)
+  w.host = c.host
+  w.port = c.port
+  w.method = from_wide(method)
+  w.path = __safe_path(from_wide(path))
+  w.secure = flags & 0x800000 != 0
+  w.together = c.above.together
+  w.tell = c.above.tell
+  ret w
+end
+
+fn __safe_path(s str) str                        # spaces and letters beyond ASCII as %20
+  let p ptr = __new_text(len(s) * 3)
+  n = 0
+  for c in s
+    if c <= 32 or c >= 127
+      p[n] = '%'
+      p[n + 1] = "0123456789ABCDEF"[c >> 4]
+      p[n + 2] = "0123456789ABCDEF"[c & 15]
+      n += 3
+    else
+      p[n] = c
+      n += 1
+    end
+  end
+  ret str_from(p, n)
+end
+
+fn __os_WinHttpSendRequest(h ptr, headers ptr, size, body ptr, have, total, state ptr) i32
+  let w __Web = view(h)
+  w.headers = from_wide(headers) if headers != null else ""
+  w.state = state
+  let two i32[2]
+  if __call2(293, address(two), 0x80000) != 0: ret 0
+  text = str_from(body, have) if body != null and have > 0 else ""
+  w.pid = __call0(57)
+  if w.pid == 0
+    __call1(3, two[0])
+    __call1(231, 0 if __fetch(w, text, two[1]) else 1)
+  end
+  __call1(3, two[1])
+  w.pipe = two[0]
+  if w.pid < 0
+    __call1(3, w.pipe)
+    w.pipe = -1
+    ret 0
+  end
+  w.room = 65536
+  w.data = pixels(w.room)
+  if w.together
+    w.next = __asked
+    __asked = w
+    ret 1
+  end
+  while __take_part(w): continue
+  ret int(w.status > 0)
+end
+
+# Reads what is there. False at the end; then the status is known, 0 if something went wrong.
+fn __take_part(w __Web) bool
+  if w.room - w.size < 32768
+    if w.room > 1000000000: __no_memory()
+    bigger = pixels(w.room * 2)
+    __copy_down(bigger, w.data, w.size)
+    __free(w.data)
+    w.data = bigger
+    w.room = w.room * 2
+  end
+  got = __read_some(w.pipe, w.data + w.size, w.room - w.size)
+  if got > 0
+    w.size += int(got)
+    ret true
+  end
+  __call1(3, w.pipe)
+  w.pipe = -1
+  let result = 0
+  __call4(61, w.pid, address(addr(result)), 0, 0)
+  w.pid = 0
+  if result == 0 and w.size >= 3
+    w.size -= 3
+    for i in 3: w.status = w.status * 10 + w.data[w.size + i] - '0'
+  end
+  ret false
+end
+
+# For those that are told: waits at most so long for the first answers and passes them on.
+fn __hear(ms)
+  count = 0
+  w = __asked
+  while w != null
+    count += 1
+    w = w.next
+  end
+  let list ptr = alloc(count * 8 + 8)
+  w = __asked
+  for i in count
+    store(list + i * 8, int(w.pipe))
+    store(list + i * 8 + 4, 1)
+    w = w.next
+  end
+  if __call3(7, address(list), count, ms) <= 0: ret
+  w = __asked
+  for i in count
+    next = w.next
+    if load(list + i * 8 + 4) >> 16 != 0
+      if not __take_part(w)
+        __not_asked(w)
+        __tell(w, 0x400000 if w.status > 0 else 0x200000, 0)
+      end
+    end
+    w = next
+  end
+end
+
+fn __not_asked(w __Web)
+  if __asked == w: __asked = w.next
+  else
+    at = __asked
+    while at != null
+      if at.next == w: at.next = w.next
+      at = at.next
+    end
+  end
+end
+
+fn __tell(w __Web, what, size)
+  f = w.tell
+  if f != null: f(w, w.state, what, null, size)
+end
+
+fn __os_WinHttpReceiveResponse(h ptr, unused ptr) i32
+  let w __Web = view(h)
+  if w.together: __tell(w, 0x20000, 0)
+  ret int(w.status > 0)
+end
+
+fn __os_WinHttpQueryHeaders(h ptr, what, name ptr, out ptr, size ptr, index ptr) i32
+  let w __Web = view(h)
+  store(out, w.status)
+  ret 1
+end
+
+fn __os_WinHttpReadData(h ptr, p ptr, size, got ptr) i32
+  let w __Web = view(h)
+  n = min(size, w.size - w.at)
+  __copy_down(p, w.data + w.at, n)
+  w.at += n
+  if got != null: store(got, n)
+  if w.together: __tell(w, 0x80000, n)
+  ret 1
+end
+
+fn __os_WinHttpCloseHandle(h ptr) i32
+  if h == null: ret 1
+  let w __Web = view(h)
+  if w.method == null: ret 1
+  if w.pipe >= 0
+    __not_asked(w)
+    __call1(3, w.pipe)
+    w.pipe = -1
+    __call2(62, w.pid, 9)
+    __call4(61, w.pid, 0, 0, 0)
+  end
+  if w.together: __tell(w, 0x800, 0)
+  w.method = null
+  ret 1
+end
+
+# What the copy does: the whole request, also where the server sends it on to. Returns false if it broke off.
+struct __Line
+  file i64
+  data ptr
+  at i32
+  end_ i32
+end
+
+fn __more(c __Line) bool
+  if c.at < c.end_: ret true
+  c.at = 0
+  c.end_ = int(__read_some(c.file, c.data, 65536))
+  ret c.end_ > 0
+end
+
+fn __line_of(c __Line) str                       # null if it broke off
+  let b bytes[16384]
+  n = 0
+  while __more(c)
+    x = c.data[c.at]
+    c.at += 1
+    if x == '\n'
+      if n > 0 and b[n - 1] == '\r': n -= 1
+      ret str_from(b, n)
+    end
+    if n == 16384: ret null
+    b[n] = x
+    n += 1
+  end
+  ret null
+end
+
+fn __pass(c __Line, size i64, out i64) bool      # so many bytes; -1: to the end
+  left = size
+  while left != 0
+    if not __more(c): ret size < 0 and c.end_ == 0
+    let n i64 = c.end_ - c.at
+    if size >= 0: n = min(n, left)
+    if out >= 0 and __write_all(out, c.data + c.at, n) != n: ret false
+    c.at += int(n)
+    if size >= 0: left -= n
+  end
+  ret true
+end
+
+fn __pass_chunks(c __Line, out i64) bool
+  while true
+    line = __line_of(c)
+    if line == null: ret false
+    let size i64 = 0
+    digits = 0
+    for x in __small(line)
+      if x >= '0' and x <= '9': size = size * 16 + x - '0'
+      elif x >= 'a' and x <= 'f': size = size * 16 + x - 'a' + 10
+      else: break
+      digits += 1
+      if digits > 12: ret false
+    end
+    if digits == 0: ret false
+    if size == 0
+      while true
+        line = __line_of(c)
+        if line == null: ret false
+        if line == "": ret true
+      end
+    end
+    if not __pass(c, size, out): ret false
+    line = __line_of(c)
+    if line == null: ret false
+  end
+  ret false
+end
+
+fn __fetch(w __Web, body_ str, out i64) bool
+  body = body_
+  method = w.method
+  headers = w.headers
+  for turn in 11
+    if w.secure: ret __fetch_with_curl(w, method, headers, body, out)
+    s = __dial(w.host, w.port)
+    if s < 0: ret false
+    host = "[" + w.host + "]" if find(w.host, ":") >= 0 else w.host
+    if w.port != 80: host = host + ":" + str(w.port)
+    text = method + " " + w.path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: http-client\r\nAccept-Encoding: identity\r\nConnection: close\r\n"
+    for line in split(headers, "\r\n"): if line != "": text = text + line + "\r\n"
+    if body != "" or method != "GET" and method != "HEAD": text = text + "Content-Length: " + str(len(body)) + "\r\n"
+    text = text + "\r\n" + body
+    at = 0
+    let p ptr = text
+    while at < len(text)
+      n = __os_send(s, p + at, len(text) - at, 0)
+      if n <= 0: break                           # it may have answered already
+      at += n
+    end
+    c = __Line(s, alloc(65536), 0, 0)
+    status = 100
+    let size i64 = -1
+    chunks = false
+    to = ""
+    while status < 200
+      line = __line_of(c)
+      if line == null: ret false
+      if find(line, "HTTP/1.") != 0 or len(line) < 12: ret false
+      status = int(line[9:12])
+      if status < 100: ret false
+      while true
+        line = __line_of(c)
+        if line == null: ret false
+        if line == "": break
+        colon = find(line, ":")
+        if colon < 1: continue
+        name = __small(line[:colon])
+        words = __words_of(line[colon + 1:])
+        value = words[0] if len(words) > 0 else ""
+        if name == "content-length"
+          size = ___atoi64(value)
+          if size < 0: ret false
+        elif name == "transfer-encoding": chunks = find(__small(line), "chunked") >= 0
+        elif name == "location": to = value
+      end
+    end
+    if to != "" and (status >= 301 and status <= 303 or status == 307 or status == 308)
+      __call1(3, s)
+      before = w.host
+      if not __go_to(w, to): ret false
+      if before != w.host: headers = __without_secrets(headers)
+      if status == 303 and method != "HEAD" or status < 303 and method == "POST"
+        method = "GET"
+        body = ""
+      end
+      continue
+    end
+    ok = true
+    if method == "HEAD" or status == 204 or status == 304: ok = true
+    elif chunks: ok = __pass_chunks(c, out)
+    else: ok = __pass(c, size, out)
+    if not ok: ret false
+    ret __write_all(out, str(status), 3) == 3
+  end
+  ret false
+end
+
+fn __without_secrets(headers str) str            # they were for the other computer
+  text = ""
+  for line in split(headers, "\r\n")
+    name = __small(split(line, ":")[0])
+    if name != "authorization" and name != "cookie" and name != "": text = text + line + "\r\n"
+  end
+  ret text
+end
+
+fn __go_to(w __Web, to_ str) bool
+  to = split(to_, "#")[0]
+  if find(to, "//") == 0: to = ("https:" if w.secure else "http:") + to
+  secure = find(__small(to), "https://") == 0
+  if not secure and find(__small(to), "http://") != 0
+    if find(to, ":") >= 0 and find(to, ":") < max(find(to, "/"), 0): ret false
+    if to == "" or to[0] == '?': to = split(w.path, "?")[0] + to
+    elif to[0] != '/'
+      stop = len(split(w.path, "?")[0])
+      while stop > 0 and w.path[stop - 1] != '/': stop -= 1
+      to = w.path[:stop] + to
+    end
+    w.path = __safe_path(to)
+    ret true
+  end
+  rest = to[8 if secure else 7:]
+  stop = 0
+  while stop < len(rest) and rest[stop] != '/' and rest[stop] != '?': stop += 1
+  w.secure = secure
+  w.port = 443 if secure else 80
+  w.host = rest[:stop]
+  if find(w.host, "@") >= 0: ret false
+  w.path = __safe_path(rest[stop:])
+  if w.path == "" or w.path[0] != '/': w.path = "/" + w.path
+  if w.host != "" and w.host[0] == '['
+    parts = split(w.host[1:], "]")
+    w.host = parts[0]
+    if len(parts) > 1 and len(parts[1]) > 1: w.port = int(parts[1][1:])
+  else
+    parts = split(w.host, ":")
+    w.host = parts[0]
+    if len(parts) > 1: w.port = int(parts[1])
+  end
+  ret w.host != ""
+end
+
+fn __setting(name str, value str) str            # a line of a file of settings for curl
+  let p ptr = __new_text(len(value) * 2)
+  n = 0
+  for c in value
+    if c == '"' or c == '\\'
+      p[n] = '\\'
+      n += 1
+    end
+    p[n] = c
+    n += 1
+  end
+  ret name + " = \"" + str_from(p, n) + "\"\n"
+end
+
+fn __hidden_file(text str, number i64)           # only in memory, and under this number in the next program
+  file = __call2(319, address("ail"), 0)
+  __write_all(file, text, len(text))
+  __call3(8, file, 0, 0)
+  __call2(33, file, number)
+end
+
+fn __curl_settings(url str, method str, headers str, body str) str
+  text = __setting("url", url) + "silent\nlocation\ngloboff\nmax-redirs = 10\nconnect-timeout = 10\nspeed-limit = 1\nspeed-time = 30\n"
+  text = text + "proto = \"=https\"\nproto-redir = \"=https\"\nuser-agent = \"http-client\"\nheader = \"Expect:\"\nwrite-out = \"%{http_code}\"\n"
+  typed = false
+  for line in split(headers, "\r\n")
+    if line != "": text = text + __setting("header", line)
+    if find(__small(line), "content-type:") == 0: typed = true
+  end
+  if body != "" or method == "POST"
+    if not typed: text = text + "header = \"Content-Type:\"\n"
+    text = text + "data-binary = \"@/dev/fd/3\"\n"
+  end
+  if method == "HEAD": text = text + "head\noutput = \"/dev/null\"\n"
+  elif method != "POST" and (method != "GET" or body != ""): text = text + __setting("request", method)
+  ret text
+end
+
+fn __fetch_with_curl(w __Web, method str, headers str, body str, out i64) bool
+  curl = __find_program("curl")
+  if curl == ""
+    __say("https needs the program curl, which is not installed here\n")
+    ret false
+  end
+  host = "[" + w.host + "]" if find(w.host, ":") >= 0 else w.host
+  text = __curl_settings("https://" + host + ":" + str(w.port) + w.path, method, headers, body)
+  __call2(33, out, 1)                            # first, as its number may be 3
+  __hidden_file(body, 3)
+  __hidden_file(text, 0)
+  let empty i64 = __call3(2, address("/dev/null"), 1, 0)
+  __call2(33, empty, 2)
+  __call3(59, address(curl), address(__addresses(["curl", "-q", "-K", "-"])), address(__environment))
+  ret false
+end
+
+# --- encryption, by the names of bcrypt.dll ---
+global __sha_numbers = [1116352408, 1899447441, -1245643825, -373957723, 961987163, 1508970993, -1841331548, -1424204075, -670586216, 310598401, 607225278, 1426881987, 1925078388, -2132889090, -1680079193, -1046744716, -459576895, -272742522, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, -1740746414, -1473132947, -1341970488, -1084653625, -958395405, -710438585, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, -2117940946, -1838011259, -1564481375, -1474664885, -1035236496, -949202525, -778901479, -694614492, -200395387, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, -2067236844, -1933114872, -1866530822, -1538233109, -1090935817, -965641998]
+global __sha_first = [1779033703, -1150833019, 1013904242, -1521486534, 1359893119, -1694144372, 528734635, 1541459225]
+
+fn __os_BCryptGenRandom(h ptr, p ptr, n, flags) i32
+  at = 0
+  while at < n
+    got = __call3(318, address(p) + at, n - at, 0)
+    if got == -4: continue
+    if got <= 0: ret -1
+    at += int(got)
+  end
+  ret 0
+end
+
+struct __Sha
+  state ptr                    # 32 bytes
+  block ptr                    # 64
+  used i32
+  total i64
+end
+
+fn __new_sha() __Sha
+  s = __Sha(pixels(32), pixels(64), 0, 0)
+  for i in 8: store(s.state + i * 4, __sha_first[i])
+  ret s
+end
+
+fn __sha_add(s __Sha, p ptr, n)
+  at = 0
+  s.total += n
+  while at < n
+    many = min(64 - s.used, n - at)
+    __copy_down(s.block + s.used, p + at, many)
+    s.used += many
+    at += many
+    if s.used == 64
+      __sha_block(s.state, s.block, __sha_numbers)
+      s.used = 0
+    end
+  end
+end
+
+fn __put_big(p ptr, v)
+  p[0] = v >> 24
+  p[1] = v >> 16
+  p[2] = v >> 8
+  p[3] = v
+end
+
+fn __sha_end(s __Sha, out ptr)
+  let last bytes[72]
+  bits = s.total * 8
+  n = 64 - (s.used + 8) % 64
+  for i in 72: last[i] = 0
+  last[0] = 0x80
+  __put_big(last + n, int(bits >> 32))
+  __put_big(last + n + 4, int(bits))
+  __sha_add(s, last, n + 8)
+  for i in 8: __put_big(out + i * 4, load(s.state + i * 4))
+end
+
+fn __hmac_keys(key ptr, n, inner __Sha, outer __Sha)
+  let k bytes[64]
+  for i in 64: k[i] = 0
+  if n > 64
+    s = __new_sha()
+    __sha_add(s, key, n)
+    __sha_end(s, k)
+  else: __copy_down(k, key, n)
+  for i in 64: k[i] = k[i] ^ 0x36
+  __sha_add(inner, k, 64)
+  for i in 64: k[i] = k[i] ^ 0x36 ^ 0x5C
+  __sha_add(outer, k, 64)
+end
+
+fn __hmac(key ptr, n, a ptr, an, b ptr, bn, out ptr)
+  inner = __new_sha()
+  outer = __new_sha()
+  __hmac_keys(key, n, inner, outer)
+  __sha_add(inner, a, an)
+  __sha_add(inner, b, bn)
+  __sha_end(inner, out)
+  __sha_add(outer, out, 32)
+  __sha_end(outer, out)
+end
+
+fn __os_BCryptHash(method i64, secret ptr, long, p ptr, n, out ptr, size) i32
+  if size != 32 or method != 0x41 and method != 0xB1: ret -1
+  if method == 0xB1: __hmac(secret, long, p, n, p, 0, out)
+  else
+    s = __new_sha()
+    __sha_add(s, p, n)
+    __sha_end(s, out)
+  end
+  ret 0
+end
+
+fn __os_BCryptDeriveKeyPBKDF2(method i64, password ptr, long, salt ptr, salted, rounds i64, out ptr, size, flags) i32
+  if method != 0xB1 or rounds < 1 or rounds > 2000000000: ret -1
+  inner = __new_sha()
+  outer = __new_sha()
+  __hmac_keys(password, long, inner, outer)
+  let u bytes[32]
+  let sum bytes[32]
+  let state bytes[32]
+  let block bytes[64]
+  let number bytes[4]
+  at = 0
+  while at < size
+    __put_big(number, at / 32 + 1)
+    __hmac(password, long, salt, salted, number, 4, u)
+    __copy_down(sum, u, 32)
+    for i in 64: block[i] = 0
+    block[32] = 0x80
+    block[62] = 3                                # 96 bytes have 768 bits
+    for i in 8: store(block + i * 4, load(u + i * 4))
+    for turn in int(rounds) - 1
+      __keep32(state, inner.state)
+      __sha_block(state, block, __sha_numbers)
+      __turned32(block, state)
+      __keep32(state, outer.state)
+      __sha_block(state, block, __sha_numbers)
+      __turned32(block, state)
+      for i in 8: store(sum + i * 4, load(sum + i * 4) ^ load(block + i * 4))
+    end
+    __copy_down(out + at, sum, min(32, size - at))
+    at += 32
+  end
+  ret 0
+end
+
+fn __keep32(to ptr, from ptr)
+  for i in 8: store(to + i * 4, load(from + i * 4))
+end
+
+fn __turned32(to ptr, from ptr)                  # the other order of bytes
+  for i in 8
+    v = load(from + i * 4)
+    store(to + i * 4, v << 24 | (v & 0xFF00) << 8 | v >> 8 & 0xFF00 | v >> 24 & 255)
+  end
+end
+
+struct __Key
+  rounds ptr                   # 15 keys of 16 bytes
+  powers i64[]                 # of the hash: what each bit of a block adds
+end
+
+fn __fast_aes() bool = __cpu_abilities() >> 25 & 1 == 1
+
+# Without tables, so that the time does not tell which bytes were used.
+fn __by(a_, b_) i32
+  a = a_
+  b = b_
+  r = 0
+  for i in 8
+    r = r ^ a & -(b & 1)
+    a = (a << 1 ^ 0x1B & -(a >> 7 & 1)) & 255
+    b = b >> 1
+  end
+  ret r
+end
+
+fn __sub_byte(x) i32
+  a2 = __by(x, x)
+  a3 = __by(a2, x)
+  a12 = __by(a3, a3)
+  a12 = __by(a12, a12)
+  a15 = __by(a12, a3)
+  r = a15
+  for i in 4: r = __by(r, r)
+  r = __by(__by(r, a12), a2)                     # to the power of 254
+  r = r | r << 8
+  ret (r ^ r >> 7 ^ r >> 6 ^ r >> 5 ^ r >> 4 ^ 0x63) & 255
+end
+
+fn __sub_word(w) i32
+  if __fast_aes(): ret __aes_sub(w)
+  ret __sub_byte(w & 255) | __sub_byte(w >> 8 & 255) << 8 | __sub_byte(w >> 16 & 255) << 16 | __sub_byte(w >> 24 & 255) << 24
+end
+
+fn __aes(from ptr, keys ptr, to ptr)
+  if __fast_aes()
+    __aes_block(from, keys, to)
+    ret
+  end
+  let s i32[16]
+  let t i32[16]
+  for i in 16: s[i] = from[i] ^ keys[i]
+  for round in 1..15
+    for i in 16: t[i] = __sub_byte(s[(i + i % 4 * 4) % 16])
+    for c in 4
+      a = t[c * 4]
+      b = t[c * 4 + 1]
+      d = t[c * 4 + 2]
+      e = t[c * 4 + 3]
+      if round < 14
+        all = a ^ b ^ d ^ e
+        t[c * 4] = a ^ all ^ __by(a ^ b, 2)
+        t[c * 4 + 1] = b ^ all ^ __by(b ^ d, 2)
+        t[c * 4 + 2] = d ^ all ^ __by(d ^ e, 2)
+        t[c * 4 + 3] = e ^ all ^ __by(e ^ a, 2)
+      end
+    end
+    for i in 16: s[i] = t[i] ^ keys[round * 16 + i]
+  end
+  for i in 16: to[i] = s[i]
+end
+
+fn __big_at(p ptr) i64
+  let v i64 = 0
+  for i in 8: v = v << 8 | p[i]
+  ret v
+end
+
+fn __os_BCryptGenerateSymmetricKey(method i64, out ptr, a ptr, an, secret ptr, n, flags) i32
+  if method != 0x1E1 or n != 32: ret -1
+  k = pixels(256)
+  __copy_down(k, secret, 32)
+  add = 1
+  for i in 8..60
+    w = load(k + (i - 1) * 4)
+    if i % 8 == 0
+      w = __sub_word(w >> 8 & 0xFFFFFF | w << 24) ^ add
+      add = add * 2
+    elif i % 8 == 4: w = __sub_word(w)
+    store(k + i * 4, load(k + (i - 8) * 4) ^ w)
+  end
+  let zero bytes[16]
+  for i in 16: zero[i] = 0
+  let h bytes[16]
+  __aes(zero, k, h)
+  key = __Key(k, new i64[256])
+  high = __big_at(h)
+  low = __big_at(h + 8)
+  for i in 128
+    key.powers[i * 2] = high
+    key.powers[i * 2 + 1] = low
+    odd = -(low & 1)
+    low = low >> 1 & 0x7FFFFFFFFFFFFFFF | high << 63
+    high = high >> 1 & 0x7FFFFFFFFFFFFFFF ^ odd & (i64(0xE1) << 56)
+  end
+  let p ptr = key
+  __put_long(out, address(p))
+  ret 0
+end
+
+fn __os_BCryptDestroyKey(h ptr) i32
+  let k __Key = view(h)
+  __fill_zero(k.rounds, 256)
+  for i in 256: k.powers[i] = 0
+  ret 0
+end
+
+struct __Mode                  # BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO
+  size i32
+  version i32
+  nonce ptr
+  nonce_size i64
+  open ptr
+  open_size i64
+  tag ptr
+  tag_size i64
+end
+
+struct __Hash
+  high i64
+  low i64
+end
+
+fn __hash_add(k __Key, h __Hash, p ptr, n)
+  at = 0
+  powers = k.powers
+  while at < n
+    let b bytes[16]
+    if n - at >= 16: __copy_down(b, p + at, 16)
+    else
+      for i in 16: b[i] = p[at + i] if at + i < n else 0
+    end
+    x = h.high ^ __big_at(b)
+    y = h.low ^ __big_at(b + 8)
+    let high i64 = 0
+    let low i64 = 0
+    for i in 64
+      take = x >> 63
+      high = high ^ powers[i * 2] & take
+      low = low ^ powers[i * 2 + 1] & take
+      x = x << 1
+      take = y >> 63
+      high = high ^ powers[i * 2 + 128] & take
+      low = low ^ powers[i * 2 + 129] & take
+      y = y << 1
+    end
+    h.high = high
+    h.low = low
+    at += 16
+  end
+end
+
+fn __gcm(k __Key, m __Mode, p ptr, n, out ptr, seal bool, tag ptr)
+  let count bytes[16]
+  let pad bytes[16]
+  let first bytes[16]
+  __copy_down(count, m.nonce, 12)
+  __put_big(count + 12, 1)
+  __aes(count, k.rounds, first)
+  h = __Hash(0, 0)
+  if m.open != null: __hash_add(k, h, m.open, int(m.open_size))
+  if not seal: __hash_add(k, h, p, n)
+  at = 0
+  number = 1
+  while at < n
+    number += 1
+    __put_big(count + 12, number)
+    __aes(count, k.rounds, pad)
+    for i in min(16, n - at): out[at + i] = p[at + i] ^ pad[i]
+    at += 16
+  end
+  if seal: __hash_add(k, h, out, n)
+  let sizes bytes[16]
+  __put_big(sizes, 0)
+  __put_big(sizes + 4, int(m.open_size) * 8)
+  __put_big(sizes + 8, n >> 29)
+  __put_big(sizes + 12, n << 3)
+  __hash_add(k, h, sizes, 16)
+  __put_big(tag, int(h.high >> 32))
+  __put_big(tag + 4, int(h.high))
+  __put_big(tag + 8, int(h.low >> 32))
+  __put_big(tag + 12, int(h.low))
+  for i in 16: tag[i] = tag[i] ^ first[i]
+end
+
+fn __os_BCryptEncrypt(h ptr, p ptr, n, mode ptr, a ptr, an, out ptr, size, done ptr, flags) i32
+  let k __Key = view(h)
+  let m __Mode = view(mode)
+  if m.nonce_size != 12 or m.tag_size != 16 or size < n: ret -1
+  __gcm(k, m, p, n, out, true, m.tag)
+  store(done, n)
+  ret 0
+end
+
+fn __os_BCryptDecrypt(h ptr, p ptr, n, mode ptr, a ptr, an, out ptr, size, done ptr, flags) i32
+  let k __Key = view(h)
+  let m __Mode = view(mode)
+  if m.nonce_size != 12 or m.tag_size != 16 or size < n: ret -1
+  let tag bytes[16]
+  __gcm(k, m, p, n, out, false, tag)
+  different = 0
+  let given ptr = m.tag
+  for i in 16: different = different | tag[i] ^ given[i]
+  if different != 0
+    __fill_zero(out, n)                          # nothing that was not proved
+    ret -1073700862
+  end
+  store(done, n)
+  ret 0
+end
