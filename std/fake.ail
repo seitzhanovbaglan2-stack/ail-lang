@@ -1,0 +1,199 @@
+# Files, clock, network and programs that exist only in a test. A file with `use "std/fake"` is changed in no other way: under `ail test`
+# all its code, also that in std, asks these instead of Windows as soon as the test says so. Each test starts without them.
+#   fake_files({"price.txt": "50"})            the only files there are; folders are there when files are in them, or make_folder made them
+#   fail_file(2)                               the second thing done with a file from now on fails, as when the disk is full
+#   fake_clock("2027-01-01 12:00")             now(), seconds_now(), time_ms(); it stands still, and sleep(ms) moves it on without waiting
+#   fake_page("https://a.kz/x", "text", 200)   what http and http_get get there; any other address does not answer
+#   fake_program("git status", "clean", 0)     what run gives for commands that begin so; others cannot be started
+#   asked()                                    what was asked so far: "GET https://a.kz/x", "run git status", with what was sent behind it
+# Databases (std/db, std/sql) and what goes through functions of Windows directly stay real.
+use "std/map" "std/text" "std/time" "std/file" "std/net" "std/process" "std/sort"
+
+struct _Page
+  start str
+  text str
+  code i32
+end
+
+global _files Map<str, str> = null
+global _folders Map<str, bool> = null
+global _names Map<str, str> = null     # as they were written
+global _fails = 0
+global _clock i64 = -1
+global _pages _Page[] = null
+global _programs _Page[] = null
+global _asked str[] = null
+
+fn _key(path str) str
+  s = lower(replace(path, "\\", "/"))
+  while starts(s, "./"): s = s[2:]
+  while len(s) > 1 and ends(s, "/"): s = s[:len(s) - 1]
+  ret s
+end
+
+fn fake_files(files Map<str, str>)
+  _files = new Map<str, str>
+  _names = new Map<str, str>
+  _folders = new Map<str, bool>
+  for name, text in files: _put(name, text)
+end
+
+fn _put(path str, text str)
+  map_set(_files, _key(path), text)
+  map_set(_names, _key(path), replace(path, "\\", "/"))
+  _fold(path)
+end
+
+# The folders around it.
+fn _fold(path str)
+  key = _key(path)
+  for i in 1..len(key): if key[i] == '/'
+    map_set(_folders, key[:i], true)
+    if not map_has(_names, key[:i]): map_set(_names, key[:i], replace(path, "\\", "/")[:i])
+  end
+end
+
+fn fail_file(n)
+  _fails = n
+end
+
+fn _broken() bool
+  if _fails == 0: ret false
+  _fails -= 1
+  ret _fails == 0
+end
+
+fn fake_clock(text str)
+  _clock = seconds_of(parse_time(text)) * 1000
+end
+
+fn fake_page(url str, text str, status = 200)
+  if _pages == null: _pages = new _Page[0]
+  push(_pages, _Page(url, text, status))
+end
+
+fn fake_program(command str, output str, code = 0)
+  if _programs == null: _programs = new _Page[0]
+  push(_programs, _Page(command, output, code))
+end
+
+fn asked() str[]
+  if _asked == null: _asked = new str[0]
+  ret _asked
+end
+
+# --- what is called in place of the library ---
+fn fake_read_file(path str) str
+  if _files == null: ret read_file(path)
+  if _broken() or not map_has(_files, _key(path)): ret null
+  ret map_get(_files, _key(path), "")
+end
+
+fn fake_write_file(path str, text str) bool
+  if _files == null: ret write_file(path, text)
+  if _broken() or map_has(_folders, _key(path)) or not _place(path): ret false
+  _put(path, text)
+  ret true
+end
+
+# Is the folder there in which it lies?
+fn _place(path str) bool
+  key = _key(path)
+  at = find_last(key, "/")
+  ret at <= 0 or map_has(_folders, key[:at]) or at == 2 and key[1] == ':'
+end
+
+fn fake_append_file(path str, text str) bool
+  if _files == null: ret append_file(path, text)
+  if _broken() or map_has(_folders, _key(path)) or not _place(path): ret false
+  _put(path, map_get(_files, _key(path), "") + text)
+  ret true
+end
+
+fn fake_file_exists(path str) bool = file_exists(path) if _files == null else map_has(_files, _key(path))
+
+fn fake_is_folder(path str) bool = is_folder(path) if _files == null else map_has(_folders, _key(path)) or _key(path) in ["", ".", "/"]
+
+fn fake_file_size(path str) i64
+  if _files == null: ret file_size(path)
+  if not map_has(_files, _key(path)): ret -1
+  ret len(map_get(_files, _key(path), ""))
+end
+
+fn fake_list_files(folder str) str[]
+  if _files == null: ret list_files(folder)
+  start = _key(folder)
+  start = "" if start in ["", "."] else "/" if start == "/" else start + "/"
+  names = new str[0]
+  for key in _files.keys: if starts(key, start) and find(key[len(start):], "/") < 0: push(names, map_get(_names, key, key)[len(start):])
+  for key in _folders.keys: if starts(key, start) and len(key) > len(start) and find(key[len(start):], "/") < 0: push(names, map_get(_names, key, key)[len(start):] + "/")
+  sort(names)
+  ret names
+end
+
+fn fake_copy_file(from str, to str) bool
+  if _files == null: ret copy_file(from, to)
+  text = fake_read_file(from)
+  ret text != null and fake_write_file(to, text)
+end
+
+fn fake_move_file(from str, to str) bool
+  if _files == null: ret move_file(from, to)
+  if not fake_copy_file(from, to): ret false
+  if _key(from) != _key(to): map_remove(_files, _key(from))
+  ret true
+end
+
+fn fake_delete_file(path str) bool
+  if _files == null: ret delete_file(path)
+  if _broken() or not map_has(_files, _key(path)): ret false
+  map_remove(_files, _key(path))
+  ret true
+end
+
+fn fake_make_folder(path str) bool
+  if _files == null: ret make_folder(path)
+  if _broken() or map_has(_files, _key(path)): ret false
+  _fold(path + "/x")
+  ret true
+end
+
+fn fake_delete_folder(path str) bool
+  if _files == null: ret delete_folder(path)
+  if _broken() or not map_has(_folders, _key(path)) or len(fake_list_files(path)) > 0: ret false
+  map_remove(_folders, _key(path))
+  ret true
+end
+
+fn fake_time_ms() i32 = time_ms() if _clock < 0 else int(_clock)
+
+fn fake_time_us() i64 = time_us() if _clock < 0 else _clock * 1000
+
+fn fake_sleep(ms i32)
+  if _clock < 0: sleep(ms)
+  elif ms > 0: _clock += i64(ms)
+end
+
+fn fake_now() Time = now() if _clock < 0 else time_of(_clock / 1000)
+
+fn fake_seconds_now() i64 = seconds_now() if _clock < 0 else _clock / 1000
+
+fn fake_http(method str, url str, headers str, body str) Response
+  if _pages == null: ret http(method, url, headers, body)
+  list = asked()
+  push(list, method + " " + url + (" " + body if len(body) > 0 else ""))
+  for p in _pages: if p.start == url: ret Response(p.code, p.text)
+  ret Response(0, "")
+end
+
+fn fake_run(command str) Result
+  if _programs == null: ret run(command)
+  list = asked()
+  push(list, "run " + command)
+  for p in _programs: if starts(command, p.start): ret Result(p.code, p.text)
+  ret Result(-1, "")
+end
+
+fn fake_fetch(method str, url str, headers str, body str) Response = fake_http(method, url, headers, body)
+
+fn fake_run_beside(command str) Result = fake_run(command)

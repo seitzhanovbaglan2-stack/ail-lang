@@ -119,6 +119,7 @@ print(first([2.5, 1], 0), first(["a"], ""))
 A line `# icon: car.png` in the program gives its EXE and its window that picture (256 x 256 is best).
 `args()` (0 is the program) `exit(code)` `alloc(n)` (a ptr) `pixels(n)` (the same for pictures: no addresses in it) `str_from(p, n)`
 `wide(s)` `from_wide(p)` (text for Windows functions ending in W) `address(p)` (an i64) `pointer(n)` (back to ptr)
+`let x Item = view(p)` (the memory at `p` read and written as a struct, or called as a function)
 
 **Modules** (`ail help NAME` shows how to use one; so do its first lines):
 
@@ -127,7 +128,10 @@ A line `# icon: car.png` in the program gives its EXE and its window that pictur
 | [std/text](std/text.ail) [std/list](std/list.ail) [std/sort](std/sort.ail) [std/map](std/map.ail) | join, replace, trim, columns; insert, remove, filter; sorting; from keys to values |
 | [std/math](std/math.ail) | gcd, factorial, divmod, is_prime, log10, hypot; numbers in base 2, 8 and 16 |
 | [std/file](std/file.ail) [std/time](std/time.ail) [std/process](std/process.ail) | files and folders; dates and clock; running other programs |
-| [std/json](std/json.ail) [std/net](std/net.ail) [std/server](std/server.ail) [std/sql](std/sql.ail) | JSON; HTTP(S) requests; web sites; SQLite databases |
+| [std/regex](std/regex.ail) [std/csv](std/csv.ail) | patterns in texts (the time never explodes, whatever the pattern); tables as CSV |
+| [std/tasks](std/tasks.ail) | several things at the same time: `at_once(urls, u => fetch("GET", u, "", "").body)`, `race`, `within(5000, f)`, other programs beside this one; no locks |
+| [std/check](std/check.ail) [std/fake](std/fake.ail) | for tests: all states that something can reach; files, clock, network and programs that exist only in a test |
+| [std/json](std/json.ail) [std/net](std/net.ail) [std/server](std/server.ail) [std/sql](std/sql.ail) | JSON, also to and from your structs (`from_json<Item[]>(text)`); HTTP(S) requests; web sites; SQLite databases |
 | [std/crypto](std/crypto.ail) | passwords, encryption, SHA-256, random tokens |
 | [std/app](std/app.ail) | **programs for people, one line for each thing:** pages, fields, buttons, big numbers, tables, charts; everything finds its own place and looks new, light or dark, in Kazakh, Russian or English |
 | [std/records](std/records.ail) | **a page that keeps things in a database, in one line:** `records("goods", "Name, Price: price, Count: number, Day: day")` gives the list, search, new, change, delete, sums, Excel, PDF and printing; calculated columns, columns taken from other tables, who added it and when; the database is copied by itself every day (14 days are kept) and can go back; `history_page()` tells who changed what. To start: `ail new app`; an example: [examples/programs/shop.ail](examples/programs/shop.ail) |
@@ -218,7 +222,7 @@ This does not work, and the error says what to write:
 | `{ name: "Ann", greet() { ... } }` | a class |
 | `None` where a number is expected, values of different types in one list | -1 or a flag; a struct |
 | `**options`, `async`, `setTimeout`, a `yield` without end | arguments by name; a plain call; `sleep(ms)`; a limit |
-| regular expressions | `find`, `split`, `starts`, `replace` |
+| `/a+/.test(s)`, `re.search(p, s)` | `regex_test(regex("a+"), s)` of std/regex; or `find`, `split`, `starts`, `replace` |
 
 ## Commands
 
@@ -256,7 +260,36 @@ end
 ```
 
 Only failures are shown, with both values (`5 == 6 is false`) or the reason and lines of a crash; the other tests still run.
-Each test starts with fresh global variables. Elsewhere `assert x > 0` ends the program if it is false.
+Each test starts with fresh global variables. A test whose code and everything it calls are as they were when it passed is not run again, unless it
+asks for files, time, chance or other programs; `--again` runs all.
+
+**With many values:** a test with parameters runs 100 times (`--cases 5000` for more, `--seed 7` for others) with numbers, texts, arrays and structs.
+Of the values that make it fail the simplest are searched and shown:
+
+```
+test "all rows fit on the pages" (rows i32)
+  if rows >= 0: assert rows / 25 * 25 >= rows
+end
+```
+```
+FAILED shop.ail:2 in test "all rows fit on the pages": if rows >= 0: assert rows / 25 * 25 >= rows
+  with rows = 1    (the simplest found; first in case 1)
+  0 >= 1 is false
+```
+
+**Without the real world:** with `use "std/fake"` all code under test, also that in std, sees only what the test gives it. An EXE made by `ail build` is not changed by this:
+
+```
+test "the price comes from the file"
+  fake_files({"price.txt": "50"})
+  fake_clock("2027-01-01 12:00")
+  assert price() == 50
+end
+```
+
+**All states:** `explore(first, next, text, good)` of `std/check` goes through everything that can be reached and gives the shortest way to a state that must not be.
+
+Elsewhere `assert x > 0` ends the program if it is false.
 
 ## Security
 
@@ -280,7 +313,7 @@ one with a desktop, a calculator, notes and a game.
 
 ```
 .\ail my.ail                             try it in a window (an imitation of such a computer)
-.\ail build my.ail -o my.img notes.txt   a disk: write it to a USB stick; files after it go along
+.\ail build my.ail -o my.img notes.txt   a disk: write it to a USB stick; files and folders after it go along, --room 200 leaves 200 MB free
 .\ail build my.ail -o my.vhd             a disk for a virtual machine (Hyper-V generation 2, VirtualBox with EFI)
 .\ail build my.ail -o my.efi             only the program
 ```
@@ -291,6 +324,11 @@ A mistake (a null value, an index out of range, division by zero, endless recurs
 imitation also names the line. This was tried on a virtual computer (QEMU with UEFI firmware; IDE, USB, NVMe and VHD disks), not on a real one yet.
 The firmware's services do the work, so there is one program at a time and no driver but those of the firmware;
 `port_in`, `port_out` and machine code reach further.
+
+How far it goes: [os/](os/README.md) is a whole operating system in AIL, with a desktop like that of Windows; it opens programs made for Windows, Linux,
+Android and iOS, small and simple ones. `python os/make/build.py --run` starts it in QEMU.
+
+![The desktop with programs of four systems](docs/os.jpg)
 
 ## In a browser
 
@@ -331,6 +369,7 @@ and those that depend on a changed signature. This works for functions that star
 | `runtime/` | what every program can use without `use`: for Windows, for computers without it, for chips, for browsers |
 | `std/` | the modules: `use "std/window"` |
 | `templates/` | the programs of `ail new` |
+| `os/` | an operating system written in AIL |
 | `examples/` | the two programs above |
 
 ## Changing the compiler

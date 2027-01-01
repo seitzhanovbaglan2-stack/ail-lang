@@ -16,9 +16,9 @@ from friendly import ASIDE, LISTED, MAPS, MODULES, OF_MODULE, OPEN_VALUES, SETS,
 from function_parser import AilError, Bits, Char, Node, declared, utf8
 
 MAX_FRAME = 500_000
-BUILTINS = {'print', 'write', 'read_line', 'len', 'addr', 'load', 'store', 'push', 'pop', 'free', 'address', 'pointer',
+BUILTINS = {'print', 'write', 'read_line', 'len', 'addr', 'load', 'store', 'push', 'pop', 'free', 'address', 'pointer', 'view',
             'int', 'i64', 'float', 'str', 'abs', 'min', 'max', 'hash'}
-ADDRESSES = {'addr', 'buf_addr', 'address', 'pointer', 'load', 'store', 'byte_load', 'byte_store'}
+ADDRESSES = {'addr', 'buf_addr', 'address', 'pointer', 'view', 'load', 'store', 'byte_load', 'byte_store'}
 COMPARE = ('==', '!=', '<', '<=', '>', '>=')
 PLAIN = ('i32', 'i64', 'bool', 'f64', 'f32')
 INTEGERS = ('i32', 'i64', 'bool')
@@ -934,7 +934,7 @@ class Checker(Friendly):
                 args = [sides[0], text('\3'), sides[1]]
                 c = Node('bin', c, op=c.op, left=sides[0], right=sides[1], augmented=False)
         report = Node('report', s, args=[text(f'\5{head}\2'), *args, text('\4')])
-        body.append(Node('if', s, cond=Node('un', c, op='not', operand=c), then=[report, Node('ret', s, value=None)], other=[]))
+        body.append(Node('if', s, cond=Node('un', c, op='not', operand=c), then=[report, Node('expr', s, expr=Node('call', s, name='test_fail', args=[])), Node('ret', s, value=None)], other=[]))
         return self.block(body)
 
     def stmt_report(self, s):
@@ -1178,6 +1178,8 @@ class Checker(Friendly):
         t = e.type
         if t == type_ or 'any' in (t, type_) or (t == 'bool' and type_ == 'i32'):
             return e
+        if t == 'view' and is_ref(type_) and type_ != 'str':
+            return Node('cast', e, operand=e.operand, type=type_)
         if type_ == 'str' and type_is_letter(e):
             return self.expr_str(Node('str', e, value=letter(e.value)))
         if type_ == 'str' and t == 'i32' and not self.trusted and is_byte(e):               # s[i] where a text is wanted
@@ -1924,6 +1926,10 @@ class Checker(Friendly):
                 return found
         if (name, len(e.args)) in habits.LONGER and not self.trusted and not sym and self.longer(e, name):
             return self.expr(Node('call', e, name=self.of_std(habits.LONGER[name, len(e.args)]), args=e.args), want)
+        if name[:10] == 'from_json<' and len(e.args) == 1 and not self.lookup('from_json'):
+            return self.from_json(e, name[10:-1])
+        if name == '%from':
+            return self.of_json(e, e.of)
         if name == '%json':
             return self.json_of(self.expr(e.args[0]), e, e.tight)
         if name == 'plus' and len(e.args) == 1 and not self.trusted and not self.lookup(name):                       # +"5"
@@ -2318,6 +2324,11 @@ class Checker(Friendly):
         self.arity(e, 1, "pointer(address)")
         x = self.need(self.expr(e.args[0]), 'i64', "pointer argument")
         return Node('cast', e, operand=x, type='ptr')
+
+    def call_view(self, e):
+        self.arity(e, 1, "let x Item = view(p)")
+        x = self.need(self.expr(e.args[0]), 'ptr', "view argument")
+        return Node('cast', e, operand=x, type='view')      # `need` gives it the type of the place where it goes
 
     def call_load(self, e):
         self.arity(e, 1, "load(p)")

@@ -1,0 +1,509 @@
+# Patterns in texts (regular expressions). The time grows with the length of the text only, whatever the pattern: none can hang a program.
+#   r = regex("(\\d+)-(\\w+)")       null if the pattern is not valid; regex(pattern, true) takes A and a as the same letter
+#   regex_test(r, s)                  is it somewhere in s?
+#   m = regex_find(r, s)              the first place or null: m.start m.stop m.text m.parts ([0] is all, [1] the first parentheses); regex_find(r, s, 10) from byte 10
+#   for m in regex_all(r, s)          all places
+#   regex_replace(r, s, "$2 $1")      $1 the first parentheses, $0 all, $$ a dollar
+#   regex_split(r, s)                 the parts between
+# Patterns: . \d \w \s \D \W \S \b \B [a-z] [^,] ^ $ * + ? {2} {2,5} {2,} *? (shortest) a|b (kept) (?:not kept) \n \t \. ; letters of any alphabet.
+# A dot takes no new line; ^ and $ are the ends of the text, or of each line if the pattern begins with (?m). No look-ahead and no \1.
+use "std/text"
+
+const _CHAR = 0        # a = the character
+const _ANY = 1
+const _SET = 2         # a = number of the set
+const _SPLIT = 3       # goes on at both a and b, a first; places are relative
+const _JUMP = 4
+const _SAVE = 5        # a = number of the place
+const _BEGIN = 6
+const _END = 7
+const _EDGE = 8        # a = 1: is an edge of a word, 0: is none
+const _DONE = 9
+
+struct _Step
+  op i32
+  a i32
+  b i32
+end
+
+struct _Set
+  ranges i32[]         # from, to, from, to
+  not_ bool
+end
+
+struct Regex
+  steps _Step[]
+  sets _Set[]
+  parts i32
+  alike bool
+  lines bool
+end
+
+struct Match
+  start i32
+  stop i32
+  text str
+  parts str[]
+end
+
+struct _Pattern
+  s str
+  at i32
+  r Regex
+  bad bool
+  depth i32
+end
+
+fn regex(pattern str, alike bool = false) Regex
+  r = Regex(null, new _Set[0], 1, alike, false)
+  p = _Pattern(pattern, 0, r, false, 0)
+  if starts(pattern, "(?m)")
+    r.lines = true
+    p.at = 4
+  end
+  steps = _choice(p)
+  if p.bad or p.at < len(pattern): ret null
+  all = [_Step(_SAVE, 0, 0)]
+  for s in steps: push(all, s)
+  push(all, _Step(_SAVE, 1, 0))
+  push(all, _Step(_DONE, 0, 0))
+  r.steps = all
+  ret r
+end
+
+fn _peek(p _Pattern) i32 = int(p.s[p.at]) if p.at < len(p.s) else -1
+
+fn _add_all(xs _Step[], ys _Step[]) _Step[]
+  for y in ys: push(xs, y)
+  ret xs
+end
+
+fn _choice(p _Pattern) _Step[]
+  p.depth += 1
+  if p.depth > 200: p.bad = true
+  left = _row(p)
+  if not p.bad and _peek(p) == '|'
+    p.at += 1
+    right = _choice(p)
+    out = [_Step(_SPLIT, 1, len(left) + 2)]
+    out = _add_all(out, left)
+    push(out, _Step(_JUMP, len(right) + 1, 0))
+    left = _add_all(out, right)
+  end
+  p.depth -= 1
+  ret left
+end
+
+fn _row(p _Pattern) _Step[]
+  out = new _Step[0]
+  while not p.bad and p.at < len(p.s) and _peek(p) != '|' and _peek(p) != ')': out = _add_all(out, _repeated(p))
+  ret out
+end
+
+fn _number(p _Pattern) i32
+  if _peek(p) < '0' or _peek(p) > '9': ret -1
+  n = 0
+  while _peek(p) >= '0' and _peek(p) <= '9'
+    n = min(n * 10 + _peek(p) - '0', 100000)
+    p.at += 1
+  end
+  ret n
+end
+
+fn _repeated(p _Pattern) _Step[]
+  one = _atom(p)
+  while not p.bad
+    c = _peek(p)
+    low = 0
+    high = -1
+    if c == '*': p.at += 1
+    elif c == '+'
+      low = 1
+      p.at += 1
+    elif c == '?'
+      high = 1
+      p.at += 1
+    elif c == '{'
+      begin = p.at
+      p.at += 1
+      low = _number(p)
+      high = low
+      if _peek(p) == ','
+        p.at += 1
+        high = _number(p)
+      end
+      if low < 0 or _peek(p) != '}'                     # a plain {
+        p.at = begin
+        ret one
+      end
+      p.at += 1
+      if low > 1000 or high > 1000 or high >= 0 and high < low: p.bad = true
+    else: break
+    short = _peek(p) == '?'
+    if short: p.at += 1
+    if p.bad or i64(max(low, high) + 1) * len(one) > 20000
+      p.bad = true
+      break
+    end
+    out = new _Step[0]
+    for i in low: out = _add_all(out, one)
+    n = len(one)
+    if high < 0
+      push(out, _Step(_SPLIT, n + 2, 1) if short else _Step(_SPLIT, 1, n + 2))
+      out = _add_all(out, one)
+      push(out, _Step(_JUMP, -n - 1, 0))
+    else
+      left = high - low
+      for i in left
+        rest = (left - i) * (n + 1)
+        push(out, _Step(_SPLIT, rest, 1) if short else _Step(_SPLIT, 1, rest))
+        out = _add_all(out, one)
+      end
+    end
+    one = out
+  end
+  ret one
+end
+
+# The character at byte i, and how many bytes it has.
+fn _letter(s str, i) i32
+  c = int(s[i])
+  if c < 0xC0: ret c
+  n = 2 if c < 0xE0 else 3 if c < 0xF0 else 4
+  if i + n > len(s): ret c
+  value = c & 0x3F >> n - 1
+  for k in 1..n: value = value << 6 | int(s[i + k]) & 63
+  ret value
+end
+
+fn _width(c) i32 = 1 if c < 0x80 else 2 if c < 0x800 else 3 if c < 0x10000 else 4
+
+fn _size(s str, i) i32
+  c = int(s[i])
+  n = 1 if c < 0xC0 else 2 if c < 0xE0 else 3 if c < 0xF0 else 4
+  ret 1 if i + n > len(s) else n
+end
+
+fn _word(c) bool = c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_' or c >= 0xC0 and c < 0x2000 and c != 0xD7 and c != 0xF7
+
+# The ranges of \d \w \s; null for others.
+fn _kind(c) i32[]
+  if c == 'd': ret ['0', '9']
+  if c == 'w': ret ['a', 'z', 'A', 'Z', '0', '9', '_', '_', 0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x1FFF]
+  if c == 's': ret [9, 13, ' ', ' ', 0xA0, 0xA0]
+  ret null
+end
+
+fn _other(ranges i32[]) i32[]             # what is not in these, which do not overlap
+  sorted_ = new i32[0]
+  last = -1
+  while true
+    best = -1
+    for i in range(0, len(ranges), 2): if ranges[i] > last and (best < 0 or ranges[i] < ranges[best]): best = i
+    if best < 0: break
+    push(sorted_, ranges[best])
+    push(sorted_, ranges[best + 1])
+    last = ranges[best]
+  end
+  out = new i32[0]
+  from = 0
+  for i in range(0, len(sorted_), 2)
+    if sorted_[i] > from
+      push(out, from)
+      push(out, sorted_[i] - 1)
+    end
+    from = sorted_[i + 1] + 1
+  end
+  push(out, from)
+  push(out, 0x10FFFF)
+  ret out
+end
+
+fn _sign(c) i32 = '\n' if c == 'n' else '\t' if c == 't' else '\r' if c == 'r' else 0 if c == '0' else c
+
+fn _set_step(p _Pattern, ranges i32[], not_ bool) _Step[]
+  list = p.r.sets
+  push(list, _Set(ranges, not_))
+  p.r.sets = list
+  ret [_Step(_SET, len(list) - 1, 0)]
+end
+
+fn _atom(p _Pattern) _Step[]
+  c = _letter(p.s, p.at)
+  p.at += _size(p.s, p.at)
+  if c == '.': ret [_Step(_ANY, 0, 0)]
+  if c == '^': ret [_Step(_BEGIN, 0, 0)]
+  if c == '$': ret [_Step(_END, 0, 0)]
+  if c == '*' or c == '+' or c == '?'
+    p.bad = true
+    ret new _Step[0]
+  end
+  if c == '[': ret _class(p)
+  if c == '('
+    number = 0
+    if _peek(p) == '?'
+      if p.s[p.at:p.at + 2] != "?:": p.bad = true
+      p.at += 2
+    else
+      number = p.r.parts
+      p.r.parts += 1
+    end
+    inside = _choice(p)
+    if _peek(p) != ')': p.bad = true
+    p.at += 1
+    if number == 0: ret inside
+    out = [_Step(_SAVE, number * 2, 0)]
+    out = _add_all(out, inside)
+    push(out, _Step(_SAVE, number * 2 + 1, 0))
+    ret out
+  end
+  if c == '\\'
+    if p.at >= len(p.s)
+      p.bad = true
+      ret new _Step[0]
+    end
+    c = _letter(p.s, p.at)
+    p.at += _size(p.s, p.at)
+    if c == 'b' or c == 'B': ret [_Step(_EDGE, 1 if c == 'b' else 0, 0)]
+    if c >= '1' and c <= '9': p.bad = true
+    small = c + 32 if c >= 'A' and c <= 'Z' else c
+    if _kind(small) != null: ret _set_step(p, _kind(small), small != c)
+    c = _sign(c)
+  end
+  ret [_Step(_CHAR, _small(c) if p.r.alike else c, 0)]
+end
+
+fn _class(p _Pattern) _Step[]
+  not_ = _peek(p) == '^'
+  if not_: p.at += 1
+  ranges = new i32[0]
+  first = true
+  while true
+    if p.at >= len(p.s)
+      p.bad = true
+      break
+    end
+    c = _letter(p.s, p.at)
+    p.at += _size(p.s, p.at)
+    if c == ']' and not first: break
+    first = false
+    if c == '\\' and p.at < len(p.s)
+      c = _letter(p.s, p.at)
+      p.at += _size(p.s, p.at)
+      small = c + 32 if c >= 'A' and c <= 'Z' else c
+      kind = _kind(small)
+      if kind != null
+        if small != c: kind = _other(kind)
+        for x in kind: push(ranges, x)
+        continue
+      end
+      c = _sign(c)
+    end
+    last = c
+    if _peek(p) == '-' and p.at + 1 < len(p.s) and p.s[p.at + 1] != ']'
+      p.at += 1
+      last = _letter(p.s, p.at)
+      p.at += _size(p.s, p.at)
+      if last == '\\' and p.at < len(p.s)
+        last = _sign(_letter(p.s, p.at))
+        p.at += _size(p.s, p.at)
+      end
+      if last < c: p.bad = true
+    end
+    push(ranges, c)
+    push(ranges, last)
+  end
+  ret _set_step(p, ranges, not_)
+end
+
+# Latin, Russian and Kazakh letters.
+fn _small(c) i32
+  if c >= 'A' and c <= 'Z': ret c + 32
+  if c < 0x80: ret c
+  if c >= 0x410 and c <= 0x42F: ret c + 32
+  if c >= 0x400 and c <= 0x40F: ret c + 80
+  if c >= 0x490 and c <= 0x4BF or c >= 0x4D0 and c <= 0x52F: ret c | 1
+  if c >= 0xC0 and c <= 0xDE and c != 0xD7: ret c + 32
+  ret c
+end
+
+fn _big(c) i32
+  if c >= 'a' and c <= 'z': ret c - 32
+  if c < 0x80: ret c
+  if c >= 0x430 and c <= 0x44F: ret c - 32
+  if c >= 0x450 and c <= 0x45F: ret c - 80
+  if c >= 0x490 and c <= 0x4BF or c >= 0x4D0 and c <= 0x52F: ret c & -2
+  if c >= 0xE0 and c <= 0xFE and c != 0xF7: ret c - 32
+  ret c
+end
+
+fn _in(s _Set, c) bool
+  for i in range(0, len(s.ranges), 2): if c >= s.ranges[i] and c <= s.ranges[i + 1]: ret true
+  ret false
+end
+
+fn _fits(r Regex, s _Step, c) bool
+  if s.op == _CHAR: ret s.a == (_small(c) if r.alike else c)
+  if s.op == _ANY: ret c != '\n'
+  set = r.sets[s.a]
+  ret (_in(set, c) or r.alike and (_in(set, _small(c)) or _in(set, _big(c)))) != set.not_
+end
+
+struct _Run
+  r Regex
+  s str
+  seen i32[]           # at which byte each step was reached last
+  now i32[]            # the steps that wait for a character, best first
+  places i32[][]       # and where their parentheses are
+  todo i32[]           # of _reach
+  kept i32[][]
+end
+
+# All steps that can be reached from this one without taking a character.
+fn _reach(x _Run, from, at, places i32[])
+  todo = x.todo
+  kept = x.kept
+  push(todo, from)
+  push(kept, places)
+  while len(todo) > 0
+    i = pop(todo)
+    places = pop(kept)
+    while x.seen[i] != at
+      x.seen[i] = at
+      s = x.r.steps[i]
+      if s.op == _JUMP: i += s.a
+      elif s.op == _SPLIT
+        push(todo, i + s.b)
+        push(kept, places)
+        i += s.a
+      elif s.op == _SAVE
+        places = places[:]
+        places[s.a] = at
+        i += 1
+      elif s.op == _BEGIN
+        if at > 0 and not (x.r.lines and x.s[at - 1] == '\n'): break
+        i += 1
+      elif s.op == _END
+        if at < len(x.s) and not (x.r.lines and x.s[at] == '\n'): break
+        i += 1
+      elif s.op == _EDGE
+        if (_before(x.s, at) != (at < len(x.s) and _word(_letter(x.s, at)))) != (s.a == 1): break
+        i += 1
+      else
+        now = x.now
+        push(now, i)
+        x.now = now
+        all = x.places
+        push(all, places)
+        x.places = all
+        break
+      end
+    end
+  end
+  x.todo = todo
+  x.kept = kept
+end
+
+fn _before(s str, at) bool
+  if at == 0: ret false
+  i = at - 1
+  while i > 0 and int(s[i]) & 0xC0 == 0x80: i -= 1
+  ret _word(_letter(s, i))
+end
+
+fn _search(r Regex, s str, from) i32[]
+  x = _Run(r, s, [-1] * len(r.steps), new i32[0], new i32[][0], new i32[0], new i32[][0])
+  let found i32[] = null
+  at = from
+  none = [-1] * (r.parts * 2)
+  fixed_ = len(r.steps) > 1 and r.steps[1].op == _BEGIN and not r.lines
+  plain = r.steps[1].a if r.steps[1].op == _CHAR and not r.alike and r.steps[1].a < 0x80 else -1
+  while true
+    if found == null and not (fixed_ and at > 0)
+      if len(x.now) == 0 and plain >= 0
+        while at < len(s) and s[at] != plain: at += 1
+      end
+      _reach(x, 0, at, none)
+    end
+    if len(x.now) == 0 and (found != null or at >= len(s) or fixed_): break
+    now = x.now
+    places = x.places
+    x.now = new i32[0]
+    x.places = new i32[][0]
+    c = _letter(s, at) if at < len(s) else -1
+    next = at + (_size(s, at) if at < len(s) else 1)
+    for k, i in now
+      step = r.steps[i]
+      if step.op == _DONE
+        found = places[k]
+        break                                           # the others are worse
+      end
+      if c >= 0 and _fits(r, step, c): _reach(x, i + 1, next, places[k])
+    end
+    if at >= len(s): break
+    at = next
+  end
+  ret found
+end
+
+fn regex_find(r Regex, s str, from = 0) Match
+  if from > len(s): ret null
+  p = _search(r, s, from)
+  if p == null: ret null
+  parts = new str[0]
+  for i in r.parts: push(parts, "" if p[i * 2] < 0 or p[i * 2 + 1] < 0 else s[p[i * 2]:p[i * 2 + 1]])
+  ret Match(p[0], p[1], parts[0], parts)
+end
+
+fn regex_test(r Regex, s str) bool = _search(r, s, 0) != null
+
+fn regex_all(r Regex, s str) Match[]
+  out = new Match[0]
+  at = 0
+  while at <= len(s)
+    m = regex_find(r, s, at)
+    if m == null: break
+    push(out, m)
+    at = m.stop
+    if m.stop == m.start: at += _size(s, at) if at < len(s) else 1
+  end
+  ret out
+end
+
+fn regex_replace(r Regex, s str, with_ str) str
+  t = new_text()
+  at = 0
+  for m in regex_all(r, s)
+    add(t, s[at:m.start])
+    i = 0
+    while i < len(with_)
+      c = int(with_[i])
+      d = int(with_[i + 1]) if i + 1 < len(with_) else 0
+      if c == '$' and d >= '0' and d <= '9'
+        if d - '0' < len(m.parts): add(t, m.parts[d - '0'])
+        i += 2
+      elif c == '$' and d == '$'
+        add_byte(t, c)
+        i += 2
+      else
+        add_byte(t, c)
+        i += 1
+      end
+    end
+    at = m.stop
+  end
+  add(t, s[at:])
+  ret text_str(t)
+end
+
+fn regex_split(r Regex, s str) str[]
+  out = new str[0]
+  at = 0
+  for m in regex_all(r, s)
+    if m.stop == m.start: continue
+    push(out, s[at:m.start])
+    at = m.stop
+  end
+  push(out, s[at:])
+  ret out
+end

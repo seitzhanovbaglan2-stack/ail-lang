@@ -253,6 +253,34 @@ global __waiting = 0       # length of the stack
 global __swept = 0
 global __sweep_to = 0
 global __live i64          # bytes in use, as far as swept
+global __stacks __Stack    # those of other tasks (std/tasks): what they hold stays too
+
+struct __Stack
+  next __Stack
+  low i64
+  high i64
+end
+
+fn more_stack() ptr
+  __stacks = __Stack(__stacks, 0, 0)
+  ret __stacks
+end
+
+fn set_stack(p ptr, low i64, high i64)
+  let s __Stack = view(p)
+  s.low = low
+  s.high = high
+end
+
+fn drop_stack(p ptr)
+  let s __Stack = view(p)
+  if __stacks == s: __stacks = s.next
+  at = __stacks
+  while at != null
+    if at.next == s: at.next = s.next
+    at = at.next
+  end
+end
 
 struct __Chunk
   kind i32                 # 0 free, 1 small objects, 2 start of a large object, 3 inside one
@@ -407,6 +435,11 @@ fn __collect()
   let high i64 = 0
   __GetCurrentThreadStackLimits(addr(low), addr(high))
   __scan(address(addr(low)), high)
+  other = __stacks
+  while other != null
+    __scan(other.low, other.high)
+    other = other.next
+  end
   # Global variables are the second section of the program, described at 368 in its header.
   image = __GetModuleHandleW(null)
   data = address(image) + load(image + 380)
@@ -1202,8 +1235,10 @@ end
 
 # --- what other machines have instead: runtime/uefi.ail without Windows, runtime/chip_c6.ail on a chip ---
 fn firmware() ptr = null
+fn firmware_image() ptr = null
 fn firmware_service(low i64, high i64) ptr = null
 fn firmware_key(wait bool) i32 = -1
+fn firmware_stack(low i64, high i64, at i64): ret
 
 # 0: not a chip.
 fn board() i32 = 0
@@ -1339,6 +1374,87 @@ fn args() str[]
     push(list, word)
   end
   ret list
+end
+
+# --- values for tests that run with many: test "name" (n i32, xs str[]) ---
+# Every choice is a whole number, and a smaller one means a simpler value. `ail test` sees the choices of a case that failed,
+# gives smaller and fewer ones, and so finds the simplest case that still fails.
+global __dice i64 = 1
+global __choices i32[] = null      # given instead of chance
+global __choice = 0
+global __showing = false
+global __failed = false
+
+fn test_case(number, seed, choices i32[], showing bool)
+  __dice = i64(number) * 0x9E3779B97F4A7C15 + i64(seed) * 0x5851F42D4C957F2D + 1
+  __choices = choices
+  __choice = 0
+  __showing = showing
+  __failed = false
+  __set_seed(number * 7919 + seed + 1)
+end
+
+fn test_fail()
+  __failed = true
+end
+
+fn test_failed() bool = __failed
+fn test_showing() bool = __showing
+
+fn test_show(name str, value str)
+  __print_text("\x07" + name + " = " + value + "\x02")
+end
+
+# A choice from 0 to n - 1.
+fn test_choice(n) i32
+  value = 0
+  if __choices != null
+    if __choice < len(__choices): value = min(__choices[__choice], n - 1)
+    __choice += 1
+  else
+    __dice = __dice ^ __dice << 13
+    __dice = __dice ^ (__dice >> 7 & 0x1FFFFFFFFFFFFFF)
+    __dice = __dice ^ __dice << 17
+    value = int((__dice >> 20 & 0x7FFFFFFF) % n)
+  end
+  if __showing: __print_text("\x06" + str(value) + "\x02")
+  ret value
+end
+
+fn test_i32() i32
+  size = test_choice(10)
+  if size == 9
+    if test_choice(2) == 1: ret -1 - test_choice(0x7FFFFFFF)
+    ret test_choice(0x7FFFFFFF) + 1
+  end
+  n = test_choice(21 if size < 6 else 1001)
+  if n > 0 and test_choice(2) == 1: ret -n
+  ret n
+end
+
+fn test_i64() i64
+  if test_choice(4) < 3: ret test_i32()
+  ret i64(test_i32()) << 31 | i64(test_choice(0x7FFFFFFF))
+end
+
+fn test_f64() f64
+  n = test_i32()
+  ret float(n) / [1.0, 2.0, 10.0, 1000.0][test_choice(4)]
+end
+
+fn test_bool() bool = test_choice(2) == 1
+
+fn test_more(have) bool = have < 50 and test_choice(8) > 0
+
+fn test_str() str
+  s = ""
+  while test_more(len(s))
+    kind = test_choice(12)
+    if kind < 7: s = s + chr('a' + test_choice(26))
+    elif kind < 9: s = s + chr('0' + test_choice(10))
+    else: s = s + [" ", "A", ",", "\"", "\n", "\\", "ә", "Я", "😀"][test_choice(9)]
+  end
+  ret s
 end
 
 # --- a browser: runtime/web.ail has these for programs that run there, everywhere else they do nothing ---

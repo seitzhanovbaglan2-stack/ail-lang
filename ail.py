@@ -14,7 +14,7 @@
 
   ail prog.ail --os                run a program that starts without Windows, in an imitation of a computer
   ail build prog.ail --os -o x     write x.efi, or a disk to start a computer from: x.img (USB stick), x.vhd (virtual machine);
-                                   more file names put those files on the disk
+                                   more names put those files and folders on the disk
 
   ail prog.ail --chip              run a program for an ESP32-C6, a RISC-V chip, in an imitation of it
   ail build prog.ail --chip        write x.bin for its flash memory, address 0 (not yet tried on a real one)
@@ -23,8 +23,9 @@
                                    files, network and other programs unless allowed: --allow files,net,run
 
 Options: --json (result as JSON), --timeout SECONDS (for run; 10 with --json. For each test: 10).
+For test: --cases N for tests with values (100), --seed N for other ones, --again also what passed and did not change.
 With --os: --keys "abc{enter}{up}{esc}" types these, --picture screen.png saves the last screen (both without a window),
---memory MEGABYTES for its objects (64).
+--memory MEGABYTES for its objects (64), --room MEGABYTES stay free on the disk.
 Other words after the file name go to the program.
 """
 import os
@@ -121,17 +122,13 @@ def run_on_chip(data, as_json, timeout):
     return done.returncode
 
 
-def finished_file(target, data, files):
+def finished_file(target, data, files, room=0):
     """What to write to `target`: a program, or a disk with it."""
     kind = os.path.splitext(target)[1].lower()
     if kind not in ('.img', '.vhd'):
         return data
     import disk
-    more = []
-    for name in files:
-        with open(name, 'rb') as f:
-            more.append((os.path.basename(name), f.read()))
-    whole = disk.image(data, more)
+    whole = disk.image(data, [disk.tree(name) for name in files], room)
     return disk.virtual_disk(whole) if kind == '.vhd' else whole
 
 
@@ -183,14 +180,20 @@ def main(words):
     if command in ('new', 'help'):
         import guide
         return guide.new(words) if command == 'new' else guide.explain(words, __doc__.strip())
+    cases, seed, again = 100, 0, False
     as_json, timeout, output, rest, safe, chip = False, None, None, [], None, None
-    without_windows, memory, keys, picture = '--os' in words or made_for_os(words), 64, '', ''
+    without_windows, memory, keys, picture, room = '--os' in words or made_for_os(words), 64, '', '', 0
     while words:
         word = words.pop(0)
         if word == '--json':
             as_json = True
         elif word == '--timeout' and words:
             timeout = float(words.pop(0))
+        elif command == 'test' and word in ('--cases', '--seed') and words and words[0].isdigit():
+            n = min(int(words.pop(0)), 2000000000)
+            cases, seed = (max(n, 1), seed) if word == '--cases' else (cases, n)
+        elif command == 'test' and word == '--again':
+            again = True
         elif word == '--safe':
             safe = safe or ()
         elif word == '--allow' and words:
@@ -205,6 +208,8 @@ def main(words):
             picture = words.pop(0)
         elif without_windows and word == '--memory' and words and words[0].isdigit():
             memory = min(max(int(words.pop(0)), 1), 16384)
+        elif without_windows and word == '--room' and words and words[0].isdigit():
+            room = min(int(words.pop(0)), 2000) << 20
         elif word in ('-o', '--output') and words and command == 'build':
             output = words.pop(0)
         else:
@@ -212,7 +217,7 @@ def main(words):
     if command == 'test':
         import testing
         try:
-            return testing.main(rest, as_json, timeout or 10, report, show_json)
+            return testing.main(rest, as_json, timeout or 10, report, show_json, cases, seed, again)
         except KeyboardInterrupt:
             return 130
     if not rest or rest[0] in ('-h', '--help', 'help'):
@@ -268,7 +273,7 @@ def main(words):
     if command == 'build':
         result['exe'] = output or os.path.splitext(path)[0] + ('.bin' if chip else '.efi' if firmware else '.exe')
         try:
-            data = finished_file(result['exe'], data, arguments if firmware else ())
+            data = finished_file(result['exe'], data, arguments if firmware else (), room)
             with open(result['exe'], 'wb') as f:
                 f.write(data)
         except (OSError, ValueError) as e:

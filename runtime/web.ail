@@ -223,8 +223,10 @@ fn __os_SetWindowTextW(w ptr, text ptr) i32 = __web_window(text)
 fn __os_GetFileAttributesW(path ptr) i32 = -1 if __web_file_size(path) < 0 else 0
 
 fn firmware() ptr = null
+fn firmware_image() ptr = null
 fn firmware_service(low i64, high i64) ptr = null
 fn firmware_key(wait bool) i32 = -1
+fn firmware_stack(low i64, high i64, at i64): ret
 fn board() i32 = 0
 
 fn wide(s str) ptr = s                          # JavaScript reads UTF-8

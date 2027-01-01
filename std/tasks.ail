@@ -1,0 +1,397 @@
+# Several things at the same time: while one waits for an answer or for the clock, the others go on.
+#   pages = at_once(urls, u => fetch("GET", u, "", "").body)        all of them, 8 at a time (at_once(urls, f, 20)); results in the order of urls
+#   together([() => load_a(), () => load_b()])                     waits until all are done
+#   i = race([() => first(), () => second()])                      the number of the one that was ready first; the others are stopped
+#   ok = within(5000, () => slow())                                false and stopped if it takes more milliseconds
+#   t = start(() => work())   wait(t)   stop(t)   t.done           one by hand; it runs while the program waits here or in pause()
+#   pause(100)                                                     in a task: the others go on for so many milliseconds
+#   fetch(method, url, headers, body)   run_beside(command)        as http() and run(), but others go on meanwhile
+# Tasks take turns on one processor, and only at pause, wait, fetch and run_beside: nothing changes between two other lines, so no locks
+# are needed; but a function for a task may only use its own variables and globals. Work that only calculates becomes no faster. All started inside of together, race and within ends with it.
+# In tests fake_clock and fake_page of std/fake hold here too, so that waiting takes no time.
+use "std/text" "std/net" "std/process"
+
+extern _convert "kernel32.dll" "ConvertThreadToFiber" (ptr) ptr
+extern _create "kernel32.dll" "CreateFiberEx" (i64, i64, i32, fn(ptr), ptr) ptr
+extern _switch "kernel32.dll" "SwitchToFiber" (ptr)
+extern _delete "kernel32.dll" "DeleteFiber" (ptr)
+extern _registers "kernel32.dll" "RtlCaptureContext" (ptr)
+extern _limits "kernel32.dll" "GetCurrentThreadStackLimits" (ptr, ptr)
+
+struct Task
+  run fn()                 # one of these two
+  run_with fn(ptr)
+  given ptr
+  fiber ptr
+  stack ptr
+  done bool
+  wake i32                 # when it goes on
+  until Task[]             # or when these are done,
+  any bool                 # or one of them
+  inner Task[]             # those that it started
+  request ptr              # what has to be closed if it is stopped
+  process ptr
+end
+
+global _tasks Task[] = null
+global _task Task = null   # the one that runs; null: the program itself
+global _home ptr = null
+global _home_stack ptr = null
+
+fn start(f fn()) Task = _add(f, null, null)
+
+fn _add(f fn(), g fn(ptr), given ptr) Task
+  if _tasks == null: _tasks = new Task[0]
+  t = Task(f, g, given, null, null, false, time_ms(), null, false, null, null, null)
+  push(_tasks, t)
+  if _task != null
+    if _task.inner == null: _task.inner = new Task[0]
+    list = _task.inner
+    push(list, t)
+    _task.inner = list
+  end
+  ret t
+end
+
+# What runs on the stack of a task.
+fn _begin(p ptr)
+  t = _task
+  if t.run != null
+    f = t.run
+    f()
+  else
+    g = t.run_with
+    g(t.given)
+  end
+  t.done = true
+  while true: _leave(t.stack, _home)
+end
+
+# Goes to another stack; what this one holds stays known to the memory.
+fn _leave(s ptr, to ptr)
+  registers = alloc(1280)
+  _registers(registers)
+  let low i64 = 0
+  let high i64 = 0
+  _limits(addr(low), addr(high))
+  set_stack(s, address(addr(low)) - 256, high)
+  _switch(to)
+  set_stack(s, 0, 0)
+  free(registers)
+end
+
+fn _go(t Task)
+  if _home == null
+    _home = _convert(null)
+    _home_stack = more_stack()
+  end
+  if t.fiber == null
+    t.stack = more_stack()
+    t.fiber = _create(65536, 1048576, 0, _begin, null)
+  end
+  before = _task
+  _task = t
+  _leave(_home_stack, t.fiber)
+  _task = before
+  if t.done: _end(t)
+end
+
+fn _end(t Task)
+  t.done = true
+  if t.fiber != null
+    _delete(t.fiber)
+    drop_stack(t.stack)
+    t.fiber = null
+  end
+  _close_all(t)
+  rest = new Task[0]
+  for x in _tasks: if x != t: push(rest, x)
+  _tasks = rest
+end
+
+fn _close_all(t Task)
+  if t.request != null: _close(t.request)
+  if t.process != null
+    _kill(t.process, 1)
+    _shut(t.process)
+  end
+  t.request = null
+  t.process = null
+end
+
+# Ends it where it waits, with all that it started.
+fn stop(t Task)
+  if t.inner != null
+    for x in t.inner: stop(x)
+  end
+  if t.done: ret
+  if t == _task
+    t.done = true
+    while true: _leave(t.stack, _home)
+  end
+  _end(t)
+end
+
+fn _ready(t Task) bool
+  if t.until == null: ret time_ms() - t.wake >= 0
+  ret _met(t.until, t.any)
+end
+
+fn _met(list Task[], any bool) bool
+  for x in list: if x.done == any: ret any
+  ret not any
+end
+
+# The program itself waits: the tasks take turns until `list` is done, or until the time `end_`.
+fn _turns(list Task[], any bool, end_)
+  while true
+    if list != null and _met(list, any): ret
+    if list == null and time_ms() - end_ >= 0: ret
+    went = false
+    for t in _tasks
+      if not t.done and _ready(t)
+        _go(t)
+        went = true
+        if list != null and _met(list, any): ret
+      end
+    end
+    if went: continue
+    left = 1000000
+    if list == null: left = end_ - time_ms()
+    for t in _tasks: if t.until == null: left = min(left, t.wake - time_ms())
+    if left == 1000000: ret                       # all wait for each other
+    if left > 0: sleep(left)
+  end
+end
+
+fn _wait(list Task[], any bool, ms)
+  if _tasks == null: _tasks = new Task[0]
+  if _task == null: _turns(list, any, time_ms() + ms)
+  else
+    t = _task
+    t.until = list
+    t.any = any
+    t.wake = time_ms() + ms
+    if list == null or not _met(list, any): _leave(t.stack, _home)
+    t.until = null
+  end
+end
+
+fn pause(ms): _wait(null, false, ms)
+
+fn wait(t Task): _wait([t], false, 0)
+
+fn wait_all(tasks Task[]): _wait(tasks, false, 0)
+
+fn together(work (fn())[])
+  tasks = new Task[0]
+  for f in work: push(tasks, start(f))
+  wait_all(tasks)
+end
+
+fn race(work (fn())[]) i32
+  tasks = new Task[0]
+  for f in work: push(tasks, start(f))
+  _wait(tasks, true, 0)
+  first = -1
+  for i, t in tasks
+    if t.done and first < 0: first = i
+  end
+  for t in tasks: stop(t)
+  ret first
+end
+
+fn within(ms, f fn()) bool
+  t = start(f)
+  clock = start(_sleeper)
+  clock.wake = time_ms() + ms
+  _wait([t, clock], true, 0)
+  ok = t.done
+  stop(t)
+  stop(clock)
+  ret ok
+end
+
+fn _sleeper()
+  ret
+end
+
+struct _Work<T, R>
+  xs T[]
+  out R[]
+  f fn(T) R
+  next i32
+end
+
+fn at_once<T, R>(xs T[], f fn(T) R, most = 8) R[]
+  w = _Work(xs, new R[len(xs)], f, 0)
+  let take fn(ptr) = p => _take<T, R>(p)
+  let given ptr = w
+  tasks = new Task[0]
+  for i in min(most, len(xs)): push(tasks, _add(null, take, given))
+  wait_all(tasks)
+  ret w.out
+end
+
+fn _take<T, R>(p ptr)
+  let w _Work<T, R> = view(p)
+  while w.next < len(w.xs)
+    i = w.next
+    w.next = i + 1
+    f = w.f
+    r = f(w.xs[i])
+    w.out[i] = r
+  end
+end
+
+# --- the network ---
+extern _open "winhttp.dll" "WinHttpOpen" (ptr, i32, ptr, ptr, i32) ptr
+extern _connect "winhttp.dll" "WinHttpConnect" (ptr, ptr, i32, i32) ptr
+extern _request "winhttp.dll" "WinHttpOpenRequest" (ptr, ptr, ptr, ptr, ptr, ptr, i32) ptr
+extern _timeouts "winhttp.dll" "WinHttpSetTimeouts" (ptr, i32, i32, i32, i32) i32
+extern _tell "winhttp.dll" "WinHttpSetStatusCallback" (ptr, fn(ptr, ptr, i32, ptr, i32), i32, i64) ptr
+extern _send "winhttp.dll" "WinHttpSendRequest" (ptr, ptr, i32, ptr, i32, i32, ptr) i32
+extern _receive "winhttp.dll" "WinHttpReceiveResponse" (ptr, ptr) i32
+extern _query "winhttp.dll" "WinHttpQueryHeaders" (ptr, i32, ptr, ptr, ptr, ptr) i32
+extern _read "winhttp.dll" "WinHttpReadData" (ptr, ptr, i32, ptr) i32
+extern _close "winhttp.dll" "WinHttpCloseHandle" (ptr) i32
+
+global _states ptr[] = null        # Windows writes into these until a request is closed: they are kept and used again
+
+# Called by Windows in a thread of its own, so it only writes two numbers.
+fn _told(handle ptr, state ptr, what i32, info ptr, size i32)
+  if state == null: ret
+  if what & 0x7E0000 == 0 and what != 0x800: ret   # sent, headers, data, read, written, failed; 0x800: closed
+  store(state + 4, size)
+  store(state, what)
+end
+
+fn _await(state ptr, what i32) bool
+  while load(state) == 0: pause(1)
+  got = load(state)
+  store(state, 0)
+  ret got == what
+end
+
+fn fetch(method str, url str, headers str, body str) Response
+  r = Response(0, "")
+  secure = starts(url, "https://")
+  if not secure and not starts(url, "http://"): ret r
+  rest = split(url[8 if secure else 7:], "#")[0]
+  stop = 0
+  while stop < len(rest) and rest[stop] != '/' and rest[stop] != '?': stop += 1
+  host = rest[:stop]
+  path = rest[stop:]
+  if not starts(path, "/"): path = "/" + path
+  port = 443 if secure else 80
+  colon = find(host, ":")
+  if colon >= 0
+    port = int(host[colon + 1:])
+    host = host[:colon]
+  end
+  if _states == null: _states = new ptr[0]
+  let state ptr = null
+  for s in _states: if load(s + 8) == 0 and state == null: state = s
+  if state == null
+    state = alloc(16)
+    push(_states, state)
+  end
+  store(state, 0)
+  store(state + 8, 1)
+  session = _open(wide("http-client"), 0, null, null, 0x10000000)
+  _timeouts(session, 10000, 10000, 30000, 30000)
+  _tell(session, _told, -1, 0)
+  connection = _connect(session, wide(host), port, 0)
+  request = _request(connection, wide(method), wide(path), null, null, null, 0x800000 if secure else 0)
+  if _task != null: _task.request = request
+  let extra ptr = null
+  if len(headers) > 0: extra = wide(headers)
+  if _send(request, extra, -1, body, len(body), len(body), state) != 0
+    if _await(state, 0x400000) and _receive(request, null) != 0 and _await(state, 0x20000): _take_answer(request, state, r)
+  end
+  if _task != null: _task.request = null
+  _close(request)
+  _close(connection)
+  _close(session)
+  for i in 200                                      # nothing more is written after this
+    if load(state) == 0x800: break
+    pause(1)
+  end
+  if load(state) == 0x800: store(state + 8, 0)
+  ret r
+end
+
+fn _take_answer(request ptr, state ptr, r Response)
+  status = 0
+  size = 4
+  _query(request, 0x20000013, null, addr(status), addr(size), null)
+  t = new_text()
+  part = alloc(65536)
+  while true
+    if _read(request, part, 65536, null) == 0 or not _await(state, 0x80000): ret    # broken off: status stays 0
+    got = load(state + 4)
+    if got == 0: break
+    add(t, str_from(part, got))
+  end
+  r.status = status
+  r.body = text_str(t)
+end
+
+# --- programs ---
+struct _Security
+  size i64
+  about ptr
+  inherit i64
+end
+
+extern _pipe "kernel32.dll" "CreatePipe" (ptr, ptr, _Security, i32) i32
+extern _keep "kernel32.dll" "SetHandleInformation" (ptr, i32, i32) i32
+extern _launch "kernel32.dll" "CreateProcessW" (ptr, ptr, ptr, ptr, i32, i32, ptr, ptr, i64[], i64[]) i32
+extern _look "kernel32.dll" "PeekNamedPipe" (ptr, ptr, i32, ptr, ptr, ptr) i32
+extern _take_out "kernel32.dll" "ReadFile" (ptr, ptr, i32, ptr, ptr) i32
+extern _shut "kernel32.dll" "CloseHandle" (ptr) i32
+extern _over "kernel32.dll" "WaitForSingleObject" (ptr, i32) i32
+extern _code "kernel32.dll" "GetExitCodeProcess" (ptr, ptr) i32
+extern _kill "kernel32.dll" "TerminateProcess" (ptr, i32) i32
+
+fn run_beside(command str) Result
+  let from ptr = null
+  let to ptr = null
+  _pipe(addr(from), addr(to), _Security(24, null, 1), 0)
+  _keep(from, 1, 0)
+  let info i64[13]
+  let made i64[3]
+  info[0] = 104
+  info[7] = i64(0x101) << 32
+  info[11] = address(to)
+  info[12] = address(to)
+  ok = _launch(null, wide(command), null, null, 1, 0x08000000, null, null, info, made)
+  _shut(to)
+  if ok == 0
+    _shut(from)
+    ret Result(-1, "")
+  end
+  process = pointer(made[0])
+  _shut(pointer(made[1]))
+  if _task != null: _task.process = process
+  t = new_text()
+  part = alloc(4096)
+  while true
+    there = 0
+    if _look(from, null, 0, null, addr(there), null) == 0: break
+    if there == 0
+      pause(5)
+      continue
+    end
+    got = 0
+    if _take_out(from, part, min(there, 4096), addr(got), null) == 0: break
+    add(t, str_from(part, got))
+  end
+  while _over(process, 0) != 0: pause(5)
+  if _task != null: _task.process = null
+  _shut(from)
+  code = 0
+  _code(process, addr(code))
+  _shut(process)
+  ret Result(code, text_str(t))
+end

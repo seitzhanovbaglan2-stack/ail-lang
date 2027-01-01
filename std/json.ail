@@ -4,6 +4,7 @@
 #   j.kind: JNULL JBOOL JNUM JSTR JARR JOBJ, with the value in j.num (bool: 0 or 1) or j.text
 #   json_text(j)                    back to compact text
 #   j = json_new(JOBJ)   json_set(j, "name", json_str("Tea"))   json_set(j, "price", json_num(2.5))       builds an object
+#   items = from_json<Item[]>(text)    json.dumps(items)           structs, arrays and maps of your own, and back
 #   a = json_new(JARR)   push(a.items, json_num(1))                                                       and an array
 use "std/text"
 const JNULL = 0
@@ -268,4 +269,14 @@ fn _write(t Text, j Json)
     end
     add_byte(t, "]}"[j.kind - JARR])
   end
+end
+
+# What a Json holds as a plain value; 0, false or null if it is absent or of another kind. from_json<Item>(text) uses them.
+fn json_float(j Json) f64 = j.num if j != null and (j.kind == JNUM or j.kind == JBOOL) else 0.0
+fn json_int(j Json) i32 = int(json_float(j))
+fn json_long(j Json) i64 = i64(json_float(j))
+fn json_bool(j Json) bool = json_float(j) != 0
+fn json_string(j Json) str
+  if j == null or j.kind != JSTR: ret null
+  ret j.text
 end

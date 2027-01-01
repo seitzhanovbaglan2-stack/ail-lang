@@ -25,7 +25,7 @@ def compiler_version():
     parts = [sys.version, ROOT]                                     # another copy of AIL has its own library
     for name in ('compiler/cache.py', 'compiler/checker.py', 'compiler/friendly.py', 'compiler/habits.py', 'compiler/function_parser.py', 'compiler/function_codegen.py',
                  'compiler/ailc02.py', 'compiler/riscv.py', 'compiler/chip.py', 'compiler/pe64_compact.py', 'runtime/prelude.ail', 'runtime/uefi.ail',
-                 'runtime/chip.ail', 'runtime/chip_virt.ail', 'runtime/chip_c6.ail', 'compiler/wasm.py', 'runtime/web.ail', 'runtime/web.js'):
+                 'runtime/chip.ail', 'runtime/chip_series.ail', 'runtime/chip_virt.ail', 'runtime/chip_c6.ail', 'compiler/wasm.py', 'runtime/web.ail', 'runtime/web.js'):
         info = os.stat(os.path.join(ROOT, name))
         parts.append(f'{info.st_mtime_ns}.{info.st_size}')
     return digest(' '.join(parts).encode())

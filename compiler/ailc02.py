@@ -27,7 +27,7 @@ PRELUDE = os.path.join(cache.ROOT, 'runtime', 'prelude.ail')
 CHUNK = re.compile(r'''^fn[ \t]+\w[^\n(=\#]*(?:\((?:[^()\n\#"]|"[^"\n]*"|\((?:[^()\n]|\([^()\n]*\))*\))*\))?[^\n=\#:{(]*(?:=|:)[ \t]*[^\s\#=][^\n]*(?:(?:(?<=[,(\[+*/%=&|-])|(?<=[ \t]or)|(?<=[ \t]and))\n[^\n]*|\n[ \t]*[\])][^\n]*)*$
                      |^fn[ \t][^\n]*\n(?:(?:[ \t\#][^\n]*)?\n)*end[ \t]*(?:\#[^\n]*)?$
                      |^test[ \t]+(?!"[^"\n]*"[ \t]*(?:\#|$))(?!-=)["\w(-][^\n]*$(?!\n[ \t]+[^\s\#])
-                     |^test(?:[ \t]+"(?:[^"\\\n]|\\.)*")?[ \t]*(?:\#[^\n]*)?\n(?:(?:[ \t\#][^\n]*)?\n)*end[ \t]*(?:\#[^\n]*)?$''', re.M | re.X)
+                     |^test(?:[ \t]+"(?:[^"\\\n]|\\.)*"(?:[ \t]*\([^()\n]*\))?)?[ \t]*(?:\#[^\n]*)?\n(?:(?:[ \t\#][^\n]*)?\n)*end[ \t]*(?:\#[^\n]*)?$''', re.M | re.X)
 
 EMBED = re.compile(r'\bembed\("([^"\\\n]+)"\)')
 BEGIN = '='     # the id of the function that gives such globals their values, those of used files first
@@ -40,7 +40,9 @@ def begin_code(files):
             tuple((5 + 5 * i, 'fn', f'{file.path}:=', 0) for i, file in enumerate(files)))
 
 
-# The program that runs tests, from the one whose number it is given. Global variables start afresh for each.
+# The program that runs tests: from the first number it is given to before the second. Global variables start afresh for each.
+# A test with values runs as often as the third number says, with the seed in the fourth; what is before each case is its number.
+# Then may come the number of one case, whose choices are shown, and the choices to take instead of its own.
 RUNNER = """extern copy "kernel32.dll" "RtlMoveMemory" (ptr, ptr, i64)
 global begin = 0
 global finish = 0
@@ -49,12 +51,31 @@ fn main()
   size = address(addr(finish)) - address(addr(begin))
   saved = alloc(int(size))
   copy(saved, addr(begin), size)
-  for i in int(args()[1])..len(tests)
-    copy(addr(begin), saved, size)
-    begin_globals()
+  let many bool[] = [%s]
+  words = args()
+  count = int(words[3])
+  seed = int(words[4])
+  for i in int(words[1])..int(words[2])
     write("\\x01", i, "\\x02")
     f = tests[i]
-    f()
+    let choices i32[] = null
+    one = len(words) > 5
+    if len(words) > 6
+      choices = new i32[0]
+      if words[6] != "-"
+        for word in split(words[6], ","): push(choices, int(word))
+      end
+    end
+    first = int(words[5]) if one else 0
+    last = first + 1 if one or not many[i] else count
+    for number in first..last
+      if many[i]: write("\\x06", number, "\\x02")
+      copy(addr(begin), saved, size)
+      test_case(number, seed, choices, one)
+      begin_globals()
+      f()
+      if test_failed(): break
+    end
   end
   write("\\x01\\x02")
 end
@@ -290,7 +311,7 @@ class Compiler:
         order = {file: i for i, file in enumerate(self.files.values())}
         self.tests.sort(key=lambda t: (order[t.file], t.at.line))
         names = [f't{i}' for i in range(len(self.tests))]
-        file = self.add_file('', RUNNER % ', '.join(names), prefix='test')
+        file = self.add_file('', RUNNER % (', '.join(names), ', '.join('true' if t.name[-1:] == ' ' else 'false' for t in self.tests)), prefix='test')
         file.names.update(zip(names, self.tests))
         file.names['begin_globals'] = Declaration('fn', 'begin_globals', BEGIN, file, AilError('', ''), types=[], ret='void', signature='fn begin()void')
         return file.names['main']
@@ -418,6 +439,13 @@ class Compiler:
     def sign(item):
         head = item.kept_head
         item.signature = f"fn {item.id}({','.join(item.types)}){item.ret}{item.generics or ''} {' '.join(head[0])}{head[1] or ''}{head[2]}"
+
+    @staticmethod
+    def first_types(d):
+        """What the parameters without types are when nobody calls the function: as their first values, or numbers."""
+        first = d.head()[1] or {}
+        kinds = {'bool': 'bool', 'str': 'str'}
+        return [kinds.get(first[n].kind, 'f64' if first[n].kind == 'num' and isinstance(first[n].value, float) else 'i32') if n in first else 'i32' for n in d.loose]
 
     def instance(self, d, name, find):
         """The generic function or struct `d` with the types in `name`, such as 'Map<str,i32>'."""
@@ -801,7 +829,8 @@ class Compiler:
         for file in self.files.values():
             for d in file.names.values():
                 if d.kind == 'fn' and d.loose and d not in used and not d.broken:
-                    item = self.finder(file)(d.name + '<>')
+                    types = self.first_types(d)
+                    item = self.finder(file)(f"{d.name}<{'' if all(t == 'i32' for t in types) else ','.join(types)}>")
                     if not item.__dict__.get('wanted'):
                         item.wanted = True
                         self.todo.append(item)
@@ -931,7 +960,7 @@ HARMLESS = {'GetStdHandle', 'SHCreateMemStream', 'WriteFile', 'ReadFile', 'ExitP
             'GetModuleHandleW', 'GetCurrentThreadStackLimits', 'RtlMoveMemory', 'CloseHandle', 'MultiByteToWideChar', 'WideCharToMultiByte',
             'GetCommandLineW', 'GetTickCount', 'GetTickCount64', 'Sleep', 'GetLastError', 'GetLocalTime', 'GetSystemTimeAsFileTime',
             'FileTimeToSystemTime', 'SystemTimeToFileTime', 'FileTimeToLocalFileTime', 'LocalFree', 'GlobalFree', 'GetCurrentThreadId',
-            'QueryPerformanceCounter', 'QueryPerformanceFrequency', 'AttachConsole', 'CreateActCtxW', 'ActivateActCtx', 'LoadLibraryW', 'GetSystemDirectoryW', 'GetConsoleMode', 'SetConsoleMode',
+            'ConvertThreadToFiber', 'CreateFiberEx', 'SwitchToFiber', 'DeleteFiber', 'RtlCaptureContext', 'QueryPerformanceCounter', 'QueryPerformanceFrequency', 'AttachConsole', 'CreateActCtxW', 'ActivateActCtx', 'LoadLibraryW', 'GetSystemDirectoryW', 'GetConsoleMode', 'SetConsoleMode',
             'waveOutOpen', 'waveOutPrepareHeader', 'waveOutWrite', 'waveOutReset', 'Shell_NotifyIconW'}     # the last one: an icon beside the clock (std/tray)
 HARMLESS_DLLS = {'msvcrt.dll', 'user32.dll', 'gdi32.dll', 'opengl32.dll', 'bcrypt.dll', 'comdlg32.dll', 'dwmapi.dll', 'gdiplus.dll'}
 OF_DLL = {'winhttp.dll': 'net', 'ws2_32.dll': 'net', 'httpapi.dll': 'net', 'winsqlite3.dll': 'files', 'shell32.dll': 'run'}
@@ -948,6 +977,53 @@ def refused(dll, symbol, allowed):
     else:
         ability = OF_DLL.get(dll, 'files' if dll == 'kernel32.dll' else 'windows')
     return None if ability in allowed else ('E021', f"{ABILITIES[ability]} ({symbol}), which --safe does not allow", f"if you want that: --safe --allow {ability}")
+
+
+# What std/fake has for tests in place of the library: fake_NAME there is called instead of NAME of this module ('' is the library).
+FAKES = {'': ('read_file', 'write_file', 'time_ms', 'time_us', 'sleep'), 'time': ('now', 'seconds_now'), 'net': ('http',), 'process': ('run',), 'tasks': ('fetch', 'run_beside'),
+         'file': ('file_exists', 'is_folder', 'file_size', 'list_files', 'append_file', 'copy_file', 'move_file', 'delete_file', 'make_folder', 'delete_folder')}
+
+
+def replace_by_fakes(entries, files):
+    """If the tests use std/fake, every function calls its files, clock and network, except std/fake itself."""
+    place = lambda name: os.path.join(cache.ROOT, 'std', name + '.ail')
+    known = {os.path.normcase(f.path): f.path for f in files.values() if f.path}
+    fake = known.get(os.path.normcase(place('fake')))
+    if not fake:
+        return
+    new = {}
+    for module, names in FAKES.items():
+        home = known.get(os.path.normcase(place(module))) if module else 'lib'
+        if home:
+            new.update({f'{home}:{name}': f'{fake}:fake_{name}' for name in names})
+    for id, entry in entries.items():
+        if not id.startswith(fake + ':') and any(f[1] == 'fn' and f[2] in new for f in entry[7]):
+            entries[id] = (*entry[:7], tuple((at, kind, new.get(target, target) if kind == 'fn' else target, tail) for at, kind, target, tail in entry[7]), *entry[8:])
+
+
+STEADY = {'GetStdHandle', 'WriteFile', 'ExitProcess', 'SetConsoleOutputCP', 'VirtualAlloc', 'VirtualFree', 'RtlZeroMemory', 'GetModuleHandleW',
+          'GetCurrentThreadStackLimits', 'RtlMoveMemory', 'MultiByteToWideChar', 'WideCharToMultiByte'}
+
+
+def proof(id, entries, storage):
+    """A digest of all that the result of a test depends on, or '' if that is more than its code: files, time, chance, other programs."""
+    seen, todo, parts = set(), [id, BEGIN], []
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in entries:
+            continue
+        seen.add(name)
+        entry = entries[name]
+        parts.append(repr((name, entry[5], sorted((f[0], f[1], repr(f[2]), f[3]) for f in entry[7]))))
+        for _, kind, target, _ in entry[7]:
+            if kind == 'import':
+                if target[1] not in STEADY and target[0] != 'msvcrt.dll':
+                    return ''
+            elif target in entries:
+                todo.append(target)
+            elif target in storage:
+                parts.append(f'{target} {storage[target]!r}')
+    return cache.digest('\n'.join(sorted(parts)).encode('utf-8', 'replace'))
 
 
 class FirmwareCompiler(Compiler):
@@ -1176,6 +1252,9 @@ def compile_program(source, path=None, version=None, functions=None, tests=None,
             names = [f'{file.path}:=' for file in program.late]
             entries[BEGIN] = wasm.begin_code(names) if web else chips.begin_code(names) if chip else begin_code(program.late)
         storage = {**{g.id: g.storage for g in library.waiting + program.waiting if g.kind == 'global'}, **slots}
+        if testing:
+            replace_by_fakes(entries, program.files)
+            tests[:] = [(*t, proof(f.id, entries, storage)) for t, f in zip(tests, program.tests)]
         places = {}
         rank = None
         if testing:                             # keep the program's own variables together, for the runner

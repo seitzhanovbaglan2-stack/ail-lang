@@ -1,0 +1,60 @@
+# Tables as text: CSV, as Excel and others write it. Values may hold separators, quotes and new lines.
+#   rows = csv_rows(text)            str[][]; csv_rows(text, ";") for other separators
+#   text = csv_text(rows)            csv_text(rows, ";")
+use "std/text"
+
+fn csv_rows(text str, separator str = ",") str[][]
+  rows = new str[][0]
+  row = new str[0]
+  value = new_text()
+  quoted = false
+  i = 3 if starts(text, "\xEF\xBB\xBF") else 0
+  begun = false                          # is there something in this row?
+  while i < len(text)
+    c = int(text[i])
+    if quoted
+      if c != '"': add_byte(value, c)
+      elif i + 1 < len(text) and text[i + 1] == '"'
+        add_byte(value, c)
+        i += 1
+      else: quoted = false
+    elif c == '"'
+      quoted = true
+      begun = true
+    elif c == int(separator[0])
+      push(row, text_str(value))
+      value = new_text()
+      begun = true
+    elif c == '\n' or c == '\r'
+      if c == '\r' and i + 1 < len(text) and text[i + 1] == '\n': i += 1
+      push(row, text_str(value))
+      push(rows, row)
+      row = new str[0]
+      value = new_text()
+      begun = false
+    else
+      add_byte(value, c)
+      begun = true
+    end
+    i += 1
+  end
+  if begun
+    push(row, text_str(value))
+    push(rows, row)
+  end
+  ret rows
+end
+
+fn csv_text(rows str[][], separator str = ",") str
+  t = new_text()
+  for row in rows
+    for i, value in row
+      if i > 0: add(t, separator)
+      if separator in value or "\"" in value or "\n" in value or "\r" in value or len(row) == 1 and value == ""
+        add(t, "\"" + replace(value, "\"", "\"\"") + "\"")
+      else: add(t, value)
+    end
+    add(t, "\n")
+  end
+  ret text_str(t)
+end
