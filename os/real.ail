@@ -1,0 +1,613 @@
+# Whole numbers of any size, and with them the exact way between the numbers of the processor and their digits.
+use "std/text" "std/math"
+
+# --- numbers of any size: 24 bits in every part, the lowest first ---
+struct Big
+  neg bool
+  m i32[]
+end
+fn _cut(m i32[]) i32[]                           # without empty parts at the top
+  n = len(m)
+  while n > 0 and m[n - 1] == 0: n -= 1
+  ret m if n == len(m) else m[:n]
+end
+fn big_made(neg bool, m i32[]) Big
+  c = _cut(m)
+  ret Big(neg and len(c) > 0, c)
+end
+fn big_from(v_ i64) Big
+  let v i64 = v_
+  m = new i32[0]
+  neg = v < 0
+  if v == -9223372036854775808: ret Big(true, [0, 0, 32768])
+  if neg: v = -v
+  while v > 0
+    push(m, int(v & 0xFFFFFF))
+    v = v >> 24
+  end
+  ret Big(neg, m)
+end
+fn big_above(a i32[], b i32[]) i32                  # by size
+  if len(a) != len(b): ret len(a) - len(b)
+  for i in len(a)
+    k = len(a) - 1 - i
+    if a[k] != b[k]: ret a[k] - b[k]
+  end
+  ret 0
+end
+fn big_compare(a Big, b Big) i32
+  if a.neg != b.neg: ret -1 if a.neg else 1
+  c = big_above(a.m, b.m)
+  if a.neg: c = -c
+  ret -1 if c < 0 else 1 if c > 0 else 0
+end
+fn _plus(a i32[], b i32[]) i32[]
+  out = new i32[0]
+  carry = 0
+  for i in max(len(a), len(b))
+    v = carry + (a[i] if i < len(a) else 0) + (b[i] if i < len(b) else 0)
+    push(out, v & 0xFFFFFF)
+    carry = v >> 24
+  end
+  if carry > 0: push(out, carry)
+  ret out
+end
+fn _minus(a i32[], b i32[]) i32[]                # a is not smaller
+  out = new i32[0]
+  carry = 0
+  for i in len(a)
+    v = a[i] - carry - (b[i] if i < len(b) else 0)
+    carry = 0
+    if v < 0
+      v += 0x1000000
+      carry = 1
+    end
+    push(out, v)
+  end
+  ret _cut(out)
+end
+fn big_add(a Big, b Big) Big
+  if a.neg == b.neg: ret big_made(a.neg, _plus(a.m, b.m))
+  if big_above(a.m, b.m) >= 0: ret big_made(a.neg, _minus(a.m, b.m))
+  ret big_made(b.neg, _minus(b.m, a.m))
+end
+fn big_negate(a Big) Big = big_made(not a.neg, a.m)
+fn big_subtract(a Big, b Big) Big = big_add(a, big_negate(b))
+fn big_multiply(a Big, b Big) Big
+  out = new i32[len(a.m) + len(b.m) + 1]
+  for i, x in a.m
+    let carry i64 = 0
+    for j, y in b.m
+      let v i64 = i64(x) * y + out[i + j] + carry
+      out[i + j] = int(v & 0xFFFFFF)
+      carry = v >> 24
+    end
+    k = i + len(b.m)
+    while carry > 0
+      let v i64 = out[k] + carry
+      out[k] = int(v & 0xFFFFFF)
+      carry = v >> 24
+      k += 1
+    end
+  end
+  ret big_made(a.neg != b.neg, out)
+end
+fn _short_divide(a i32[], d, out i32[]) i32      # by a small number: the rest
+  let rest i64 = 0
+  for i in len(a)
+    k = len(a) - 1 - i
+    let v i64 = rest << 24 | a[k]
+    out[k] = int(v / d)
+    rest = v % d
+  end
+  ret int(rest)
+end
+fn big_divide(a Big, b Big) Big[]                # the quotient and the rest, as in Java: towards zero
+  if big_above(a.m, b.m) < 0: ret [Big(false, new i32[0]), a]
+  if len(b.m) == 1
+    q = new i32[len(a.m)]
+    r = _short_divide(a.m, b.m[0], q)
+    ret [big_made(a.neg != b.neg, q), big_made(a.neg, [r])]
+  end
+  shift = 0
+  while b.m[len(b.m) - 1] << shift < 0x800000: shift += 1
+  x = bits_left(a.m, shift)
+  y = bits_left(b.m, shift)
+  n = len(y)
+  push(x, 0)
+  while len(x) <= n: push(x, 0)
+  q = new i32[len(x) - n]
+  let top i64 = y[n - 1]
+  let second i64 = y[n - 2]
+  for s in len(x) - n
+    j = len(x) - n - 1 - s
+    let head i64 = i64(x[j + n]) << 24 | x[j + n - 1]
+    let g i64 = head / top
+    let rest i64 = head % top
+    while g > 0xFFFFFF or g * second > (rest << 24 | x[j + n - 2])
+      g -= 1
+      rest += top
+      if rest > 0xFFFFFF: break
+    end
+    let carry i64 = 0
+    for i in n
+      let v i64 = x[j + i] - g * y[i] - carry
+      x[j + i] = int(v & 0xFFFFFF)
+      carry = -(v >> 24)
+    end
+    let last i64 = x[j + n] - carry
+    x[j + n] = int(last & 0xFFFFFF)
+    if last < 0                                  # one too many
+      g -= 1
+      c = 0
+      for i in n
+        v = x[j + i] + y[i] + c
+        x[j + i] = v & 0xFFFFFF
+        c = v >> 24
+      end
+      x[j + n] = x[j + n] + c & 0xFFFFFF
+    end
+    q[j] = int(g)
+  end
+  ret [big_made(a.neg != b.neg, q), big_made(a.neg, _right(_cut(x), shift))]
+end
+fn bits_left(a i32[], n) i32[]
+  out = new i32[n / 24]
+  k = n % 24
+  carry = 0
+  for x in a
+    let v i64 = i64(x) << k | carry
+    push(out, int(v & 0xFFFFFF))
+    carry = int(v >> 24)
+  end
+  if carry > 0: push(out, carry)
+  ret out
+end
+fn _right(a i32[], n) i32[]
+  out = new i32[0]
+  k = n % 24
+  for i in n / 24..len(a): push(out, a[i] >> k | ((a[i + 1] << 24 - k) & 0xFFFFFF if i + 1 < len(a) and k > 0 else 0))
+  ret _cut(out)
+end
+fn big_shift(a Big, n) Big                       # n < 0: to the right, down
+  if n >= 0: ret big_made(a.neg, bits_left(a.m, n))
+  r = big_made(a.neg, _right(a.m, -n))
+  if a.neg and big_above(bits_left(r.m, -n), a.m) != 0: r = big_subtract(r, big_from(1))
+  ret r
+end
+fn big_text(a Big, base) str
+  if len(a.m) == 0: ret "0"
+  part = base
+  digits = 1
+  while part * base < 0x1000000
+    part = part * base
+    digits += 1
+  end
+  parts = new str[0]
+  m = a.m
+  while len(m) > 0
+    q = new i32[len(m)]
+    r = _short_divide(m, part, q)
+    m = _cut(q)
+    s = ""
+    while r > 0
+      s = "0123456789abcdefghijklmnopqrstuvwxyz"[r % base:r % base + 1] + s
+      r = r / base
+    end
+    if len(m) > 0: s = pad_zeros(s, digits)
+    push(parts, s)
+  end
+  out = new_text()
+  if a.neg: out.add("-")
+  for i in len(parts): out.add(parts[len(parts) - 1 - i])
+  ret out.text_str()
+end
+fn big_read(s_ str, base) Big                    # null: not a number
+  s = s_
+  neg = starts(s, "-")
+  if neg or starts(s, "+"): s = s[1:]
+  if s == "": ret null
+  m = new i32[0]
+  for i in len(s)
+    c = int(s[i])
+    d = c - '0' if c >= '0' and c <= '9' else (c | 32) - 'a' + 10 if c | 32 >= 'a' and c | 32 <= 'z' else 99
+    if d >= base: ret null
+    let carry i64 = d
+    for k in len(m)
+      let v i64 = i64(m[k]) * base + carry
+      m[k] = int(v & 0xFFFFFF)
+      carry = v >> 24
+    end
+    if carry > 0: push(m, int(carry))
+  end
+  ret big_made(neg, m)
+end
+fn big_real(a Big) f64
+  let v f64 = 0.0
+  for i in len(a.m): v = v * 16777216.0 + float(a.m[len(a.m) - 1 - i])
+  ret -v if a.neg else v
+end
+fn big_low(a Big) i64                            # the lowest 64 bits
+  let v i64 = 0
+  for i in min(len(a.m), 3): v = v | i64(a.m[i]) << i * 24
+  ret -v if a.neg else v
+end
+fn big_bits(a Big) i32
+  if len(a.m) == 0: ret 0
+  n = (len(a.m) - 1) * 24
+  v = a.m[len(a.m) - 1]
+  while v > 0
+    v = v >> 1
+    n += 1
+  end
+  ret n
+end
+fn big_bytes(a Big) str                          # as in Java: two's complement, the highest first
+  n = big_bits(a) / 8 + 1
+  let b Big = a
+  if a.neg
+    b = big_add(big_shift(big_from(1), n * 8), a)
+    if n > 1
+      half = big_shift(big_from(1), n * 8 - 9)
+      if big_above(a.m, half.m) <= 0
+        n -= 1
+        b = big_add(big_shift(big_from(1), n * 8), a)
+      end
+    end
+  end
+  out = new_text()
+  for i in n
+    k = (n - 1 - i) * 8
+    out.add_byte(b.m[k / 24] >> k % 24 & 255 if k / 24 < len(b.m) else 0)
+  end
+  ret out.text_str()
+end
+fn big_from_bytes(d str, plain bool) Big         # plain: never less than zero
+  let v Big = Big(false, new i32[0])
+  m = new i32[(len(d) + 2) / 3]
+  for i in len(d)
+    k = len(d) - 1 - i
+    m[k / 3] = m[k / 3] | d[i] << k % 3 * 8
+  end
+  v = big_made(false, m)
+  if not plain and len(d) > 0 and d[0] >= 128: v = big_subtract(v, big_shift(big_from(1), len(d) * 8))
+  ret v
+end
+fn big_power(a Big, n) Big
+  r = big_from(1)
+  b = a
+  k = n
+  while k > 0
+    if k & 1 == 1: r = big_multiply(r, b)
+    k = k >> 1
+    if k > 0: b = big_multiply(b, b)
+  end
+  ret r
+end
+fn big_bit(a Big, i) i32 = a.m[i / 24] >> i % 24 & 1 if i / 24 < len(a.m) else 0
+fn big_mod(a Big, b Big) Big
+  r = big_divide(a, b)[1]
+  ret big_add(r, big_made(false, b.m)) if r.neg else r
+end
+fn big_power_mod(a Big, e Big, m Big) Big
+  r = big_from(1)
+  b = big_mod(a, m)
+  n = big_bits(e)
+  for i in n
+    r = big_mod(big_multiply(r, r), m)
+    if big_bit(e, n - 1 - i) == 1: r = big_mod(big_multiply(r, b), m)
+  end
+  ret r
+end
+fn big_inverse(a Big, m Big) Big                 # null: there is none
+  r0 = m
+  r1 = big_mod(a, m)
+  s0 = big_from(0)
+  s1 = big_from(1)
+  while len(r1.m) > 0
+    q = big_divide(r0, r1)
+    r0 = r1
+    r1 = q[1]
+    s = big_subtract(s0, big_multiply(q[0], s1))
+    s0 = s1
+    s1 = s
+  end
+  if big_compare(r0, big_from(1)) != 0: ret null
+  ret big_mod(s0, m)
+end
+fn big_gcd(a_ Big, b_ Big) Big
+  a = big_made(false, a_.m)
+  b = big_made(false, b_.m)
+  while len(b.m) > 0
+    r = big_divide(a, b)[1]
+    a = b
+    b = r
+  end
+  ret a
+end
+fn big_prime(a Big) bool
+  if big_compare(a, big_from(2)) < 0: ret false
+  for p in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+    if big_compare(a, big_from(p)) == 0: ret true
+    if len(big_divide(a, big_from(p))[1].m) == 0: ret false
+  end
+  one = big_from(1)
+  less = big_subtract(a, one)
+  s = 0
+  while big_bit(less, s) == 0: s += 1
+  d = big_shift(less, -s)
+  for p in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+    x = big_power_mod(big_from(p), d, a)
+    if big_compare(x, one) == 0 or big_compare(x, less) == 0: continue
+    good = false
+    for i in s - 1
+      x = big_mod(big_multiply(x, x), a)
+      if big_compare(x, less) == 0
+        good = true
+        break
+      end
+    end
+    if not good: ret false
+  end
+  ret true
+end
+
+# --- digits: the number is 0.DIGITS * 10^point; no digits at all: zero ---
+struct Digits
+  s str
+  point i32
+end
+struct _Slot
+  v f64
+end
+fn _bits_real(x f64) i64
+  let b i64[1]
+  let s _Slot = view(addr(b))
+  s.v = x
+  ret b[0]
+end
+fn _real_bits(v i64) f64
+  let b i64[1]
+  b[0] = v
+  let s _Slot = view(addr(b))
+  ret s.v
+end
+fn _trimmed(s_ str, point_) Digits
+  let s str = s_
+  point = point_
+  a = 0
+  while a < len(s) and s[a] == '0': a += 1
+  b = len(s)
+  while b > a and s[b - 1] == '0': b -= 1
+  if a == b: ret Digits("", 0)
+  ret Digits(s[a:b], point - a)
+end
+fn exact_of(x f64) Digits                        # all digits there are
+  if x == 0.0: ret Digits("", 0)
+  let v i64 = _bits_real(x)
+  e = int(v >> 52 & 2047)
+  let m i64 = v & 0xFFFFFFFFFFFFF
+  if e == 0: e = 1
+  else: m = m | 0x10000000000000
+  e -= 1075
+  while m & 1 == 0
+    m = m >> 1
+    e += 1
+  end
+  if e >= 0
+    s = big_text(big_shift(big_from(m), e), 10)
+    ret _trimmed(s, len(s))
+  end
+  s = big_text(big_multiply(big_from(m), big_power(big_from(5), -e)), 10)
+  ret _trimmed(s, len(s) + e)
+end
+fn shortest_of(x_ f64, single bool) Digits       # the fewest digits that still mean this very number, as Java writes them
+  x = abs(x_)
+  if x == 0.0: ret Digits("", 0)
+  if x < 9007199254740992.0 and x == floor(x) and not single
+    s = str(i64(x))
+    ret _trimmed(s, len(s))
+  end
+  let v i64 = _bits_real(x)
+  e = int(v >> 52 & 2047)
+  let m i64 = v & 0xFFFFFFFFFFFFF
+  if e == 0: e = 1
+  else: m = m | 0x10000000000000
+  e -= 1075
+  wide_ = m == 0x10000000000000 and e > -1074     # below it the numbers are twice as close
+  if single
+    m = m >> 29
+    e += 29
+    while e < -149
+      m = m >> 1
+      e += 1
+    end
+    wide_ = m == 0x800000 and e > -149
+  end
+  even = m & 1 == 0
+  r = big_from(m * (4 if wide_ else 2))
+  s = big_from(4 if wide_ else 2)
+  low = big_from(1)
+  if e >= 0
+    r = big_shift(r, e)
+    low = big_shift(low, e)
+  else: s = big_shift(s, -e)
+  high = big_shift(low, 1) if wide_ else low
+  k = int(ceil(log10(x) - 0.0000000001))
+  if k >= 0: s = big_multiply(s, big_power(big_from(10), k))
+  else
+    p = big_power(big_from(10), -k)
+    r = big_multiply(r, p)
+    low = big_multiply(low, p)
+    high = big_multiply(high, p)
+  end
+  ten = big_from(10)
+  c = big_compare(big_add(r, high), s)
+  if c > 0 or c == 0 and even: k += 1
+  else
+    r = big_multiply(r, ten)
+    low = big_multiply(low, ten)
+    high = big_multiply(high, ten)
+  end
+  out = new_text()
+  while true
+    d = 0
+    while big_compare(r, s) >= 0
+      r = big_subtract(r, s)
+      d += 1
+    end
+    c = big_compare(r, low)
+    h = big_compare(big_add(r, high), s)
+    under = c < 0 or c == 0 and even
+    over = h > 0 or h == 0 and even
+    if under or over
+      if over and not under or over and big_compare(big_shift(r, 1), s) >= 0: d += 1
+      if d == 10                                 # cannot be: the digits before would have ended
+        d = 9
+      end
+      out.add_byte('0' + d)
+      break
+    end
+    out.add_byte('0' + d)
+    r = big_multiply(r, ten)
+    low = big_multiply(low, ten)
+    high = big_multiply(high, ten)
+  end
+  if out.size == 1 and not single                # Java wants two digits at least and takes the nearest ones
+    two = rounded_digits(exact_of(x), 2, "HALF_EVEN", false)
+    if _real_bits(_bits_real(real_from_digits(two.s, two.point - len(two.s)))) == x: ret two
+  end
+  ret _trimmed(out.text_str(), k)
+end
+fn rounded_digits(r Digits, keep, how str, neg bool) Digits  # the first `keep` digits, which may be none or less
+  if len(r.s) <= keep: ret r
+  if len(r.s) == 0: ret r
+  let up = false
+  last = int(r.s[keep - 1]) - '0' if keep > 0 else 0
+  first = int(r.s[keep]) - '0' if keep >= 0 else 0
+  half = 0                                       # the rest against a half
+  if keep >= 0: half = 1 if first > 5 or first == 5 and len(r.s) > keep + 1 else 0 if first == 5 else -1
+  else: half = -1
+  switch how
+    case "UP": up = true
+    case "CEILING": up = not neg
+    case "FLOOR": up = neg
+    case "HALF_UP": up = half >= 0
+    case "HALF_DOWN": up = half > 0
+    case "HALF_EVEN": up = half > 0 or half == 0 and last & 1 == 1
+  end
+  if keep <= 0: ret Digits("1", r.point - keep + 1) if up else Digits("", 0)
+  if not up: ret _trimmed(r.s[:keep], r.point)
+  i = keep - 1
+  while i >= 0 and r.s[i] == '9': i -= 1
+  if i < 0: ret Digits("1", r.point + 1)
+  c = int(r.s[i]) - '0' + 1
+  ret Digits(r.s[:i] + str(c), r.point)
+end
+fn plain_digits(r Digits, places) str            # 12.50: exactly so many behind the point; nothing is rounded here
+  let whole str = "0"
+  let part str = ""
+  if len(r.s) > 0
+    if r.point <= 0: part = _zeros(-r.point) + r.s
+    elif r.point >= len(r.s): whole = r.s + _zeros(r.point - len(r.s))
+    else
+      whole = r.s[:r.point]
+      part = r.s[r.point:]
+    end
+  end
+  if places <= 0: ret whole
+  if len(part) < places: part = part + _zeros(places - len(part))
+  ret whole + "." + part[:places]
+end
+fn _zeros(n) str
+  t = new_text()
+  for i in n: t.add_byte('0')
+  ret t.text_str()
+end
+fn power_digits(r Digits, places, mark str) str  # 1.250e+03
+  if len(r.s) == 0: ret plain_digits(r, places) + mark + "+00"
+  s = r.s + _zeros(max(places + 1 - len(r.s), 0))
+  e = r.point - 1
+  a = abs(e)
+  ret s[:1] + ("." + s[1:places + 1] if places > 0 else "") + mark + ("-" if e < 0 else "+") + ("0" if a < 10 else "") + str(a)
+end
+fn real_from_digits(d_ str, e10_) f64            # the nearest number to d * 10^e10
+  t = _trimmed(d_, 0)
+  if len(t.s) == 0: ret 0.0
+  e10 = e10_ + len(d_) + t.point - len(t.s)      # what was cut off
+  d = t.s
+  if len(d) <= 15 and e10 >= -22 and e10 <= 22   # both are exact, so one step is right
+    let v f64 = float(from_digits(d))
+    let p f64 = 1.0
+    for i in abs(e10): p = p * 10.0
+    ret v * p if e10 >= 0 else v / p
+  end
+  if len(d) + e10 > 310: ret 1.0e308 * 10.0
+  if len(d) + e10 < -330: ret 0.0
+  a = big_read(d, 10)
+  b = big_from(1)
+  if e10 >= 0: a = big_multiply(a, big_power(big_from(10), e10))
+  else: b = big_power(big_from(10), -e10)
+  e = big_bits(a) - big_bits(b) - 54             # the quotient gets 54 or 55 bits
+  if e < -1075: e = -1075
+  if e >= 0: b = big_shift(b, e)
+  else: a = big_shift(a, -e)
+  q = big_divide(a, b)
+  let m i64 = big_low(q[0])
+  size = big_bits(q[0])
+  n = max(max(size - 53, -1074 - e), 0)          # so many bits are too much
+  if n > 60: ret 0.0
+  if n > 0
+    let one i64 = 1
+    let low i64 = m & (one << n) - 1
+    let half i64 = one << n - 1
+    m = m >> n
+    if low > half or low == half and (len(q[1].m) > 0 or m & 1 == 1): m += 1
+    e += n
+  end
+  if m == 0: ret 0.0
+  while m < 0x10000000000000 and e > -1074
+    m = m << 1
+    e -= 1
+  end
+  if m < 0x10000000000000: ret _real_bits(m)     # the tiny ones
+  if m == 0x20000000000000
+    m = m >> 1
+    e += 1
+  end
+  if e + 1075 >= 2047: ret 1.0e308 * 10.0
+  ret _real_bits(m & 0xFFFFFFFFFFFFF | i64(e + 1075) << 52)
+end
+fn from_digits(d str) i64
+  let v i64 = 0
+  for i in len(d): v = v * 10 + d[i] - '0'
+  ret v
+end
+fn real_from_text(s str) f64                     # [-+]digits[.digits][e[-+]digits], already known to be right
+  neg = len(s) > 0 and s[0] == '-'
+  i = 1 if len(s) > 0 and (s[0] == '-' or s[0] == '+') else 0
+  t = new_text()
+  e = 0
+  behind = false
+  while i < len(s) and (s[i] >= '0' and s[i] <= '9' or s[i] == '.')
+    if s[i] == '.': behind = true
+    else
+      t.add_byte(s[i])
+      if behind: e -= 1
+    end
+    i += 1
+  end
+  if i < len(s) and s[i] | 32 == 'e'
+    i += 1
+    minus = i < len(s) and s[i] == '-'
+    if i < len(s) and (s[i] == '-' or s[i] == '+'): i += 1
+    n = 0
+    while i < len(s) and s[i] >= '0' and s[i] <= '9'
+      n = min(n * 10 + int(s[i]) - '0', 100000)
+      i += 1
+    end
+    e += -n if minus else n
+  end
+  v = real_from_digits(t.text_str(), e)
+  ret -v if neg else v
+end

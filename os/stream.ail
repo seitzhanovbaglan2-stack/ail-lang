@@ -1,0 +1,660 @@
+# java.util.stream: a stream takes the next thing from the one above it only when it is asked for, so it may be endless.
+use "std/text" "std/map" "std/math" "dex" "java"
+
+const _ITEMS = 0
+const _RANGE = 1
+const _ITERATE = 2
+const _GENERATE = 3
+const _ITERATOR = 4
+const _FILTER = 5
+const _MAP = 6
+const _FLAT = 7
+const _PEEK = 8
+const _LIMIT = 9
+const _SKIP = 10
+const _WHILE = 11
+const _DROP = 12
+const _SORTED = 13
+const _DISTINCT = 14
+const _CONCAT = 15
+const _AS = 16
+
+struct JCall                                     # a function of the program, ready to be called
+  o JObj
+  r JRef
+  from i32                                       # the letters of what goes in and what comes out
+  to i32
+end
+struct JFlow
+  what i32
+  up JFlow
+  c JCall
+  letter i32                                     # of its things: L I J D
+  items JObj[]
+  at i64
+  to i64
+  now JObj
+  seen JTable
+  inner JFlow
+  test JCall
+  o JObj
+  used bool
+end
+fn _type_of(letter) str = "Ljava/lang/Object;" if letter == 'L' else _sign(letter)
+fn _sign(letter) str = "I" if letter == 'I' else "J" if letter == 'J' else "D" if letter == 'D' else "Z" if letter == 'Z' else "V" if letter == 'V' else "L"
+fn _call_of(f JObj, base str, from, to, two = false) JCall
+  name = base
+  if base == "apply": name = "apply" + ("AsInt" if to == 'I' else "AsLong" if to == 'J' else "AsDouble" if to == 'D' else "")
+  one = _type_of(from)
+  ret JCall(f, named_ref(name, "(" + one + (one if two else "") + ")" + _type_of(to)), from, to)
+end
+fn _one(t JThread, c JCall, x JObj) i64
+  if c.o == null
+    throw_new(t, "java/lang/NullPointerException", null)
+    ret 0
+  end
+  a = alloc(24)
+  put_slot(a, 0, ref(c.o))
+  put_slot(a, 1, ref(x) if c.from == 'L' else number_of(x))
+  ret call(t, method_for(c.o.cls, c.r), a)
+end
+fn _two(t JThread, c JCall, x JObj, y JObj) i64
+  a = alloc(32)
+  put_slot(a, 0, ref(c.o))
+  put_slot(a, 1, ref(x) if c.from == 'L' else number_of(x))
+  put_slot(a, 2, ref(y) if c.from == 'L' else number_of(y))
+  ret call(t, method_for(c.o.cls, c.r), a)
+end
+fn _thing(t JThread, letter, v i64) JObj = obj_of(box_for(t, letter, v))
+fn _flow(what, up JFlow, letter) JFlow = JFlow(what, up, null, letter, null, 0, 0, null, null, null, null, null, false)
+fn _flow_of(o JObj) JFlow
+  let s JFlow = view(o.x)
+  ret s
+end
+fn _stream_of(t JThread, s JFlow) JObj
+  o = new_native(t, "java/util/stream/Items")
+  let p ptr = s
+  o.x = p
+  ret o
+end
+fn new_stream(t JThread, items JObj[], letter) JObj
+  s = _flow(_ITEMS, null, letter)
+  s.items = items
+  ret _stream_of(t, s)
+end
+
+fn _next(t JThread, s JFlow) bool                # is there one more? it is in now
+  if t.thrown != null: ret false
+  switch s.what
+    case _ITEMS
+      if s.at >= len(s.items): ret false
+      s.now = s.items[int(s.at)]
+      s.at += 1
+      ret true
+    case _RANGE
+      if s.at >= s.to: ret false
+      s.now = _thing(t, s.letter, s.at)
+      s.at += 1
+      ret true
+    case _ITERATE
+      if s.at > 0: s.now = _thing(t, s.letter, _one(t, s.c, s.now))
+      s.at = 1
+      if t.thrown != null: ret false
+      ret _one(t, s.test, s.now) & 1 != 0 if s.test != null else true
+    case _GENERATE
+      a = alloc(16)
+      put_slot(a, 0, ref(s.c.o))
+      s.now = _thing(t, s.letter, call(t, method_for(s.c.o.cls, s.c.r), a))
+      ret t.thrown == null
+    case _ITERATOR
+      if call_named(t, s.o, "hasNext", "()Z", new i64[0]) & 1 == 0: ret false
+      s.now = obj_of(call_named(t, s.o, "next", "()Ljava/lang/Object;", new i64[0]))
+      ret t.thrown == null
+    case _FILTER
+      while _next(t, s.up)
+        if _one(t, s.c, s.up.now) & 1 != 0 and t.thrown == null
+          s.now = s.up.now
+          ret true
+        end
+      end
+      ret false
+    case _MAP
+      if not _next(t, s.up): ret false
+      s.now = _thing(t, s.letter, _one(t, s.c, s.up.now))
+      ret t.thrown == null
+    case _FLAT
+      while true
+        if s.inner != null
+          if _next(t, s.inner)
+            s.now = s.inner.now
+            ret true
+          end
+        end
+        if not _next(t, s.up): ret false
+        x = obj_of(_one(t, s.c, s.up.now))
+        s.inner = _flow_of(x) if x != null else null
+      end
+    case _PEEK
+      if not _next(t, s.up): ret false
+      _one(t, s.c, s.up.now)
+      s.now = s.up.now
+      ret t.thrown == null
+    case _LIMIT
+      if s.at >= s.to: ret false
+      s.at += 1
+      if not _next(t, s.up): ret false
+      s.now = s.up.now
+      ret true
+    case _SKIP
+      while s.at < s.to
+        s.at += 1
+        if not _next(t, s.up): ret false
+      end
+      if not _next(t, s.up): ret false
+      s.now = s.up.now
+      ret true
+    case _WHILE
+      if s.at > 0: ret false
+      if not _next(t, s.up): ret false
+      s.now = s.up.now
+      if _one(t, s.c, s.now) & 1 != 0: ret true
+      s.at = 1
+      ret false
+    case _DROP
+      while _next(t, s.up)
+        s.now = s.up.now
+        if s.at > 0: ret true
+        if _one(t, s.c, s.now) & 1 == 0
+          s.at = 1
+          ret true
+        end
+      end
+      ret false
+    case _SORTED
+      if s.items == null
+        x = _rest(t, s.up)
+        s.items = _by_value(x, s.letter) if s.letter != 'L' else sort_items(t, x, s.o)
+      end
+      if s.at >= len(s.items) or t.thrown != null: ret false
+      s.now = s.items[int(s.at)]
+      s.at += 1
+      ret true
+    case _DISTINCT
+      while _next(t, s.up)
+        s.now = s.up.now
+        if table_find(t, s.seen, s.now) < 0
+          table_put(t, s.seen, s.now, null)
+          ret true
+        end
+      end
+      ret false
+    case _CONCAT
+      for x in [s.up, s.inner]
+        if _next(t, x)
+          s.now = x.now
+          ret true
+        end
+      end
+      ret false
+    case _AS
+      if not _next(t, s.up): ret false
+      s.now = boxed(t, "Double", double_bits(real_of_box(s.up.now))) if s.letter == 'D' else _thing(t, s.letter, number_of(s.up.now))
+      ret true
+  end
+  ret false
+end
+fn _rest(t JThread, s JFlow) JObj[]              # everything that is left
+  out = new JObj[0]
+  while _next(t, s): push(out, s.now)
+  ret out
+end
+fn _less(a JObj, b JObj, letter) bool = real_of_box(a) < real_of_box(b) if letter == 'D' else number_of(a) < number_of(b)
+fn _by_value(x JObj[], letter) JObj[]
+  n = len(x)
+  if n < 2: ret x
+  a = _by_value(x[:n / 2], letter)
+  b = _by_value(x[n / 2:], letter)
+  out = new JObj[0]
+  i = 0
+  j = 0
+  while i < len(a) or j < len(b)
+    if j >= len(b) or i < len(a) and not _less(b[min(j, len(b) - 1)], a[min(i, len(a) - 1)], letter)
+      push(out, a[i])
+      i += 1
+    else
+      push(out, b[j])
+      j += 1
+    end
+  end
+  ret out
+end
+fn _maybe(t JThread, letter, x JObj) i64         # an Optional
+  n = new_native(t, "java/util/Optional" + ("Int" if letter == 'I' else "Long" if letter == 'J' else "Double" if letter == 'D' else ""))
+  put_slot(n.f, 0, ref(x))
+  ret ref(n)
+end
+fn _letter_of_class(name str) i32 = 'I' if find(name, "/Int") >= 0 else 'J' if find(name, "/Long") >= 0 else 'D' if find(name, "/Double") >= 0 else 'L'
+
+fn stream_run(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  short = t.m.short
+  k = len(short)
+  if t.m.flags & 8 != 0
+    letter = _letter_of_class(t.m.owner.name)
+    s = _flow(_ITEMS, null, letter)
+    s.items = new JObj[0]
+    switch t.name
+      case "range", "rangeClosed"
+        s.what = _RANGE
+        s.at = slot(a, 0)
+        s.to = slot(a, 1) + (1 if t.name == "rangeClosed" else 0)
+      case "of"
+        if t.m.sig[1] == '[': s.items = [_thing(t, o.cls.letter, get_item(o, i)) for i in o.n]
+        else: s.items = [_thing(t, short[0], slot(a, 0))]
+      case "ofNullable": if o != null: s.items = [o]
+      case "empty": s.at = 0
+      case "concat"
+        s.what = _CONCAT
+        s.up = _flow_of(o)
+        s.inner = _flow_of(obj_at(a, 1))
+      case "iterate"
+        s.what = _ITERATE
+        s.now = _thing(t, short[0], slot(a, 0))
+        s.c = _call_of(obj_at(a, k - 1), "apply", letter, letter)
+        if k == 3: s.test = _call_of(obj_at(a, 1), "test", letter, 'Z')
+      case "generate"
+        s.what = _GENERATE
+        name = "get" + ("AsInt" if letter == 'I' else "AsLong" if letter == 'J' else "AsDouble" if letter == 'D' else "")
+        s.c = JCall(o, named_ref(name, "()" + _type_of(letter)), letter, letter)
+      case "stream"                              # StreamSupport
+        s.what = _ITERATOR
+        s.letter = 'L'
+        s.o = obj_at(o.f, 0)
+      case "builder"
+        n = new_native(t, "java/util/stream/Items$Builder")
+        n.s = _sign(letter)
+        list_of(n).items = new JObj[0]
+        ret ref(n)
+      else: ret miss(t)
+    end
+    ret ref(_stream_of(t, s))
+  end
+  s = _flow_of(o)
+  if s.used and t.name != "close" and t.name != "onClose"
+    throw_new(t, "java/lang/IllegalStateException", "stream has already been operated upon or closed")
+    ret 0
+  end
+  if t.name != "close" and t.name != "onClose" and t.name != "isParallel": s.used = true
+  f = obj_at(a, 1) if k > 0 and short[0] == 'L' else null
+  l = s.letter
+  let n JFlow = null
+  switch t.name                                  # those that give a new stream
+    case "filter"
+      n = _flow(_FILTER, s, l)
+      n.c = _call_of(f, "test", l, 'Z')
+    case "map", "mapToInt", "mapToLong", "mapToDouble", "mapToObj"
+      to = l if t.name == "map" else 'I' if t.name == "mapToInt" else 'J' if t.name == "mapToLong" else 'D' if t.name == "mapToDouble" else 'L'
+      n = _flow(_MAP, s, to)
+      n.c = _call_of(f, "apply", l, to)
+    case "flatMap", "flatMapToInt", "flatMapToLong", "flatMapToDouble"
+      n = _flow(_FLAT, s, l if t.name == "flatMap" else 'I' if t.name == "flatMapToInt" else 'J' if t.name == "flatMapToLong" else 'D')
+      n.c = _call_of(f, "apply", l, 'L')
+    case "boxed": n = _flow(_CONCAT, s, 'L')
+    case "asLongStream", "asDoubleStream": n = _flow(_AS, s, 'J' if t.name == "asLongStream" else 'D')
+    case "sequential", "parallel", "unordered", "onClose"
+      s.used = false
+      ret ref(o)
+    case "peek"
+      n = _flow(_PEEK, s, l)
+      n.c = _call_of(f, "accept", l, 'V')
+    case "limit", "skip"
+      n = _flow(_LIMIT if t.name == "limit" else _SKIP, s, l)
+      n.to = slot(a, 1)
+    case "takeWhile", "dropWhile"
+      n = _flow(_WHILE if t.name == "takeWhile" else _DROP, s, l)
+      n.c = _call_of(f, "test", l, 'Z')
+    case "sorted"
+      n = _flow(_SORTED, s, l)
+      n.o = f
+    case "distinct"
+      n = _flow(_DISTINCT, s, l)
+      n.seen = new_table(false, null)
+  end
+  if n != null
+    if n.what == _CONCAT
+      n.inner = _flow(_ITEMS, null, 'L')
+      n.inner.items = new JObj[0]
+    end
+    ret ref(_stream_of(t, n))
+  end
+  switch t.name
+    case "forEach", "forEachOrdered"
+      c = _call_of(f, "accept", l, 'V')
+      while _next(t, s): _one(t, c, s.now)
+      ret 0
+    case "count"
+      let c i64 = 0
+      while _next(t, s): c += 1
+      ret c
+    case "sum", "average"
+      let r f64 = 0.0
+      let v i64 = 0
+      let c i64 = 0
+      while _next(t, s)
+        if l == 'D': r += real_of_box(s.now)
+        else: v += number_of(s.now)
+        c += 1
+      end
+      if t.name == "sum": ret double_bits(r) if l == 'D' else int(v) if l == 'I' else v
+      if l != 'D': r = float(v)
+      ret _maybe(t, 'D', boxed(t, "Double", double_bits(r / float(c))) if c > 0 else null)
+    case "max", "min"
+      let best JObj = null
+      while _next(t, s)
+        y = s.now
+        if best == null: best = y
+        elif l != 'L': if _less(best, y, l) if t.name == "max" else _less(y, best, l): best = y
+        else
+          c = compare_objs(t, y, best, f)
+          if t.name == "max" and c >= 0 or t.name == "min" and c < 0: best = y
+        end
+      end
+      ret _maybe(t, l, best)
+    case "anyMatch", "allMatch", "noneMatch"
+      c = _call_of(f, "test", l, 'Z')
+      while _next(t, s)
+        yes_ = _one(t, c, s.now) & 1 != 0
+        if yes_ == (t.name != "allMatch"): ret yes(t.name == "anyMatch")
+      end
+      ret yes(t.name != "anyMatch")
+    case "findFirst", "findAny": ret _maybe(t, l, s.now if _next(t, s) else null)
+    case "reduce"
+      whole = k >= 2
+      c = _call_of(obj_at(a, 2 if whole else 1), "apply", l, l, true)
+      let v JObj = _thing(t, short[0], slot(a, 1)) if whole else null
+      some = whole
+      while _next(t, s)
+        v = _thing(t, l, _two(t, c, v, s.now)) if some else s.now
+        some = true
+      end
+      if t.thrown != null: ret 0
+      if not whole: ret _maybe(t, l, v)
+      ret number_of(v) if l != 'L' else ref(v)
+    case "collect"
+      if k == 1: ret ref(_gather(t, f, _rest(t, s)))
+      box = obj_of(call_named(t, f, "get", "()Ljava/lang/Object;", new i64[0]))
+      while _next(t, s)
+        if l == 'L': call_named(t, obj_at(a, 2), "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V", [ref(box), ref(s.now)])
+        else: call_named(t, obj_at(a, 2), "accept", "(Ljava/lang/Object;" + _sign(l) + ")V", [ref(box), number_of(s.now)])
+      end
+      ret ref(box)
+    case "toList"
+      n_ = new_list(t, _rest(t, s))
+      list_of(n_).fixed = true
+      ret ref(n_)
+    case "toArray"
+      x = _rest(t, s)
+      if t.thrown != null: ret 0
+      if l != 'L'
+        q = new_array_of(find_class(t.vm, "[" + _sign(l)), len(x))
+        for i, y in x: put_item(q, i, number_of(y))
+        ret ref(q)
+      end
+      if f == null: ret ref(new_items(t.vm, x))
+      q = obj_of(call_named(t, f, "apply", "(I)Ljava/lang/Object;", [i64(len(x))]))
+      if q != null: for i, y in x: put_slot(q.f, i, ref(y))
+      ret ref(q)
+    case "summaryStatistics"
+      q = new_native(t, "java/util/" + ("Int" if l == 'I' else "Long" if l == 'J' else "Double") + "SummaryStatistics")
+      _begin_numbers(q)
+      while _next(t, s): _add_number(t, q, s.now)
+      ret ref(q)
+    case "iterator"
+      q = new_native(t, "java/util/stream/Items$Next")
+      let p ptr = s
+      q.x = p
+      ret ref(q)
+    case "close": ret 0
+    case "isParallel": ret 0
+  end
+  ret miss(t)
+end
+fn _walk(t JThread, a ptr) i64                   # the iterator of a stream; field: 1 - the next one is taken already
+  o = obj_at(a, 0)
+  s = _flow_of(o)
+  switch t.name
+    case "hasNext"
+      if slot(o.f, 0) == 0: put_slot(o.f, 0, 1 if _next(t, s) else 2)
+      ret yes(slot(o.f, 0) == 1)
+    case "next", "nextInt", "nextLong", "nextDouble"
+      if slot(o.f, 0) == 0: put_slot(o.f, 0, 1 if _next(t, s) else 2)
+      if slot(o.f, 0) == 2
+        throw_new(t, "java/util/NoSuchElementException", null)
+        ret 0
+      end
+      put_slot(o.f, 0, 0)
+      ret ref(s.now) if t.name == "next" else number_of(s.now)
+  end
+  ret miss(t)
+end
+fn _builder(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  letter = int(o.s[0])
+  switch t.name
+    case "add", "accept"
+      push(list_of(o).items, _thing(t, letter, slot(a, 1)))
+      ret ref(o)
+    case "build": ret ref(new_stream(t, list_of(o).items, letter))
+  end
+  ret miss(t)
+end
+
+# --- numbers together: IntSummaryStatistics and so on; fields: count sum min max ---
+fn _begin_numbers(o JObj)
+  d = find(o.cls.name, "Double") >= 0
+  let least i64 = double_bits(-1.0 / 0.0) if d else -2147483648 if find(o.cls.name, "/Int") >= 0 else -9223372036854775808
+  let most i64 = double_bits(1.0 / 0.0) if d else 2147483647 if find(o.cls.name, "/Int") >= 0 else 9223372036854775807
+  put_slot(o.f, 2, most)
+  put_slot(o.f, 3, least)
+end
+fn _add_number(t JThread, o JObj, x JObj)
+  put_slot(o.f, 0, slot(o.f, 0) + 1)
+  if find(o.cls.name, "Double") >= 0
+    v = real_of_box(x)
+    put_slot(o.f, 1, double_bits(double_at(o.f, 1) + v))
+    put_slot(o.f, 2, double_bits(min(double_at(o.f, 2), v)))
+    put_slot(o.f, 3, double_bits(max(double_at(o.f, 3), v)))
+  else
+    let v i64 = number_of(x)
+    put_slot(o.f, 1, slot(o.f, 1) + v)
+    put_slot(o.f, 2, min(slot(o.f, 2), v))
+    put_slot(o.f, 3, max(slot(o.f, 3), v))
+  end
+end
+fn _numbers(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  d = find(o.cls.name, "Double") >= 0
+  let c i64 = slot(o.f, 0)
+  middle = (double_at(o.f, 1) if d else float(slot(o.f, 1))) / float(c) if c > 0 else 0.0
+  switch t.name
+    case "<init>": _begin_numbers(o)
+    case "accept": _add_number(t, o, _thing(t, t.m.short[0], slot(a, 1)))
+    case "combine"
+      x = obj_at(a, 1).f
+      put_slot(o.f, 0, c + slot(x, 0))
+      put_slot(o.f, 1, double_bits(double_at(o.f, 1) + double_at(x, 1)) if d else slot(o.f, 1) + slot(x, 1))
+      put_slot(o.f, 2, double_bits(min(double_at(o.f, 2), double_at(x, 2))) if d else min(slot(o.f, 2), slot(x, 2)))
+      put_slot(o.f, 3, double_bits(max(double_at(o.f, 3), double_at(x, 3))) if d else max(slot(o.f, 3), slot(x, 3)))
+    case "getCount": ret c
+    case "getSum": ret slot(o.f, 1)
+    case "getMin": ret slot(o.f, 2)
+    case "getMax": ret slot(o.f, 3)
+    case "getAverage": ret double_bits(middle)
+    case "toString"
+      kind = "Double" if d else "Long"
+      args = [boxed(t, "Long", c), boxed(t, kind, slot(o.f, 1)), boxed(t, kind, slot(o.f, 2)), boxed(t, "Double", double_bits(middle)), boxed(t, kind, slot(o.f, 3))]
+      ret give(t, java_name(o.cls)[10:] + java_format(t, "{count=%d, sum=%f, min=%f, average=%f, max=%f}" if d else "{count=%d, sum=%d, min=%d, average=%f, max=%d}", args))
+    else: ret miss(t)
+  end
+  ret 0
+end
+
+# --- Collectors: s says which, the fields are what they were given ---
+fn collectors_run(t JThread, a ptr) i64
+  if t.m.flags & 8 == 0
+    o = obj_at(a, 0)
+    if o.s == "own" and len(t.m.short) == 0
+      i = 0 if t.name == "supplier" else 1 if t.name == "accumulator" else 2 if t.name == "combiner" else 3
+      ret slot(o.f, i)
+    end
+    ret miss(t)
+  end
+  n = new_native(t, "java/util/stream/Collectors")
+  n.s = t.name
+  if t.name == "of": n.s = "own"
+  if starts(n.s, "toUnmodifiable"): n.s = "to" + n.s[14:]
+  if n.s == "groupingByConcurrent": n.s = "groupingBy"
+  if not (n.s in ["own", "toList", "toSet", "toMap", "toConcurrentMap", "toCollection", "joining", "groupingBy", "partitioningBy", "counting", "summingInt", "summingLong", "summingDouble", "averagingInt", "averagingLong", "averagingDouble", "minBy", "maxBy", "mapping", "filtering", "flatMapping", "reducing", "collectingAndThen", "summarizingInt", "summarizingLong", "summarizingDouble", "teeing"]): ret miss(t)
+  for i in min(len(t.m.short), 4): put_slot(n.f, i, slot(a, i))
+  put_slot(n.f, 4, len(t.m.short))
+  if n.s == "own" and is_named(obj_at(a, 3), "java/util/function/Function") == false and len(t.m.short) == 4 and obj_at(a, 3) != null: if obj_at(a, 3).cls.item != null: put_slot(n.f, 3, 0)
+  ret ref(n)
+end
+fn _get(t JThread, f JObj, x JObj) JObj = obj_of(_one(t, _call_of(f, "apply", 'L', 'L'), x))
+fn _gather(t JThread, c JObj, x JObj[]) JObj
+  if t.thrown != null: ret null
+  if c.cls.dex != null or c.s == "own"
+    none = new i64[0]
+    own = c.s == "own" and c.cls.dex == null
+    make_ = obj_at(c.f, 0) if own else obj_of(call_named(t, c, "supplier", "()Ljava/util/function/Supplier;", none))
+    add = obj_at(c.f, 1) if own else obj_of(call_named(t, c, "accumulator", "()Ljava/util/function/BiConsumer;", none))
+    end_ = obj_at(c.f, 3) if own else obj_of(call_named(t, c, "finisher", "()Ljava/util/function/Function;", none))
+    box = obj_of(call_named(t, make_, "get", "()Ljava/lang/Object;", none))
+    q = _call_of(add, "accept", 'L', 'V', true)
+    for y in x: if t.thrown == null: _two(t, q, box, y)
+    if end_ == null: ret box
+    if end_.cls.item != null: ret box
+    ret _get(t, end_, box)
+  end
+  f = obj_at(c.f, 0)
+  g = obj_at(c.f, 1)
+  h = obj_at(c.f, 2)
+  k = int_at(c.f, 4)
+  switch c.s
+    case "toList": ret new_list(t, x)
+    case "toSet"
+      n = new_native(t, "java/util/HashSet")
+      for y in x: table_put(t, table_of(n), y, null)
+      ret n
+    case "toCollection"
+      n = obj_of(call_named(t, f, "get", "()Ljava/lang/Object;", new i64[0]))
+      for y in x: call_named(t, n, "add", "(Ljava/lang/Object;)Z", [ref(y)])
+      ret n
+    case "joining"
+      parts = [any_text(t, y) for y in x]
+      between_ = f.s if f != null else ""
+      ret obj_of(give(t, (g.s if g != null else "") + join(parts, between_) + (h.s if h != null else "")))
+    case "toMap", "toConcurrentMap"
+      n = obj_of(call_named(t, obj_at(c.f, 3), "get", "()Ljava/lang/Object;", new i64[0])) if k > 3 else new_native(t, "java/util/HashMap")
+      m = table_of(n)
+      for y in x
+        key = _get(t, f, y)
+        v = _get(t, g, y)
+        if t.thrown != null: ret null
+        i = table_find(t, m, key)
+        if i >= 0
+          if h == null
+            throw_new(t, "java/lang/IllegalStateException", "Duplicate key " + any_text(t, key) + " (attempted merging values " + any_text(t, m.values[i]) + " and " + any_text(t, v) + ")")
+            ret null
+          end
+          v = obj_of(_two(t, _call_of(h, "apply", 'L', 'L', true), m.values[i], v))
+        end
+        table_put(t, m, key, v)
+      end
+      ret n
+    case "groupingBy"
+      n = obj_of(call_named(t, g, "get", "()Ljava/lang/Object;", new i64[0])) if k == 3 else new_native(t, "java/util/HashMap")
+      m = table_of(n)
+      for y in x
+        key = _get(t, f, y)
+        if key == null and t.thrown == null: throw_new(t, "java/lang/NullPointerException", "element cannot be mapped to a null key")
+        if t.thrown != null: ret null
+        i = table_find(t, m, key)
+        l = m.values[i] if i >= 0 else new_list(t, new JObj[0])
+        push(list_of(l).items, y)
+        if i < 0: table_put(t, m, key, l)
+      end
+      below = h if k == 3 else g if k == 2 else null
+      if below != null: for key in live_keys(m): table_put(t, m, key, _gather(t, below, list_of(m.values[table_find(t, m, key)]).items))
+      ret n
+    case "partitioningBy"
+      n = new_native(t, "java/util/LinkedHashMap")
+      yes_ = new JObj[0]
+      no = new JObj[0]
+      q = _call_of(f, "test", 'L', 'Z')
+      for y in x
+        if _one(t, q, y) & 1 != 0: push(yes_, y)
+        else: push(no, y)
+      end
+      table_put(t, table_of(n), boxed(t, "Boolean", 0), _gather(t, g, no) if g != null else new_list(t, no))
+      table_put(t, table_of(n), boxed(t, "Boolean", 1), _gather(t, g, yes_) if g != null else new_list(t, yes_))
+      ret n
+    case "counting": ret boxed(t, "Long", len(x))
+    case "summingInt", "summingLong", "summingDouble", "averagingInt", "averagingLong", "averagingDouble", "summarizingInt", "summarizingLong", "summarizingDouble"
+      letter = 'I' if ends(c.s, "Int") else 'J' if ends(c.s, "Long") else 'D'
+      q = _call_of(f, "apply", 'L', letter)
+      s = new_native(t, "java/util/" + ("Int" if letter == 'I' else "Long" if letter == 'J' else "Double") + "SummaryStatistics")
+      _begin_numbers(s)
+      for y in x: _add_number(t, s, _thing(t, letter, _one(t, q, y)))
+      if starts(c.s, "summar"): ret s
+      if starts(c.s, "summing"): ret _thing(t, letter, slot(s.f, 1))
+      r = (double_at(s.f, 1) if letter == 'D' else float(slot(s.f, 1))) / float(len(x)) if len(x) > 0 else 0.0
+      ret boxed(t, "Double", double_bits(r))
+    case "minBy", "maxBy"
+      let best JObj = null
+      for y in x
+        if best == null: best = y
+        else
+          d = compare_objs(t, y, best, f)
+          if c.s == "maxBy" and d >= 0 or c.s == "minBy" and d < 0: best = y
+        end
+      end
+      ret obj_of(_maybe(t, 'L', best))
+    case "mapping": ret _gather(t, g, [_get(t, f, y) for y in x])
+    case "filtering"
+      q = _call_of(f, "test", 'L', 'Z')
+      ret _gather(t, g, [y for y in x if _one(t, q, y) & 1 != 0])
+    case "flatMapping"
+      out = new JObj[0]
+      for y in x
+        l = _get(t, f, y)
+        if l != null: out = out + _rest(t, _flow_of(l))
+      end
+      ret _gather(t, g, out)
+    case "reducing"
+      how = f if k == 1 else g if k == 2 else h
+      q = _call_of(how, "apply", 'L', 'L', true)
+      let v JObj = f if k > 1 else null
+      some = k > 1
+      for y_ in x
+        y = _get(t, g, y_) if k == 3 else y_
+        v = obj_of(_two(t, q, v, y)) if some else y
+        some = true
+      end
+      ret v if k > 1 else obj_of(_maybe(t, 'L', v))
+    case "collectingAndThen": ret _get(t, g, _gather(t, f, x))
+    case "teeing": ret obj_of(_two(t, _call_of(h, "apply", 'L', 'L', true), _gather(t, f, x), _gather(t, g, x)))
+  end
+  ret null
+end
+
+fn start_stream()
+  j = java_class
+  for x in ["BaseStream", "Stream", "IntStream", "LongStream", "DoubleStream", "StreamSupport"]: j("java/util/stream/" + x, "java/lang/Object", "", "", stream_run)
+  j("java/util/stream/Items", "java/lang/Object", "java/util/stream/Stream java/util/stream/IntStream java/util/stream/LongStream java/util/stream/DoubleStream java/util/stream/BaseStream", "", stream_run)
+  j("java/util/stream/Items$Next", "java/lang/Object", "java/util/PrimitiveIterator$OfInt java/util/PrimitiveIterator$OfLong java/util/PrimitiveIterator$OfDouble java/util/Iterator", "ready", _walk)
+  j("java/util/stream/Items$Builder", "java/util/AbstractList", "java/util/stream/Stream$Builder java/util/stream/IntStream$Builder", "", _builder)
+  j("java/util/stream/Collectors", "java/lang/Object", "java/util/stream/Collector", "a b c d n", collectors_run)
+  j("java/util/stream/Collector", "java/lang/Object", "", "", collectors_run)
+  for x in ["Int", "Long", "Double"]: j("java/util/" + x + "SummaryStatistics", "java/lang/Object", "", "count sum min max", _numbers)
+end

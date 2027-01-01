@@ -1,0 +1,1893 @@
+# UITableView and UICollectionView with their cells: what is seen is asked from the program, what is not seen is used again.
+use "std/text" "std/map" "std/math" "cpu" "gfx" "vec" "input" "edit" "arm" "objc" "found" "foundmore" "uibase" "uikit" "uiparts" "uimore" "autolay"
+
+struct UTable
+  v UView
+  style i32                                      # 0 plain, 1 groups, 2 groups with round corners
+  rows i32[]
+  tops f64[][]                                   # where the rows of a section begin, and where the last one ends
+  starts f64[]                                   # of the sections
+  heads f64[]                                    # how high their headers are
+  feet f64[]
+  total f64
+  cells Map<i64, UView>                          # those that are seen: section << 32 | row
+  free Map<str, UView[]>                         # those that are not
+  kinds Map<str, i64>                            # the class for a name
+  tall f64                                       # rowHeight, -1: as the cell wants
+  head_tall f64
+  foot_tall f64
+  chosen i64[]
+  pick bool                                      # allowsSelection
+  many bool                                      # allowsMultipleSelection
+  pick2 bool                                     # while editing
+  many2 bool
+  editing bool
+  head UView                                     # tableHeaderView
+  foot UView
+  ground UView
+  lines bool
+  line_color i32
+  line_left f64
+  strips Map<i64, UView>                         # headers and footers: section * 2 (+ 1), of a grid with the number of the item
+  fresh bool                                     # everything has to be counted again
+  width f64
+  found Map<i64, f64>                            # how high cells wanted to be
+  open i64                                       # the row whose buttons are seen, -1
+  flap UView
+  guess f64                                      # how high a cell will be that nobody has seen, 0: not known
+  slide f64                                      # how far that row is moved
+  deep i32                                       # beginUpdates
+  out i64[]
+  into i64[]
+  out_s i32[]
+  into_s i32[]
+  anew i64[]
+  slow bool                                      # the changes glide
+  moved UView                                    # a cell on its way to another place
+  moved_from i64
+  # grids
+  flow Obj
+  spots USpot[]
+  tall_ f64
+end
+struct USpot
+  x f64
+  y f64
+  w f64
+  h f64
+  key i64
+  kind i32                                       # 0 a cell, 1 a header, 2 a footer
+  o Obj                                          # UICollectionViewLayoutAttributes, null
+end
+struct UCell
+  style i32
+  name str                                       # reuseIdentifier
+  path i64                                       # -1: not seen
+  table UView
+  label UView
+  detail UView
+  icon UView
+  inner UView                                    # contentView
+  ground UView
+  ground2 UView                                  # when it is chosen
+  accessory i32
+  accessory_v UView
+  mark i32                                       # selectionStyle
+  editing bool
+  left f64                                       # separatorInset
+  minus UView
+  last bool                                      # no line below it
+  grid bool
+  indent i32
+end
+fn _table_ptr(t UTable) ptr = t
+fn _cell_ptr(c UCell) ptr = c
+fn table_of(v UView) UTable
+  if v == null: ret null
+  if v.more == null or v.kind != TABLE and v.kind != GRID: ret null
+  let t UTable = view(v.more)
+  ret t
+end
+fn cell_of(v UView) UCell
+  if v == null: ret null
+  if v.more == null or v.kind != CELL and v.kind != HEAD: ret null
+  let c UCell = view(v.more)
+  ret c
+end
+fn _key(s, r) i64 = i64(s) << 32 | i64(r)
+fn _section(key_ i64) i32 = int(key_ >> 32)
+fn _row(key_ i64) i32 = int(key_ & 0x7FFFFFFF)
+fn _path_of(k Phone, key_ i64) i64 = path_id(k, key_ >> 32, key_ & 0x7FFFFFFF)
+fn _key_of(o Obj) i64
+  if o == null: ret -1
+  if o.raw == null: ret -1
+  ret o.raw[0] << 32 | o.raw[1] if len(o.raw) > 1 else -1
+end
+
+fn start_list(k Phone, v UView)
+  if v.kind == TABLE or v.kind == GRID
+    t = new UTable
+    t.v = v
+    t.rows = new i32[0]
+    t.tops = new (f64[])[0]
+    t.starts = new f64[0]
+    t.heads = new f64[0]
+    t.feet = new f64[0]
+    t.cells = new Map<i64, UView>
+    t.free = new Map<str, UView[]>
+    t.kinds = new Map<str, i64>
+    t.strips = new Map<i64, UView>
+    t.found = new Map<i64, f64>
+    t.tall = -1.0
+    t.head_tall = -1.0
+    t.foot_tall = -1.0
+    t.chosen = new i64[0]
+    t.pick = true
+    t.lines = v.kind == TABLE
+    t.line_color = named_color(k, "separatorColor")
+    t.line_left = 16.0
+    t.fresh = true
+    t.open = -1
+    t.moved_from = -1
+    t.spots = new USpot[0]
+    v.more = _table_ptr(t)
+    v.back = named_color(k, "systemBackgroundColor")
+    if v.kind == GRID: v.back = 0
+  elif v.kind == CELL or v.kind == HEAD
+    c = new UCell
+    c.name = ""
+    c.path = -1
+    c.left = -1.0
+    c.mark = 3
+    c.grid = v.o != null and is_kind(v.o.cls, "UICollectionReusableView")
+    v.more = _cell_ptr(c)
+    c.inner = add_new(k, v, "UIView")
+    if v.kind == CELL and not c.grid
+      v.back = named_color(k, "systemBackgroundColor")
+      put_box(k, v, 0.0, 0.0, 320.0, 44.0)
+      put_box(k, c.inner, 0.0, 0.0, 320.0, 43.5)
+    end
+  end
+end
+fn gone_list(k Phone, v UView)
+  t = table_of(v)
+  if t != null
+    for a, x in t.cells: drop(k, id(x))
+    for a, x in t.strips: drop(k, id(x))
+    for a, l in t.free: for x in l: drop(k, id(x))
+    if t.flow != null: drop(k, t.flow.at)
+  end
+end
+
+# --- counting ---
+fn _ask_real(k Phone, a i64, v UView, name str, key_ i64) f64
+  send(k, a, name, [id(v), _path_of(k, key_)])
+  ret k.rd[0]
+end
+fn _count(k Phone, t UTable)
+  v = t.v
+  s = v.source
+  n = 0
+  if s != 0
+    n = 1
+    if v.kind == TABLE and has(k, s, "numberOfSectionsInTableView:"): n = int(send(k, s, "numberOfSectionsInTableView:", [id(v)]))
+    if v.kind == GRID and has(k, s, "numberOfSectionsInCollectionView:"): n = int(send(k, s, "numberOfSectionsInCollectionView:", [id(v)]))
+  end
+  name = "tableView:numberOfRowsInSection:" if v.kind == TABLE else "collectionView:numberOfItemsInSection:"
+  t.rows = [int(send(k, s, name, [id(v), i64(i)])) for i in n]
+end
+fn _title(k Phone, t UTable, i, head bool) str
+  s = t.v.source
+  n = "tableView:titleForHeaderInSection:" if head else "tableView:titleForFooterInSection:"
+  if s == 0: ret ""
+  if not has(k, s, n): ret ""
+  a = send(k, s, n, [id(t.v), i64(i)])
+  ret text_of_id(k, a) if a != 0 else ""
+end
+fn _strip_high(k Phone, t UTable, i, head bool) f64
+  v = t.v
+  d = v.delegate
+  n = "tableView:heightForHeaderInSection:" if head else "tableView:heightForFooterInSection:"
+  h = t.head_tall if head else t.foot_tall
+  if d != 0 and has(k, d, n)
+    send(k, d, n, [id(v), i64(i)])
+    h = k.rd[0]
+  end
+  if h >= 0.0: ret h
+  s = _title(k, t, i, head)
+  n = "tableView:viewForHeaderInSection:" if head else "tableView:viewForFooterInSection:"
+  if s == "" and d != 0 and has(k, d, n): if send(k, d, n, [id(v), i64(i)]) != 0: ret 28.0
+  if t.style == 0: ret 28.0 if s != "" else 0.0
+  if s == "": ret (35.0 if i == 0 else 17.5) if head else 17.5
+  f = flow_text(k, s, null, plain_look(13.0, false, BLACK), v.w - 32.0, 0, 0)
+  ret (f.h + (24.0 if i == 0 else 16.0) + 6.0) if head else f.h + 14.0
+end
+fn _measure(k Phone, t UTable)                   # where everything is
+  v = t.v
+  d = v.delegate
+  t.width = v.w
+  y = 0.0
+  if t.head != null: y = t.head.h
+  t.starts = new f64[0]
+  t.tops = new (f64[])[0]
+  t.heads = new f64[0]
+  t.feet = new f64[0]
+  let ask bool = d != 0 and has(k, d, "tableView:heightForRowAtIndexPath:")
+  for i in len(t.rows)
+    push(t.starts, y)
+    h = _strip_high(k, t, i, true)
+    push(t.heads, h)
+    y += h
+    l = new f64[t.rows[i] + 1]
+    for r in t.rows[i]
+      l[r] = y
+      z = t.tall
+      if ask: z = _ask_real(k, d, v, "tableView:heightForRowAtIndexPath:", _key(i, r))
+      if z < 0.0: z = t.found.get(_key(i, r), t.guess if t.guess > 0.0 else 44.0)
+      y += z
+    end
+    l[t.rows[i]] = y
+    push(t.tops, l)
+    h = _strip_high(k, t, i, false)
+    push(t.feet, h)
+    y += h
+    if k.thrown != 0: ret
+  end
+  push(t.starts, y)
+  if t.foot != null: y += t.foot.h
+  t.total = y
+  set_content(k, v, v.w, y)
+end
+fn _again_all(k Phone, t UTable)
+  t.fresh = true
+  t.found = new Map<i64, f64>
+  t.guess = 0.0
+  need(k, t.v)
+end
+
+# --- cells that are used again ---
+fn _put_away(k Phone, t UTable, x UView, tell_ bool)
+  c = cell_of(x)
+  v = t.v
+  d = v.delegate
+  if tell_ and d != 0 and c != null and c.path >= 0
+    n = "tableView:didEndDisplayingCell:forRowAtIndexPath:" if v.kind == TABLE else "collectionView:didEndDisplayingCell:forItemAtIndexPath:"
+    if has(k, d, n): send(k, d, n, [id(v), id(x), _path_of(k, c.path)])
+  end
+  if c != null: c.path = -1
+  x.hidden = true
+  x.m = null
+  if c == null or c.name == ""
+    take_out(k, x)
+    drop(k, id(x))
+    ret
+  end
+  l = t.free.get(c.name, null)
+  if l == null: t.free.set(c.name, [x])
+  else: push(l, x)
+end
+fn _new_cell(k Phone, t UTable, name str, must bool) i64                # dequeueReusableCellWithIdentifier:
+  l = t.free.get(name, null)
+  if l != null and len(l) > 0
+    x = pop(l)
+    x.hidden = false
+    x.lit = false
+    x.chosen = false
+    x.alpha = 1.0
+    try_send(k, id(x), "prepareForReuse")
+    ret later(k, id(x))
+  end
+  c = class_at(k, t.kinds.get(name, 0))
+  if c == null
+    if must: raise(k, "NSInternalInconsistencyException", "unable to dequeue a cell with identifier " + name + " - must register a nib or a class for the identifier")
+    ret 0
+  end
+  o = new_obj(k, c)
+  if is_kind(c, "UITableViewCell"): send(k, o.at, "initWithStyle:reuseIdentifier:", [i64(0), string(k, name)])
+  elif is_kind(c, "UITableViewHeaderFooterView"): send(k, o.at, "initWithReuseIdentifier:", [string(k, name)])
+  else: send(k, o.at, "initWithFrame:", null, [0.0, 0.0, 50.0, 50.0])
+  q = cell_of(v_of(k, o.at))
+  if q != null: q.name = name
+  ret give(k, o)
+end
+fn _forget_cells(k Phone, t UTable)
+  for a in t.cells.keys[:]: _put_away(k, t, t.cells[a], true)
+  t.cells = new Map<i64, UView>
+  for a in t.strips.keys[:]
+    x = t.strips[a]
+    c = cell_of(x)
+    if c != null and c.name != "": _put_away(k, t, x, false)
+    else
+      take_out(k, x)
+      drop(k, id(x))
+    end
+  end
+  t.strips = new Map<i64, UView>
+end
+fn _mark_cell(k Phone, x UView, on bool, soft bool)
+  if x.o.cls.system: _marked(k, x, on, soft)
+  elif has(k, id(x), "setSelected:animated:"): send(k, id(x), "setSelected:animated:", [yes(on), yes(soft)])
+  elif has(k, id(x), "setSelected:"): send(k, id(x), "setSelected:", [yes(on)])
+  else: _marked(k, x, on, soft)
+end
+fn _marked(k Phone, x UView, on bool, soft bool)
+  if x.chosen == on: ret
+  x.chosen = on
+  if soft and x.up != null
+    g = begin_group(k, 0.35, 0.0, 0, -1.0)
+    changed(k, x, "k", [0.0 if on else 1.0], [1.0 if on else 0.0])
+    ui(k).anim = g.old
+  end
+  _letters_lit(k, x)
+  redraw(k)
+end
+fn _letters_lit(k Phone, x UView)
+  c = cell_of(x)
+  if c == null: ret
+  for l in [c.label, c.detail]: if l != null: l.lit = x.chosen or x.lit
+end
+
+# --- the cells of a table ---
+fn _lay_table(k Phone, v UView, t UTable)
+  if v.w <= 0.0: ret
+  if t.fresh
+    t.fresh = false
+    old = t.cells
+    if not t.slow: _forget_cells(k, t)
+    _count(k, t)
+    if k.thrown != 0: ret
+    t.width = -1.0
+    n = len(t.rows)
+    t.chosen = [a for a in t.chosen if _section(a) < n and _row(a) < t.rows[min(_section(a), n - 1)]]
+  end
+  if t.width != v.w: _measure(k, t)
+  for turn in 6
+    if not _show_rows(k, v, t) or k.thrown != 0: break
+    if t.guess == 0.0
+      sum = 0.0
+      for a, x in t.found: sum += x
+      t.guess = round_to(sum / float(max(len(t.found.keys), 1)))
+    end
+    stay = i64(-1)                               # this row stays where it is seen
+    for a in t.cells.keys: if (stay < 0 or a < stay) and t.tops[_section(a)][_row(a)] >= v.by: stay = a
+    y = t.tops[_section(stay)][_row(stay)] if stay >= 0 else 0.0
+    _measure(k, t)
+    if stay > 0 and v.by > 0.0
+      d = t.tops[_section(stay)][_row(stay)] - y
+      if d != 0.0 and turn < 5
+        v.by += d
+        if v.roll.to != null: v.roll.to = [v.roll.to[0], v.roll.to[1] + d]
+        if v.roll.from != null: v.roll.from = [v.roll.from[0], v.roll.from[1] + d]
+      end
+    end
+  end
+  if t.head != null
+    if t.head.up != v: insert(k, v, t.head, 0)
+    t.head.free = false
+    put_box(k, t.head, 0.0, 0.0, v.w, t.head.h)
+  end
+  if t.foot != null
+    if t.foot.up != v: insert(k, v, t.foot, 0)
+    t.foot.free = false
+    put_box(k, t.foot, 0.0, t.total - t.foot.h, v.w, t.foot.h)
+  end
+  if t.ground != null
+    if t.ground.up != v: insert(k, v, t.ground, 0)
+    put_box(k, t.ground, v.bx, v.by, v.w, v.h)
+  end
+  t.slow = false
+end
+fn _show_rows(k Phone, v UView, t UTable) bool   # true: a height has changed, once more
+  a = v.by - 10.0
+  b = v.by + v.h + 10.0
+  wanted = new i64[0]
+  for i in len(t.rows)
+    if t.starts[i + 1] < a or t.starts[i] > b: continue
+    l = t.tops[i]
+    lo = 0                                       # the first row that is seen
+    hi = t.rows[i]
+    while lo < hi
+      m = (lo + hi) / 2
+      if l[m + 1] <= a: lo = m + 1
+      else: hi = m
+    end
+    while lo < t.rows[i] and l[lo] < b
+      push(wanted, _key(i, lo))
+      lo += 1
+    end
+  end
+  seen_ = new Map<i64, bool>
+  for x in wanted: seen_.set(x, true)
+  for x in t.cells.keys[:]
+    if x not in seen_ and t.cells[x] != t.moved
+      _put_away(k, t, t.cells[x], true)
+      t.cells.remove(x)
+    end
+  end
+  again_ = false
+  left = 16.0 if t.style == 2 else 0.0
+  for x in wanted
+    i = _section(x)
+    r = _row(x)
+    y = t.tops[i][r]
+    h = t.tops[i][r + 1] - y
+    w = t.cells.get(x, null)
+    if w == null
+      if v.source == 0: ret false
+      o = send(k, v.source, "tableView:cellForRowAtIndexPath:", [id(v), _path_of(k, x)])
+      if k.thrown != 0: ret false
+      w = v_of(k, o)
+      if w == null
+        raise(k, "NSInternalInconsistencyException", "UITableView dataSource must return a cell from tableView:cellForRowAtIndexPath:")
+        ret false
+      end
+      hold(k, o)
+      c = cell_of(w)
+      if c != null
+        if c.path >= 0 and t.cells.get(c.path, null) == w: t.cells.remove(c.path)
+        c.path = x
+        c.table = v
+        c.last = r == t.rows[i] - 1
+        c.editing = t.editing and _may_edit(k, t, x)
+      end
+      w.hidden = false
+      t.cells.set(x, w)
+      g = ui(k).anim
+      ui(k).anim = null
+      w.free = false
+      put_box(k, w, left, y, v.w - left * 2.0, h)
+      if t.style == 2
+        w.round = 10.0
+        w.clips = r == 0 or c.last
+        w.corners = (3 if r == 0 else 0) | (12 if c.last else 0)
+      end
+      if t.style != 0 and w.o.kept == null and w.back == named_color(k, "systemBackgroundColor") and ui(k).dark: w.back = named_color(k, "secondarySystemBackgroundColor")
+      if w.up != v: insert(k, v, w, 0)
+      ui(k).anim = g
+      on = len([a2 for a2 in t.chosen if a2 == x]) > 0
+      if on != w.chosen: _mark_cell(k, w, on, false)
+      need(k, w)
+      if v.delegate != 0 and has(k, v.delegate, "tableView:willDisplayCell:forRowAtIndexPath:"): send(k, v.delegate, "tableView:willDisplayCell:forRowAtIndexPath:", [id(v), id(w), _path_of(k, x)])
+      if t.slow
+        w.alpha = 0.0
+        g = begin_group(k, 0.3, 0.0, 0, -1.0)
+        set_alpha(k, w, 1.0)
+        ui(k).anim = g.old
+      end
+      if (t.tall < 0.0 and (v.delegate == 0 or not has(k, v.delegate, "tableView:heightForRowAtIndexPath:")) or h < 0.0 or v.delegate != 0 and t.found.get(x, -5.0) == -5.0 and _asks_auto(k, t, x)) and x not in t.found
+        z = _wanted_high(k, w, v.w - left * 2.0)
+        t.found.set(x, z)
+        if abs(z - h) > 0.4: again_ = true
+      end
+    elif w != t.moved
+      if t.slow
+        g = begin_group(k, 0.3, 0.0, 0, -1.0)
+        put_box(k, w, left, y, v.w - left * 2.0, h)
+        ui(k).anim = g.old
+      else: put_box(k, w, left - (t.slide if x == t.open else 0.0), y, v.w - left * 2.0, h)
+      c = cell_of(w)
+      if c != null: c.last = r == t.rows[i] - 1
+    end
+  end
+  if again_: ret true
+  _show_strips(k, v, t, a, b)
+  ret false
+end
+fn _asks_auto(k Phone, t UTable, x i64) bool
+  d = t.v.delegate
+  if not has(k, d, "tableView:heightForRowAtIndexPath:"): ret false
+  ret _ask_real(k, d, t.v, "tableView:heightForRowAtIndexPath:", x) < 0.0
+end
+fn _wanted_high(k Phone, w UView, width f64) f64 # UITableViewAutomaticDimension
+  c = cell_of(w)
+  if c == null: ret 44.0
+  room = width - _accessory_wide(c)
+  set_size(k, c.inner, room, c.inner.h)
+  if has(k, id(w), "sizeThatFits:")
+    send(k, id(w), "sizeThatFits:", null, [width, 0.0])
+    ret max(k.rd[1], 1.0)
+  end
+  free_ = false
+  for x in c.inner.kids: if x.free: free_ = true
+  if free_
+    z = fit_inside(k, c.inner, room, 0.0, 1000.0, 50.0)
+    ret max(z[1] + 0.5, 1.0) if z[1] > 1.0 else 44.0
+  end
+  if c.label == null and c.detail == null: ret 44.0
+  h = 0.0
+  left = 32.0 + (image_size(c.icon.pic)[0] + 16.0 if c.icon != null and c.icon.pic != null else 0.0)
+  if c.label != null and c.label.s != "": h += own_size(k, c.label, room - left)[1]
+  if c.style == 3 and c.detail != null and c.detail.s != "": h += own_size(k, c.detail, room - left)[1] + 3.0
+  ret max(h + 23.0, 44.0) if h > 21.0 else 44.0
+end
+fn _show_strips(k Phone, v UView, t UTable, a f64, b f64)              # headers and footers
+  for i in len(t.rows)
+    for j in 2
+      key_ = i64(i * 2 + j)
+      h = t.heads[i] if j == 0 else t.feet[i]
+      y = t.starts[i] if j == 0 else t.starts[i + 1] - h
+      if j == 0 and t.style == 0                 # a header stays while its rows are seen
+        top = v.by + v.roll.auto[0] + v.roll.inset[0]
+        if top > y: y = min(top, t.starts[i + 1] - t.feet[i] - h)
+      end
+      x = t.strips.get(key_, null)
+      if h <= 0.0 or y > b or y + h < a
+        if x != null
+          c = cell_of(x)
+          if c != null and c.name != "": _put_away(k, t, x, false)
+          else
+            take_out(k, x)
+            drop(k, id(x))
+          end
+          t.strips.remove(key_)
+        end
+        continue
+      end
+      if x == null
+        n = "tableView:viewForHeaderInSection:" if j == 0 else "tableView:viewForFooterInSection:"
+        d = v.delegate
+        if d != 0 and has(k, d, n): x = v_of(k, send(k, d, n, [id(v), i64(i)]))
+        if x != null: hold(k, id(x))
+        else
+          s = _title(k, t, i, j == 0)
+          x = new_view(k, "UITableViewHeaderFooterView")
+          x.user = false
+          x.s = s
+          x.value = float(t.style * 2 + j + (10 if i == 0 else 0))
+        end
+        x.hidden = false
+        x.free = false
+        t.strips.set(key_, x)
+        if x.up != v: insert(k, v, x, -1)
+        m = "tableView:willDisplayHeaderView:forSection:" if j == 0 else "tableView:willDisplayFooterView:forSection:"
+        if d != 0 and has(k, d, m): send(k, d, m, [id(v), id(x), i64(i)])
+      elif x.up == v and v.kids[len(v.kids) - 1] != x and t.style == 0
+        v.kids = [q for q in v.kids if q != x] + [x]
+      end
+      put_box(k, x, 0.0, y, v.w, h)
+    end
+  end
+end
+
+# --- what a cell looks like ---
+fn _accessory_wide(c UCell) f64
+  if c.grid: ret 0.0
+  if c.accessory_v != null: ret c.accessory_v.w + 24.0
+  if c.accessory == 1: ret 33.0
+  if c.accessory == 2: ret 66.0
+  if c.accessory == 3 or c.accessory == 4: ret 40.0
+  ret 0.0
+end
+fn _lay_cell(k Phone, v UView)
+  c = cell_of(v)
+  if v.kind == HEAD or c.grid
+    put_box(k, c.inner, 0.0, 0.0, v.w, v.h)
+    if c.ground != null: put_box(k, c.ground, 0.0, 0.0, v.w, v.h)
+    if c.ground2 != null
+      put_box(k, c.ground2, 0.0, 0.0, v.w, v.h)
+      c.ground2.hidden = not (v.chosen or v.lit)
+    end
+    if c.label != null and v.kind == HEAD: put_box(k, c.label, 16.0, 0.0, v.w - 32.0, v.h)
+    ret
+  end
+  x = 38.0 if c.editing else 0.0
+  t = table_of(c.table)
+  n = "tableView:editingStyleForRowAtIndexPath:"
+  style = 1
+  if t != null and c.editing and c.path >= 0 and t.v.delegate != 0 and has(k, t.v.delegate, n): style = int(send(k, t.v.delegate, n, [id(t.v), _path_of(k, c.path)]))
+  if c.editing and style == 0: x = 0.0
+  let grip bool = c.editing and _may_move(k, t, c.path)
+  if c.editing and style != 0 and c.minus == null
+    b = add_new(k, v, "UIButton")
+    add_act(k, b, id(v), "\x01minus", UP_IN)
+    c.minus = b
+  end
+  if c.minus != null
+    c.minus.hidden = not c.editing or style == 0
+    c.minus.value = float(style) + 100.0
+    put_box(k, c.minus, 0.0, 0.0, 44.0, v.h)
+  end
+  aw = _accessory_wide(c) if not c.editing else 0.0
+  if grip: aw = 44.0
+  put_box(k, c.inner, x, 0.0, max(v.w - x - aw, 0.0), max(v.h - 0.5, 0.0))
+  if c.accessory_v != null
+    if c.accessory_v.up != v: insert(k, v, c.accessory_v, -1)
+    c.accessory_v.hidden = c.editing
+    put_box(k, c.accessory_v, v.w - c.accessory_v.w - 16.0, floor((v.h - c.accessory_v.h) / 2.0), c.accessory_v.w, c.accessory_v.h)
+  end
+  for g in [c.ground, c.ground2]
+    if g == null: continue
+    if g.up != v: insert(k, v, g, 0)
+    put_box(k, g, 0.0, 0.0, v.w, v.h)
+  end
+  if c.ground2 != null: c.ground2.hidden = not (v.chosen or v.lit)
+  w = c.inner.w
+  h = c.inner.h
+  left = 16.0 + float(c.indent) * 10.0
+  if c.icon != null and c.icon.pic != null
+    z = image_size(c.icon.pic)
+    r = min(1.0, h / max(z[1], 1.0))
+    put_box(k, c.icon, left, floor((h - z[1] * r) / 2.0), z[0] * r, z[1] * r)
+    left += z[0] * r + 16.0
+  end
+  room = max(w - left - (16.0 if aw == 0.0 else 4.0), 0.0)
+  a = own_size(k, c.label, room if c.label.lines != 1 else 0.0) if c.label != null and c.label.s != "" else [0.0, 0.0]
+  b = own_size(k, c.detail, room if c.detail.lines != 1 else 0.0) if c.detail != null and c.detail.s != "" else [0.0, 0.0]
+  switch c.style
+    case 1:
+      if c.detail != null
+        dw = min(b[0], max(room - min(a[0], room * 0.6) - 8.0, 0.0)) if a[0] > 0.0 else min(b[0], room)
+        put_box(k, c.detail, left + room - dw, 0.0, dw, h)
+        room -= dw + 8.0
+      end
+      if c.label != null: put_box(k, c.label, left, 0.0, min(a[0], max(room, 0.0)), h)
+    case 2:
+      if c.label != null: put_box(k, c.label, left, 0.0, 91.0, h)
+      if c.detail != null: put_box(k, c.detail, left + 97.0, 0.0, max(room - 97.0, 0.0), h)
+    case 3:
+      sum = a[1] + b[1] + (2.0 if b[1] > 0.0 else 0.0)
+      y = floor((h - sum) / 2.0)
+      if c.label != null: put_box(k, c.label, left, y, min(a[0], room), a[1])
+      if c.detail != null: put_box(k, c.detail, left, y + a[1] + 2.0, min(b[0], room), b[1])
+    else: if c.label != null: put_box(k, c.label, left, 0.0, room, h)
+  end
+end
+fn _draw_cell(k Phone, b Board, v UView, w f64, h f64)
+  c = cell_of(v)
+  if v.kind == HEAD
+    if v.s == "": ret
+    kind = int(v.value)
+    first = kind >= 10
+    kind = kind % 10
+    if kind < 2
+      b.fill_path(box_path(0.0, 0.0, w, h), solid_brush(0xFFF7F7F7 if not ui(k).dark else 0xFF1C1C1E))
+      f = flow_text(k, v.s, null, plain_look(17.0, true, label_color(k)), w - 32.0, 1, 4)
+      draw_flow(b, f, 16.0, floor((h - f.h) / 2.0), w - 32.0, 0)
+      ret
+    end
+    f = flow_text(k, upper(v.s) if kind & 1 == 0 else v.s, null, plain_look(13.0, false, 0xFF6D6D72 if not ui(k).dark else 0xFF8E8E93), w - 32.0, 0, 0)
+    x = 16.0 if kind < 4 else 32.0
+    draw_flow(b, f, x, h - f.h - 6.0 if kind & 1 == 0 else 7.0, w - x * 2.0, 0)
+    ret
+  end
+  if c.grid: ret
+  t = table_of(c.table)
+  on = now_of(v, "k", [1.0 if v.chosen or v.lit else 0.0])[0]
+  if on > 0.01 and c.mark != 0 and c.ground2 == null and not c.editing: b.fill_path(box_path(0.0, 0.0, w, h), solid_brush(int(on * 255.0) << 24 | (0xD1D1D6 if not ui(k).dark else 0x3A3A3C)))
+  if t != null
+    if t.lines
+      left = c.left if c.left >= 0.0 else t.line_left
+      if c.left < 0.0 and c.icon != null and c.icon.pic != null and t.line_left == 16.0: left = c.icon.cx + c.icon.w / 2.0 + 16.0
+      if c.editing and t.line_left == 16.0: left += 38.0
+      if c.last and t.style == 1: left = 0.0
+      if not (c.last and t.style == 2): b.fill_path(box_path(left, h - 0.5, max(w - left, 0.0), 0.5), solid_brush(t.line_color))
+      if t.style == 1 and _row(max(c.path, i64(0))) == 0: b.fill_path(box_path(0.0, 0.0, w, 0.5), solid_brush(t.line_color))
+    end
+  end
+  if c.editing
+    if t != null and _may_move(k, t, c.path)
+      for i in 3: b.fill_path(box_path(w - 36.0, h / 2.0 - 6.0 + float(i) * 5.0, 21.0, 1.5), solid_brush(0xFFC4C4C7))
+    end
+    ret
+  end
+  if c.accessory_v != null: ret
+  gray = 0xFFC4C4C7 if not ui(k).dark else 0xFF5A5A5E
+  y = floor(h / 2.0)
+  if c.accessory == 1 or c.accessory == 2: b.stroke_path([w - 23.0, y - 6.0, w - 17.0, y, w - 23.0, y + 6.0], 2.0, solid_brush(gray), false, 1)
+  if c.accessory == 3: b.stroke_path([w - 30.0, y + 0.5, w - 25.0, y + 5.5, w - 16.5, y - 6.0], 2.0, solid_brush(tint_of(v)), false, 1)
+  if c.accessory == 2 or c.accessory == 4: draw_image(b, obj_of(k, symbol_id(k, "info.circle", 22.0)), w - (56.0 if c.accessory == 2 else 38.0), y - 11.0, 22.0, 22.0, 255, tint_of(v))
+end
+fn draw_minus(k Phone, b Board, v UView, w f64, h f64)                 # the red or green circle; a button whose value is 100 +
+  y = h / 2.0
+  b.fill_path(oval_path(15.0, y - 11.0, 22.0, 22.0), solid_brush(named_color(k, "systemRedColor" if v.value < 101.5 else "systemGreenColor")))
+  b.stroke_path([20.5, y, 31.5, y], 2.0, solid_brush(WHITE))
+  if v.value > 101.5: b.stroke_path([26.0, y - 5.5, 26.0, y + 5.5], 2.0, solid_brush(WHITE))
+end
+
+# --- touching them ---
+fn in_cell(v_ UView) UView
+  v = v_
+  while v != null
+    if v.kind == CELL: ret v
+    v = v.up
+  end
+  ret null
+end
+fn moves_cell(v UView) bool                      # is a cell on its way to another place? then the list itself stays where it is
+  w = in_cell(v)
+  if w == null: ret false
+  l = table_of(cell_of(w).table)
+  ret l.moved == w if l != null else false
+end
+fn _may_edit(k Phone, t UTable, key_ i64) bool
+  s = t.v.source
+  if s == 0: ret false
+  if not has(k, s, "tableView:canEditRowAtIndexPath:"): ret true
+  ret send(k, s, "tableView:canEditRowAtIndexPath:", [id(t.v), _path_of(k, key_)]) & 255 != 0
+end
+fn _may_move(k Phone, t UTable, key_ i64) bool
+  if t == null: ret false
+  s = t.v.source
+  if s == 0 or key_ < 0: ret false
+  if not has(k, s, "tableView:moveRowAtIndexPath:toIndexPath:"): ret false
+  if not has(k, s, "tableView:canMoveRowAtIndexPath:"): ret true
+  ret send(k, s, "tableView:canMoveRowAtIndexPath:", [id(t.v), _path_of(k, key_)]) & 255 != 0
+end
+fn _light_cell(k Phone, v UView, on bool)
+  if v.lit == on: ret
+  if has(k, id(v), "setHighlighted:animated:"): send(k, id(v), "setHighlighted:animated:", [yes(on), i64(0)])
+  elif has(k, id(v), "setHighlighted:"): send(k, id(v), "setHighlighted:", [yes(on)])
+  else: _cell_lit(k, v, on)
+end
+fn _cell_lit(k Phone, v UView, on bool)
+  v.lit = on
+  _letters_lit(k, v)
+  need(k, v)
+end
+fn touch_cell(k Phone, v UView, t UTouch, name str)
+  c = cell_of(v)
+  if c == null: ret
+  l = table_of(c.table)
+  if l == null or c.path < 0: ret
+  w = l.v
+  if name == "touchesBegan:withEvent:"
+    if l.open >= 0
+      close_flap(k, l)
+      t.dead = true
+      ret
+    end
+    q = moved_point(null, v, t.x, t.y)
+    if c.editing and _may_move(k, l, c.path) and q[0] > v.w - 48.0
+      l.moved = v
+      l.moved_from = c.path
+      t.hands = new Obj[0]
+      t.hold_at = i64(v.cy - moved_point(null, w, t.x, t.y)[1])
+      w.kids = [x for x in w.kids if x != v] + [v]
+      v.shade = 0.3
+      v.shade_r = 6.0
+      redraw(k)
+      ret
+    end
+    if c.accessory == 2 or c.accessory == 4: if q[0] > v.w - (66.0 if c.accessory == 2 else 44.0) and not c.editing and c.accessory_v == null
+      detail_done(k, v)
+      ret
+    end
+    if not (l.pick2 if l.editing else l.pick): ret
+    d = w.delegate
+    n = "tableView:shouldHighlightRowAtIndexPath:" if w.kind == TABLE else "collectionView:shouldHighlightItemAtIndexPath:"
+    if d != 0 and has(k, d, n): if send(k, d, n, [id(w), _path_of(k, c.path)]) & 255 == 0: ret
+    _light_cell(k, v, true)
+    ret
+  end
+  if l.moved == v
+    _drag_cell(k, l, v, t, name)
+    ret
+  end
+  if name == "touchesMoved:withEvent:"
+    if t.far: _light_cell(k, v, false)
+    ret
+  end
+  let was bool = v.lit
+  _light_cell(k, v, false)
+  if name != "touchesEnded:withEvent:" or not was: ret
+  choose_row(k, l, c.path)
+end
+fn choose_row(k Phone, l UTable, key0 i64)       # by the person
+  w = l.v
+  d = w.delegate
+  key_ = key0
+  let table_ bool = w.kind == TABLE
+  many = l.many2 if l.editing else l.many
+  let on bool = len([a for a in l.chosen if a == key_]) > 0
+  if on and many
+    n = "tableView:willDeselectRowAtIndexPath:" if table_ else "collectionView:shouldDeselectItemAtIndexPath:"
+    if d != 0 and has(k, d, n): if send(k, d, n, [id(w), _path_of(k, key_)]) == 0: ret
+    _unchoose(k, l, key_, false)
+    n = "tableView:didDeselectRowAtIndexPath:" if table_ else "collectionView:didDeselectItemAtIndexPath:"
+    if d != 0 and has(k, d, n): send(k, d, n, [id(w), _path_of(k, key_)])
+    ret
+  end
+  if table_ and d != 0 and has(k, d, "tableView:willSelectRowAtIndexPath:")
+    a = send(k, d, "tableView:willSelectRowAtIndexPath:", [id(w), _path_of(k, key_)])
+    if a == 0: ret
+    key_ = _key_of(obj_of(k, a))
+  elif not table_ and d != 0 and has(k, d, "collectionView:shouldSelectItemAtIndexPath:"): if send(k, d, "collectionView:shouldSelectItemAtIndexPath:", [id(w), _path_of(k, key_)]) & 255 == 0: ret
+  if not many
+    for a in l.chosen[:]
+      if a == key_: continue
+      _unchoose(k, l, a, false)
+      n = "tableView:didDeselectRowAtIndexPath:" if table_ else "collectionView:didDeselectItemAtIndexPath:"
+      if d != 0 and has(k, d, n): send(k, d, n, [id(w), _path_of(k, a)])
+    end
+  end
+  if not on: push(l.chosen, key_)
+  x = l.cells.get(key_, null)
+  if x != null: _mark_cell(k, x, true, false)
+  n = "tableView:didSelectRowAtIndexPath:" if table_ else "collectionView:didSelectItemAtIndexPath:"
+  if d != 0 and has(k, d, n): send(k, d, n, [id(w), _path_of(k, key_)])
+end
+fn _unchoose(k Phone, l UTable, key_ i64, soft bool)
+  l.chosen = [a for a in l.chosen if a != key_]
+  x = l.cells.get(key_, null)
+  if x != null: _mark_cell(k, x, false, soft)
+end
+fn clear_chosen(k Phone, c UCon)                 # clearsSelectionOnViewWillAppear
+  if c.view == null: ret
+  if has_kept(c.o, "clearsSelectionOnViewWillAppear") and kept(c.o, "clearsSelectionOnViewWillAppear") & 255 == 0: ret
+  t = table_of(c.view)
+  if t == null: ret
+  for a in t.chosen[:]: _unchoose(k, t, a, true)
+end
+fn detail_done(k Phone, v UView)                # the round i of a cell; its sender is the cell
+  c = cell_of(v)
+  l = table_of(c.table) if c != null else null
+  if l == null: ret
+  d = l.v.delegate
+  if c.path >= 0 and d != 0 and has(k, d, "tableView:accessoryButtonTappedForRowWithIndexPath:"): send(k, d, "tableView:accessoryButtonTappedForRowWithIndexPath:", [id(l.v), _path_of(k, c.path)])
+end
+fn _drag_cell(k Phone, l UTable, v UView, t UTouch, name str)          # to another place
+  w = l.v
+  y = moved_point(null, w, t.x, t.y)[1] + float(t.hold_at)
+  if name == "touchesMoved:withEvent:"
+    set_center(k, v, v.cx, min(max(y, v.h / 2.0), l.total - v.h / 2.0))
+    if t.y > w.h - 60.0: roll_by(k, w, 0.0, 6.0, false)
+    ret
+  end
+  v.shade = 0.0
+  from = l.moved_from
+  to = from
+  for i in len(l.rows)
+    for r in l.rows[i]
+      if v.cy >= l.tops[i][r] and v.cy < l.tops[i][r + 1]: to = _key(i, r)
+    end
+  end
+  d = w.delegate
+  n = "tableView:targetIndexPathForMoveFromRowAtIndexPath:toProposedIndexPath:"
+  if d != 0 and has(k, d, n): to = _key_of(obj_of(k, send(k, d, n, [id(w), _path_of(k, from), _path_of(k, to)])))
+  l.moved = null
+  if to != from and name == "touchesEnded:withEvent:"
+    send(k, w.source, "tableView:moveRowAtIndexPath:toIndexPath:", [id(w), _path_of(k, from), _path_of(k, to)])
+    l.out = [from]
+    l.into = [to]
+    l.out_s = new i32[0]
+    l.into_s = new i32[0]
+    _moved_cells(k, l, v, to)
+  end
+  l.slow = true
+  need(k, w)
+end
+fn _moved_cells(k Phone, l UTable, v UView, to i64)
+  cells = new Map<i64, UView>
+  for a, x in l.cells
+    if x == v: continue
+    b = _new_place(l, a)
+    if b >= 0
+      cells.set(b, x)
+      cell_of(x).path = b
+    end
+  end
+  cells.set(to, v)
+  cell_of(v).path = to
+  l.cells = cells
+  _moved_heights(l)
+  l.fresh = true
+end
+fn _moved_heights(t UTable)
+  l = new Map<i64, f64>
+  for a, x in t.found: if len([y for y in t.anew if y == a]) == 0
+    b = _new_place(t, a)
+    if b >= 0: l.set(b, x)
+  end
+  t.found = l
+end
+fn round_to(x f64) f64 = floor(x * 2.0 + 0.5) / 2.0
+fn _new_place(l UTable, key_ i64) i64            # where a row is after the changes; -1: it is gone
+  s = _section(key_)
+  r = _row(key_)
+  if len([x for x in l.out if x == key_]) > 0: ret -1
+  if len([x for x in l.out_s if x == s]) > 0: ret -1
+  r -= len([x for x in l.out if _section(x) == s and _row(x) < r])
+  s -= len([x for x in l.out_s if x < s])
+  for x in sorted(l.into_s): if x <= s: s += 1
+  for x in sorted(l.into): if _section(x) == s and _row(x) <= r: r += 1
+  ret _key(s, r)
+end
+
+# --- the buttons beside a row ---
+fn _acts_of(k Phone, t UTable, key_ i64) i64[]   # those of the program; empty: only Delete
+  d = t.v.delegate
+  if d == 0: ret new i64[0]
+  p = _path_of(k, key_)
+  if has(k, d, "tableView:trailingSwipeActionsConfigurationForRowAtIndexPath:")
+    c = send(k, d, "tableView:trailingSwipeActionsConfigurationForRowAtIndexPath:", [id(t.v), p])
+    ret items(k, kept(obj_of(k, c), "actions")) if c != 0 else [i64(-1)]
+  end
+  if has(k, d, "tableView:editActionsForRowAtIndexPath:"): ret items(k, send(k, d, "tableView:editActionsForRowAtIndexPath:", [id(t.v), p]))
+  ret new i64[0]
+end
+fn slide_cell(k Phone, t UTouch, dx f64, dy f64)
+  v = in_cell(t.v)
+  c = cell_of(v)
+  if c == null or dx > -20.0 or abs(dy) > 14.0: ret
+  l = table_of(c.table)
+  if l == null: ret
+  if l.v.kind != TABLE or l.editing or c.path < 0 or l.open >= 0: ret
+  end_touch(k, t, "touchesCancelled:withEvent:")
+  open_flap(k, l, v)
+end
+fn open_flap(k Phone, l UTable, v UView)
+  c = cell_of(v)
+  key_ = c.path
+  if not _may_edit(k, l, key_): ret
+  acts = _acts_of(k, l, key_)
+  if len(acts) == 1: if acts[0] == -1: ret
+  if len(acts) == 0 and not has(k, l.v.source, "tableView:commitEditingStyle:forRowAtIndexPath:"): ret
+  close_flap(k, l)
+  l.open = key_
+  box_ = new_view(k, "UIView")
+  l.flap = box_
+  insert(k, l.v, box_, place_of(v))
+  w = 0.0
+  names = new str[0]
+  if len(acts) == 0
+    push(names, "Delete")
+    n = "tableView:titleForDeleteConfirmationButtonForRowAtIndexPath:"
+    if l.v.delegate != 0 and has(k, l.v.delegate, n): names[0] = text_of_id(k, send(k, l.v.delegate, n, [id(l.v), _path_of(k, key_)]))
+  end
+  for x in acts: push(names, obj_of(k, x).s)
+  b4 = box_of(v)
+  for i in range(len(names) - 1, -1, -1)
+    b = add_new(k, box_, "UIButton")
+    b.words.size = 15.0
+    keep(k, b.o, "title0", string(k, names[i]))
+    color = named_color(k, "systemRedColor")
+    a = obj_of(k, acts[i]) if len(acts) > 0 else null
+    if a != null
+      if a.n != 1: color = named_color(k, "systemGray3Color")
+      if kept(a, "backgroundColor") != 0: color = color_of(k, kept(a, "backgroundColor"))
+      if kept(a, "image") != 0: keep(k, b.o, "image0", kept(a, "image"))
+      keep(k, b.o, "act", a.at)
+    end
+    b.back = color
+    add_act(k, b, id(b), "\x01flap", UP_IN)
+    keep(k, b.o, "table", id(l.v), false)
+    bw = max(own_size(k, b.words, 0.0)[0] + 30.0, 74.0)
+    put_box(k, b, w, 0.0, bw, b4[3])
+    w += bw
+  end
+  put_box(k, box_, b4[0] + b4[2] - w, b4[1], w, b4[3])
+  drop(k, id(box_))
+  l.slide = w
+  g = begin_group(k, 0.25, 0.0, 0, -1.0)
+  g.curve = 2
+  set_center(k, v, v.cx - w, v.cy)
+  ui(k).anim = g.old
+end
+fn close_flap(k Phone, l UTable)
+  if l.open < 0: ret
+  v = l.cells.get(l.open, null)
+  l.open = -1
+  l.slide = 0.0
+  if v != null
+    g = begin_group(k, 0.25, 0.0, 0, -1.0)
+    set_center(k, v, l.v.w / 2.0, v.cy)
+    ui(k).anim = g.old
+  end
+  if l.flap != null
+    p = post_act(k, 250, (k2, p2) => take_out(k2, v_of(k2, p2.what)))
+    p.what = hold(k, id(l.flap))
+  end
+  l.flap = null
+end
+fn flap_done(k Phone, o Obj)
+  v = v_of(k, kept(o, "table"))
+  l = table_of(v)
+  if l == null: ret
+  key_ = l.open
+  a = obj_of(k, kept(o, "act"))
+  hold(k, o.at)
+  if a == null
+    close_flap(k, l)
+    send(k, v.source, "tableView:commitEditingStyle:forRowAtIndexPath:", [id(v), i64(1), _path_of(k, key_)])
+  else
+    b = kept(a, "handler")
+    if isa(a, "UIContextualAction")
+      q = new_view(k, "UIView")
+      call_block(k, b, [a.at, id(q), _done_block(k)])
+      later(k, id(q))
+      close_flap(k, l)
+    else
+      call_block(k, b, [a.at, _path_of(k, key_)])
+      if l.open == key_ and a.n != 1: close_flap(k, l)
+    end
+  end
+  drop(k, o.at)
+end
+fn _nothing_done(t Arm)
+  ret
+end
+fn _done_block(k Phone) i64                      # a block that does nothing
+  a = k.names.get("empty block", 0)
+  if a == 0
+    a = fixed_room(k, 48)
+    put_id(k, a, class_named(k, "NSObject").at)
+    put_id(k, a + 8, 1 << 28)
+    put_id(k, a + 16, add_stub(k.arm, "nothing", _nothing_done))
+    d = fixed_room(k, 16)
+    put_id(k, d + 8, 32)
+    put_id(k, a + 24, d)
+    k.names.set("empty block", a)
+  end
+  ret a
+end
+fn minus_done(k Phone, v UView)
+  c = cell_of(v)
+  if c == null or c.path < 0: ret
+  l = table_of(c.table)
+  if l == null: ret
+  if c.minus.value > 101.5
+    send(k, l.v.source, "tableView:commitEditingStyle:forRowAtIndexPath:", [id(l.v), i64(2), _path_of(k, c.path)])
+    ret
+  end
+  if l.open == c.path: close_flap(k, l)
+  else: open_flap(k, l, v)
+end
+
+# --- changes ---
+fn _begin_changes(t UTable)
+  if t.deep == 0
+    t.out = new i64[0]
+    t.into = new i64[0]
+    t.out_s = new i32[0]
+    t.into_s = new i32[0]
+    t.anew = new i64[0]
+  end
+  t.deep += 1
+end
+fn _end_changes(k Phone, t UTable)
+  t.deep -= 1
+  if t.deep > 0: ret
+  t.deep = 0
+  close_flap(k, t)
+  cells = new Map<i64, UView>
+  for a in t.cells.keys[:]
+    x = t.cells[a]
+    b = _new_place(t, a)
+    fresh_ = len([y for y in t.anew if y == a]) > 0
+    if b >= 0 and not fresh_ and b not in cells
+      cells.set(b, x)
+      cell_of(x).path = b
+    else: _fade_away(k, t, x, fresh_)
+  end
+  t.cells = cells
+  t.chosen = [_new_place(t, a) for a in t.chosen if _new_place(t, a) >= 0]
+  _moved_heights(t)
+  for a in t.strips.keys[:]
+    x = t.strips[a]
+    take_out(k, x)
+    drop(k, id(x))
+  end
+  t.strips = new Map<i64, UView>
+  t.fresh = true
+  t.slow = seen(t.v)
+  need(k, t.v)
+end
+fn _fade_away(k Phone, t UTable, x UView, now_ bool)
+  c = cell_of(x)
+  c.path = -1
+  if now_ or not seen(t.v)
+    take_out(k, x)
+    drop(k, id(x))
+    ret
+  end
+  g = begin_group(k, 0.25, 0.0, 0, -1.0)
+  set_alpha(k, x, 0.0)
+  ui(k).anim = g.old
+  p = post_act(k, 260, (k2, p2) => take_out(k2, v_of(k2, p2.what)))
+  p.what = id(x)
+end
+fn _keys(k Phone, a i64) i64[] = [_key_of(obj_of(k, x)) for x in items(k, a)]
+fn _numbers(k Phone, a i64) i32[]
+  o = obj_of(k, a)
+  if o == null: ret new i32[0]
+  ret [int(x) for x in o.raw] if o.raw != null else new i32[0]
+end
+fn _change(k Phone, t UTable, s str) bool        # insertRows..., deleteSections... of tables and grids
+  let known bool = starts(s, "insertRows") or starts(s, "insertItems") or starts(s, "deleteRows") or starts(s, "deleteItems") or starts(s, "reloadRows") or starts(s, "reloadItems") or starts(s, "insertSections") or starts(s, "deleteSections") or starts(s, "reloadSections") or starts(s, "moveRow") or starts(s, "moveItem")
+  if not known: ret false
+  _begin_changes(t)
+  if find(s, "Sections") >= 0
+    l = _numbers(k, arg(k, 0))
+    if s[0] == 'i': for x in l: push(t.into_s, x)
+    if s[0] == 'd': for x in l: push(t.out_s, x)
+    if s[0] == 'r': for a in t.cells.keys: if len([x for x in l if x == _section(a)]) > 0: push(t.anew, a)
+  elif s[0] == 'm'
+    push(t.out, _key_of(oarg(k, 0)))
+    push(t.into, _key_of(oarg(k, 1)))
+  else
+    l = _keys(k, arg(k, 0))
+    if s[0] == 'i': for x in l: push(t.into, x)
+    if s[0] == 'd': for x in l: push(t.out, x)
+    if s[0] == 'r': for x in l: push(t.anew, x)
+  end
+  _end_changes(k, t)
+  ret true
+end
+
+# --- UITableView ---
+fn _table(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  t = table_of(v)
+  switch s
+    case "initWithFrame:": ret send(k, o.at, "initWithFrame:style:", [i64(0)], four_of(k))
+    case "initWithFrame:style:"
+      put_box(k, v, pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))
+      t.style = iarg(k, 0)
+      if t.style != 0: v.back = named_color(k, "systemGroupedBackgroundColor")
+      ret o.at
+    case "style": ret t.style
+    case "dataSource": ret v.source
+    case "setDataSource:"
+      v.source = arg(k, 0)
+      watch_for(k, v, v.source)
+      _again_all(k, t)
+    case "setDelegate:"
+      v.delegate = arg(k, 0)
+      watch_for(k, v, v.delegate)
+      _again_all(k, t)
+    case "reloadData"
+      close_flap(k, t)
+      t.chosen = new i64[0]
+      _again_all(k, t)
+    case "rowHeight": ret real(k, t.tall)
+    case "setRowHeight:"
+      t.tall = pd(k, 0)
+      _again_all(k, t)
+    case "estimatedRowHeight", "estimatedSectionHeaderHeight", "estimatedSectionFooterHeight": ret real(k, -1.0)
+    case "setEstimatedRowHeight:", "setEstimatedSectionHeaderHeight:", "setEstimatedSectionFooterHeight:", "setSectionIndexColor:", "setSectionIndexBackgroundColor:", "setSectionIndexMinimumDisplayRowCount:", "setCellLayoutMarginsFollowReadableWidth:", "setRemembersLastFocusedIndexPath:", "setPrefetchDataSource:", "setInsetsContentViewsToSafeArea:", "setDragInteractionEnabled:", "setFillerRowHeight:", "setSectionIndexTrackingBackgroundColor:", "setPrefetchingEnabled:": ret 0
+    case "sectionHeaderHeight": ret real(k, t.head_tall)
+    case "sectionFooterHeight": ret real(k, t.foot_tall)
+    case "setSectionHeaderHeight:"
+      t.head_tall = pd(k, 0)
+      _again_all(k, t)
+    case "setSectionFooterHeight:"
+      t.foot_tall = pd(k, 0)
+      _again_all(k, t)
+    case "setSectionHeaderTopPadding:": ret 0
+    case "tableHeaderView": ret id(t.head)
+    case "tableFooterView": ret id(t.foot)
+    case "setTableHeaderView:", "setTableFooterView:"
+      let head bool = s == "setTableHeaderView:"
+      old = t.head if head else t.foot
+      x = v_of(k, arg(k, 0))
+      if old != x and old != null: take_out(k, old)
+      if head: t.head = x
+      else: t.foot = x
+      if x != null and x.up != v: insert(k, v, x, 0)
+      t.width = -1.0
+    case "backgroundView": ret id(t.ground)
+    case "setBackgroundView:"
+      if t.ground != null: take_out(k, t.ground)
+      t.ground = v_of(k, arg(k, 0))
+      if t.ground != null: insert(k, v, t.ground, 0)
+    case "separatorStyle": ret yes(t.lines)
+    case "setSeparatorStyle:": t.lines = arg(k, 0) != 0
+    case "separatorColor": ret color_id(k, t.line_color)
+    case "setSeparatorColor:": t.line_color = color_of(k, arg(k, 0))
+    case "separatorInset": ret four(k, 0.0, t.line_left, 0.0, 0.0)
+    case "setSeparatorInset:": t.line_left = pd(k, 1)
+    case "allowsSelection": ret yes(t.pick)
+    case "setAllowsSelection:": t.pick = arg(k, 0) & 255 != 0
+    case "allowsMultipleSelection": ret yes(t.many)
+    case "setAllowsMultipleSelection:": t.many = arg(k, 0) & 255 != 0
+    case "setAllowsSelectionDuringEditing:": t.pick2 = arg(k, 0) & 255 != 0
+    case "setAllowsMultipleSelectionDuringEditing:"
+      t.many2 = arg(k, 0) & 255 != 0
+      t.pick2 = t.many2 or t.pick2
+    case "isEditing": ret yes(t.editing)
+    case "setEditing:", "setEditing:animated:"
+      let on bool = arg(k, 0) & 255 != 0
+      let soft bool = s == "setEditing:animated:" and arg(k, 1) & 255 != 0
+      if t.editing == on: ret 0
+      close_flap(k, t)
+      t.editing = on
+      g = begin_group(k, 0.28, 0.0, 0, -1.0) if soft else null
+      for a in t.cells.keys[:]
+        x = t.cells[a]
+        c = cell_of(x)
+        if c == null: continue
+        c.editing = on and _may_edit(k, t, a)
+        x.need = true
+        lay_tree(k, x)
+        need(k, x)
+      end
+      if g != null: ui(k).anim = g.old
+    case "registerClass:forCellReuseIdentifier:", "registerClass:forHeaderFooterViewReuseIdentifier:": t.kinds.set(sarg(k, 1), arg(k, 0))
+    case "registerNib:forCellReuseIdentifier:", "registerNib:forHeaderFooterViewReuseIdentifier:": tell(k, "cells from a .nib file cannot be read here: " + sarg(k, 1))
+    case "dequeueReusableCellWithIdentifier:", "dequeueReusableHeaderFooterViewWithIdentifier:": ret _new_cell(k, t, sarg(k, 0), false)
+    case "dequeueReusableCellWithIdentifier:forIndexPath:": ret _new_cell(k, t, sarg(k, 0), true)
+    case "numberOfSections"
+      _sure(k, t)
+      ret len(t.rows)
+    case "numberOfRowsInSection:"
+      _sure(k, t)
+      ret t.rows[iarg(k, 0)] if iarg(k, 0) < len(t.rows) else 0
+    case "cellForRowAtIndexPath:": ret id(t.cells.get(_key_of(oarg(k, 0)), null))
+    case "indexPathForCell:"
+      c = cell_of(v_of(k, arg(k, 0)))
+      if c == null: ret 0
+      ret _path_of(k, c.path) if c.path >= 0 and c.table == v else 0
+    case "visibleCells": ret list_id(k, [id(t.cells[a]) for a in sorted(t.cells.keys)])
+    case "indexPathsForVisibleRows": ret list_id(k, [_path_of(k, a) for a in sorted(t.cells.keys)])
+    case "headerViewForSection:": ret id(t.strips.get(arg(k, 0) * 2, null))
+    case "footerViewForSection:": ret id(t.strips.get(arg(k, 0) * 2 + 1, null))
+    case "indexPathForSelectedRow": ret _path_of(k, t.chosen[0]) if len(t.chosen) > 0 else 0
+    case "indexPathsForSelectedRows": ret list_id(k, [_path_of(k, a) for a in t.chosen]) if len(t.chosen) > 0 else 0
+    case "selectRowAtIndexPath:animated:scrollPosition:"
+      a = _key_of(oarg(k, 0))
+      how = arg(k, 2)
+      soft_ = arg(k, 1)
+      if not t.many: for b in t.chosen[:]: if b != a: _unchoose(k, t, b, false)
+      if a >= 0 and len([b for b in t.chosen if b == a]) == 0: push(t.chosen, a)
+      x = t.cells.get(a, null)
+      if x != null: _mark_cell(k, x, true, false)
+      if how != 0: _go_to_row(k, t, a, int(how), soft_ & 255 != 0)
+    case "deselectRowAtIndexPath:animated:": _unchoose(k, t, _key_of(oarg(k, 0)), arg(k, 1) & 255 != 0)
+    case "scrollToRowAtIndexPath:atScrollPosition:animated:": _go_to_row(k, t, _key_of(oarg(k, 0)), iarg(k, 1), arg(k, 2) & 255 != 0)
+    case "scrollToNearestSelectedRowAtScrollPosition:animated:": if len(t.chosen) > 0: _go_to_row(k, t, t.chosen[0], iarg(k, 0), arg(k, 1) & 255 != 0)
+    case "rectForRowAtIndexPath:"
+      _sure(k, t)
+      a = _key_of(oarg(k, 0))
+      if a < 0 or _section(a) >= len(t.rows): ret four(k, 0.0, 0.0, 0.0, 0.0)
+      if _row(a) >= t.rows[_section(a)]: ret four(k, 0.0, 0.0, 0.0, 0.0)
+      l = t.tops[_section(a)]
+      ret four(k, 0.0, l[_row(a)], v.w, l[_row(a) + 1] - l[_row(a)])
+    case "rectForSection:", "rectForHeaderInSection:", "rectForFooterInSection:"
+      _sure(k, t)
+      i = iarg(k, 0)
+      if i >= len(t.rows): ret four(k, 0.0, 0.0, 0.0, 0.0)
+      if s == "rectForHeaderInSection:": ret four(k, 0.0, t.starts[i], v.w, t.heads[i])
+      if s == "rectForFooterInSection:": ret four(k, 0.0, t.starts[i + 1] - t.feet[i], v.w, t.feet[i])
+      ret four(k, 0.0, t.starts[i], v.w, t.starts[i + 1] - t.starts[i])
+    case "indexPathForRowAtPoint:"
+      _sure(k, t)
+      y = pd(k, 1)
+      for i in len(t.rows): if y >= t.starts[i] and y < t.starts[i + 1]: for r in t.rows[i]: if y >= t.tops[i][r] and y < t.tops[i][r + 1]: ret _path_of(k, _key(i, r))
+      ret 0
+    case "contentSize"
+      _sure(k, t)
+      ret back2(k, v.w, t.total)
+    case "beginUpdates": _begin_changes(t)
+    case "endUpdates": _end_changes(k, t)
+    case "performBatchUpdates:completion:"
+      b = copy_block(k, arg(k, 1))
+      _begin_changes(t)
+      if arg(k, 0) != 0: call_block(k, arg(k, 0))
+      _end_changes(k, t)
+      if b != 0
+        p = post_act(k, 310, (k2, p2) => call_block(k2, p2.block, [i64(1)]))
+        p.block = b
+      end
+    case "reloadSectionIndexTitles", "moveSection:toSection:": _again_all(k, t)
+    case "hasUncommittedUpdates": ret yes(t.deep > 0)
+    else
+      if not _change(k, t, s): ret miss(k)
+  end
+  need(k, v)
+  ret 0
+end
+fn _sure(k Phone, t UTable)                      # the numbers are asked now if they have to be
+  if not t.fresh and t.width == t.v.w: ret
+  if t.v.kind == TABLE
+    if t.fresh
+      t.fresh = false
+      if not t.slow: _forget_cells(k, t)
+      _count(k, t)
+    end
+    _measure(k, t)
+    need(k, t.v)
+  else: _plan(k, t)
+end
+fn _go_to_row(k Phone, t UTable, a i64, how, soft bool)                # how: 0 only as far as needed, 1 top, 2 middle, 3 bottom
+  _sure(k, t)
+  v = t.v
+  if a < 0 or _section(a) >= len(t.rows): ret
+  if _row(a) >= t.rows[_section(a)]: ret
+  l = t.tops[_section(a)]
+  y1 = l[_row(a)]
+  y2 = l[_row(a) + 1]
+  if t.style == 0 and how <= 1: y1 -= t.heads[_section(a)]
+  _go_to_part(k, v, y1, y2, how, soft)
+end
+fn _go_to_part(k Phone, v UView, y1 f64, y2 f64, how, soft bool)
+  r = v.roll
+  top = r.inset[0] + r.auto[0]
+  low = r.inset[2] + r.auto[2]
+  y = v.by
+  if how == 1 or how == 0 and y1 < v.by + top: y = y1 - top
+  elif how == 3 or how == 0 and y2 > v.by + v.h - low: y = y2 - v.h + low
+  elif how == 2: y = (y1 + y2) / 2.0 - (v.h - top - low) / 2.0 - top
+  z = roll_limits(v)
+  go_to(k, v, v.bx, min(max(y, z[1]), z[3]), 300.0 if soft else 0.0)
+end
+
+# --- UITableViewCell and the views of grids ---
+fn _in_inner(k Phone, c UCell, name str) UView = add_new(k, c.inner, name)
+fn _cell(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  c = cell_of(v)
+  switch s
+    case "init": ret send(k, o.at, "initWithStyle:reuseIdentifier:", [i64(0), i64(0)])
+    case "initWithFrame:": ret o.at if is_kind(o.cls, "UITableViewCell") else miss(k)
+    case "initWithStyle:reuseIdentifier:"
+      c.style = iarg(k, 0)
+      c.name = sarg(k, 1) if arg(k, 1) != 0 else ""
+      ret o.at
+    case "reuseIdentifier": ret string(k, c.name) if c.name != "" else 0
+    case "contentView": ret id(c.inner)
+    case "textLabel"
+      if c.label == null
+        c.label = _in_inner(k, c, "UILabel")
+        c.label.size = 17.0 if c.style != 2 else 15.0
+        c.label.mode = 4
+        if c.style == 2
+          c.label.align = 2
+          c.label.ink = tint_of(v)
+        end
+        need(k, v)
+      end
+      ret id(c.label)
+    case "detailTextLabel"
+      if c.style == 0: ret 0
+      if c.detail == null
+        c.detail = _in_inner(k, c, "UILabel")
+        c.detail.size = [17.0, 17.0, 15.0, 12.0][c.style & 3]
+        if c.style == 1: c.detail.ink = 0xFF8E8E93
+        need(k, v)
+      end
+      ret id(c.detail)
+    case "imageView"
+      if c.icon == null
+        c.icon = _in_inner(k, c, "UIImageView")
+        c.icon.fit = 1
+        need(k, v)
+      end
+      ret id(c.icon)
+    case "accessoryType": ret c.accessory
+    case "setAccessoryType:": c.accessory = iarg(k, 0)
+    case "accessoryView": ret id(c.accessory_v)
+    case "setAccessoryView:"
+      if c.accessory_v != null: take_out(k, c.accessory_v)
+      c.accessory_v = v_of(k, arg(k, 0))
+      if c.accessory_v != null: insert(k, v, c.accessory_v, -1)
+    case "selectionStyle": ret c.mark
+    case "setSelectionStyle:": c.mark = iarg(k, 0)
+    case "isSelected": ret yes(v.chosen)
+    case "setSelected:": ret send(k, o.at, "setSelected:animated:", [arg(k, 0) & 255, i64(0)])
+    case "setSelected:animated:": _marked(k, v, arg(k, 0) & 255 != 0, arg(k, 1) & 255 != 0)
+    case "isHighlighted": ret yes(v.lit)
+    case "setHighlighted:": ret send(k, o.at, "setHighlighted:animated:", [arg(k, 0) & 255, i64(0)])
+    case "setHighlighted:animated:": _cell_lit(k, v, arg(k, 0) & 255 != 0)
+    case "isEditing": ret yes(c.editing)
+    case "setEditing:", "setEditing:animated:": c.editing = arg(k, 0) & 255 != 0
+    case "backgroundView": ret id(c.ground)
+    case "selectedBackgroundView": ret id(c.ground2)
+    case "setBackgroundView:", "setSelectedBackgroundView:"
+      x = v_of(k, arg(k, 0))
+      let two bool = s == "setSelectedBackgroundView:"
+      old = c.ground2 if two else c.ground
+      if old != null: take_out(k, old)
+      if x != null: insert(k, v, x, 0)
+      if two: c.ground2 = x
+      else: c.ground = x
+    case "separatorInset": ret four(k, 0.0, c.left if c.left >= 0.0 else 16.0, 0.0, 0.0)
+    case "setSeparatorInset:": c.left = pd(k, 1)
+    case "indentationLevel": ret c.indent
+    case "setIndentationLevel:": c.indent = iarg(k, 0)
+    case "prepareForReuse", "willTransitionToState:", "didTransitionToState:", "setIndentationWidth:", "setShowsReorderControl:", "setShouldIndentWhileEditing:", "setEditingAccessoryType:", "setEditingAccessoryView:", "setFocusStyle:", "setMultipleSelectionBackgroundView:", "applyLayoutAttributes:": ret 0
+    else: ret miss(k)
+  end
+  need(k, v)
+  ret 0
+end
+fn _strip(k Phone, o Obj, s str) i64             # UITableViewHeaderFooterView
+  v = view_at(k, o)
+  c = cell_of(v)
+  switch s
+    case "initWithReuseIdentifier:"
+      c.name = sarg(k, 0) if arg(k, 0) != 0 else ""
+      n = c.name
+      send(k, o.at, "initWithFrame:", null, [0.0, 0.0, 0.0, 0.0])
+      c.name = n
+      ret o.at
+    case "textLabel"
+      if c.label == null
+        c.label = _in_inner(k, c, "UILabel")
+        c.label.looks = F_BOLD
+        if v.s != ""                             # the title of the section goes into it
+          c.label.s = v.s if v.value % 10.0 < 1.5 or v.value % 2.0 > 0.5 else upper(v.s)
+          if v.value % 10.0 > 1.5
+            c.label.size = 13.0
+            c.label.looks = 0
+            c.label.ink = 0xFF6D6D72
+          else: v.back = 0xFFF7F7F7 if not ui(k).dark else 0xFF1C1C1E
+          v.s = ""
+        end
+      end
+      ret id(c.label)
+    case "contentView": ret id(c.inner)
+    case "reuseIdentifier": ret string(k, c.name) if c.name != "" else 0
+    case "backgroundView": ret id(c.ground)
+    case "setBackgroundView:"
+      if c.ground != null: take_out(k, c.ground)
+      c.ground = v_of(k, arg(k, 0))
+      if c.ground != null: insert(k, v, c.ground, 0)
+    case "prepareForReuse": ret 0
+    else: ret miss(k)
+  end
+  need(k, v)
+  ret 0
+end
+fn _swipe_plain(k Phone, c OClass, s str) i64    # UIContextualAction, UITableViewRowAction, UISwipeActionsConfiguration
+  if s == "configurationWithActions:"
+    o = make(k, "UISwipeActionsConfiguration")
+    keep(k, o, "actions", arg(k, 0))
+    ret give(k, o)
+  end
+  if s == "contextualActionWithStyle:title:handler:" or s == "rowActionWithStyle:title:handler:"
+    o = new_obj(k, c)
+    o.n = arg(k, 0)
+    if s[0] == 'r': o.n = 1 if arg(k, 0) == 0 else 0
+    o.s = sarg(k, 1) if arg(k, 1) != 0 else ""
+    b = copy_block(k, arg(k, 2))
+    keep(k, o, "handler", b)
+    drop(k, b)
+    ret give(k, o)
+  end
+  ret miss(k)
+end
+fn _swipe(k Phone, o Obj, s str) i64
+  if s == "title": ret string(k, o.s)
+  if s == "setTitle:"
+    o.s = sarg(k, 0)
+    ret 0
+  end
+  if s == "style": ret o.n
+  ret quiet(k, o, s)
+end
+
+# --- UICollectionView ---
+fn _flow_two(k Phone, t UTable, name str, what str, i, wide f64, high f64) f64[]                # a size: of the delegate, or of the layout
+  d = t.v.delegate
+  if d != 0 and has(k, d, "collectionView:layout:" + name)
+    send(k, d, "collectionView:layout:" + name, [id(t.v), t.flow.at, i64(i)])
+    ret [k.rd[0], k.rd[1], k.rd[2], k.rd[3]]
+  end
+  if has_kept(t.flow, what): ret t.flow.kept[what].f
+  ret [wide, high, 0.0, 0.0]
+end
+fn _plan(k Phone, t UTable)                      # where everything is in a grid
+  v = t.v
+  t.width = v.w
+  if t.fresh
+    t.fresh = false
+    if not t.slow: _forget_cells(k, t)
+    _count(k, t)
+  end
+  f = t.flow
+  t.spots = new USpot[0]
+  if f == null: ret
+  if _own_flow(k, f)
+    try_send(k, f.at, "prepareLayout")
+    if has(k, f.at, "collectionViewContentSize"): send(k, f.at, "collectionViewContentSize")
+    set_content(k, v, k.rd[0], k.rd[1])
+    ret
+  end
+  _flow_plan(k, t)
+  if has(k, f.at, "prepareLayout"): send(k, f.at, "prepareLayout")
+end
+fn _own_flow(k Phone, f Obj) bool = has(k, f.at, "layoutAttributesForElementsInRect:") and not is_kind(f.cls, "UICollectionViewFlowLayout") or has(k, f.at, "collectionViewContentSize")
+fn _flow_plan(k Phone, t UTable)
+  v = t.v
+  f = t.flow
+  let across bool = kept(f, "scrollDirection") == 1
+  d = v.delegate
+  let ask bool = d != 0 and has(k, d, "collectionView:layout:sizeForItemAtIndexPath:")
+  size0 = f.kept["itemSize"].f if has_kept(f, "itemSize") else [50.0, 50.0, 0.0, 0.0]
+  room0 = v.h if across else v.w
+  at = 0.0
+  for i in len(t.rows)
+    z = _flow_two(k, t, "insetForSectionAtIndex:", "sectionInset", i, 0.0, 0.0)
+    line = _flow_two(k, t, "minimumLineSpacingForSectionAtIndex:", "minimumLineSpacing", i, 10.0, 0.0)[0]
+    gap = _flow_two(k, t, "minimumInteritemSpacingForSectionAtIndex:", "minimumInteritemSpacing", i, 10.0, 0.0)[0]
+    h = _flow_two(k, t, "referenceSizeForHeaderInSection:", "headerReferenceSize", i, 0.0, 0.0)
+    q = _flow_two(k, t, "referenceSizeForFooterInSection:", "footerReferenceSize", i, 0.0, 0.0)
+    hh = h[0] if across else h[1]
+    if hh > 0.0: push(t.spots, USpot(at, 0.0, hh, v.h, _key(i, 0), 1, null) if across else USpot(0.0, at, v.w, hh, _key(i, 0), 1, null))
+    at += hh
+    # along: the way it scrolls; side: the other way
+    before = z[1] if across else z[0]
+    after = z[3] if across else z[2]
+    side1 = z[0] if across else z[1]
+    side2 = z[2] if across else z[3]
+    room = room0 - side1 - side2
+    at += before
+    r = 0
+    n = t.rows[i]
+    last_gap = gap
+    while r < n
+      row = new (f64[])[0]
+      sum = 0.0
+      high = 0.0
+      while r < n
+        s = size0
+        if ask
+          send(k, d, "collectionView:layout:sizeForItemAtIndexPath:", [id(v), f.at, _path_of(k, _key(i, r))])
+          s = [k.rd[0], k.rd[1]]
+        end
+        a = s[1] if across else s[0]
+        b = s[0] if across else s[1]
+        if len(row) > 0 and sum + gap * float(len(row)) + a > room + 0.01: break
+        push(row, [a, b])
+        sum += a
+        high = max(high, b)
+        r += 1
+      end
+      g = (room - sum) / float(len(row) - 1) if len(row) > 1 else 0.0
+      if r >= n and (g > last_gap or len(row) == 1): g = last_gap
+      last_gap = g
+      x = side1 if len(row) > 1 or r >= n and last_gap != gap or room - sum < 0.0 or n > 1 and r >= n and len(row) == 1 and sum * 2.0 + gap <= room else side1 + (room - sum) / 2.0
+      for j, e in row
+        key_ = _key(i, r - len(row) + j)
+        mid = floor((high - e[1]) / 2.0)
+        if across: push(t.spots, USpot(at + mid, x, e[1], e[0], key_, 0, null))
+        else: push(t.spots, USpot(x, at + mid, e[0], e[1], key_, 0, null))
+        x += e[0] + g
+      end
+      at += high + (line if r < n else 0.0)
+    end
+    at += after
+    qq = q[0] if across else q[1]
+    if qq > 0.0: push(t.spots, USpot(at, 0.0, qq, v.h, _key(i, 0), 2, null) if across else USpot(0.0, at, v.w, qq, _key(i, 0), 2, null))
+    at += qq
+  end
+  if across: set_content(k, v, at, v.h)
+  else: set_content(k, v, v.w, at)
+end
+fn _spot_attributes(k Phone, s USpot) i64
+  o = make(k, "UICollectionViewLayoutAttributes")
+  o.f = [s.x + s.w / 2.0, s.y + s.h / 2.0, s.w, s.h, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+  o.raw = [s.key >> 32, s.key & 0x7FFFFFFF, i64(0), i64(0), i64(1 if s.kind != 0 else 0)]
+  o.s = ["", "UICollectionElementKindSectionHeader", "UICollectionElementKindSectionFooter"][s.kind]
+  ret give(k, o)
+end
+fn _spots_in(k Phone, t UTable, x f64, y f64, w f64, h f64) USpot[]
+  f = t.flow
+  if f == null: ret new USpot[0]
+  if has(k, f.at, "layoutAttributesForElementsInRect:")
+    l = new USpot[0]
+    for a in items(k, send(k, f.at, "layoutAttributesForElementsInRect:", null, [x, y, w, h]))
+      o = obj_of(k, a)
+      if o == null: continue
+      _attributes_ready(o)
+      push(l, USpot(o.f[0] - o.f[2] / 2.0, o.f[1] - o.f[3] / 2.0, o.f[2], o.f[3], o.raw[0] << 32 | o.raw[1], 0 if o.raw[4] == 0 else 2 if ends(o.s, "Footer") else 1, o))
+    end
+    ret l
+  end
+  ret [s for s in t.spots if s.x < x + w and s.y < y + h and s.x + s.w > x and s.y + s.h > y]
+end
+fn _attributes_ready(o Obj)
+  if o.f == null: o.f = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+  if o.raw == null: o.raw = [i64(0), i64(0), i64(0), i64(0), i64(0)]
+end
+fn _lay_grid(k Phone, v UView, t UTable)
+  if v.w <= 0.0 or t.flow == null or v.source == 0: ret
+  if t.fresh or t.width != v.w: _plan(k, t)
+  if k.thrown != 0: ret
+  l = _spots_in(k, t, v.bx, v.by, v.w, v.h)
+  now = new Map<i64, bool>
+  for s in l: now.set(s.key | i64(s.kind) << 60, true)
+  for a in t.cells.keys[:]
+    if a not in now
+      _put_away(k, t, t.cells[a], true)
+      t.cells.remove(a)
+    end
+  end
+  for a in t.strips.keys[:]
+    if a not in now
+      _put_away(k, t, t.strips[a], false)
+      t.strips.remove(a)
+    end
+  end
+  for s in l
+    key_ = s.key | i64(s.kind) << 60
+    all = t.cells if s.kind == 0 else t.strips
+    w = all.get(key_, null)
+    fresh_ = w == null
+    if fresh_
+      if s.kind == 0: o = send(k, v.source, "collectionView:cellForItemAtIndexPath:", [id(v), _path_of(k, s.key)])
+      else: o = send(k, v.source, "collectionView:viewForSupplementaryElementOfKind:atIndexPath:", [id(v), string(k, "UICollectionElementKindSectionHeader" if s.kind == 1 else "UICollectionElementKindSectionFooter"), _path_of(k, s.key)])
+      if k.thrown != 0: ret
+      w = v_of(k, o)
+      if w == null: continue
+      hold(k, o)
+      c = cell_of(w)
+      if c != null
+        c.path = s.key
+        c.table = v
+      end
+      w.hidden = false
+      w.free = false
+      all.set(key_, w)
+      if w.up != v: insert(k, v, w, 0 if s.kind == 0 else -1)
+      on = len([a for a in t.chosen if a == s.key]) > 0 and s.kind == 0
+      if on != w.chosen: _mark_cell(k, w, on, false)
+      need(k, w)
+    end
+    g = begin_group(k, 0.3, 0.0, 0, -1.0) if t.slow and not fresh_ else null
+    old = ui(k).anim
+    if g == null: ui(k).anim = null
+    put_box(k, w, s.x, s.y, s.w, s.h)
+    if s.o != null
+      f = s.o.f
+      set_alpha(k, w, f[4])
+      set_turn(k, w, f[5:11])
+      w.hidden = s.o.raw[3] != 0
+      if has(k, id(w), "applyLayoutAttributes:"): send(k, id(w), "applyLayoutAttributes:", [s.o.at])
+    end
+    ui(k).anim = g.old if g != null else old
+    if fresh_ and v.delegate != 0 and s.kind == 0 and has(k, v.delegate, "collectionView:willDisplayCell:forItemAtIndexPath:"): send(k, v.delegate, "collectionView:willDisplayCell:forItemAtIndexPath:", [id(v), id(w), _path_of(k, s.key)])
+    if fresh_ and t.slow
+      w.alpha = 0.0
+      g = begin_group(k, 0.3, 0.0, 0, -1.0)
+      set_alpha(k, w, 1.0)
+      ui(k).anim = g.old
+    end
+  end
+  if t.ground != null
+    if t.ground.up != v: insert(k, v, t.ground, 0)
+    put_box(k, t.ground, v.bx, v.by, v.w, v.h)
+  end
+  t.slow = false
+end
+fn _grid(k Phone, o Obj, s str) i64
+  v = view_at(k, o)
+  t = table_of(v)
+  switch s
+    case "initWithFrame:collectionViewLayout:"
+      put_box(k, v, pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))
+      _set_flow(k, t, oarg(k, 0))
+      ret o.at
+    case "collectionViewLayout": ret id_of(t.flow)
+    case "setCollectionViewLayout:", "setCollectionViewLayout:animated:", "setCollectionViewLayout:animated:completion:"
+      _set_flow(k, t, oarg(k, 0))
+      t.width = -1.0
+      t.slow = len(s) > 25 and seen(v)
+    case "dataSource": ret v.source
+    case "setDataSource:"
+      v.source = arg(k, 0)
+      watch_for(k, v, v.source)
+      _again_all(k, t)
+    case "setDelegate:"
+      v.delegate = arg(k, 0)
+      watch_for(k, v, v.delegate)
+      _again_all(k, t)
+    case "reloadData"
+      t.chosen = new i64[0]
+      _again_all(k, t)
+    case "registerClass:forCellWithReuseIdentifier:": t.kinds.set(sarg(k, 1), arg(k, 0))
+    case "registerClass:forSupplementaryViewOfKind:withReuseIdentifier:": t.kinds.set(sarg(k, 2), arg(k, 0))
+    case "registerNib:forCellWithReuseIdentifier:": tell(k, "cells from a .nib file cannot be read here: " + sarg(k, 1))
+    case "dequeueReusableCellWithReuseIdentifier:forIndexPath:": ret _new_cell(k, t, sarg(k, 0), true)
+    case "dequeueReusableSupplementaryViewOfKind:withReuseIdentifier:forIndexPath:": ret _new_cell(k, t, sarg(k, 1), true)
+    case "numberOfSections"
+      _sure(k, t)
+      ret len(t.rows)
+    case "numberOfItemsInSection:"
+      _sure(k, t)
+      ret t.rows[iarg(k, 0)] if iarg(k, 0) < len(t.rows) else 0
+    case "cellForItemAtIndexPath:": ret id(t.cells.get(_key_of(oarg(k, 0)), null))
+    case "indexPathForCell:"
+      c = cell_of(v_of(k, arg(k, 0)))
+      if c == null: ret 0
+      ret _path_of(k, c.path) if c.path >= 0 else 0
+    case "indexPathForItemAtPoint:"
+      _sure(k, t)
+      for x in _spots_in(k, t, pd(k, 0), pd(k, 1), 0.01, 0.01): if x.kind == 0: ret _path_of(k, x.key)
+      ret 0
+    case "visibleCells": ret list_id(k, [id(t.cells[a]) for a in sorted(t.cells.keys)])
+    case "indexPathsForVisibleItems": ret list_id(k, [_path_of(k, a) for a in sorted(t.cells.keys)])
+    case "indexPathsForSelectedItems": ret list_id(k, [_path_of(k, a) for a in t.chosen])
+    case "layoutAttributesForItemAtIndexPath:"
+      _sure(k, t)
+      ret send(k, t.flow.at, s, [arg(k, 0)])
+    case "allowsSelection": ret yes(t.pick)
+    case "setAllowsSelection:": t.pick = arg(k, 0) & 255 != 0
+    case "allowsMultipleSelection": ret yes(t.many)
+    case "setAllowsMultipleSelection:": t.many = arg(k, 0) & 255 != 0
+    case "selectItemAtIndexPath:animated:scrollPosition:"
+      a = _key_of(oarg(k, 0))
+      if not t.many: for b in t.chosen[:]: if b != a: _unchoose(k, t, b, false)
+      if a >= 0 and len([b for b in t.chosen if b == a]) == 0: push(t.chosen, a)
+      x = t.cells.get(a, null)
+      if x != null: _mark_cell(k, x, true, false)
+    case "deselectItemAtIndexPath:animated:": _unchoose(k, t, _key_of(oarg(k, 0)), false)
+    case "scrollToItemAtIndexPath:atScrollPosition:animated:"
+      a = _key_of(oarg(k, 0))
+      how = iarg(k, 1)
+      let soft bool = arg(k, 2) & 255 != 0
+      _sure(k, t)
+      for x in t.spots
+        if x.key != a or x.kind != 0: continue
+        if how >= 8 and how <= 32
+          z = roll_limits(v)
+          px_ = x.x if how == 8 else x.x + x.w / 2.0 - v.w / 2.0 if how == 16 else x.x + x.w - v.w
+          go_to(k, v, min(max(px_, z[0]), z[2]), v.by, 300.0 if soft else 0.0)
+        else: _go_to_part(k, v, x.y, x.y + x.h, {1: 1, 2: 2, 4: 3}.get(how & 7, 0), soft)
+      end
+    case "backgroundView": ret id(t.ground)
+    case "setBackgroundView:"
+      if t.ground != null: take_out(k, t.ground)
+      t.ground = v_of(k, arg(k, 0))
+      if t.ground != null: insert(k, v, t.ground, 0)
+    case "performBatchUpdates:completion:"
+      b = copy_block(k, arg(k, 1))
+      _begin_changes(t)
+      if arg(k, 0) != 0: call_block(k, arg(k, 0))
+      _end_changes(k, t)
+      if b != 0
+        p = post_act(k, 310, (k2, p2) => call_block(k2, p2.block, [i64(1)]))
+        p.block = b
+      end
+    case "setPrefetchingEnabled:", "setPrefetchDataSource:", "setRemembersLastFocusedIndexPath:", "setDragInteractionEnabled:": ret 0
+    else: if not _change(k, t, s): ret miss(k)
+  end
+  need(k, v)
+  ret 0
+end
+fn _set_flow(k Phone, t UTable, f Obj)
+  t.flow = swap(k, t.flow, f)
+  if f != null: keep(k, f, "grid", id(t.v), false)
+end
+fn _flow(k Phone, o Obj, s str) i64              # UICollectionViewLayout and UICollectionViewFlowLayout
+  v = v_of(k, kept(o, "grid"))
+  t = table_of(v)
+  switch s
+    case "init": ret o.at
+    case "collectionView": ret id(v)
+    case "prepareLayout", "finalizeCollectionViewUpdates", "prepareForCollectionViewUpdates:", "registerClass:forDecorationViewOfKind:": ret 0
+    case "invalidateLayout", "invalidateLayoutWithContext:"
+      if t != null
+        t.width = -1.0
+        need(k, v)
+      end
+    case "collectionViewContentSize": ret back2(k, v.roll.cw, v.roll.ch) if v != null else back2(k, 0.0, 0.0)
+    case "layoutAttributesForElementsInRect:"
+      if t == null: ret 0
+      q = four_of(k)
+      ret list_id(k, [_spot_attributes(k, x) for x in t.spots if x.x < q[0] + q[2] and x.y < q[1] + q[3] and x.x + x.w > q[0] and x.y + x.h > q[1]])
+    case "layoutAttributesForItemAtIndexPath:"
+      if t == null: ret 0
+      a = _key_of(oarg(k, 0))
+      for x in t.spots: if x.key == a and x.kind == 0: ret _spot_attributes(k, x)
+      ret 0
+    case "layoutAttributesForSupplementaryViewOfKind:atIndexPath:"
+      if t == null: ret 0
+      a = _key_of(oarg(k, 1))
+      kind = 2 if ends(sarg(k, 0), "Footer") else 1
+      for x in t.spots: if x.key == a and x.kind == kind: ret _spot_attributes(k, x)
+      ret 0
+    case "initialLayoutAttributesForAppearingItemAtIndexPath:", "finalLayoutAttributesForDisappearingItemAtIndexPath:": ret 0
+    case "shouldInvalidateLayoutForBoundsChange:": ret 0
+    case "targetContentOffsetForProposedContentOffset:withScrollingVelocity:", "targetContentOffsetForProposedContentOffset:": ret back2(k, pd(k, 0), pd(k, 1))
+    case "itemSize", "minimumLineSpacing", "minimumInteritemSpacing"
+      if not has_kept(o, s): ret back2(k, 50.0, 50.0) if s == "itemSize" else real(k, 10.0)
+      ret quiet(k, o, s)
+    else
+      r = quiet(k, o, s)
+      if starts(s, "set") and t != null
+        t.width = -1.0
+        need(k, v)
+      end
+      ret r
+  end
+  ret 0
+end
+fn _attributes(k Phone, o Obj, s str) i64
+  _attributes_ready(o)
+  f = o.f
+  switch s
+    case "frame": ret four(k, f[0] - f[2] / 2.0, f[1] - f[3] / 2.0, f[2], f[3])
+    case "setFrame:": o.f = [pd(k, 0) + pd(k, 2) / 2.0, pd(k, 1) + pd(k, 3) / 2.0, pd(k, 2), pd(k, 3)] + f[4:]
+    case "center": ret back2(k, f[0], f[1])
+    case "setCenter:": o.f = [pd(k, 0), pd(k, 1)] + f[2:]
+    case "size": ret back2(k, f[2], f[3])
+    case "setSize:": o.f = [f[0], f[1], pd(k, 0), pd(k, 1)] + f[4:]
+    case "bounds": ret four(k, 0.0, 0.0, f[2], f[3])
+    case "setBounds:": o.f = [f[0], f[1], pd(k, 2), pd(k, 3)] + f[4:]
+    case "alpha": ret real(k, f[4])
+    case "setAlpha:": o.f = f[:4] + [pd(k, 0)] + f[5:]
+    case "transform": ret back_matrix(k, f[5:11])
+    case "setTransform:": o.f = f[:5] + reals_at(k, arg(k, 0), 6)
+    case "transform3D": ret back_matrix(k, deep(f[5:11]))
+    case "setTransform3D:": o.f = f[:5] + flat(reals_at(k, arg(k, 0), 16))
+    case "indexPath": ret path_id(k, o.raw[0], o.raw[1])
+    case "setIndexPath:"
+      p = oarg(k, 0)
+      if p != null: o.raw = [p.raw[0], p.raw[1]] + o.raw[2:]
+    case "zIndex": ret o.raw[2]
+    case "setZIndex:": o.raw[2] = arg(k, 0)
+    case "isHidden": ret o.raw[3]
+    case "setHidden:": o.raw[3] = arg(k, 0) & 255
+    case "representedElementCategory": ret o.raw[4]
+    case "representedElementKind": ret string(k, o.s) if o.raw[4] != 0 else 0
+    case "copyWithZone:"
+      q = new_obj(k, o.cls)
+      q.f = f[:]
+      q.raw = o.raw[:]
+      q.s = o.s
+      if o.kept != null: for n, x in o.kept: keep(k, q, n, x.v, x.held)
+      ret q.at
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+fn _attributes_plain(k Phone, c OClass, s str) i64
+  o = new_obj(k, c)
+  _attributes_ready(o)
+  p = oarg(k, 0 if s == "layoutAttributesForCellWithIndexPath:" else 1)
+  if p != null: o.raw = [p.raw[0], p.raw[1], i64(0), i64(0), i64(0)]
+  if s == "layoutAttributesForSupplementaryViewOfKind:withIndexPath:"
+    o.s = sarg(k, 0)
+    o.raw[4] = 1
+  elif s != "layoutAttributesForCellWithIndexPath:": ret miss(k)
+  ret give(k, o)
+end
+
+fn lay_list(k Phone, v UView)
+  switch v.kind
+    case TABLE: _lay_table(k, v, table_of(v))
+    case GRID: _lay_grid(k, v, table_of(v))
+    case CELL, HEAD: _lay_cell(k, v)
+  end
+end
+fn draw_list(k Phone, b Board, v UView, w f64, h f64, bx f64, by f64)
+  if v.kind == CELL or v.kind == HEAD: _draw_cell(k, b, v, w, h)
+end
+fn start_uilist()
+  system_class("UITableView", "UIScrollView", _table, null)
+  system_class("UITableViewCell", "UIView", _cell, null)
+  system_class("UITableViewHeaderFooterView", "UIView", _strip, null)
+  system_class("UITableViewController", "UIViewController", _table_con, null)
+  system_class("UICollectionView", "UIScrollView", _grid, null)
+  system_class("UICollectionReusableView", "UIView", _cell, null)
+  system_class("UICollectionViewCell", "UICollectionReusableView", null, null)
+  system_class("UICollectionViewController", "UIViewController", _table_con, null)
+  system_class("UICollectionViewLayout", "NSObject", _flow, null)
+  system_class("UICollectionViewFlowLayout", "UICollectionViewLayout", null, null)
+  system_class("UICollectionViewLayoutAttributes", "NSObject", _attributes, _attributes_plain)
+  system_class("UICollectionViewLayoutInvalidationContext", "NSObject", quiet, null)
+  system_class("UISwipeActionsConfiguration", "NSObject", quiet, _swipe_plain)
+  for n in ["UIContextualAction", "UITableViewRowAction"]: system_class(n, "NSObject", _swipe, _swipe_plain)
+end
+fn _table_con(k Phone, o Obj, s str) i64
+  c = con_at(o)
+  switch s
+    case "initWithStyle:"
+      c.look = iarg(k, 0)
+      ret send(k, o.at, "initWithNibName:bundle:", [i64(0), i64(0)])
+    case "initWithCollectionViewLayout:"
+      c.layout = oarg(k, 0)
+      hold(k, arg(k, 0))
+      ret send(k, o.at, "initWithNibName:bundle:", [i64(0), i64(0)])
+    case "tableView", "collectionView": ret id(con_view(k, c))
+    case "setTableView:", "setCollectionView:": set_con_view(k, c, v_of(k, arg(k, 0)))
+    case "collectionViewLayout": ret id_of(c.layout)
+    case "refreshControl": ret send(k, id(con_view(k, c)), "refreshControl")
+    case "setRefreshControl:": ret send(k, id(con_view(k, c)), "setRefreshControl:", [arg(k, 0)])
+    case "clearsSelectionOnViewWillAppear", "setClearsSelectionOnViewWillAppear:": ret quiet(k, o, s)
+    case "numberOfSectionsInTableView:": ret 1
+    case "tableView:numberOfRowsInSection:": ret 0
+  end
+  ret miss(k)
+end

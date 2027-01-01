@@ -7,8 +7,13 @@ __pycache__/
 *.img
 *.vhd
 *.bin
+!/os/cpu.bin
+!/os/font.bin
 *.mp4
 build/
+
+# programs of others for the disk of the system
+/os/disk/
 
 # databases of programs, and secrets
 *.db

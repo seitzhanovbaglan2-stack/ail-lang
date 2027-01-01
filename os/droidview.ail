@@ -1,0 +1,4005 @@
+# android.view and android.widget: how views are measured, placed, drawn and touched, and the views themselves.
+use "std/text" "std/map" "std/math" "cpu" "gfx" "vec" "desk" "edit" "dex" "java" "apk" "droidraw" "droid"
+
+const PLAINVIEW = 0
+const TEXT = 1
+const PIC = 2
+const LINEAR = 3
+const FRAME = 4
+const SCROLL = 5
+const SIDEWAYS = 6
+const RELATIVE = 7
+const GRID = 8
+const TABLE = 9
+const LIST = 10
+const PROGRESS = 12
+const SEEK = 13
+const SPINNER = 14
+const SWITCH = 15
+const CHECK = 16
+const RADIO = 17
+const RATING = 18
+const SURFACE = 19
+const GROUP = 23
+const EDIT = 24
+const PICKER = 25
+const WEB = 26
+
+const EXACT = 0x40000000
+const MOST = 0x80000000
+const MATCH = -1
+const WRAP = -2
+const HIDDEN = 4
+const GONE = 8
+
+struct DView
+  o JObj
+  kind i32
+  id i32
+  x i32
+  y i32
+  w i32
+  h i32
+  mw i32                                         # as big as it wants to be
+  mh i32
+  params JObj
+  up JObj
+  kids JObj[]
+  back JObj
+  front JObj
+  pl i32
+  pt i32
+  pr i32
+  pb i32
+  shown i32
+  off bool                                       # not enabled
+  clicks bool
+  state i32
+  can_focus bool
+  alpha f64
+  turn f64
+  sx f64
+  sy f64
+  tx f64
+  ty f64
+  px f64                                         # GAP: the middle
+  py f64
+  lift f64
+  scroll_x i32
+  scroll_y i32
+  least_w i32
+  least_h i32
+  most_w i32
+  most_h i32
+  tag JObj
+  tags Map<i32, JObj>
+  hear Map<str, JObj>
+  act fn(DApp, JObj)
+  method str                                     # android:onClick
+  context JObj
+  theme Theme
+  text str
+  spoken JObj                                    # the text as the program gave it
+  hint str
+  shades Shades
+  hint_shades Shades
+  size f64
+  bold bool
+  mono bool
+  caps bool
+  gravity i32
+  most_lines i32
+  least_lines i32
+  single bool
+  dots bool
+  more f64                                       # between lines
+  times_ f64
+  lines str[]
+  lines_wide i32
+  lines_of str
+  edit Edit
+  input i32
+  watchers JObj[]
+  sides JObj[]                                   # pictures left, top, right, bottom of the text
+  side_gap i32
+  face JObj
+  under bool
+  through bool
+  image JObj
+  fit str
+  tint Shades
+  matrix f64[]
+  adjust bool
+  tall bool
+  weights f64
+  columns i32
+  rows i32
+  gap_x i32
+  gap_y i32
+  stretch str
+  divider JObj
+  value i32
+  most i32
+  second i32
+  low i32
+  endless bool
+  flat bool                                      # a progress bar that lies
+  adapter JObj
+  first i32
+  offset i32
+  places i32[]
+  old JObj[]
+  stale bool
+  chosen i32
+  told i32
+  many i32                                       # how many may be chosen: 0 none, 1, 2 many
+  marks Map<i32, bool>
+  heads JObj[]
+  feet JObj[]
+  hot i32
+  moves DAnim
+  target JObj
+  down_x i32
+  down_y i32
+  last_x i32
+  last_y i32
+  last_ms i64
+  speed f64
+  dragging bool
+  taken bool
+  free bool                                      # its children must not be interrupted
+  fill bool
+  words_ str[]
+  flow DAnim
+  no_draw bool
+  layers_ bool
+end
+
+fn dv(o JObj) DView
+  if o.x == null: _make_view(o)
+  let v DView = view(o.x)
+  ret v
+end
+
+fn _kind_name(o JObj) str                        # of the nearest class of the system
+  c = o.cls
+  while c != null and c.dex != null: c = c.parent
+  ret c.name[1:len(c.name) - 1] if c != null else ""
+end
+
+fn _make_view(o JObj)
+  v = new DView
+  v.o = o
+  let p ptr = v
+  o.x = p
+  v.alpha = 1.0
+  v.sx = 1.0
+  v.sy = 1.0
+  v.px = GAP
+  v.py = GAP
+  v.kids = new JObj[0]
+  v.hear = new Map<str, JObj>
+  v.tags = new Map<i32, JObj>
+  v.state = ENABLED
+  v.size = 14.0
+  v.times_ = 1.0
+  v.gravity = 0x800033
+  v.most = 100
+  v.columns = 1
+  v.chosen = -1
+  v.told = -1
+  v.hot = -1
+  v.fit = "FIT_CENTER"
+  v.text = ""
+  v.hint = ""
+  v.method = ""
+  v.stretch = ""
+  v.heads = new JObj[0]
+  v.feet = new JObj[0]
+  v.watchers = new JObj[0]
+  v.lines_wide = -1
+  v.params = null
+  v.most_w = 0x3FFFFFFF
+  v.most_h = 0x3FFFFFFF
+  name = _kind_name(o)
+  name = name[find_last(name, "/") + 1:]
+  t = current_java()
+  g = droid(t)
+  dark = g.dark
+  switch name
+    case "TextView", "TextClock", "Chronometer": v.kind = TEXT
+    case "Button", "ToggleButton"
+      v.kind = TEXT
+      v.gravity = 17
+      v.clicks = true
+      v.least_h = 48
+      v.least_w = 88
+      v.pl = 16
+      v.pr = 16
+      v.pt = 6
+      v.pb = 6
+      v.bold = true
+      v.back = _button_back(t)
+    case "EditText", "AutoCompleteTextView", "MultiAutoCompleteTextView"
+      v.kind = EDIT
+      v.size = 18.0
+      v.clicks = true
+      v.can_focus = true
+      v.edit = new_edit("", false)
+      v.gravity = 0x800013
+      v.pl = 4
+      v.pr = 4
+      v.pt = 10
+      v.pb = 11
+      v.back = null
+      v.least_h = 45
+    case "ImageView": v.kind = PIC
+    case "ImageButton"
+      v.kind = PIC
+      v.clicks = true
+      v.fit = "CENTER"
+      v.pl = 12
+      v.pr = 12
+      v.pt = 10
+      v.pb = 10
+      v.back = _button_back(t)
+    case "LinearLayout", "RadioGroup", "TableRow", "NumberPicker_", "SearchView": v.kind = LINEAR
+    case "TableLayout"
+      v.kind = TABLE
+      v.tall = true
+    case "FrameLayout", "ViewFlipper", "ViewSwitcher", "ViewAnimator", "TabHost", "CalendarView", "DatePicker", "TimePicker": v.kind = FRAME
+    case "ScrollView": v.kind = SCROLL
+    case "HorizontalScrollView": v.kind = SIDEWAYS
+    case "RelativeLayout": v.kind = RELATIVE
+    case "GridLayout": v.kind = GRID
+    case "ListView", "ExpandableListView"
+      v.kind = LIST
+      v.gap_y = 1
+      v.divider = color_drawable(t, 0x1F000000 if not dark else 0x1FFFFFFF)
+    case "GridView": v.kind = LIST
+    case "ProgressBar"
+      v.kind = PROGRESS
+      v.endless = true
+    case "SeekBar"
+      v.kind = SEEK
+      v.pl = 16
+      v.pr = 16
+    case "RatingBar"
+      v.kind = RATING
+      v.most = 5
+      v.columns = 5
+      v.second = 1
+    case "Spinner"
+      v.kind = SPINNER
+      v.clicks = true
+      v.pr = 24
+    case "Switch"
+      v.kind = SWITCH
+      v.clicks = true
+      v.gravity = 0x800013
+    case "CheckBox", "CheckedTextView"
+      v.kind = CHECK if name == "CheckBox" else TEXT
+      v.clicks = name == "CheckBox"
+      v.gravity = 0x800013
+      v.least_h = 32
+    case "RadioButton"
+      v.kind = RADIO
+      v.clicks = true
+      v.gravity = 0x800013
+      v.least_h = 32
+    case "SurfaceView", "GLSurfaceView", "TextureView", "VideoView": v.kind = SURFACE
+    case "NumberPicker"
+      v.kind = PICKER
+      v.most = 0
+    case "WebView": v.kind = WEB
+    case "ViewGroup", "AbsoluteLayout", "AdapterView", "AbsListView": v.kind = GROUP
+  end
+  if is_text(v)
+    v.shades = shades_of(g.apk, g.theme, RVal(2, 0x01010036 if v.kind != TEXT or v.clicks else 0x01010038, null))
+    v.hint_shades = one_shade(0x61000000 if not dark else 0x80FFFFFF)
+  end
+end
+fn is_text(v DView) bool = v.kind == TEXT or v.kind == EDIT or v.kind == SWITCH or v.kind == CHECK or v.kind == RADIO
+fn is_group(v DView) bool = v.kind == LINEAR or v.kind >= FRAME and v.kind <= LIST or v.kind == GROUP
+
+fn _button_back(t JThread) JObj
+  g = droid(t)
+  o = round_drawable(t, Shades([PRESSED, ENABLED, 0], [0, 0, 0], [0xFFBDBDBD, 0xFFE0E0E0, 0xFFEEEEEE] if not g.dark else [0xFF757575, 0xFF4A4A4A, 0xFF3A3A3A]), 5.0)
+  ret drawable(t, "InsetDrawable", _inset(o, 4.0, 5.0))
+end
+fn _inset(o JObj, x f64, y f64) Draw
+  d = blank_draw(INSET)
+  d.items = [o]
+  d.insets = [x, y, x, y]
+  ret d
+end
+fn accent(t JThread, v DView) i32
+  g = droid(t)
+  ret color_of(g.apk, v.theme if v.theme != null else g.theme, RVal(2, 0x01010435, null), 0xFF1A73E8)
+end
+
+fn dirty(t JThread)
+  g = droid(t)
+  g.drawn = false
+  if current != g.main.task: awake(g.main.task)
+end
+fn relay(t JThread)
+  g = droid(t)
+  g.laid = false
+  dirty(t)
+end
+
+# --- sizes ---
+fn spec_mode(s i32) i32 = s & -0x40000000
+fn spec_size(s i32) i32 = s & 0x3FFFFFFF
+fn fitted(size i32, spec i32) i32
+  if spec_mode(spec) == EXACT: ret spec_size(spec)
+  if spec_mode(spec) == MOST: ret min(size, spec_size(spec))
+  ret size
+end
+fn child_spec(spec i32, used i32, want i32) i32
+  room = max(spec_size(spec) - used, 0)
+  if want >= 0: ret EXACT | want
+  if spec_mode(spec) == EXACT: ret (EXACT if want == MATCH else MOST) | room
+  if spec_mode(spec) == MOST: ret MOST | room
+  ret 0
+end
+
+fn new_params(t JThread, parent DView, w, h) JObj
+  o = new_native(t, _params_name(parent))
+  put_slot(o.f, 0, w)
+  put_slot(o.f, 1, h)
+  if parent != null and parent.kind == FRAME: put_field(o, "gravity", -1)
+  if parent != null and (parent.kind == LINEAR or parent.kind == TABLE): put_field(o, "gravity", -1)
+  ret o
+end
+fn _params_name(p DView) str
+  if p == null: ret "android/view/ViewGroup$MarginLayoutParams"
+  switch p.kind
+    case LINEAR: ret "android/widget/TableRow$LayoutParams" if is_named(p.o, "android/widget/TableRow") else "android/widget/LinearLayout$LayoutParams"
+    case TABLE: ret "android/widget/TableLayout$LayoutParams"
+    case FRAME, SCROLL, SIDEWAYS: ret "android/widget/FrameLayout$LayoutParams"
+    case RELATIVE: ret "android/widget/RelativeLayout$LayoutParams"
+    case GRID: ret "android/widget/GridLayout$LayoutParams"
+  end
+  ret "android/view/ViewGroup$MarginLayoutParams"
+end
+fn pw(v DView) i32 = int_at(v.params.f, 0) if v.params != null else WRAP
+fn ph(v DView) i32 = int_at(v.params.f, 1) if v.params != null else WRAP
+fn margin(v DView, i) i32                        # 0 left, 1 top, 2 right, 3 bottom
+  if v.params == null or v.params.cls.count < 6: ret 0
+  ret int_at(v.params.f, 2 + i)
+end
+fn weight_of(v DView) f64 = field_real(v.params, "weight") if v.params != null else 0.0
+fn gravity_of(v DView, other) i32
+  if v.params == null: ret other
+  i = field_place(v.params.cls, "gravity")
+  g = int_at(v.params.f, i) if i >= 0 else -1
+  ret g if g != -1 and g != 0 else other
+end
+
+fn measure(t JThread, o JObj, ws, hs)
+  if t.thrown != null: ret
+  v = dv(o)
+  if o.cls.dex != null and has_own(o, "onMeasure(II)V"): call_named(t, o, "onMeasure", "(II)V", [i64(ws), i64(hs)])
+  else: measure_native(t, o, v, ws, hs)
+  v.mw = min(v.mw, v.most_w)
+  v.mh = min(v.mh, v.most_h)
+end
+fn measure_child(t JThread, k DView, ws, hs, used_w, used_h)
+  measure(t, k.o, child_spec(ws, used_w + margin(k, 0) + margin(k, 2), pw(k)), child_spec(hs, used_h + margin(k, 1) + margin(k, 3), ph(k)))
+end
+
+fn measure_native(t JThread, o JObj, v DView, ws i32, hs i32)
+  px_ = v.pl + v.pr
+  py_ = v.pt + v.pb
+  w = v.least_w
+  h = v.least_h
+  if v.back != null
+    z = drawable_size(t, v.back)
+    w = max(w, z[0])
+    h = max(h, z[1])
+  end
+  switch v.kind
+    case TEXT, EDIT, SWITCH, CHECK, RADIO
+      _measure_text(t, v, ws, hs, w, h)
+      ret
+    case PIC
+      z = drawable_size(t, v.image)
+      iw = max(z[0], 0)
+      ih = max(z[1], 0)
+      w = max(w, iw + px_)
+      h = max(h, ih + py_)
+      if v.adjust and iw > 0 and ih > 0
+        if spec_mode(ws) == EXACT and spec_mode(hs) != EXACT: h = (spec_size(ws) - px_) * ih / iw + py_
+        elif spec_mode(hs) == EXACT and spec_mode(ws) != EXACT: w = (spec_size(hs) - py_) * iw / ih + px_
+        elif spec_mode(ws) == MOST and w > spec_size(ws) and spec_mode(hs) != EXACT: h = (spec_size(ws) - px_) * ih / iw + py_
+      end
+    case LINEAR
+      _measure_linear(t, v, ws, hs, w, h)
+      ret
+    case TABLE
+      _measure_table(t, v, ws, hs)
+      ret
+    case RELATIVE
+      _measure_relative(t, v, ws, hs)
+      ret
+    case GRID
+      _measure_grid(t, v, ws, hs)
+      ret
+    case LIST
+      _measure_list(t, v, ws, hs)
+      ret
+    case FRAME, SCROLL, SIDEWAYS, GROUP
+      if v.kind == GROUP
+        v.mw = fitted(max(w, spec_size(ws)), ws)
+        v.mh = fitted(max(h, spec_size(hs)), hs)
+        ret
+      end
+      again = false
+      for q in v.kids
+        k = dv(q)
+        if k.shown == GONE: continue
+        if v.kind == SCROLL: measure(t, q, child_spec(ws, px_ + margin(k, 0) + margin(k, 2), pw(k)), EXACT | ph(k) if ph(k) >= 0 else 0)
+        elif v.kind == SIDEWAYS: measure(t, q, EXACT | pw(k) if pw(k) >= 0 else 0, child_spec(hs, py_ + margin(k, 1) + margin(k, 3), ph(k)))
+        else: measure_child(t, k, ws, hs, px_, py_)
+        w = max(w, k.mw + px_ + margin(k, 0) + margin(k, 2))
+        h = max(h, k.mh + py_ + margin(k, 1) + margin(k, 3))
+        if pw(k) == MATCH or ph(k) == MATCH: again = true
+      end
+      v.mw = fitted(w, ws)
+      v.mh = fitted(h, hs)
+      for q in v.kids
+        k = dv(q)
+        if k.shown == GONE: continue
+        if v.kind == SCROLL and v.fill and k.mh < v.mh - py_: measure(t, q, EXACT | max(v.mw - px_ - margin(k, 0) - margin(k, 2), 0), EXACT | max(v.mh - py_ - margin(k, 1) - margin(k, 3), 0))
+        elif v.kind == SIDEWAYS and v.fill and k.mw < v.mw - px_: measure(t, q, EXACT | max(v.mw - px_ - margin(k, 0) - margin(k, 2), 0), EXACT | k.mh)
+        elif v.kind == FRAME and again and (pw(k) == MATCH and spec_mode(ws) != EXACT or ph(k) == MATCH and spec_mode(hs) != EXACT)
+          measure(t, q, EXACT | max(v.mw - px_ - margin(k, 0) - margin(k, 2), 0) if pw(k) == MATCH else child_spec(ws, px_ + margin(k, 0) + margin(k, 2), pw(k)), EXACT | max(v.mh - py_ - margin(k, 1) - margin(k, 3), 0) if ph(k) == MATCH else child_spec(hs, py_ + margin(k, 1) + margin(k, 3), ph(k)))
+        end
+      end
+      ret
+    case PROGRESS
+      w = max(w, 48 + px_)
+      h = max(h, (16 if v.flat else 48) + py_)
+    case SEEK
+      w = max(w, 120)
+      h = max(h, 32 + py_)
+    case RATING
+      w = v.columns * 40 + px_
+      h = 48 + py_
+    case SPINNER
+      h = max(h, 48)
+      q = _spinner_view(t, v)
+      if q != null
+        measure(t, q, child_spec(ws, px_, WRAP), 0)
+        w = max(w, dv(q).mw + px_)
+        h = max(h, dv(q).mh + py_)
+      end
+      if v.adapter != null
+        for i in min(adapter_count(t, v.adapter), 15)
+          q = adapter_view(t, v.adapter, i, null, v.o)
+          if q == null: continue
+          measure(t, q, child_spec(ws, px_, WRAP), 0)
+          w = max(w, dv(q).mw + px_)
+        end
+      end
+    case PICKER
+      w = max(w, 64)
+      h = max(h, 132)
+    case SURFACE, WEB, PLAINVIEW                 # all that it can get
+      if spec_mode(ws) == MOST: w = max(w, spec_size(ws))
+      if spec_mode(hs) == MOST: h = max(h, spec_size(hs))
+  end
+  v.mw = fitted(w, ws)
+  v.mh = fitted(h, hs)
+end
+
+# --- text ---
+fn text_font(v DView) i32 = font_for(v.size, v.bold, v.mono)
+fn line_high(v DView) i32 = int(float(text_high(text_font(v))) * v.times_ + v.more + 0.5)
+fn _shown_text(v DView) str
+  s = v.text
+  if v.edit != null: s = value(v.edit)
+  if s == "" and v.hint != "": ret v.hint
+  ret upper(s) if v.caps else s
+end
+fn _box_side(v DView) i32 = 32 if v.kind == CHECK or v.kind == RADIO else 0
+fn _side_size(t JThread, v DView, i) i32         # what the pictures at the sides take
+  if v.sides == null: ret 0
+  if v.sides[i] == null: ret 0
+  z = drawable_size(t, v.sides[i])
+  ret max(z[0] if i & 1 == 0 else z[1], 0) + v.side_gap
+end
+
+fn break_text(s str, font, width, one bool) str[]
+  out = new str[0]
+  for line in split(s, "\n")
+    rest = line
+    if one
+      push(out, rest)
+      continue
+    end
+    while true
+      n = text_fits(font, rest, width)
+      if n < len(rest)
+        k = n
+        while k > 0 and rest[k] != ' ': k -= 1
+        if k > 0: n = k
+        if n == 0: n = letter_size(rest)
+      end
+      push(out, rest[:n])
+      if n >= len(rest): break
+      while n < len(rest) and rest[n] == ' ': n += 1
+      if n >= len(rest): break
+      rest = rest[n:]
+    end
+  end
+  ret out
+end
+fn letter_size(s str) i32
+  n = 1
+  while n < len(s) and s[n] & 0xC0 == 0x80: n += 1
+  ret n
+end
+
+fn text_lines(v DView, width) str[]
+  s = _shown_text(v)
+  if v.lines_wide == width and v.lines_of == s: ret v.lines
+  f = text_font(v)
+  x = break_text(s, f, width, v.single)
+  most = 1 if v.single else v.most_lines
+  if most > 0 and len(x) > most
+    x = x[:most]
+    if v.dots: x[most - 1] = text_cut(f, x[most - 1] + " " + times("…", 1), width)
+  end
+  if v.single and v.dots and len(x) > 0: x[0] = text_cut(f, x[0], width)
+  v.lines = x
+  v.lines_wide = width
+  v.lines_of = s
+  ret x
+end
+
+fn _measure_text(t JThread, v DView, ws, hs, least_w, least_h)
+  f = text_font(v)
+  side = v.pl + v.pr + _box_side(v) + _side_size(t, v, 0) + _side_size(t, v, 2) + (52 if v.kind == SWITCH else 0)
+  room = spec_size(ws) - side if spec_mode(ws) != 0 else 100000
+  s = _shown_text(v)
+  lines_ = text_lines(v, max(room, 1))
+  w = 0
+  for l in lines_: w = max(w, text_wide(f, l) + 1)
+  if v.sides != null
+    for i in [1, 3]: if v.sides[i] != null: w = max(w, drawable_size(t, v.sides[i])[0])
+  end
+  n = max(len(lines_), v.least_lines)
+  if v.edit != null and v.hint == "" : w = max(w, 2)
+  h = n * line_high(v) + v.pt + v.pb + 2 + _side_size(t, v, 1) + _side_size(t, v, 3)
+  if v.sides != null
+    for i in [0, 2]: if v.sides[i] != null: h = max(h, drawable_size(t, v.sides[i])[1] + v.pt + v.pb)
+  end
+  if v.kind == SWITCH: h = max(h, 28 + v.pt + v.pb)
+  v.mw = fitted(max(w + side, least_w), ws)
+  v.mh = fitted(max(h, least_h), hs)
+end
+
+# --- layouts ---
+fn _measure_linear(t JThread, v DView, ws, hs, least_w, least_h)
+  tall = v.tall
+  main_ = hs if tall else ws
+  side = ws if tall else hs
+  used_main = v.pt + v.pb if tall else v.pl + v.pr
+  used_side = v.pl + v.pr if tall else v.pt + v.pb
+  gap = 0
+  if v.divider != null and v.many != 0
+    z = drawable_size(t, v.divider)
+    gap = max(z[1] if tall else z[0], 0)
+  end
+  total = used_main
+  widest = 0
+  sum = 0.0
+  wants = false
+  passed = false
+  count = 0
+  for q in v.kids
+    k = dv(q)
+    if k.shown == GONE: continue
+    count += 1
+    w = weight_of(k)
+    sum += w
+    m = margin(k, 1) + margin(k, 3) if tall else margin(k, 0) + margin(k, 2)
+    c = margin(k, 0) + margin(k, 2) if tall else margin(k, 1) + margin(k, 3)
+    want = ph(k) if tall else pw(k)
+    across = pw(k) if tall else ph(k)
+    if spec_mode(main_) == EXACT and want == 0 and w > 0.0
+      total += m
+      passed = true
+    else
+      wish = WRAP if want == 0 and w > 0.0 else want
+      a = child_spec(main_, (total if sum == 0.0 else used_main) + m, wish)
+      b = child_spec(side, used_side + c, across)
+      measure(t, q, b if tall else a, a if tall else b)
+      total += m + (k.mh if tall else k.mw)
+      widest = max(widest, c + (k.mw if tall else k.mh))
+    end
+    if across == MATCH and spec_mode(side) != EXACT: wants = true
+  end
+  total += gap * max(count - 1, 0)
+  size = fitted(max(total, least_h if tall else least_w), main_)
+  left_ = size - total
+  if v.weights > 0.0: sum = v.weights
+  if sum > 0.0 and (passed or left_ != 0)
+    total = used_main + gap * max(count - 1, 0)
+    widest = 0
+    for q in v.kids
+      k = dv(q)
+      if k.shown == GONE: continue
+      w = weight_of(k)
+      m = margin(k, 1) + margin(k, 3) if tall else margin(k, 0) + margin(k, 2)
+      c = margin(k, 0) + margin(k, 2) if tall else margin(k, 1) + margin(k, 3)
+      want = ph(k) if tall else pw(k)
+      if w > 0.0 and sum > 0.0
+        part = int(float(left_) * w / sum)
+        sum -= w
+        left_ -= part
+        n = part if want == 0 and spec_mode(main_) == EXACT else (k.mh if tall else k.mw) + part
+        b = child_spec(side, used_side + c, pw(k) if tall else ph(k))
+        a = EXACT | max(n, 0)
+        measure(t, q, b if tall else a, a if tall else b)
+      end
+      total += m + (k.mh if tall else k.mw)
+      widest = max(widest, c + (k.mw if tall else k.mh))
+    end
+  end
+  other = fitted(max(widest + used_side, least_w if tall else least_h), side)
+  v.mw = other if tall else size
+  v.mh = size if tall else other
+  if wants
+    for q in v.kids
+      k = dv(q)
+      if k.shown == GONE: continue
+      if (pw(k) if tall else ph(k)) != MATCH: continue
+      c = margin(k, 0) + margin(k, 2) if tall else margin(k, 1) + margin(k, 3)
+      a = EXACT | (k.mh if tall else k.mw)
+      b = EXACT | max(other - used_side - c, 0)
+      measure(t, q, b if tall else a, a if tall else b)
+    end
+  end
+end
+
+fn baseline(v DView) i32                         # -1: none
+  if is_text(v): ret v.pt + text_ascent(text_font(v)) + ((max(v.mh - v.pt - v.pb - line_high(v) * max(len(v.lines), 1), 0) / 2) if v.gravity & 0x70 == 16 else 0)
+  if v.kind == LINEAR and len(v.kids) > 0
+    k = dv(v.kids[0])
+    b = baseline(k)
+    ret b + v.pt + margin(k, 1) if b >= 0 else -1
+  end
+  ret -1
+end
+
+fn _place_linear(t JThread, v DView)
+  tall = v.tall
+  total = 0
+  count = 0
+  gap = 0
+  if v.divider != null and v.many != 0
+    z = drawable_size(t, v.divider)
+    gap = max(z[1] if tall else z[0], 0)
+  end
+  base = 0
+  for q in v.kids
+    k = dv(q)
+    if k.shown == GONE: continue
+    count += 1
+    total += (k.mh + margin(k, 1) + margin(k, 3)) if tall else (k.mw + margin(k, 0) + margin(k, 2))
+    if not tall and not v.flat and gravity_of(k, v.gravity) & 0x70 != 16 and gravity_of(k, v.gravity) & 0x70 != 0x50 and ph(k) != MATCH: base = max(base, baseline(k) + margin(k, 1))
+  end
+  total += gap * max(count - 1, 0)
+  if tall
+    y = v.pt
+    if v.gravity & 0x70 == 16: y += (v.h - v.pt - v.pb - total) / 2
+    elif v.gravity & 0x70 == 0x50: y = v.h - v.pb - total
+    for q in v.kids
+      k = dv(q)
+      if k.shown == GONE: continue
+      g = gravity_of(k, v.gravity) & 7
+      x = v.pl + margin(k, 0)
+      if g == 1: x = v.pl + (v.w - v.pl - v.pr - k.mw) / 2 + margin(k, 0) - margin(k, 2) if margin(k, 0) == margin(k, 2) else v.pl + (v.w - v.pl - v.pr - k.mw - margin(k, 0) - margin(k, 2)) / 2 + margin(k, 0)
+      elif g == 5: x = v.w - v.pr - margin(k, 2) - k.mw
+      y += margin(k, 1)
+      place(t, q, x, y, k.mw, k.mh)
+      y += k.mh + margin(k, 3) + gap
+    end
+    ret
+  end
+  x = v.pl
+  if v.gravity & 7 == 1: x += (v.w - v.pl - v.pr - total) / 2
+  elif v.gravity & 7 == 5: x = v.w - v.pr - total
+  for q in v.kids
+    k = dv(q)
+    if k.shown == GONE: continue
+    g = gravity_of(k, v.gravity) & 0x70
+    y = v.pt + margin(k, 1)
+    if g == 16: y = v.pt + (v.h - v.pt - v.pb - k.mh - margin(k, 1) - margin(k, 3)) / 2 + margin(k, 1)
+    elif g == 0x50: y = v.h - v.pb - margin(k, 3) - k.mh
+    elif base > 0 and baseline(k) >= 0 and ph(k) != MATCH: y = v.pt + base - baseline(k)
+    x += margin(k, 0)
+    place(t, q, x, y, k.mw, k.mh)
+    x += k.mw + margin(k, 2) + gap
+  end
+end
+
+fn _place_frame(t JThread, v DView)
+  for q in v.kids
+    k = dv(q)
+    if k.shown == GONE: continue
+    g = gravity_of(k, 0x800033)
+    x = v.pl + margin(k, 0)
+    y = v.pt + margin(k, 1)
+    if g & 7 == 1: x = v.pl + (v.w - v.pl - v.pr - k.mw) / 2 + margin(k, 0) - margin(k, 2)
+    elif g & 7 == 5: x = v.w - v.pr - k.mw - margin(k, 2)
+    if g & 0x70 == 16: y = v.pt + (v.h - v.pt - v.pb - k.mh) / 2 + margin(k, 1) - margin(k, 3)
+    elif g & 0x70 == 0x50: y = v.h - v.pb - k.mh - margin(k, 3)
+    place(t, q, x, y, k.mw, k.mh)
+  end
+  if v.kind == SCROLL: v.scroll_y = min(max(v.scroll_y, 0), _scroll_room(v))
+  if v.kind == SIDEWAYS: v.scroll_x = min(max(v.scroll_x, 0), _scroll_room(v))
+end
+fn _scroll_room(v DView) i32                     # how far it can go
+  if len(v.kids) == 0: ret 0
+  k = dv(v.kids[0])
+  ret max(k.h + margin(k, 1) + margin(k, 3) + v.pt + v.pb - v.h, 0) if v.kind != SIDEWAYS else max(k.w + margin(k, 0) + margin(k, 2) + v.pl + v.pr - v.w, 0)
+end
+
+# A row of a table is as wide in every column as the widest one there.
+fn _measure_table(t JThread, v DView, ws, hs)
+  wide = new i32[0]
+  for q in v.kids
+    row = dv(q)
+    if row.shown == GONE or row.kind != LINEAR: continue
+    c = 0
+    for z in row.kids
+      k = dv(z)
+      if k.shown == GONE: continue
+      at = max(int(field(k.params, "column")) - 1, c) if k.params != null else c
+      span = max(int(field(k.params, "span")), 1) if k.params != null else 1
+      while len(wide) < at + span: push(wide, 0)
+      if span == 1
+        measure(t, z, EXACT | pw(k) if pw(k) > 0 else 0, EXACT | ph(k) if ph(k) > 0 else 0)
+        wide[at] = max(wide[at], k.mw + margin(k, 0) + margin(k, 2))
+      end
+      c = at + span
+    end
+  end
+  sum = v.pl + v.pr
+  for x in wide: sum += x
+  size = fitted(sum, ws)
+  if spec_mode(ws) == EXACT: size = spec_size(ws)
+  left_ = size - sum
+  if len(wide) > 0 and left_ != 0
+    list = new i32[0]
+    if left_ > 0 and v.stretch == "*" or left_ < 0: for i in len(wide): push(list, i)
+    elif left_ > 0: for x in split(v.stretch, ","): if is_digits(trim(x)): if int(trim(x)) < len(wide): push(list, int(trim(x)))
+    for n, i in list
+      part = left_ / (len(list) - n)
+      wide[i] = max(wide[i] + part, 0)
+      left_ -= part
+    end
+  end
+  h = v.pt + v.pb
+  for q in v.kids
+    row = dv(q)
+    if row.shown == GONE: continue
+    if row.kind != LINEAR
+      measure_child(t, row, EXACT | size, hs, v.pl + v.pr, 0)
+      h += row.mh + margin(row, 1) + margin(row, 3)
+      continue
+    end
+    c = 0
+    high = 0
+    for z in row.kids
+      k = dv(z)
+      if k.shown == GONE: continue
+      at = max(int(field(k.params, "column")) - 1, c) if k.params != null else c
+      span = max(int(field(k.params, "span")), 1) if k.params != null else 1
+      w = 0
+      for i in at..min(at + span, len(wide)): w += wide[i]
+      measure(t, z, EXACT | max(w - margin(k, 0) - margin(k, 2), 0), EXACT | ph(k) if ph(k) > 0 else 0)
+      high = max(high, k.mh + margin(k, 1) + margin(k, 3))
+      c = at + span
+    end
+    row.mw = size - v.pl - v.pr
+    row.mh = max(high + row.pt + row.pb, row.least_h) if ph(row) <= 0 else ph(row)
+    h += row.mh + margin(row, 1) + margin(row, 3)
+  end
+  v.places = wide
+  v.mw = size
+  v.mh = fitted(h, hs)
+end
+fn _place_table_row(t JThread, v DView, wide i32[])
+  c = 0
+  for z in v.kids
+    k = dv(z)
+    if k.shown == GONE: continue
+    at = max(int(field(k.params, "column")) - 1, c) if k.params != null else c
+    x = v.pl
+    for i in min(at, len(wide)): x += wide[i]
+    g = gravity_of(k, v.gravity) & 0x70
+    y = v.pt + margin(k, 1) + ((v.h - v.pt - v.pb - k.mh - margin(k, 1) - margin(k, 3)) / 2 if g == 16 else 0)
+    place(t, z, x + margin(k, 0), y, k.mw, k.mh)
+    c = at + (max(int(field(k.params, "span")), 1) if k.params != null else 1)
+  end
+end
+
+# Every child says where it lies beside the others or in the parent.
+struct DRules
+  r i32[]                                        # 22 of them: 0, -1 for true, or the number of another view
+end
+fn rules_of(p JObj) i32[]
+  if p == null or not is_named(p, "android/widget/RelativeLayout$LayoutParams"): ret new i32[22]
+  if p.x == null
+    n = DRules(new i32[22])
+    let q ptr = n
+    p.x = q
+  end
+  let r DRules = view(p.x)
+  ret r.r
+end
+fn _by_id(v DView, id) i32
+  if id == 0 or id == -1: ret -1
+  for i, q in v.kids: if dv(q).id == id and dv(q).shown != GONE: ret i
+  ret -1
+end
+fn _measure_relative(t JThread, v DView, ws, hs)
+  n = len(v.kids)
+  out_w = spec_size(ws) if spec_mode(ws) != 0 else 0x3FFFFFF
+  out_h = spec_size(hs) if spec_mode(hs) != 0 else 0x3FFFFFF
+  whole_w = spec_mode(ws) == EXACT
+  whole_h = spec_mode(hs) == EXACT
+  l = new i32[n]
+  r = new i32[n]
+  u = new i32[n]
+  d = new i32[n]
+  for turn in 2
+    for part in 2                                # across, then down
+      done = new bool[n]
+      for round in n
+        moved = false
+        for i in n
+          if done[i]: continue
+          k = dv(v.kids[i])
+          if k.shown == GONE
+            done[i] = true
+            continue
+          end
+          ru = rules_of(k.params)
+          waits = false
+          for q in ([0, 1, 5, 7, 16, 17, 18, 19] if part == 0 else [2, 3, 4, 6, 8])
+            j = _by_id(v, ru[q])
+            if j >= 0 and j != i: if not done[j]: waits = true
+          end
+          if waits and round < n - 1: continue
+          if part == 0: _across(t, v, k, i, ru, l, r, out_w, whole_w or turn == 1)
+          else: _down(t, v, k, i, ru, l, r, u, d, out_w, out_h, whole_h or turn == 1)
+          done[i] = true
+          moved = true
+        end
+        if not moved: break
+      end
+    end
+    if whole_w and whole_h: break
+    if turn == 0
+      w = v.least_w
+      h = v.least_h
+      for i in n
+        k = dv(v.kids[i])
+        if k.shown == GONE: continue
+        ru = rules_of(k.params)
+        w = max(w, (r[i] if ru[11] == 0 and ru[21] == 0 else k.mw + margin(k, 0)) + margin(k, 2) + v.pr)
+        h = max(h, (d[i] if ru[12] == 0 else k.mh + margin(k, 1)) + margin(k, 3) + v.pb)
+      end
+      if not whole_w: out_w = min(w, out_w)
+      if not whole_h: out_h = min(h, out_h)
+    end
+  end
+  v.mw = out_w
+  v.mh = out_h
+  v.places = new i32[0]
+  for i in n
+    push(v.places, l[i])
+    push(v.places, u[i])
+  end
+end
+fn _across(t JThread, v DView, k DView, i, ru i32[], l i32[], r i32[], out_w, whole bool)
+  a = -1
+  b = -1
+  j = _by_id(v, ru[1] if ru[1] != 0 else ru[17])
+  if j >= 0: a = r[j] + margin(dv(v.kids[j]), 2) + margin(k, 0)
+  elif (ru[5] != 0 or ru[18] != 0) and _by_id(v, ru[5] if ru[5] != 0 else ru[18]) >= 0: a = l[_by_id(v, ru[5] if ru[5] != 0 else ru[18])] + margin(k, 0)
+  elif ru[9] != 0 or ru[20] != 0: a = v.pl + margin(k, 0)
+  j = _by_id(v, ru[0] if ru[0] != 0 else ru[16])
+  if j >= 0: b = l[j] - margin(dv(v.kids[j]), 0) - margin(k, 2)
+  elif (ru[7] != 0 or ru[19] != 0) and _by_id(v, ru[7] if ru[7] != 0 else ru[19]) >= 0: b = r[_by_id(v, ru[7] if ru[7] != 0 else ru[19])] - margin(k, 2)
+  elif ru[11] != 0 or ru[21] != 0: b = out_w - v.pr - margin(k, 2)
+  room = (b if b >= 0 else out_w - v.pr - margin(k, 2)) - (a if a >= 0 else v.pl + margin(k, 0))
+  w = pw(k)
+  s = EXACT | w if w >= 0 else (EXACT if w == MATCH and whole or a >= 0 and b >= 0 else MOST) | max(room, 0)
+  measure(t, k.o, s, EXACT | ph(k) if ph(k) >= 0 else 0)
+  if a < 0 and b < 0
+    a = v.pl + margin(k, 0)
+    if (ru[13] != 0 or ru[14] != 0) and whole: a = v.pl + (out_w - v.pl - v.pr - k.mw) / 2 + (margin(k, 0) - margin(k, 2)) / 2
+  elif a < 0: a = b - k.mw
+  l[i] = a
+  r[i] = a + k.mw
+end
+fn _down(t JThread, v DView, k DView, i, ru i32[], l i32[], r i32[], u i32[], d i32[], out_w, out_h, whole bool)
+  a = -1
+  b = -1
+  j = _by_id(v, ru[3])
+  if j >= 0: a = d[j] + margin(dv(v.kids[j]), 3) + margin(k, 1)
+  elif ru[6] != 0 and _by_id(v, ru[6]) >= 0: a = u[_by_id(v, ru[6])] + margin(k, 1)
+  elif ru[10] != 0: a = v.pt + margin(k, 1)
+  j = _by_id(v, ru[2])
+  if j >= 0: b = u[j] - margin(dv(v.kids[j]), 1) - margin(k, 3)
+  elif ru[8] != 0 and _by_id(v, ru[8]) >= 0: b = d[_by_id(v, ru[8])] - margin(k, 3)
+  elif ru[12] != 0: b = out_h - v.pb - margin(k, 3)
+  if not whole and b >= 0 and out_h > 0x2FFFFFF: b = -1
+  room = (b if b >= 0 else out_h - v.pb - margin(k, 3)) - (a if a >= 0 else v.pt + margin(k, 1))
+  h = ph(k)
+  s = EXACT | h if h >= 0 else (EXACT if h == MATCH and whole or a >= 0 and b >= 0 else MOST) | max(min(room, 0x3FFFFFF), 0)
+  measure(t, k.o, EXACT | r[i] - l[i], s)
+  j = _by_id(v, ru[4])
+  if j >= 0 and a < 0: a = u[j] + max(baseline(dv(v.kids[j])), 0) - max(baseline(k), 0)
+  if a < 0 and b < 0
+    a = v.pt + margin(k, 1)
+    if (ru[13] != 0 or ru[15] != 0) and whole: a = v.pt + (out_h - v.pt - v.pb - k.mh) / 2 + (margin(k, 1) - margin(k, 3)) / 2
+  elif a < 0: a = b - k.mh
+  u[i] = a
+  d[i] = a + k.mh
+end
+
+fn _spec_of(p JObj, name str) i32[]              # start -1, size, weight * 100 of a GridLayout.Spec
+  o = obj_of(field(p, name)) if p != null else null
+  if o == null: ret [-1, 1, 0]
+  ret [int_at(o.f, 0), max(int_at(o.f, 1), 1), int(float_at(o.f, 2) * 100.0)]
+end
+fn _measure_grid(t JThread, v DView, ws, hs)
+  n = len(v.kids)
+  cols = v.columns if v.columns > 0 else 1
+  if v.columns <= 1
+    for q in v.kids
+      s = _spec_of(dv(q).params, "columnSpec")
+      if s[0] >= 0: cols = max(cols, s[0] + s[1])
+    end
+    if v.columns <= 1 and v.rows > 0 and cols == 1: cols = (n + v.rows - 1) / v.rows
+  end
+  wide = new i32[cols]
+  wide_w = new i32[cols]
+  high = new i32[0]
+  high_w = new i32[0]
+  at = new i32[0]
+  taken = new Map<i32, bool>
+  c = 0
+  y = 0
+  for q in v.kids
+    k = dv(q)
+    a = _spec_of(k.params, "columnSpec")
+    b = _spec_of(k.params, "rowSpec")
+    if a[0] >= 0: c = a[0]
+    if b[0] >= 0
+      y = b[0]
+      if a[0] < 0: c = 0
+    end
+    while true
+      if c + a[1] > cols and a[0] < 0 and c > 0
+        c = 0
+        y += 1
+        continue
+      end
+      if taken.get(y * 1000 + c, false) and (a[0] < 0 or b[0] < 0)
+        c += 1
+        continue
+      end
+      break
+    end
+    for i in b[1]: for j in a[1]: taken.set((y + i) * 1000 + c + j, true)
+    for z in [c, y, a[1], b[1], a[2], b[2]]: push(at, z)
+    while len(high) < y + b[1]
+      push(high, 0)
+      push(high_w, 0)
+    end
+    if k.shown != GONE
+      room = max(spec_size(ws) - v.pl - v.pr, 0)
+      measure(t, q, EXACT | pw(k) if pw(k) > 0 else MOST | room if spec_mode(ws) != 0 else 0, EXACT | ph(k) if ph(k) > 0 else 0)
+      if a[1] == 1: wide[min(c, cols - 1)] = max(wide[min(c, cols - 1)], (k.mw if a[2] == 0 or pw(k) != 0 else 0) + margin(k, 0) + margin(k, 2))
+      if b[1] == 1: high[y] = max(high[y], (k.mh if b[2] == 0 or ph(k) != 0 else 0) + margin(k, 1) + margin(k, 3))
+      if a[1] == 1: wide_w[min(c, cols - 1)] = max(wide_w[min(c, cols - 1)], a[2])
+      if b[1] == 1: high_w[y] = max(high_w[y], b[2])
+    end
+    c += a[1]
+  end
+  v.mw = _share(wide, wide_w, ws, v.pl + v.pr)
+  v.mh = _share(high, high_w, hs, v.pt + v.pb)
+  v.places = new i32[0]
+  for i, q in v.kids
+    k = dv(q)
+    x = v.pl
+    for j in min(at[i * 6], cols): x += wide[j]
+    z = v.pt
+    for j in at[i * 6 + 1]: z += high[j]
+    w = 0
+    for j in at[i * 6]..min(at[i * 6] + at[i * 6 + 2], cols): w += wide[j]
+    h = 0
+    for j in at[i * 6 + 1]..min(at[i * 6 + 1] + at[i * 6 + 3], len(high)): h += high[j]
+    g = gravity_of(k, 0)
+    fill_w = at[i * 6 + 4] > 0 or pw(k) == MATCH or g & 7 == 7
+    fill_h = at[i * 6 + 5] > 0 or ph(k) == MATCH or g & 0x70 == 0x70
+    if k.shown != GONE
+      nw = w - margin(k, 0) - margin(k, 2) if fill_w else min(k.mw, w - margin(k, 0) - margin(k, 2))
+      nh = h - margin(k, 1) - margin(k, 3) if fill_h else k.mh
+      if nw != k.mw or nh != k.mh: measure(t, q, EXACT | max(nw, 0), EXACT | max(nh, 0))
+    end
+    push(v.places, x + margin(k, 0) + ((w - margin(k, 0) - margin(k, 2) - k.mw) / 2 if g & 7 == 1 else w - margin(k, 0) - margin(k, 2) - k.mw if g & 7 == 5 else 0))
+    push(v.places, z + margin(k, 1) + ((h - margin(k, 1) - margin(k, 3) - k.mh) / 2 if g & 0x70 == 16 or g == 0 and not fill_h and is_text(k) else 0))
+  end
+end
+fn _share(size i32[], weight i32[], spec, used) i32
+  all = used
+  sum = 0
+  for i in len(size)
+    all += size[i]
+    sum += weight[i]
+  end
+  out = fitted(all, spec)
+  left_ = out - all
+  if sum > 0 and spec_mode(spec) == EXACT
+    for i in len(size)
+      if weight[i] == 0: continue
+      part = int(i64(left_) * weight[i] / sum)
+      sum -= weight[i]
+      left_ -= part
+      size[i] = max(size[i] + part, 0)
+    end
+  end
+  ret out
+end
+
+fn place(t JThread, o JObj, x, y, w, h)          # layout(...)
+  if t.thrown != null: ret
+  v = dv(o)
+  changed = v.w != w or v.h != h
+  moved = changed or v.x != x or v.y != y
+  old_w = v.w
+  old_h = v.h
+  v.x = x
+  v.y = y
+  v.w = w
+  v.h = h
+  if changed and o.cls.dex != null and has_own(o, "onSizeChanged(IIII)V"): call_named(t, o, "onSizeChanged", "(IIII)V", [i64(w), i64(h), i64(old_w), i64(old_h)])
+  if o.cls.dex != null and has_own(o, "onLayout(ZIIII)V"): call_named(t, o, "onLayout", "(ZIIII)V", [yes(moved), i64(x), i64(y), i64(x + w), i64(y + h)])
+  else: place_native(t, v)
+  if changed and v.kind == SURFACE: surface_changed(t, v, old_w == 0)
+  f = v.hear.get("LayoutChange", null)
+  if f != null and moved: call_named(t, f, "onLayoutChange", "(Landroid/view/View;IIIIIIII)V", [ref(o), i64(x), i64(y), i64(x + w), i64(y + h), 0, 0, i64(old_w), i64(old_h)])
+end
+fn place_native(t JThread, v DView)
+  switch v.kind
+    case LINEAR
+      if v.up != null and dv(v.up).kind == TABLE: _place_table_row(t, v, dv(v.up).places)
+      else: _place_linear(t, v)
+    case TABLE: _place_linear(t, v)
+    case FRAME, SCROLL, SIDEWAYS: _place_frame(t, v)
+    case RELATIVE, GRID: for i, q in v.kids: if i * 2 + 1 < len(v.places): place(t, q, v.places[i * 2], v.places[i * 2 + 1], dv(q).mw, dv(q).mh)
+    case LIST: _fill_list(t, v)
+    case SPINNER
+      q = _spinner_view(t, v)
+      if q != null: place(t, q, v.pl, v.pt + (v.h - v.pt - v.pb - dv(q).mh) / 2, v.w - v.pl - v.pr, dv(q).mh)
+      if v.chosen >= 0 and v.told != v.chosen
+        v.told = v.chosen
+        tell_selected(t, v)
+      end
+  end
+end
+
+# --- lists: only the rows that can be seen are there ---
+struct DAdapter
+  items JObj                                     # a List
+  layout i32
+  text_id i32
+  drop i32
+  lists JObj[]
+  from str[]
+  to i32[]
+end
+fn adapter_of(o JObj) DAdapter
+  if o.x == null
+    n = DAdapter(null, 0, 0, 0, new JObj[0], null, null)
+    let p ptr = n
+    o.x = p
+  end
+  let a DAdapter = view(o.x)
+  ret a
+end
+fn adapter_count(t JThread, o JObj) i32 = int(call_named(t, o, "getCount", "()I", new i64[0])) if o != null else 0
+fn adapter_view(t JThread, o JObj, i, old JObj, parent JObj) JObj = obj_of(call_named(t, o, "getView", "(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;", [i64(i), ref(old), ref(parent)]))
+
+fn _rows(t JThread, v DView) i32
+  n = adapter_count(t, v.adapter)
+  ret len(v.heads) + (n + v.columns - 1) / v.columns + len(v.feet)
+end
+
+fn _cell(t JThread, v DView, i) JObj             # number i with heads and feet; for a grid heads are not counted
+  for j, p in v.places: if p == i and not v.stale and j < len(v.kids): ret v.kids[j]
+  if i < len(v.heads): ret v.heads[i]
+  n = adapter_count(t, v.adapter)
+  k = i - len(v.heads)
+  if k >= n: ret v.feet[k - n] if k - n < len(v.feet) else null
+  kind = int(call_named(t, v.adapter, "getItemViewType", "(I)I", [i64(k)]))
+  let old JObj = null
+  for j, q in v.old
+    if int(address(dv(q).tag_kind()) ) == kind
+      old = q
+      v.old = v.old[:j] + v.old[j + 1:]
+      break
+    end
+  end
+  q = adapter_view(t, v.adapter, k, old, v.o)
+  if q == null: ret null
+  w = dv(q)
+  w.told = kind
+  w.up = v.o
+  if v.many == 2 or v.many == 1
+    on = v.marks != null and v.marks.get(k, false)
+    if is_named(q, "android/widget/CheckedTextView") or w.kind == CHECK or w.kind == RADIO: w.state = w.state | CHECKED if on else w.state & ~CHECKED
+    w.state = w.state | ACTIVE if on else w.state & ~ACTIVE
+  end
+  ret q
+end
+fn tag_kind(v DView) ptr = pointer(v.told)
+
+fn _measure_row(t JThread, v DView, row) i32     # returns its height; all its cells are in v.kids afterwards
+  high = 0
+  cols = v.columns
+  width = (v.w - v.pl - v.pr - v.gap_x * (cols - 1)) / cols
+  n = len(v.heads) + adapter_count(t, v.adapter) + len(v.feet)
+  for c in cols
+    i = row * cols + c
+    if i >= n: break
+    q = _cell(t, v, i)
+    if q == null: continue
+    k = dv(q)
+    measure(t, q, EXACT | width, EXACT | ph(k) if k.params != null and ph(k) > 0 else 0)
+    high = max(high, k.mh)
+    found = false
+    for j, p in v.places: if p == i: found = true
+    if not found
+      push(v.kids, q)
+      push(v.places, i)
+      k.up = v.o
+    end
+  end
+  ret high
+end
+
+fn _fill_list(t JThread, v DView)
+  if v.places == null: v.places = new i32[0]
+  if v.adapter == null
+    v.kids = new JObj[0]
+    v.places = new i32[0]
+    ret
+  end
+  if v.stale
+    for i, q in v.kids: if v.places[i] >= len(v.heads) and v.places[i] < len(v.heads) + adapter_count(t, v.adapter): push(v.old, q)
+    v.kids = new JObj[0]
+    v.places = new i32[0]
+    v.stale = false
+  end
+  rows = _rows(t, v)
+  for turn in 3
+    if v.first >= rows
+      v.first = max(rows - 1, 0)
+      v.offset = 0
+    end
+    while v.offset > 0 and v.first > 0
+      v.first -= 1
+      v.offset -= _measure_row(t, v, v.first) + v.gap_y
+    end
+    if v.first == 0 and v.offset > 0: v.offset = 0
+    y = v.pt + v.offset
+    row = v.first
+    seen = new i32[0]
+    width = (v.w - v.pl - v.pr - v.gap_x * (v.columns - 1)) / v.columns
+    while row < rows and y < v.h - v.pb and t.thrown == null
+      h = _measure_row(t, v, row)
+      if y + h + v.gap_y <= v.pt and row + 1 < rows
+        v.first = row + 1
+        v.offset = y + h + v.gap_y - v.pt
+      else
+        for c in v.columns
+          i = row * v.columns + c
+          for j, p in v.places
+            if p == i
+              place(t, v.kids[j], v.pl + c * (width + v.gap_x), y, width, dv(v.kids[j]).mh if v.columns == 1 else h)
+              push(seen, i)
+            end
+          end
+        end
+      end
+      y += h + v.gap_y
+      row += 1
+    end
+    kids = new JObj[0]                           # those that cannot be seen any more go back
+    places = new i32[0]
+    for i, q in v.kids
+      if v.places[i] in seen
+        push(kids, q)
+        push(places, v.places[i])
+      elif v.places[i] >= len(v.heads) and len(v.old) < 20: push(v.old, q)
+    end
+    v.kids = kids
+    v.places = places
+    v.endless = row >= rows
+    short = v.h - v.pb - (y - v.gap_y)
+    if row >= rows and short > 0 and (v.first > 0 or v.offset < 0): v.offset += short
+    else: break
+  end
+end
+
+fn _measure_list(t JThread, v DView, ws, hs)
+  w = spec_size(ws) if spec_mode(ws) != 0 else 200
+  h = spec_size(hs)
+  if spec_mode(hs) != EXACT
+    keep = v.w
+    v.w = w
+    if v.places == null: v.places = new i32[0]
+    sum = v.pt + v.pb
+    if v.adapter != null
+      if v.stale
+        v.kids = new JObj[0]
+        v.places = new i32[0]
+        v.stale = false
+      end
+      for i in _rows(t, v)
+        sum += _measure_row(t, v, i) + (v.gap_y if i > 0 else 0)
+        if spec_mode(hs) == MOST and sum > h or i > 200 or t.thrown != null: break
+      end
+    end
+    v.w = keep
+    h = min(sum, h) if spec_mode(hs) == MOST else sum
+  end
+  v.mw = w
+  v.mh = h
+end
+
+fn scroll_list(t JThread, v DView, dy)
+  v.offset -= dy
+  _fill_list(t, v)
+  tell_scrolled(t, v)
+  dirty(t)
+end
+fn tell_scrolled(t JThread, v DView)
+  f = v.hear.get("Scroll", null)
+  if f != null: call_named(t, f, "onScroll", "(Landroid/widget/AbsListView;III)V", [ref(v.o), i64(v.first), i64(len(v.kids)), i64(adapter_count(t, v.adapter))])
+end
+fn list_changed(t JThread, a DAdapter)
+  for o in a.lists
+    v = dv(o)
+    v.stale = true
+    if v.kind == SPINNER: v.kids = new JObj[0]
+  end
+  relay(t)
+end
+
+fn _spinner_view(t JThread, v DView) JObj
+  if v.adapter == null: ret null
+  if v.chosen < 0 and adapter_count(t, v.adapter) > 0: v.chosen = 0
+  if v.chosen < 0: ret null
+  if len(v.kids) == 0 or v.hot != v.chosen
+    q = adapter_view(t, v.adapter, v.chosen, null, v.o)
+    if q == null: ret null
+    v.kids = [q]
+    dv(q).up = v.o
+    v.hot = v.chosen
+    measure(t, q, MOST | max(v.w - v.pl - v.pr, 0) if v.w > 0 else 0, 0)
+  end
+  ret v.kids[0]
+end
+fn tell_selected(t JThread, v DView)
+  f = v.hear.get("ItemSelected", null)
+  if f == null: ret
+  id = call_named(t, v.adapter, "getItemId", "(I)J", [i64(v.chosen)])
+  call_named(t, f, "onItemSelected", "(Landroid/widget/AdapterView;Landroid/view/View;IJ)V", [ref(v.o), ref(v.kids[0]) if len(v.kids) > 0 else 0, i64(v.chosen), id])
+end
+
+fn _adapter(t JThread, a ptr) i64                # BaseAdapter, ArrayAdapter, SimpleAdapter
+  o = obj_at(a, 0)
+  q = adapter_of(o)
+  short = t.m.short
+  switch t.name
+    case "<init>"
+      if o.cls.name == "Landroid/widget/BaseAdapter;" or len(short) < 2: ret 0
+      if is_named(o, "android/widget/SimpleAdapter")
+        q.items = obj_at(a, 2)
+        q.layout = int_at(a, 3)
+        q.from = [x.s for x in items_of(t, obj_at(a, 4))]
+        q.to = [load(obj_at(a, 5).f + i * 4) for i in 0..obj_at(a, 5).n]
+        ret 0
+      end
+      q.layout = int_at(a, 2)
+      k = 3
+      if len(short) >= 3 and short[2] == 'I'
+        q.text_id = int_at(a, 3)
+        k = 4
+      end
+      x = obj_at(a, k) if len(short) >= k else null
+      if x == null: x = new_list(t, new JObj[0])
+      elif x.cls.item != null: x = new_list(t, items_of(t, x))
+      q.items = x
+      ret 0
+    case "createFromResource"
+      n = new_native(t, "android/widget/ArrayAdapter")
+      g = droid(t)
+      q = adapter_of(n)
+      q.items = new_list(t, [new_string(t.vm, s) for s in text_array(g, int_at(a, 1))])
+      q.layout = int_at(a, 2)
+      ret ref(n)
+    case "getCount": ret len(items_of(t, q.items)) if q.items != null else 0
+    case "getItem": ret call_named(t, q.items, "get", "(I)Ljava/lang/Object;", [slot(a, 1)]) if q.items != null else 0
+    case "getItemId": ret slot(a, 1)
+    case "getItemViewType": ret 0
+    case "getViewTypeCount": ret 1
+    case "hasStableIds": ret 0
+    case "isEmpty": ret yes(adapter_count(t, o) == 0)
+    case "areAllItemsEnabled", "isEnabled": ret 1
+    case "add", "addAll", "insert", "remove", "clear", "sort"
+      if t.name == "add": call_named(t, q.items, "add", "(Ljava/lang/Object;)Z", [slot(a, 1)])
+      elif t.name == "addAll": for x in items_of(t, obj_at(a, 1)): call_named(t, q.items, "add", "(Ljava/lang/Object;)Z", [ref(x)])
+      elif t.name == "insert": call_named(t, q.items, "add", "(ILjava/lang/Object;)V", [slot(a, 2), slot(a, 1)])
+      elif t.name == "remove": call_named(t, q.items, "remove", "(Ljava/lang/Object;)Z", [slot(a, 1)])
+      elif t.name == "clear": call_named(t, q.items, "clear", "()V", new i64[0])
+      else: call_static(t, "java/util/Collections", "sort", [ref(q.items), slot(a, 1)], "LL")
+      call_named(t, o, "notifyDataSetChanged", "()V", new i64[0])
+      ret 0
+    case "getPosition": ret call_named(t, q.items, "indexOf", "(Ljava/lang/Object;)I", [slot(a, 1)])
+    case "getContext": ret ref(droid(t).context)
+    case "setDropDownViewResource"
+      q.drop = int_at(a, 1)
+      ret 0
+    case "notifyDataSetChanged", "notifyDataSetInvalidated"
+      list_changed(t, q)
+      ret 0
+    case "setNotifyOnChange", "registerDataSetObserver", "unregisterDataSetObserver", "setViewBinder": ret 0
+    case "getFilter": ret ref(new_native(t, "android/widget/Filter"))
+    case "getView", "getDropDownView"
+      if q.items == null: ret call_named(t, o, "getView", "(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;", [slot(a, 1), slot(a, 2), slot(a, 3)]) if t.name == "getDropDownView" else 0
+      x = obj_at(a, 2)
+      if x == null: x = inflate(t, q.drop if t.name == "getDropDownView" and q.drop != 0 else q.layout, obj_at(a, 3), false)
+      if x == null: ret 0
+      item = obj_of(call_named(t, o, "getItem", "(I)Ljava/lang/Object;", [slot(a, 1)]))
+      if q.from != null
+        for i, name in q.from
+          w = find_view(x, q.to[i])
+          if w == null: continue
+          value_ = obj_of(call_named(t, item, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", [give(t, name)]))
+          if dv(w).kind == PIC and value_ != null and is_box(value_, "Integer"): set_image(t, dv(w), drawable_from(t, droid(t).theme, RVal(1, int(number_of(value_)), null)))
+          else: set_text(t, dv(w), any_text(t, value_) if value_ != null else "")
+        end
+        ret ref(x)
+      end
+      w = find_view(x, q.text_id if q.text_id != 0 else 0x01020014)
+      if w == null: w = x
+      if is_text(dv(w)): set_text(t, dv(w), any_text(t, item))
+      ret ref(x)
+  end
+  ret miss(t)
+end
+
+# --- drawing ---
+fn draw_view(t JThread, b Board, o JObj)
+  v = dv(o)
+  if v.shown != 0 or v.alpha <= 0.0 or t.thrown != null: ret
+  kept = b.save()
+  b.move_by(float(v.x) + v.tx, float(v.y) + v.ty)
+  if v.turn != 0.0 or v.sx != 1.0 or v.sy != 1.0
+    px_ = v.px if v.px != GAP else float(v.w) / 2.0
+    py_ = v.py if v.py != GAP else float(v.h) / 2.0
+    b.move_by(px_, py_)
+    b.turn_by(v.turn)
+    b.stretch(v.sx, v.sy)
+    b.move_by(-px_, -py_)
+  end
+  if v.moves != null: move_as(t, b, v)
+  if v.alpha < 1.0: b.solid = int(float(b.solid) * v.alpha + 0.5)
+  if v.lift > 0.0 and v.back != null
+    d = draw_of(v.back)
+    r = d.radii[0] if d.radii != null else float(min(v.w, v.h)) / 2.0 if d.form == 1 else 2.0
+    b.shadow_box(0.0, v.lift * 0.5, float(v.w), float(v.h), r, v.lift * 1.3 + 1.0, 0x50000000)
+  end
+  w = float(v.w)
+  h = float(v.h)
+  if v.up == null or b.clip_box(0.0, 0.0, w, h)
+    if o.cls.dex != null and has_own(o, "draw(Landroid/graphics/Canvas;)V"): call_named(t, o, "draw", "(Landroid/graphics/Canvas;)V", [ref(new_canvas(t, b))])
+    else: draw_native(t, b, v)
+  end
+  b.restore_to(kept)
+end
+
+fn draw_native(t JThread, b Board, v DView)
+  o = v.o
+  w = float(v.w)
+  h = float(v.h)
+  state = v.state
+  if v.off: state = state & ~ENABLED
+  if v.back != null
+    draw_of(v.back).who = o
+    draw_drawable(t, b, v.back, 0.0, 0.0, w, h, state)
+  end
+  kept = b.save()
+  if v.scroll_x != 0 or v.scroll_y != 0: b.move_by(-float(v.scroll_x), -float(v.scroll_y))
+  if o.cls.dex != null and has_own(o, "onDraw(Landroid/graphics/Canvas;)V"): call_named(t, o, "onDraw", "(Landroid/graphics/Canvas;)V", [ref(new_canvas(t, b))])
+  else: draw_content(t, b, v)
+  if o.cls.dex != null and has_own(o, "dispatchDraw(Landroid/graphics/Canvas;)V"): call_named(t, o, "dispatchDraw", "(Landroid/graphics/Canvas;)V", [ref(new_canvas(t, b))])
+  else: draw_kids(t, b, v)
+  b.restore_to(kept)
+  if v.front != null: draw_drawable(t, b, v.front, 0.0, 0.0, w, h, state)
+  if (v.kind == SCROLL or v.kind == LIST) and clock_ms() - v.last_ms < 900: _draw_bar(t, b, v)
+end
+
+fn _draw_bar(t JThread, b Board, v DView)        # shows for a moment how far one is
+  let total i64 = _scroll_room(v) + v.h if v.kind == SCROLL else 0
+  let at i64 = v.scroll_y
+  if v.kind == LIST
+    rows = _rows(t, v)
+    if rows <= len(v.kids) / v.columns and v.offset == 0: ret
+    total = i64(v.h) * rows / max(len(v.kids) / v.columns, 1)
+    at = i64(v.h) * v.first / max(len(v.kids) / v.columns, 1) - v.offset
+  end
+  if total <= v.h: ret
+  size = max(int(i64(v.h) * v.h / total), 24)
+  b.fill_path(round_path(float(v.w - 5), float(int((i64(v.h) - size) * at / (total - v.h))), 3.0, float(size), 1.5, 1.5), solid_brush(0x60808080))
+  dirty(t)
+end
+
+fn draw_kids(t JThread, b Board, v DView)
+  if v.kind == SPINNER or v.kind == PICKER: ret
+  if v.kind == LINEAR and v.divider != null and v.many != 0
+    for i, q in v.kids
+      k = dv(q)
+      if i == 0 or k.shown == GONE: continue
+      z = drawable_size(t, v.divider)
+      if v.tall: draw_drawable(t, b, v.divider, 0.0, float(k.y - margin(k, 1) - z[1]), float(v.w), float(z[1]), ENABLED)
+      else: draw_drawable(t, b, v.divider, float(k.x - margin(k, 0) - z[0]), 0.0, float(z[0]), float(v.h), ENABLED)
+    end
+  end
+  for i, q in v.kids[:]
+    if v.kind == LIST
+      k = dv(q)
+      if v.hot >= 0 and v.places[i] == v.hot or v.many == 1 and k.state & ACTIVE != 0: b.fill_path(box_path(float(k.x), float(k.y), float(k.w), float(k.h)), solid_brush(0x1F000000 if not droid(t).dark else 0x33FFFFFF))
+      if v.divider != null and v.gap_y > 0 and v.places[i] + v.columns < _rows(t, v) * v.columns: draw_drawable(t, b, v.divider, float(k.x), float(k.y + k.h), float(k.w), float(v.gap_y), ENABLED)
+    end
+    if o_draws_child(v, q): call_named(t, v.o, "drawChild", "(Landroid/graphics/Canvas;Landroid/view/View;J)Z", [ref(new_canvas(t, b)), ref(q), clock_ms()])
+    else: draw_view(t, b, q)
+  end
+end
+fn o_draws_child(v DView, q JObj) bool = v.o.cls.dex != null and has_own(v.o, "drawChild(Landroid/graphics/Canvas;Landroid/view/View;J)Z")
+
+fn draw_content(t JThread, b Board, v DView)
+  w = float(v.w)
+  h = float(v.h)
+  state = v.state if not v.off else v.state & ~ENABLED
+  main_ = accent(t, v)
+  dark = droid(t).dark
+  faint = 0x8A000000 if not dark else 0xB3FFFFFF
+  switch v.kind
+    case TEXT, EDIT, SWITCH, CHECK, RADIO: _draw_text(t, b, v, state)
+    case PIC: _draw_image(t, b, v, state)
+    case PROGRESS
+      if v.flat
+        y = (h - 4.0) / 2.0
+        x = float(v.pl)
+        long_ = w - float(v.pl + v.pr)
+        b.fill_path(round_path(x, y, long_, 4.0, 2.0, 2.0), solid_brush(faded(main_, 70)))
+        if v.endless
+          k = float(int(clock_ms() % 1500)) / 1500.0
+          b.clip_box(x, y, long_, 4.0)
+          b.fill_path(box_path(x + (k * 1.5 - 0.5) * long_, y, long_ * 0.4, 4.0), solid_brush(main_))
+          dirty(t)
+        else
+          range_ = max(v.most - v.low, 1)
+          if v.second > 0: b.fill_path(round_path(x, y, long_ * float(v.second - v.low) / float(range_), 4.0, 2.0, 2.0), solid_brush(faded(main_, 120)))
+          if v.value > v.low: b.fill_path(round_path(x, y, long_ * float(v.value - v.low) / float(range_), 4.0, 2.0, 2.0), solid_brush(shade_in(v.tint, state) if v.tint != null else main_))
+        end
+      else
+        r = min(w - float(v.pl + v.pr), h - float(v.pt + v.pb)) * 0.8
+        k = float(int(clock_ms() % 1332)) / 1332.0
+        long_ = 40.0 + 230.0 * abs(sin(k * 3.14159265))
+        b.stroke_path(arc_path((w - r) / 2.0 + 2.0, (h - r) / 2.0 + 2.0, r - 4.0, r - 4.0, k * 720.0 - 90.0, long_), max(r / 11.0, 2.0), solid_brush(shade_in(v.tint, state) if v.tint != null else main_), false, 1)
+        dirty(t)
+      end
+    case SEEK
+      x = float(v.pl)
+      long_ = w - float(v.pl + v.pr)
+      y = h / 2.0
+      k = float(v.value - v.low) / float(max(v.most - v.low, 1))
+      if v.off: main_ = 0xFFBDBDBD
+      b.fill_path(round_path(x, y - 1.0, long_, 2.0, 1.0, 1.0), solid_brush(0x42000000 if not dark else 0x4DFFFFFF))
+      b.fill_path(round_path(x, y - 1.0, long_ * k, 2.0, 1.0, 1.0), solid_brush(main_))
+      r = 9.0 if state & PRESSED != 0 else 6.0
+      b.fill_path(oval_path(x + long_ * k - r, y - r, r * 2.0, r * 2.0), solid_brush(main_))
+    case RATING
+      for i in v.columns
+        b.save()
+        b.move_by(float(v.pl + i * 40), float(v.pt) + 4.0)
+        b.stretch(40.0 / 24.0, 40.0 / 24.0)
+        at = read_path(sign_path("star"))
+        b.fill_path(at, solid_brush(0x33000000 if not dark else 0x4DFFFFFF))
+        part = float(v.value) / float(max(v.second, 1)) - float(i)
+        if part > 0.0
+          b.clip_box(0.0, 0.0, 24.0 * min(part, 1.0), 24.0)
+          b.fill_path(at, solid_brush(main_))
+        end
+        b.restore()
+      end
+    case SPINNER
+      q = _spinner_view(t, v)
+      if q != null: draw_view(t, b, q)
+      b.fill_path([w - 18.0, h / 2.0 - 2.5, w - 8.0, h / 2.0 - 2.5, w - 13.0, h / 2.0 + 2.5], solid_brush(faint))
+    case PICKER
+      for i in 5
+        n = v.value + i - 2
+        if n < v.low or n > v.most
+          if v.most - v.low < 2 or not v.adjust: continue
+          n = v.low + ((n - v.low) % (v.most - v.low + 1) + v.most - v.low + 1) % (v.most - v.low + 1)
+        end
+        s = v.words_[n - v.low] if v.words_ != null and n - v.low < len(v.words_) else str(n)
+        size = 20.0 if i == 2 else 16.0
+        y = h / 2.0 + float(i - 2) * 40.0 - v.more
+        b.put_text(s, (w - wide_of_text(s, size)) / 2.0, y + size * 0.35, size, false, false, (0xDE000000 if not dark else 0xFFFFFFFF) if i == 2 else faded(faint, 110))
+      end
+      b.fill_path(box_path(6.0, h / 2.0 - 21.0, w - 12.0, 2.0), solid_brush(main_))
+      b.fill_path(box_path(6.0, h / 2.0 + 19.0, w - 12.0, 2.0), solid_brush(main_))
+    case WEB
+      if v.back == null: b.fill_path(box_path(0.0, 0.0, w, h), solid_brush(0xFFFFFFFF))
+      b.move_by(0.0, -float(v.offset))
+      y = 12
+      for l in break_text(v.text, font_for(16.0), v.w - 24, false)
+        b.put_text(l, 12.0, float(y + 16), 16.0, false, false, 0xFF202124)
+        y += 23
+      end
+    case SURFACE
+      s = picture_of(v.image)
+      if s != null: b.put_image(s, 0, 0, s.width, s.height, 0.0, 0.0, w, h)
+      elif v.back == null: b.fill_path(box_path(0.0, 0.0, w, h), solid_brush(0xFF000000))
+  end
+end
+
+fn text_top(v DView, count) i32                  # where the first line begins
+  high = count * line_high(v)
+  room = v.h - v.pt - v.pb
+  if v.gravity & 0x70 == 16: ret v.pt + max((room - high) / 2, 0)
+  if v.gravity & 0x70 == 0x50: ret v.pt + max(room - high, 0)
+  ret v.pt
+end
+fn _draw_text(t JThread, b Board, v DView, state_)
+  state = state_
+  f = text_font(v)
+  main_ = accent(t, v)
+  dark = droid(t).dark
+  x = float(v.pl + _box_side(v) + _side_size(t, v, 0))
+  room = v.w - v.pl - v.pr - _box_side(v) - _side_size(t, v, 0) - _side_size(t, v, 2) - (52 if v.kind == SWITCH else 0)
+  mid = float(v.h) / 2.0
+  if v.sides != null
+    for i, q in v.sides
+      if q == null: continue
+      z = drawable_size(t, q)
+      zw = float(max(z[0], 1))
+      zh = float(max(z[1], 1))
+      at_x = float(v.pl) if i == 0 else float(v.w - v.pr) - zw if i == 2 else (float(v.w) - zw) / 2.0
+      at_y = float(v.pt) if i == 1 else float(v.h - v.pb) - zh if i == 3 else (float(v.h) - zh) / 2.0
+      if v.tint != null: draw_of(q).tint = v.tint
+      draw_drawable(t, b, q, at_x, at_y, zw, zh, state)
+    end
+  end
+  if v.kind == CHECK or v.kind == RADIO
+    on = state & CHECKED != 0
+    c = (shade_in(v.tint, state) if v.tint != null else main_) if on else 0x8A000000 if not dark else 0xB3FFFFFF
+    if v.off: c = 0x42000000 if not dark else 0x4DFFFFFF
+    bx = float(v.pl) + 6.0
+    if v.image != null: draw_drawable(t, b, v.image, float(v.pl), mid - float(max(drawable_size(t, v.image)[1], 24)) / 2.0, float(max(drawable_size(t, v.image)[0], 24)), float(max(drawable_size(t, v.image)[1], 24)), state)
+    elif v.kind == CHECK
+      if on
+        b.fill_path(round_path(bx, mid - 9.0, 18.0, 18.0, 2.0, 2.0), solid_brush(c))
+        b.stroke_path([bx + 4.0, mid + 0.5, bx + 7.5, mid + 4.0, bx + 14.0, mid - 3.5], 2.2, solid_brush(0xFFFFFFFF if not dark else 0xFF202020))
+      else: b.stroke_path(round_path(bx + 1.0, mid - 8.0, 16.0, 16.0, 2.0, 2.0), 2.0, solid_brush(c), true)
+    else
+      b.stroke_path(oval_path(bx, mid - 9.0, 18.0, 18.0), 2.0, solid_brush(c), true)
+      if on: b.fill_path(oval_path(bx + 4.5, mid - 4.5, 9.0, 9.0), solid_brush(c))
+    end
+  elif v.kind == SWITCH
+    on = state & CHECKED != 0
+    bx = float(v.w - v.pr) - 40.0
+    b.fill_path(round_path(bx + 2.0, mid - 7.0, 36.0, 14.0, 7.0, 7.0), solid_brush(faded(main_, 110) if on else 0x42000000 if not dark else 0x4DFFFFFF))
+    tx = bx + (20.0 if on else 0.0)
+    b.shadow_box(tx, mid - 9.0, 20.0, 20.0, 10.0, 2.0, 0x50000000)
+    b.fill_path(oval_path(tx, mid - 10.0, 20.0, 20.0), solid_brush(main_ if on else 0xFFFAFAFA if not dark else 0xFFBDBDBD))
+  end
+  active = v.edit != null and droid(t).focus == v.o
+  if v.edit != null
+    if v.back == null: b.fill_path(box_path(float(v.pl), float(v.h - v.pb) + 3.0, float(v.w - v.pl - v.pr), 2.0 if active else 1.0), solid_brush(main_ if active else 0x61000000 if not dark else 0x80FFFFFF))
+    if value(v.edit) != "" or active
+      e = v.edit
+      e.font = f
+      e.single = v.single
+      count = 1 if v.single else max(min(len(e.lines), max((v.h - v.pt - v.pb) / text_high(f), 1)), 1)
+      top_ = text_top(v, count)
+      p = placed(b.m, [x, float(top_)])
+      e.wide = room
+      e.high = v.h - v.pb - top_
+      if active: show_cursor(e)
+      if value(e) == "" and v.hint != "": b.put_text(v.hint, x, float(top_ + text_ascent(f)), v.size, v.bold, v.mono, shade_in(v.hint_shades, state))
+      _align_edit(v, e, f, room)
+      e.draw(b.s, int(p[0]) + v.lines_wide_shift(e, f, room), int(p[1]), room, v.h - v.pb - top_, active and droid(t).caret, shade_in(v.shades, state) & 0xFFFFFF)
+      ret
+    end
+  end
+  empty = v.text == "" and v.edit == null or v.edit != null
+  color = shade_in(v.hint_shades if empty and v.hint != "" else v.shades, state)
+  if v.off and len(v.shades.colors) == 1: color = faded(color, 90)
+  lines_ = text_lines(v, max(room, 1))
+  y = text_top(v, len(lines_)) + _side_size(t, v, 1)
+  high = line_high(v)
+  for i, l in lines_
+    if y > v.h + v.scroll_y: break
+    w = 0
+    if v.gravity & 7 == 1 or v.gravity & 7 == 5 or v.under or v.through: w = text_wide(f, l)
+    lx = x + (float(room - w) / 2.0 if v.gravity & 7 == 1 else float(room - w) if v.gravity & 7 == 5 else 0.0)
+    b.put_text(l, lx, float(y + text_ascent(f)), v.size, v.bold, v.mono, color)
+    if v.under: b.fill_path(box_path(lx, float(y + text_ascent(f)) + 2.0, float(w), 1.0), solid_brush(color))
+    if v.through: b.fill_path(box_path(lx, float(y) + float(text_ascent(f)) * 0.7, float(w), 1.0), solid_brush(color))
+    y += high
+  end
+end
+fn _align_edit(v DView, e Edit, f, room)
+  e.hidden = v.input & 0xFFF == 0x81 or v.input & 0xFFF == 0x12 or v.input & 0xFFF == 0xE1
+end
+fn lines_wide_shift(v DView, e Edit, f, room) i32          # an input field with its text in the middle or on the right
+  if v.gravity & 7 != 1 and v.gravity & 7 != 5 or not v.single: ret 0
+  left_ = room - text_wide(f, value(e))
+  if left_ <= 0: ret 0
+  ret left_ / 2 if v.gravity & 7 == 1 else left_ - 2
+end
+
+fn _draw_image(t JThread, b Board, v DView, state)
+  if v.image == null: ret
+  z = drawable_size(t, v.image)
+  bw = float(v.w - v.pl - v.pr)
+  bh = float(v.h - v.pt - v.pb)
+  iw = float(z[0]) if z[0] > 0 else bw
+  ih = float(z[1]) if z[1] > 0 else bh
+  kx = 1.0
+  ky = 1.0
+  dx = 0.0
+  dy = 0.0
+  middle = true
+  switch v.fit
+    case "FIT_XY"
+      kx = bw / max(iw, 1.0)
+      ky = bh / max(ih, 1.0)
+    case "CENTER_CROP"
+      kx = max(bw / max(iw, 1.0), bh / max(ih, 1.0))
+      ky = kx
+    case "CENTER_INSIDE"
+      kx = min(min(bw / max(iw, 1.0), bh / max(ih, 1.0)), 1.0)
+      ky = kx
+    case "CENTER": kx = 1.0
+    case "MATRIX": middle = false
+    else
+      kx = min(bw / max(iw, 1.0), bh / max(ih, 1.0))
+      ky = kx
+  end
+  if middle
+    dx = (bw - iw * kx) / 2.0
+    dy = (bh - ih * ky) / 2.0
+    if v.fit == "FIT_START"
+      dx = 0.0
+      dy = 0.0
+    elif v.fit == "FIT_END"
+      dx = dx * 2.0
+      dy = dy * 2.0
+    end
+  end
+  b.clip_box(float(v.pl), float(v.pt), bw, bh)
+  if v.tint != null: draw_of(v.image).tint = v.tint
+  if not middle and v.matrix != null
+    b.move_by(float(v.pl), float(v.pt))
+    b.use_matrix(v.matrix)
+    draw_drawable(t, b, v.image, 0.0, 0.0, iw, ih, state)
+    ret
+  end
+  draw_drawable(t, b, v.image, floor(float(v.pl) + dx + 0.5), floor(float(v.pt) + dy + 0.5), iw * kx, ih * ky, state)
+end
+
+# --- what the program and the layouts set ---
+fn set_text(t JThread, v DView, s str)
+  old = v.text
+  if v.edit != null
+    old = value(v.edit)
+    if old == s: ret
+    set_value(v.edit, s)
+    e = v.edit
+    e.line = len(e.lines) - 1
+    e.at = 0
+    e.line2 = e.line
+    e.at2 = 0
+    if e.line == 0 and old != "": e.at = 0
+    text_changed(t, v, old)
+  end
+  v.text = s
+  v.lines_of = null
+  if old != s
+    fixed_ = v.params != null and (pw(v) != WRAP and ph(v) != WRAP) and v.w > 0
+    if fixed_: dirty(t)
+    else: relay(t)
+  end
+end
+fn text_changed(t JThread, v DView, old str)
+  s = value(v.edit)
+  v.text = s
+  if len(v.watchers) > 0
+    n0 = long_of(new_string(t.vm, old))
+    n = long_of(new_string(t.vm, s))
+    k = 0                                        # where it became different
+    x = new_string(t.vm, old)
+    y = new_string(t.vm, s)
+    while k < n and k < n0
+      if unit_at(x, k) != unit_at(y, k): break
+      k += 1
+    end
+    e = 0
+    while e < n - k and e < n0 - k
+      if unit_at(x, n0 - 1 - e) != unit_at(y, n - 1 - e): break
+      e += 1
+    end
+    for w in v.watchers[:]: call_named(t, w, "beforeTextChanged", "(Ljava/lang/CharSequence;III)V", [ref(x), i64(k), i64(n0 - k - e), i64(n - k - e)])
+    for w in v.watchers[:]: call_named(t, w, "onTextChanged", "(Ljava/lang/CharSequence;III)V", [ref(y), i64(k), i64(n0 - k - e), i64(n - k - e)])
+    for w in v.watchers[:]: call_named(t, w, "afterTextChanged", "(Landroid/text/Editable;)V", [ref(editable(t, v))])
+  end
+  if v.params != null and (pw(v) == WRAP or ph(v) == WRAP): relay(t)
+  dirty(t)
+end
+fn editable(t JThread, v DView) JObj             # what getText() of an input field gives
+  o = new_native(t, "android/text/Editable$Of")
+  put_slot(o.f, 0, ref(v.o))
+  _builder_text(o, value(v.edit))
+  ret o
+end
+fn _builder_text(o JObj, s str)
+  n = new_text()
+  n.add(s)
+  let p ptr = n
+  o.x = p
+end
+fn _editable(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  let b Text = view(o.x)
+  switch t.name
+    case "clear", "append", "delete", "insert", "replace"
+      n = new_string(t.vm, b.text_str())
+      s = n.s
+      if t.name == "clear": s = ""
+      elif t.name == "append": s = s + arg_text(t, a, 1, t.m.short[0])
+      elif t.name == "delete": s = part_of(n, 0, int_at(a, 1)) + part_of(n, int_at(a, 2), long_of(n))
+      elif t.name == "insert": s = part_of(n, 0, int_at(a, 1)) + any_text(t, obj_at(a, 2)) + part_of(n, int_at(a, 1), long_of(n))
+      else: s = part_of(n, 0, int_at(a, 1)) + any_text(t, obj_at(a, 3)) + part_of(n, int_at(a, 2), long_of(n))
+      _builder_text(o, s)
+      v = obj_at(o.f, 0)
+      if v != null
+        set_text(t, dv(v), s)
+        e = dv(v).edit
+        e.at = len(e.lines[e.line])
+        e.at2 = e.at
+      end
+      ret ref(o)
+    case "setSpan", "removeSpan", "setFilters", "clearSpans": ret 0
+    case "getSpans": ret ref(new_items(t.vm, new JObj[0]))
+    case "getSpanStart", "getSpanEnd": ret -1
+  end
+  ret miss(t)
+end
+
+fn set_image(t JThread, v DView, d JObj)
+  v.image = d
+  if d != null and draw_of(d).frames != null and draw_of(d).start < 0: draw_of(d).who = v.o
+  relay(t)
+end
+fn set_back(t JThread, v DView, d JObj)
+  v.back = d
+  if d == null and v.edit != null: v.back = color_drawable(t, 0)
+  p = drawable_padding(t, d)
+  if p != null
+    v.pl = int(p[0])
+    v.pt = int(p[1])
+    v.pr = int(p[2])
+    v.pb = int(p[3])
+  end
+  if v.kind == TEXT and v.clicks and p == null and d != null and v.least_h == 48: v.lift = v.lift
+  dirty(t)
+end
+
+fn set_checked(t JThread, v DView, on bool)
+  if (v.state & CHECKED != 0) == on: ret
+  v.state = v.state | CHECKED if on else v.state & ~CHECKED
+  if is_named(v.o, "android/widget/ToggleButton") and v.words_ != null: set_text(t, v, v.words_[1 if on else 0])
+  dirty(t)
+  f = v.hear.get("CheckedChange", null)
+  if f != null: call_named(t, f, "onCheckedChanged", "(Landroid/widget/CompoundButton;Z)V", [ref(v.o), yes(on)])
+  if v.kind == RADIO and on
+    let up JObj = v.up
+    while up != null and not is_named(up, "android/widget/RadioGroup"): up = dv(up).up
+    if up == null: ret
+    _others_off(t, up, v.o)
+    w = dv(up)
+    w.chosen = v.id
+    f = w.hear.get("CheckedChange", null)
+    if f != null: call_named(t, f, "onCheckedChanged", "(Landroid/widget/RadioGroup;I)V", [ref(up), i64(v.id)])
+  end
+end
+fn _others_off(t JThread, o JObj, but JObj)
+  for q in dv(o).kids
+    k = dv(q)
+    if k.kind == RADIO and q != but and k.state & CHECKED != 0: set_checked(t, k, false)
+    if len(k.kids) > 0: _others_off(t, q, but)
+  end
+end
+
+fn set_value_of(t JThread, v DView, n_, by_user bool)        # SeekBar, ProgressBar, NumberPicker, RatingBar
+  n = min(max(n_, v.low), v.most * (max(v.second, 1) if v.kind == RATING else 1))
+  if n == v.value: ret
+  old = v.value
+  v.value = n
+  dirty(t)
+  if v.kind == SEEK
+    f = v.hear.get("SeekBarChange", null)
+    if f != null: call_named(t, f, "onProgressChanged", "(Landroid/widget/SeekBar;IZ)V", [ref(v.o), i64(n), yes(by_user)])
+  elif v.kind == PICKER and by_user
+    f = v.hear.get("ValueChanged", null)
+    if f != null: call_named(t, f, "onValueChange", "(Landroid/widget/NumberPicker;II)V", [ref(v.o), i64(old), i64(n)])
+  elif v.kind == RATING
+    f = v.hear.get("RatingBarChange", null)
+    if f != null: call_named(t, f, "onRatingChanged", "(Landroid/widget/RatingBar;FZ)V", [ref(v.o), float_bits(float(n) / float(max(v.second, 1))), yes(by_user)])
+  end
+end
+
+fn set_look_of_text(t JThread, v DView, id)      # textAppearance
+  g = droid(t)
+  if id >> 24 & 255 == 1
+    n = system_name(id)
+    if find(n, "Large") >= 0: v.size = 22.0
+    elif find(n, "Medium") >= 0: v.size = 18.0
+    elif find(n, "Small") >= 0: v.size = 14.0
+    elif find(n, "Headline") >= 0: v.size = 24.0
+    elif find(n, "Title") >= 0
+      v.size = 20.0
+      v.bold = true
+    elif find(n, "Subhead") >= 0: v.size = 16.0
+    elif find(n, "Caption") >= 0: v.size = 12.0
+    elif find(n, "Display1") >= 0: v.size = 34.0
+    elif find(n, "Display2") >= 0: v.size = 45.0
+    elif find(n, "Display3") >= 0: v.size = 56.0
+    v.shades = shades_of(g.apk, g.theme, RVal(2, 0x01010036, null))
+    ret
+  end
+  apply_style(t, v, id, 0)
+end
+fn apply_style(t JThread, v DView, id, deep)
+  if id == 0 or deep > 20: ret
+  k = droid(t).apk
+  if id >> 24 & 255 == 1
+    n = system_name(id)
+    if starts(n, "style/TextAppearance"): set_look_of_text(t, v, id)
+    if v.kind == PROGRESS
+      if find(n, "Horizontal") >= 0
+        v.flat = true
+        v.endless = false
+      end
+    end
+    if find(n, "Borderless") >= 0: v.back = null
+    ret
+  end
+  b = bag(k, id)
+  if b == null: ret
+  apply_style(t, v, b.parent, deep + 1)
+  for i, a in b.names: set_attr(t, v, attr_name(k, a), b.vals[i])
+end
+
+fn set_attr(t JThread, v DView, name str, raw RVal)
+  g = droid(t)
+  k = g.apk
+  m = v.theme if v.theme != null else g.theme
+  if starts(name, "layout_") or name == "style": ret
+  x = settled(k, m, raw)
+  if x == null and name != "background" and name != "src" and name != "divider" and name != "textAppearance": ret
+  switch name
+    case "id": v.id = raw.data
+    case "text", "hint"
+      s = text_from(k, m, x)
+      if s == null: s = ""
+      if name == "hint": v.hint = s
+      else: set_text(t, v, s)
+    case "textSize": v.size = size_from(x)
+    case "textColor": v.shades = shades_of(k, m, x) if shades_of(k, m, x) != null else v.shades
+    case "textColorHint": v.hint_shades = shades_of(k, m, x) if shades_of(k, m, x) != null else v.hint_shades
+    case "textStyle": v.bold = x.data & 1 != 0
+    case "typeface": v.mono = x.data == 3
+    case "fontFamily"
+      s = text_from(k, m, x)
+      if s != null
+        if find(s, "mono") >= 0: v.mono = true
+        if find(s, "medium") >= 0 or find(s, "black") >= 0 or find(s, "bold") >= 0: v.bold = true
+      end
+    case "textAppearance": if raw != null: set_look_of_text(t, v, raw.data if raw.kind == 1 else x.data if x != null else 0)
+    case "textAllCaps": v.caps = x.data != 0
+    case "gravity": v.gravity = x.data
+    case "lines"
+      v.least_lines = x.data
+      v.most_lines = x.data
+    case "maxLines"
+      v.most_lines = x.data
+      if x.data == 1 and v.edit != null: v.single = true
+    case "minLines": v.least_lines = x.data
+    case "singleLine": v.single = x.data != 0
+    case "ellipsize": v.dots = x.data != 0
+    case "lineSpacingExtra": v.more = size_from(x)
+    case "lineSpacingMultiplier": v.times_ = number_in(x)
+    case "inputType": set_input(v, x.data)
+    case "password": if x.data != 0: set_input(v, 0x81)
+    case "digits": if v.edit != null: v.edit.digits = is_digits(text_from(k, m, x))
+    case "maxLength": if v.edit != null: v.edit.most = x.data
+    case "drawableLeft", "drawableStart", "drawableLeftCompat", "drawableStartCompat": set_side(t, v, 0, drawable_from(t, m, raw))
+    case "drawableTop", "drawableTopCompat": set_side(t, v, 1, drawable_from(t, m, raw))
+    case "drawableRight", "drawableEnd", "drawableRightCompat", "drawableEndCompat": set_side(t, v, 2, drawable_from(t, m, raw))
+    case "drawableBottom", "drawableBottomCompat": set_side(t, v, 3, drawable_from(t, m, raw))
+    case "drawablePadding": v.side_gap = int(size_from(x))
+    case "drawableTint", "tint", "buttonTint", "progressTint", "indeterminateTint", "thumbTint": v.tint = shades_of(k, m, x)
+    case "background": set_back(t, v, drawable_from(t, m, raw))
+    case "backgroundTint"
+      s = shades_of(k, m, x)
+      if s != null and v.back != null: draw_of(v.back).tint = s
+    case "foreground": v.front = drawable_from(t, m, raw)
+    case "padding"
+      n = int(size_from(x))
+      v.pl = n
+      v.pt = n
+      v.pr = n
+      v.pb = n
+    case "paddingLeft", "paddingStart": v.pl = int(size_from(x))
+    case "paddingTop": v.pt = int(size_from(x))
+    case "paddingRight", "paddingEnd": v.pr = int(size_from(x))
+    case "paddingBottom": v.pb = int(size_from(x))
+    case "paddingHorizontal"
+      v.pl = int(size_from(x))
+      v.pr = v.pl
+    case "paddingVertical"
+      v.pt = int(size_from(x))
+      v.pb = v.pt
+    case "visibility": v.shown = [0, 4, 8][min(x.data, 2)]
+    case "enabled": v.off = x.data == 0
+    case "clickable": v.clicks = x.data != 0
+    case "focusable": v.can_focus = x.data != 0 and v.edit != null
+    case "onClick"
+      v.method = text_from(k, m, x)
+      v.clicks = true
+    case "tag": v.tag = new_string(t.vm, text_from(k, m, x))
+    case "alpha": v.alpha = number_in(x)
+    case "rotation": v.turn = number_in(x)
+    case "scaleX": v.sx = number_in(x)
+    case "scaleY": v.sy = number_in(x)
+    case "translationX": v.tx = size_from(x)
+    case "translationY": v.ty = size_from(x)
+    case "elevation": v.lift = size_from(x)
+    case "minWidth": v.least_w = int(size_from(x))
+    case "minHeight": v.least_h = int(size_from(x))
+    case "maxWidth": v.most_w = int(size_from(x))
+    case "maxHeight": v.most_h = int(size_from(x))
+    case "width": v.least_w = int(size_from(x))
+    case "height": v.least_h = int(size_from(x))
+    case "src", "srcCompat": if raw != null: v.image = drawable_from(t, m, raw)
+    case "scaleType": v.fit = ["MATRIX", "FIT_XY", "FIT_START", "FIT_CENTER", "FIT_END", "CENTER", "CENTER_CROP", "CENTER_INSIDE"][min(max(x.data, 0), 7)]
+    case "adjustViewBounds": v.adjust = x.data != 0
+    case "orientation": v.tall = x.data != 0
+    case "weightSum": v.weights = number_in(x)
+    case "baselineAligned": v.flat = x.data == 0
+    case "showDividers": v.many = x.data
+    case "divider": v.divider = drawable_from(t, m, raw) if raw != null else null
+    case "dividerHeight": v.gap_y = int(size_from(x))
+    case "horizontalSpacing": v.gap_x = int(size_from(x))
+    case "verticalSpacing": v.gap_y = int(size_from(x))
+    case "numColumns": v.columns = x.data if x.data > 0 else -1
+    case "columnWidth": v.rows = int(size_from(x))
+    case "columnCount": v.columns = x.data
+    case "rowCount": v.rows = x.data
+    case "stretchColumns": v.stretch = text_from(k, m, x)
+    case "fillViewport": v.fill = x.data != 0
+    case "max": v.most = x.data
+    case "min": v.low = x.data
+    case "progress"
+      v.value = x.data
+      v.endless = false
+    case "secondaryProgress": v.second = x.data
+    case "indeterminate": v.endless = x.data != 0
+    case "checked": if x.data != 0: v.state = v.state | CHECKED
+    case "button": v.image = drawable_from(t, m, raw)
+    case "textOn", "textOff"
+      if v.words_ == null: v.words_ = ["ҚОСУЛЫ ЕМЕС", "ҚОСУЛЫ"]
+      v.words_[1 if name == "textOn" else 0] = text_from(k, m, x)
+      set_text(t, v, v.words_[1 if v.state & CHECKED != 0 else 0])
+    case "numStars"
+      v.columns = x.data
+      v.most = x.data
+    case "stepSize": v.second = max(int(1.0 / max(number_in(x), 0.01) + 0.5), 1)
+    case "rating": v.value = int(number_in(x) * float(max(v.second, 1)))
+    case "choiceMode": v.many = min(x.data, 2)
+    case "entries"
+      n = new_native(t, "android/widget/ArrayAdapter")
+      q = adapter_of(n)
+      q.items = new_list(t, [new_string(t.vm, s) for s in text_array(g, raw.data)])
+      q.layout = system_number("layout/simple_spinner_item" if v.kind == SPINNER else "layout/simple_list_item_1")
+      q.drop = system_number("layout/simple_spinner_dropdown_item")
+      set_adapter(t, v, n)
+  end
+end
+fn set_side(t JThread, v DView, i, d JObj)
+  if v.sides == null: v.sides = new JObj[4]
+  v.sides[i] = d
+end
+fn set_input(v DView, kind)
+  v.input = kind
+  if v.edit == null: ret
+  if kind & 0x20000 == 0 and kind != 0: v.single = true
+  v.edit.digits = kind & 15 == 2 and kind & 0x3000 == 0
+end
+fn set_adapter(t JThread, v DView, o JObj)
+  if v.adapter != null and v.adapter.x != null: adapter_of(v.adapter).lists = [x for x in adapter_of(v.adapter).lists if x != v.o]
+  v.adapter = o
+  v.first = 0
+  v.offset = 0
+  v.old = new JObj[0]
+  v.kids = new JObj[0]
+  v.places = new i32[0]
+  v.stale = true
+  v.chosen = -1
+  v.told = -1
+  if o != null: push(adapter_of(o).lists, v.o)
+  relay(t)
+end
+fn text_array(g DApp, id) str[]
+  b = bag(g.apk, id)
+  if b == null: ret new str[0]
+  out = new str[0]
+  for x in b.vals
+    s = text_from(g.apk, g.theme, x)
+    push(out, s if s != null else "")
+  end
+  ret out
+end
+
+# --- from XML ---
+struct DAttrs
+  tag Tag
+end
+fn attrs_of(t JThread, x Tag) JObj
+  o = new_native(t, "android/util/AttributeSet$Of")
+  let p ptr = x
+  o.x = p
+  ret o
+end
+fn tag_of(o JObj) Tag
+  if o == null or o.x == null: ret null
+  let x Tag = view(o.x)
+  ret x
+end
+
+fn inflate(t JThread, id, parent JObj, attach bool) JObj
+  g = droid(t)
+  if id >> 24 & 255 == 1: ret system_layout(t, system_name(id), parent)
+  v = resource(g.apk, id)
+  if v == null or v.kind != 3
+    throw_new(t, "android/content/res/Resources$NotFoundException", f"Resource ID #0x{id:x}")
+    ret null
+  end
+  x = g.apk.xml_of(v.text)
+  if x == null: ret null
+  ret inflate_tag(t, x, parent, attach, app_context(t))
+end
+fn app_context(t JThread) JObj
+  g = droid(t)
+  ret g.screens[len(g.screens) - 1].o if len(g.screens) > 0 else g.context
+end
+
+fn inflate_tag(t JThread, x Tag, parent JObj, attach bool, ctx JObj) JObj
+  if x.name == "merge"
+    for q in x.kids: _inflate_into(t, q, parent, ctx)
+    ret parent
+  end
+  o = _new_from_tag(t, x, ctx)
+  if o == null or t.thrown != null: ret null
+  if parent != null: dv(o).params = params_from(t, dv(parent), x)
+  _inflate_kids(t, x, o, ctx)
+  if parent != null and attach
+    add_view(t, parent, o, -1)
+    ret parent
+  end
+  ret o
+end
+fn _inflate_kids(t JThread, x Tag, o JObj, ctx JObj)
+  for q in x.kids
+    if t.thrown != null: ret
+    _inflate_into(t, q, o, ctx)
+  end
+  if o.cls.dex != null and has_own(o, "onFinishInflate()V"): call_named(t, o, "onFinishInflate", "()V", new i64[0])
+end
+fn _inflate_into(t JThread, x Tag, parent JObj, ctx JObj)
+  g = droid(t)
+  if x.name == "requestFocus"
+    g.focus = parent
+    ret
+  end
+  if x.name == "tag" or x.name == "fragment": ret
+  if x.name == "include"
+    v = settled(g.apk, g.theme, attr(x, "layout"))
+    if v == null: ret
+    y = g.apk.xml_of(v.text)
+    if y == null: ret
+    if y.name == "merge"
+      for q in y.kids: _inflate_into(t, q, parent, ctx)
+      ret
+    end
+    o = _new_from_tag(t, y, ctx)
+    if o == null: ret
+    w = dv(o)
+    w.params = params_from(t, dv(parent), x if attr(x, "layout_width") != null else y)
+    if attr(x, "id") != null: w.id = attr(x, "id").data
+    if attr(x, "visibility") != null: set_attr(t, w, "visibility", attr(x, "visibility"))
+    _inflate_kids(t, y, o, ctx)
+    add_view(t, parent, o, -1)
+    ret
+  end
+  o = _new_from_tag(t, x, ctx)
+  if o == null or t.thrown != null: ret
+  p = dv(parent)
+  if parent.cls.dex != null and has_own(parent, "generateLayoutParams(Landroid/util/AttributeSet;)Landroid/view/ViewGroup$LayoutParams;"): dv(o).params = obj_of(call_named(t, parent, "generateLayoutParams", "(Landroid/util/AttributeSet;)Landroid/view/ViewGroup$LayoutParams;", [ref(attrs_of(t, x))]))
+  else: dv(o).params = params_from(t, p, x)
+  _inflate_kids(t, x, o, ctx)
+  add_view(t, parent, o, -1)
+end
+
+fn _new_from_tag(t JThread, x Tag, ctx JObj) JObj
+  g = droid(t)
+  name = x.name
+  if name == "view": name = attr_text(x, "class")
+  if find(name, ".") < 0: name = ("android.view." if name == "View" or name == "ViewStub" or name == "SurfaceView" or name == "TextureView" else "android.webkit." if name == "WebView" else "android.widget.") + name
+  cls = "L" + replace(name, ".", "/") + ";"
+  if t.vm.defs.get(cls, -1) < 0 and natives.get(cls[1:len(cls) - 1], null) == null
+    log("android: no view " + name)
+    cls = "Landroid/widget/FrameLayout;"
+  end
+  o = make(t, cls, "(Landroid/content/Context;Landroid/util/AttributeSet;)V", [ref(ctx), ref(attrs_of(t, x))])
+  if t.thrown != null: ret null
+  ret o
+end
+
+fn apply_tag(t JThread, v DView, x Tag)
+  s = attr(x, "style")
+  if s != null
+    g = droid(t)
+    if s.kind == 2
+      n = attr_name(g.apk, s.data)
+      if v.kind == PROGRESS and find(n, "Horizontal") >= 0
+        v.flat = true
+        v.endless = false
+      end
+      if find(n, "orderless") >= 0 or find(n, "buttonBar") >= 0: v.back = null
+      s = theme_value(g.apk, g.theme, s.data)
+    end
+    if s != null: apply_style(t, v, s.data, 0)
+  end
+  a = attr(x, "orientation")                     # these first: others rely on them
+  if a != null: set_attr(t, v, "orientation", a)
+  for i, n in x.names: if n != "text": set_attr(t, v, n, x.vals[i])
+  a = attr(x, "text")
+  if a != null: set_attr(t, v, "text", a)
+end
+
+fn params_from(t JThread, parent DView, x Tag) JObj
+  o = new_params(t, parent, WRAP, WRAP)
+  g = droid(t)
+  s = attr(x, "style")
+  if s != null and s.kind == 1 and s.data >> 24 & 255 != 1: _params_style(t, o, parent, s.data, 0)
+  for i, n in x.names: if starts(n, "layout_"): _param(t, o, parent, n[7:], x.vals[i])
+  ret o
+end
+fn _params_style(t JThread, o JObj, parent DView, id, deep)
+  k = droid(t).apk
+  b = bag(k, id) if id >> 24 & 255 != 1 and id != 0 and deep < 20 else null
+  if b == null: ret
+  _params_style(t, o, parent, b.parent, deep + 1)
+  for i, a in b.names
+    n = attr_name(k, a)
+    if starts(n, "layout_"): _param(t, o, parent, n[7:], b.vals[i])
+  end
+end
+fn _param(t JThread, o JObj, parent DView, name str, raw RVal)
+  g = droid(t)
+  v = settled(g.apk, g.theme, raw)
+  if v == null: ret
+  switch name
+    case "width", "height": put_slot(o.f, 0 if name == "width" else 1, v.data if v.kind >= 16 else int(size_from(v) + 0.5))
+    case "margin": for i in 4: put_slot(o.f, 2 + i, int(size_from(v)))
+    case "marginLeft", "marginStart": put_slot(o.f, 2, int(size_from(v)))
+    case "marginTop": put_slot(o.f, 3, int(size_from(v)))
+    case "marginRight", "marginEnd": put_slot(o.f, 4, int(size_from(v)))
+    case "marginBottom": put_slot(o.f, 5, int(size_from(v)))
+    case "marginHorizontal"
+      put_slot(o.f, 2, int(size_from(v)))
+      put_slot(o.f, 4, int(size_from(v)))
+    case "marginVertical"
+      put_slot(o.f, 3, int(size_from(v)))
+      put_slot(o.f, 5, int(size_from(v)))
+    case "weight": put_field(o, "weight", float_bits(number_in(v)))
+    case "gravity": put_field(o, "gravity", v.data)
+    case "span": put_field(o, "span", v.data)
+    case "column"
+      if parent != null and parent.kind == GRID: _grid_part(t, o, "columnSpec", 0, v.data)
+      else: put_field(o, "column", v.data + 1)
+    case "row": _grid_part(t, o, "rowSpec", 0, v.data)
+    case "columnSpan": _grid_part(t, o, "columnSpec", 1, v.data)
+    case "rowSpan": _grid_part(t, o, "rowSpec", 1, v.data)
+    case "columnWeight": _grid_part(t, o, "columnSpec", 2, float_bits(number_in(v)))
+    case "rowWeight": _grid_part(t, o, "rowSpec", 2, float_bits(number_in(v)))
+    else
+      names = ["toLeftOf", "toRightOf", "above", "below", "alignBaseline", "alignLeft", "alignTop", "alignRight", "alignBottom", "alignParentLeft", "alignParentTop", "alignParentRight", "alignParentBottom", "centerInParent", "centerHorizontal", "centerVertical", "toStartOf", "toEndOf", "alignStart", "alignEnd", "alignParentStart", "alignParentEnd"]
+      for i, n in names: if n == name and parent != null and parent.kind == RELATIVE: rules_of(o)[i] = raw.data if raw.kind == 1 else v.data
+  end
+end
+fn _grid_part(t JThread, o JObj, name str, i, v i64)
+  s = obj_of(field(o, name))
+  if s == null
+    s = new_native(t, "android/widget/GridLayout$Spec")
+    put_slot(s.f, 0, -1)
+    put_slot(s.f, 1, 1)
+    put_field(o, name, ref(s))
+  end
+  put_slot(s.f, i, v)
+end
+
+# The layouts that every phone brings along.
+fn system_layout(t JThread, name str, parent JObj) JObj
+  g = droid(t)
+  kind = "TextView"
+  if find(name, "checked") >= 0 or find(name, "choice") >= 0: kind = "CheckedTextView"
+  if find(name, "list_item_2") >= 0 or name == "layout/two_line_list_item"
+    o = new_view(t, "LinearLayout")
+    v = dv(o)
+    v.tall = true
+    v.pl = 16
+    v.pr = 16
+    v.pt = 10
+    v.pb = 10
+    v.params = new_params(t, null, MATCH, WRAP)
+    for i in 2
+      q = new_view(t, "TextView")
+      k = dv(q)
+      k.id = 0x01020014 + i
+      k.size = 16.0 if i == 0 else 14.0
+      if i == 0: k.shades = shades_of(g.apk, g.theme, RVal(2, 0x01010036, null))
+      add_view(t, o, q, -1)
+    end
+    ret o
+  end
+  o = new_view(t, kind)
+  v = dv(o)
+  v.id = 0x01020014
+  v.size = 16.0
+  v.shades = shades_of(g.apk, g.theme, RVal(2, 0x01010036, null))
+  v.gravity = 0x800013
+  v.pl = 16
+  v.pr = 16
+  v.least_h = 48
+  if find(name, "spinner_item") >= 0
+    v.pl = 8
+    v.pr = 8
+    v.least_h = 40
+  end
+  v.params = new_params(t, null, MATCH, WRAP)
+  if kind == "CheckedTextView"
+    v.kind = CHECK if find(name, "single") < 0 else RADIO
+    v.clicks = false
+  end
+  ret o
+end
+
+fn new_view(t JThread, name str) JObj            # by the system itself
+  o = new_native(t, "android/widget/" + name if name != "View" else "android/view/View")
+  dv(o).context = app_context(t)
+  ret o
+end
+
+# --- the tree ---
+fn add_view(t JThread, parent JObj, o JObj, at)
+  p = dv(parent)
+  v = dv(o)
+  if v.up != null and v.up != parent
+    throw_new(t, "java/lang/IllegalStateException", "The specified child already has a parent. You must call removeView() on the child's parent first.")
+    ret
+  end
+  if v.params == null: v.params = new_params(t, p, MATCH if p.kind == FRAME or p.kind == LINEAR and p.tall or p.kind == TABLE or p.kind == SCROLL else WRAP, WRAP if p.kind != FRAME else MATCH)
+  else: v.params = fit_params(t, p, v.params)
+  if at < 0 or at >= len(p.kids): push(p.kids, o)
+  else: p.kids = p.kids[:at] + [o] + p.kids[at:]
+  v.up = parent
+  if is_attached(t, parent): attached(t, o, true)
+  if v.kind == RADIO and v.state & CHECKED != 0 and is_named(parent, "android/widget/RadioGroup"): p.chosen = v.id
+  relay(t)
+end
+fn fit_params(t JThread, p DView, x JObj) JObj   # those of another layout become the right ones
+  name = _params_name(p)
+  if is_named(x, name) or p.kind == GROUP or p.kind == LIST: ret x
+  o = new_params(t, p, int_at(x.f, 0), int_at(x.f, 1))
+  if x.cls.count >= 6 and o.cls.count >= 6: for i in 2..6: put_slot(o.f, i, slot(x.f, i))
+  ret o
+end
+fn remove_view(t JThread, parent JObj, o JObj)
+  p = dv(parent)
+  p.kids = [x for x in p.kids if x != o]
+  v = dv(o)
+  if v.up == parent: v.up = null
+  if is_attached(t, parent): attached(t, o, false)
+  if droid(t).focus != null and is_inside(droid(t).focus, o): droid(t).focus = null
+  relay(t)
+end
+fn is_inside(o_ JObj, top_ JObj) bool
+  let o JObj = o_
+  while o != null
+    if o == top_: ret true
+    o = dv(o).up
+  end
+  ret false
+end
+fn root_of(o JObj) JObj
+  x = o
+  while dv(x).up != null: x = dv(x).up
+  ret x
+end
+fn is_attached(t JThread, o JObj) bool
+  g = droid(t)
+  r = root_of(o)
+  for s in g.screens: if s.root == r: ret true
+  for l in g.layers: if l.root == r: ret true
+  ret false
+end
+fn attached(t JThread, o JObj, on bool)          # everything below hears that it is shown now
+  name = "onAttachedToWindow" if on else "onDetachedFromWindow"
+  if o.cls.dex != null and has_own(o, name + "()V"): call_named(t, o, name, "()V", new i64[0])
+  v = dv(o)
+  if v.kind == SURFACE and not on and v.image != null: surface_gone(t, v)
+  f = v.hear.get("AttachState", null)
+  if f != null: call_named(t, f, "onViewAttachedToWindow" if on else "onViewDetachedFromWindow", "(Landroid/view/View;)V", [ref(o)])
+  for q in v.kids: attached(t, q, on)
+end
+fn find_view(o JObj, id) JObj
+  if o == null: ret null
+  v = dv(o)
+  if v.id == id: ret o
+  for q in v.kids
+    x = find_view(q, id)
+    if x != null: ret x
+  end
+  ret null
+end
+fn find_tagged(t JThread, o JObj, tag JObj) JObj
+  v = dv(o)
+  if v.tag != null and same(t, v.tag, tag): ret o
+  for q in v.kids
+    x = find_tagged(t, q, tag)
+    if x != null: ret x
+  end
+  ret null
+end
+fn place_on_screen(o_ JObj) i32[]
+  x = 0
+  y = 0
+  let o JObj = o_
+  while o != null
+    v = dv(o)
+    x += v.x + int(v.tx)
+    y += v.y + int(v.ty)
+    if v.up != null
+      x -= dv(v.up).scroll_x
+      y -= dv(v.up).scroll_y
+    end
+    o = v.up
+  end
+  ret [x, y]
+end
+
+# --- touching ---
+fn touch_of(o JObj) DTouch
+  let e DTouch = view(o.x)
+  ret e
+end
+
+fn touch_view(t JThread, o JObj, e DTouch) bool
+  if t.thrown != null: ret false
+  if o.cls.dex != null and has_own(o, "dispatchTouchEvent(Landroid/view/MotionEvent;)Z"): ret call_named(t, o, "dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z", [ref(e.o)]) & 1 != 0
+  ret touch_native(t, o, e)
+end
+fn _pass_touch(t JThread, v DView, q JObj, e DTouch) bool
+  k = dv(q)
+  dx = float(v.scroll_x - k.x) - k.tx
+  dy = float(v.scroll_y - k.y) - k.ty
+  e.x += dx
+  e.y += dy
+  let r bool = touch_view(t, q, e)
+  e.x -= dx
+  e.y -= dy
+  ret r
+end
+fn _hit(v DView, q JObj, e DTouch) bool
+  k = dv(q)
+  if k.shown != 0: ret false
+  x = e.x + float(v.scroll_x - k.x) - k.tx
+  y = e.y + float(v.scroll_y - k.y) - k.ty
+  if k.sx != 1.0 or k.sy != 1.0
+    x = (x - float(k.w) / 2.0) / max(k.sx, 0.01) + float(k.w) / 2.0
+    y = (y - float(k.h) / 2.0) / max(k.sy, 0.01) + float(k.h) / 2.0
+  end
+  ret x >= 0.0 and y >= 0.0 and x < float(k.w) and y < float(k.h)
+end
+fn touch_native(t JThread, o JObj, e DTouch) bool
+  v = dv(o)
+  if len(v.kids) == 0 or v.kind == SPINNER: ret _touch_self(t, v, e)
+  if e.action == 0
+    v.target = null
+    v.taken = false
+    v.free = false
+  end
+  stop = false
+  if (e.action == 0 or v.target != null) and not v.free
+    if o.cls.dex != null and has_own(o, "onInterceptTouchEvent(Landroid/view/MotionEvent;)Z"): stop = call_named(t, o, "onInterceptTouchEvent", "(Landroid/view/MotionEvent;)Z", [ref(e.o)]) & 1 != 0
+    else: stop = _takes_over(v, e)
+  end
+  if e.action == 0 and not stop
+    for i in len(v.kids)
+      q = v.kids[len(v.kids) - 1 - i]
+      if not _hit(v, q, e): continue
+      if _pass_touch(t, v, q, e)
+        v.target = q
+        ret true
+      end
+    end
+  end
+  if v.target == null: ret _touch_self(t, v, e)
+  if stop
+    keep = e.action
+    e.action = 3
+    _pass_touch(t, v, v.target, e)
+    e.action = keep
+    v.target = null
+    _touch_self(t, v, e)
+    ret true
+  end
+  q = v.target
+  if e.action == 1 or e.action == 3: v.target = null
+  ret _pass_touch(t, v, q, e)
+end
+fn _takes_over(v DView, e DTouch) bool           # a finger that slides is for the list, not for what lies in it
+  if v.kind != SCROLL and v.kind != SIDEWAYS and v.kind != LIST: ret false
+  if e.action == 0
+    v.down_x = int(e.x)
+    v.down_y = int(e.y)
+    v.last_x = v.down_x
+    v.last_y = v.down_y
+    v.dragging = false
+    v.speed = 0.0
+    if v.flow != null: v.flow.over = true
+    ret false
+  end
+  if e.action != 2: ret false
+  d = int(e.x) - v.down_x if v.kind == SIDEWAYS else int(e.y) - v.down_y
+  other = int(e.y) - v.down_y if v.kind == SIDEWAYS else int(e.x) - v.down_x
+  if abs(d) > 8 and abs(d) > abs(other)
+    if v.kind != LIST and _scroll_room(v) == 0: ret false
+    v.dragging = true
+    v.last_x = int(e.x)
+    v.last_y = int(e.y)
+    ret true
+  end
+  ret false
+end
+
+fn _touch_self(t JThread, v DView, e DTouch) bool
+  o = v.o
+  f = v.hear.get("Touch", null)
+  if f != null and not v.off
+    if call_named(t, f, "onTouch", "(Landroid/view/View;Landroid/view/MotionEvent;)Z", [ref(o), ref(e.o)]) & 1 != 0: ret true
+  end
+  if o.cls.dex != null and has_own(o, "onTouchEvent(Landroid/view/MotionEvent;)Z"): ret call_named(t, o, "onTouchEvent", "(Landroid/view/MotionEvent;)Z", [ref(e.o)]) & 1 != 0
+  ret touch_own(t, v, e)
+end
+
+fn _row_at(v DView, x, y) i32                    # which of the kids of a list
+  for i, q in v.kids
+    k = dv(q)
+    if x >= k.x and x < k.x + k.w and y >= k.y and y < k.y + k.h: ret i
+  end
+  ret -1
+end
+
+fn touch_own(t JThread, v DView, e DTouch) bool  # what the view does with it by itself
+  g = droid(t)
+  x = int(e.x)
+  y = int(e.y)
+  switch v.kind
+    case SCROLL, SIDEWAYS, LIST
+      if e.action == 0
+        _takes_over(v, e)
+        if v.kind == LIST
+          i = _row_at(v, x, y)
+          v.hot = v.places[i] if i >= 0 and (v.hear.get("ItemClick", null) != null or v.many > 0 or v.act != null) else -1
+          v.last_ms = 0
+          start_hold(t, v.o)
+        end
+        dirty(t)
+        ret v.kind == LIST or _scroll_room(v) > 0
+      end
+      if e.action == 2
+        if not v.dragging and _takes_over(v, e): v.hot = -1
+        if v.dragging
+          stop_hold(t)
+          d = v.last_x - x if v.kind == SIDEWAYS else v.last_y - y
+          let now i64 = clock_ms()
+          v.speed = v.speed * 0.6 + float(d) / float(max(int(now - v.last_ms), 1)) * 0.4 if now - v.last_ms < 200 else 0.0
+          v.last_ms = now
+          v.last_x = x
+          v.last_y = y
+          scroll_view(t, v, d)
+        end
+        ret true
+      end
+      hot = v.hot
+      v.hot = -1
+      stop_hold(t)
+      dirty(t)
+      if e.action == 1 and v.dragging and abs(v.speed) > 0.2 and clock_ms() - v.last_ms < 80: start_flow(t, v)
+      elif e.action == 1 and not v.dragging and v.kind == LIST and hot >= 0
+        i = _row_at(v, x, y)
+        if i >= 0 and v.places[i] == hot: click_row(t, v, i)
+      end
+      v.dragging = false
+      ret true
+    case SEEK, RATING
+      if v.off: ret true
+      if e.action == 0
+        v.state = v.state | PRESSED
+        stop_parents(v)
+        f = v.hear.get("SeekBarChange", null)
+        if f != null: call_named(t, f, "onStartTrackingTouch", "(Landroid/widget/SeekBar;)V", [ref(v.o)])
+      end
+      if v.kind == SEEK: set_value_of(t, v, v.low + int(float(x - v.pl) * float(v.most - v.low) / float(max(v.w - v.pl - v.pr, 1)) + 0.5), true)
+      else: set_value_of(t, v, max((x - v.pl) * max(v.second, 1) / 40 + 1, 1), true)
+      if e.action == 1 or e.action == 3
+        v.state = v.state & ~PRESSED
+        f = v.hear.get("SeekBarChange", null)
+        if f != null: call_named(t, f, "onStopTrackingTouch", "(Landroid/widget/SeekBar;)V", [ref(v.o)])
+      end
+      dirty(t)
+      ret true
+    case PICKER
+      if e.action == 0
+        v.down_y = y
+        v.last_y = y
+        v.dragging = false
+        stop_parents(v)
+      elif e.action == 2
+        v.more += float(v.last_y - y)
+        if abs(y - v.down_y) > 5: v.dragging = true
+        v.last_y = y
+        while v.more > 20.0
+          _step(t, v, 1)
+          v.more -= 40.0
+        end
+        while v.more < -20.0
+          _step(t, v, -1)
+          v.more += 40.0
+        end
+      else
+        v.more = 0.0
+        if not v.dragging and e.action == 1
+          if y < v.h / 3: _step(t, v, -1)
+          elif y > v.h * 2 / 3: _step(t, v, 1)
+        end
+      end
+      dirty(t)
+      ret true
+    case EDIT
+      if v.off: ret true
+      ed = v.edit
+      f = text_font(v)
+      top_ = text_top(v, 1 if v.single else max(min(len(ed.lines), max((v.h - v.pt - v.pb) / text_high(f), 1)), 1))
+      ex = x - v.pl - _side_size(t, v, 0) - v.lines_wide_shift(ed, f, v.w - v.pl - v.pr)
+      if e.action == 0
+        ed.font = f
+        focus_view(t, v.o)
+        press(ed, ex, y - top_)
+        v.down_x = x
+        v.down_y = y
+        start_hold(t, v.o)
+      elif e.action == 2 and abs(x - v.down_x) + abs(y - v.down_y) > 5
+        pull(ed, ex, y - top_)
+        stop_hold(t)
+      elif e.action == 1 and v.hear.get("Click", null) != null: click_view(t, v.o)
+      dirty(t)
+      ret true
+  end
+  if not v.clicks: ret false
+  if v.off: ret true
+  if e.action == 0
+    v.state = v.state | PRESSED
+    start_hold(t, v.o)
+    dirty(t)
+  elif e.action == 2
+    if x < -8 or y < -8 or x > v.w + 8 or y > v.h + 8
+      v.state = v.state & ~PRESSED
+      stop_hold(t)
+      dirty(t)
+    end
+  else
+    on = v.state & PRESSED != 0
+    v.state = v.state & ~PRESSED
+    stop_hold(t)
+    dirty(t)
+    if on and e.action == 1: click_view(t, v.o)
+  end
+  ret true
+end
+fn _step(t JThread, v DView, d)
+  n = v.value + d
+  if v.adjust or v.most - v.low > 2 and v.free
+    if n > v.most: n = v.low
+    if n < v.low: n = v.most
+  end
+  set_value_of(t, v, n, true)
+end
+fn stop_parents(v DView)                         # they must not take the finger away
+  let up JObj = v.up
+  while up != null
+    dv(up).free = true
+    up = dv(up).up
+  end
+end
+
+fn scroll_view(t JThread, v DView, d)
+  v.last_ms = clock_ms()
+  if v.kind == LIST: scroll_list(t, v, d)
+  elif v.kind == SIDEWAYS: scroll_to(t, v, v.scroll_x + d, v.scroll_y)
+  elif v.kind == WEB: v.offset = max(v.offset + d, 0)
+  else: scroll_to(t, v, v.scroll_x, v.scroll_y + d)
+  dirty(t)
+end
+fn scroll_to(t JThread, v DView, x_, y_)
+  x = x_
+  y = y_
+  if v.kind == SCROLL: y = min(max(y, 0), _scroll_room(v))
+  if v.kind == SIDEWAYS: x = min(max(x, 0), _scroll_room(v))
+  if x == v.scroll_x and y == v.scroll_y: ret
+  old_x = v.scroll_x
+  old_y = v.scroll_y
+  v.scroll_x = x
+  v.scroll_y = y
+  if v.o.cls.dex != null and has_own(v.o, "onScrollChanged(IIII)V"): call_named(t, v.o, "onScrollChanged", "(IIII)V", [i64(x), i64(y), i64(old_x), i64(old_y)])
+  f = v.hear.get("ScrollChange", null)
+  if f != null: call_named(t, f, "onScrollChange", "(Landroid/view/View;IIII)V", [ref(v.o), i64(x), i64(y), i64(old_x), i64(old_y)])
+  dirty(t)
+end
+fn wheel_view(t JThread, o JObj, x, y, d) bool   # the nearest view there that can be scrolled
+  v = dv(o)
+  for i in len(v.kids)
+    q = v.kids[len(v.kids) - 1 - i]
+    k = dv(q)
+    if k.shown != 0: continue
+    kx = x + v.scroll_x - k.x
+    ky = y + v.scroll_y - k.y
+    if kx >= 0 and ky >= 0 and kx < k.w and ky < k.h: if wheel_view(t, q, kx, ky, d): ret true
+  end
+  if v.kind == SCROLL and _scroll_room(v) > 0 or v.kind == LIST or v.kind == WEB
+    scroll_view(t, v, d * 40)
+    ret true
+  end
+  if v.kind == SIDEWAYS and _scroll_room(v) > 0
+    scroll_view(t, v, d * 40)
+    ret true
+  end
+  if v.kind == PICKER
+    _step(t, v, 1 if d > 0 else -1)
+    ret true
+  end
+  if v.edit != null and not v.single
+    v.edit.turn(d)
+    dirty(t)
+    ret true
+  end
+  ret false
+end
+
+fn click_view(t JThread, o JObj)
+  if o.cls.dex != null and has_own(o, "performClick()Z"): call_named(t, o, "performClick", "()Z", new i64[0])
+  else: click_native(t, dv(o))
+end
+fn click_native(t JThread, v DView) bool
+  g = droid(t)
+  o = v.o
+  if v.kind == CHECK or v.kind == SWITCH or is_named(o, "android/widget/ToggleButton"): set_checked(t, v, v.state & CHECKED == 0)
+  elif v.kind == RADIO: set_checked(t, v, true)
+  if v.act != null and v.hear.get("Click", null) == null
+    f = v.act
+    f(g, o)
+    ret true
+  end
+  l = v.hear.get("Click", null)
+  if l != null
+    call_named(t, l, "onClick", "(Landroid/view/View;)V", [ref(o)])
+    ret true
+  end
+  if v.method != ""
+    call_named(t, app_context(t), v.method, "(Landroid/view/View;)V", [ref(o)])
+    ret true
+  end
+  if v.kind == SPINNER: open_spinner(t, v)
+  ret false
+end
+fn click_row(t JThread, v DView, i)
+  p = v.places[i]
+  k = p - len(v.heads)
+  n = adapter_count(t, v.adapter)
+  if v.many > 0 and k >= 0 and k < n
+    if v.marks == null: v.marks = new Map<i32, bool>
+    if v.many == 1
+      v.marks = new Map<i32, bool>
+      v.marks.set(k, true)
+    else: v.marks.set(k, not v.marks.get(k, false))
+    v.chosen = k
+    v.stale = true
+    relay(t)
+  end
+  if v.act != null
+    v.chosen = k
+    f = v.act
+    f(droid(t), v.o)
+    ret
+  end
+  id = call_named(t, v.adapter, "getItemId", "(I)J", [i64(k)]) if k >= 0 and k < n else -1
+  l = v.hear.get("ItemClick", null)
+  if l != null: call_named(t, l, "onItemClick", "(Landroid/widget/AdapterView;Landroid/view/View;IJ)V", [ref(v.o), ref(v.kids[i]), i64(p), id])
+end
+fn hold_view(t JThread, o JObj) bool             # the finger stayed on it
+  v = dv(o)
+  if v.kind == LIST
+    l = v.hear.get("ItemLongClick", null)
+    for i, p in v.places
+      if p == v.hot and l != null
+        k = p - len(v.heads)
+        id = call_named(t, v.adapter, "getItemId", "(I)J", [i64(k)])
+        v.hot = -1
+        call_named(t, l, "onItemLongClick", "(Landroid/widget/AdapterView;Landroid/view/View;IJ)Z", [ref(o), ref(v.kids[i]), i64(p), id])
+        ret true
+      end
+    end
+    ret _context_menu(t, v, v.hot)
+  end
+  l = v.hear.get("LongClick", null)
+  if l != null
+    if call_named(t, l, "onLongClick", "(Landroid/view/View;)Z", [ref(o)]) & 1 != 0
+      v.state = v.state & ~PRESSED
+      dirty(t)
+      ret true
+    end
+  end
+  if v.edit != null
+    choose_word(v.edit)
+    dirty(t)
+  end
+  ret _context_menu(t, v, -1)
+end
+fn _context_menu(t JThread, v DView, row) bool
+  if v.tags.get(-7, null) == null and v.hear.get("CreateContextMenu", null) == null: ret false
+  ret open_context_menu(t, v, row)
+end
+
+fn focus_view(t JThread, o JObj)
+  g = droid(t)
+  if g.focus == o: ret
+  old = g.focus
+  g.focus = o
+  g.caret = true
+  if old != null: _tell_focus(t, old, false)
+  if o != null: _tell_focus(t, o, true)
+  dirty(t)
+end
+fn _tell_focus(t JThread, o JObj, on bool)
+  v = dv(o)
+  v.state = v.state | FOCUSED if on else v.state & ~FOCUSED
+  if not on and v.edit != null
+    v.edit.line2 = v.edit.line
+    v.edit.at2 = v.edit.at
+  end
+  f = v.hear.get("FocusChange", null)
+  if f != null: call_named(t, f, "onFocusChange", "(Landroid/view/View;Z)V", [ref(o), yes(on)])
+end
+fn next_field(o JObj, all JObj[])                # all input fields in their order
+  v = dv(o)
+  if v.shown != 0: ret
+  if v.edit != null and not v.off: push(all, o)
+  for q in v.kids: next_field(q, all)
+end
+
+fn key_into(t JThread, v DView, k Key) bool      # an input field gets a key
+  e = v.edit
+  if k.code == 13 and k.down and v.single
+    f = v.hear.get("EditorAction", null)
+    if f != null: call_named(t, f, "onEditorAction", "(Landroid/widget/TextView;ILandroid/view/KeyEvent;)Z", [ref(v.o), 6, 0])
+    ret true
+  end
+  old = value(e)
+  e.font = text_font(v)
+  if e.most > 0 and k.letter >= 32 and not has_choice(e) and len(letters(old)) >= e.most: ret true
+  if v.input & 15 == 2 and v.input & 0x3000 != 0 and k.letter >= 32
+    if not (k.letter >= '0' and k.letter <= '9' or k.letter == '.' and v.input & 0x2000 != 0 and find(old, ".") < 0 or k.letter == '-' and v.input & 0x1000 != 0 and e.at == 0): ret true
+  end
+  if key(e, k): text_changed(t, v, old)
+  dirty(t)
+  ret k.letter >= 32 or k.code == 8 or k.code == 46 or k.code >= 35 and k.code <= 40
+end
+
+# --- the methods of a View ---
+fn _view(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  name = t.name
+  short = t.m.short
+  n = len(short)
+  g = droid(t)
+  if t.m.flags & 8 != 0
+    switch name
+      case "inflate": ret ref(inflate(t, int_at(a, 1), obj_at(a, 2), slot(a, 2) != 0))
+      case "generateViewId"
+        g.notes += 1
+        ret 0x00F00000 + g.notes
+      case "resolveSize", "getDefaultSize", "resolveSizeAndState"
+        if name == "getDefaultSize": ret int_at(a, 0) if spec_mode(int_at(a, 1)) == 0 else spec_size(int_at(a, 1))
+        ret fitted(int_at(a, 0), int_at(a, 1))
+      case "combineMeasuredStates": ret 0
+    end
+    ret miss(t)
+  end
+  v = dv(o)
+  x = obj_at(a, 1) if n > 0 and short[0] == 'L' else null
+  if starts(name, "setOn") and ends(name, "Listener")
+    v.hear.set(name[5:len(name) - 8], x)
+    if name == "setOnClickListener" or name == "setOnLongClickListener": v.clicks = true
+    ret 0
+  end
+  switch name
+    case "<init>"
+      v.context = x
+      if v.edit != null and v.params == null: v.edit.font = NORMAL
+      if n >= 2 and short[1] == 'L' and slot(a, 2) != 0
+        q = tag_of(obj_at(a, 2))
+        if q != null: apply_tag(t, v, q)
+      end
+      if n >= 3 and v.kind == PROGRESS and int_at(a, 3) == 0x01010078
+        v.flat = true
+        v.endless = false
+      end
+      if n >= 3 and int_at(a, 3) == 0x0101032B: v.back = null
+    case "getContext": ret ref(v.context if v.context != null else g.context)
+    case "getResources": ret ref(resources(t))
+    case "invalidate", "postInvalidate", "postInvalidateOnAnimation", "invalidateDrawable", "invalidateOutline", "refreshDrawableState": dirty(t)
+    case "postInvalidateDelayed": post_act(g, slot(a, 1), _just_draw, o)
+    case "requestLayout", "forceLayout": relay(t)
+    case "getWidth": ret v.w
+    case "getHeight": ret v.h
+    case "getMeasuredWidth", "getMeasuredWidthAndState": ret v.mw
+    case "getMeasuredHeight", "getMeasuredHeightAndState": ret v.mh
+    case "getLeft": ret v.x
+    case "getTop": ret v.y
+    case "getRight": ret v.x + v.w
+    case "getBottom": ret v.y + v.h
+    case "getX": ret give_real(float(v.x) + v.tx)
+    case "getY": ret give_real(float(v.y) + v.ty)
+    case "setX"
+      v.tx = float_at(a, 1) - float(v.x)
+      dirty(t)
+    case "setY"
+      v.ty = float_at(a, 1) - float(v.y)
+      dirty(t)
+    case "setLeft", "setTop", "setRight", "setBottom"
+      k = int_at(a, 1)
+      if name == "setLeft": place(t, o, k, v.y, v.x + v.w - k, v.h)
+      elif name == "setTop": place(t, o, v.x, k, v.w, v.y + v.h - k)
+      elif name == "setRight": place(t, o, v.x, v.y, k - v.x, v.h)
+      else: place(t, o, v.x, v.y, v.w, k - v.y)
+    case "offsetLeftAndRight"
+      v.x += int_at(a, 1)
+      dirty(t)
+    case "offsetTopAndBottom"
+      v.y += int_at(a, 1)
+      dirty(t)
+    case "measure": measure(t, o, int_at(a, 1), int_at(a, 2))
+    case "layout": place(t, o, int_at(a, 1), int_at(a, 2), int_at(a, 3) - int_at(a, 1), int_at(a, 4) - int_at(a, 2))
+    case "onMeasure": measure_native(t, o, v, int_at(a, 1), int_at(a, 2))
+    case "setMeasuredDimension"
+      v.mw = spec_size(int_at(a, 1))
+      v.mh = spec_size(int_at(a, 2))
+    case "onLayout": place_native(t, v)
+    case "draw": draw_native(t, board_of(x), v)
+    case "onDraw": draw_content(t, board_of(x), v)
+    case "dispatchDraw": draw_kids(t, board_of(x), v)
+    case "drawChild"
+      draw_view(t, board_of(x), obj_at(a, 2))
+      ret 1
+    case "onSizeChanged", "onAttachedToWindow", "onDetachedFromWindow", "onFinishInflate", "onScrollChanged", "onFocusChanged", "onWindowFocusChanged", "drawableStateChanged", "onVisibilityChanged", "onRestoreInstanceState", "onConfigurationChanged", "onRtlPropertiesChanged", "onDrawForeground", "onInitializeAccessibilityNodeInfo", "onWindowVisibilityChanged", "computeScroll": ret 0
+    case "onSaveInstanceState": ret 0
+    case "onTouchEvent": ret yes(touch_own(t, v, touch_of(x)))
+    case "dispatchTouchEvent": ret yes(touch_native(t, o, touch_of(x)))
+    case "onInterceptTouchEvent": ret yes(_takes_over(v, touch_of(x)))
+    case "requestDisallowInterceptTouchEvent"
+      v.free = int_at(a, 1) != 0
+      if v.free: stop_parents(v)
+    case "onKeyDown", "onKeyUp", "dispatchKeyEvent", "onHoverEvent", "onGenericMotionEvent", "onTrackballEvent", "onCheckIsTextEditor", "dispatchKeyEventPreIme", "onKeyPreIme": ret 0
+    case "performClick", "callOnClick": ret yes(click_native(t, v))
+    case "performLongClick": ret yes(hold_view(t, o))
+    case "performHapticFeedback", "playSoundEffect", "sendAccessibilityEvent", "announceForAccessibility", "setSoundEffectsEnabled", "setHapticFeedbackEnabled", "setImportantForAccessibility", "setAccessibilityDelegate", "setFitsSystemWindows", "setLayoutDirection", "setTextDirection", "setTextAlignment", "setScrollBarStyle", "setVerticalScrollBarEnabled", "setHorizontalScrollBarEnabled", "setScrollbarFadingEnabled", "setOverScrollMode", "setDrawingCacheEnabled", "destroyDrawingCache", "setClipToOutline", "setOutlineProvider", "setClipChildren", "setClipToPadding", "setClipBounds", "setStateListAnimator", "setLayoutTransition", "setSaveEnabled", "setFilterTouchesWhenObscured", "setNestedScrollingEnabled", "setCameraDistance", "setNextFocusDownId", "setLabelFor", "requestApplyInsets", "setKeepScreenOn", "setMotionEventSplittingEnabled", "setDescendantFocusability", "setAddStatesFromChildren", "setTransitionName", "setHovered", "setDefaultFocusHighlightEnabled", "setAutofillHints", "setTooltipText", "setSmoothScrollingEnabled", "setBackgroundTintMode", "setRotationX", "setRotationY", "setWillNotCacheDrawing": ret 0
+    case "setWillNotDraw", "setLayerType": ret 0
+    case "getLayerType", "getWindowVisibility", "getSystemUiVisibility", "getLayoutDirection", "getOverScrollMode": ret 0
+    case "setSystemUiVisibility": ret 0
+    case "isHardwareAccelerated", "isInEditMode", "isLayoutRequested", "isDirty": ret 0
+    case "isAttachedToWindow", "isShown": ret yes(is_attached(t, o) and v.shown == 0)
+    case "isLaidOut": ret yes(v.w > 0)
+    case "getId": ret v.id if v.id != 0 else -1
+    case "setId": v.id = int_at(a, 1)
+    case "getTag": ret ref(v.tag) if n == 0 else ref(v.tags.get(int_at(a, 1), null))
+    case "setTag"
+      if n == 1: v.tag = x
+      else: v.tags.set(int_at(a, 1), obj_at(a, 2))
+    case "getParent": ret ref(v.up)
+    case "getRootView": ret ref(root_of(o))
+    case "findViewById", "requireViewById": ret ref(find_view(o, int_at(a, 1)))
+    case "findViewWithTag": ret ref(find_tagged(t, o, x))
+    case "getLayoutParams": ret ref(v.params)
+    case "setLayoutParams"
+      v.params = fit_params(t, dv(v.up), x) if v.up != null else x
+      relay(t)
+    case "generateLayoutParams": ret ref(params_from(t, v, tag_of(x))) if x != null and x.cls.name == "Landroid/util/AttributeSet$Of;" else ref(fit_params(t, v, x))
+    case "generateDefaultLayoutParams": ret ref(new_params(t, v, WRAP, WRAP))
+    case "checkLayoutParams": ret yes(x != null)
+    case "getVisibility": ret v.shown
+    case "setVisibility"
+      if v.shown != int_at(a, 1)
+        if v.shown == GONE or int_at(a, 1) == GONE: relay(t)
+        v.shown = int_at(a, 1)
+        dirty(t)
+      end
+    case "setEnabled"
+      v.off = int_at(a, 1) == 0
+      dirty(t)
+    case "isEnabled": ret yes(not v.off)
+    case "setClickable", "setLongClickable", "setContextClickable": v.clicks = int_at(a, 1) != 0 or name != "setClickable" and v.clicks
+    case "isClickable", "isLongClickable": ret yes(v.clicks)
+    case "setFocusable", "setFocusableInTouchMode": v.can_focus = slot(a, 1) != 0
+    case "isFocusable", "isFocusableInTouchMode": ret yes(v.can_focus)
+    case "requestFocus", "requestFocusFromTouch"
+      focus_view(t, o)
+      ret 1
+    case "clearFocus": if g.focus == o: focus_view(t, null)
+    case "isFocused", "hasFocus", "hasWindowFocus": ret yes(g.focus == o or name == "hasWindowFocus")
+    case "getFocusedChild", "findFocus": ret ref(g.focus)
+    case "setSelected"
+      v.state = v.state | SELECTED if int_at(a, 1) != 0 else v.state & ~SELECTED
+      for q in v.kids: dv(q).state = v.state & SELECTED | dv(q).state & ~SELECTED
+      dirty(t)
+    case "isSelected": ret yes(v.state & SELECTED != 0)
+    case "setPressed"
+      v.state = v.state | PRESSED if int_at(a, 1) != 0 else v.state & ~PRESSED
+      dirty(t)
+    case "isPressed": ret yes(v.state & PRESSED != 0)
+    case "setActivated"
+      v.state = v.state | ACTIVE if int_at(a, 1) != 0 else v.state & ~ACTIVE
+      dirty(t)
+    case "isActivated": ret yes(v.state & ACTIVE != 0)
+    case "setPadding", "setPaddingRelative"
+      v.pl = int_at(a, 1)
+      v.pt = int_at(a, 2)
+      v.pr = int_at(a, 3)
+      v.pb = int_at(a, 4)
+      relay(t)
+    case "getPaddingLeft", "getPaddingStart", "getTotalPaddingLeft", "getCompoundPaddingLeft": ret v.pl
+    case "getPaddingTop", "getTotalPaddingTop", "getCompoundPaddingTop": ret v.pt
+    case "getPaddingRight", "getPaddingEnd", "getTotalPaddingRight", "getCompoundPaddingRight": ret v.pr
+    case "getPaddingBottom", "getTotalPaddingBottom", "getCompoundPaddingBottom": ret v.pb
+    case "setBackground", "setBackgroundDrawable": set_back(t, v, x)
+    case "setBackgroundColor": set_back(t, v, color_drawable(t, int_at(a, 1)))
+    case "setBackgroundResource": set_back(t, v, drawable_from(t, g.theme, RVal(1, int_at(a, 1), null)) if int_at(a, 1) != 0 else null)
+    case "setBackgroundTintList"
+      if v.back != null: draw_of(v.back).tint = colors_of(x)
+      dirty(t)
+    case "getBackground": ret ref(v.back)
+    case "setForeground"
+      v.front = x
+      dirty(t)
+    case "getForeground": ret ref(v.front)
+    case "setMinimumWidth", "setMinWidth": v.least_w = int_at(a, 1)
+    case "setMinimumHeight", "setMinHeight": v.least_h = int_at(a, 1)
+    case "getMinimumWidth", "getSuggestedMinimumWidth": ret v.least_w
+    case "getMinimumHeight", "getSuggestedMinimumHeight": ret v.least_h
+    case "setAlpha"
+      v.alpha = float_at(a, 1)
+      dirty(t)
+    case "getAlpha": ret give_real(v.alpha)
+    case "setRotation"
+      v.turn = float_at(a, 1)
+      dirty(t)
+    case "getRotation": ret give_real(v.turn)
+    case "setScaleX"
+      v.sx = float_at(a, 1)
+      dirty(t)
+    case "setScaleY"
+      v.sy = float_at(a, 1)
+      dirty(t)
+    case "getScaleX": ret give_real(v.sx)
+    case "getScaleY": ret give_real(v.sy)
+    case "setTranslationX"
+      v.tx = float_at(a, 1)
+      dirty(t)
+    case "setTranslationY"
+      v.ty = float_at(a, 1)
+      dirty(t)
+    case "getTranslationX": ret give_real(v.tx)
+    case "getTranslationY": ret give_real(v.ty)
+    case "setPivotX": v.px = float_at(a, 1)
+    case "setPivotY": v.py = float_at(a, 1)
+    case "getPivotX": ret give_real(v.px if v.px != GAP else float(v.w) / 2.0)
+    case "getPivotY": ret give_real(v.py if v.py != GAP else float(v.h) / 2.0)
+    case "setElevation", "setTranslationZ", "setZ": v.lift = float_at(a, 1)
+    case "getElevation": ret give_real(v.lift)
+    case "getScrollX": ret v.scroll_x
+    case "getScrollY": ret v.scroll_y
+    case "scrollTo", "smoothScrollTo": scroll_to(t, v, int_at(a, 1), int_at(a, 2))
+    case "scrollBy", "smoothScrollBy"
+      if v.kind == LIST: scroll_list(t, v, int_at(a, 1))
+      else: scroll_to(t, v, v.scroll_x + int_at(a, 1), v.scroll_y + int_at(a, 2))
+    case "fullScroll"
+      down = int_at(a, 1) == 130 or int_at(a, 1) == 66
+      if v.kind == SIDEWAYS: scroll_to(t, v, _scroll_room(v) if down else 0, 0)
+      else: scroll_to(t, v, 0, _scroll_room(v) if down else 0)
+      ret 1
+    case "canScrollVertically": ret yes(v.kind == SCROLL and (v.scroll_y < _scroll_room(v) if int_at(a, 1) > 0 else v.scroll_y > 0) or v.kind == LIST and (not v.endless if int_at(a, 1) > 0 else v.first > 0 or v.offset < 0))
+    case "getLocationOnScreen", "getLocationInWindow"
+      p = place_on_screen(o)
+      store(x.f, p[0])
+      store(x.f + 4, p[1])
+    case "getGlobalVisibleRect", "getHitRect", "getDrawingRect", "getLocalVisibleRect", "getWindowVisibleDisplayFrame"
+      p = place_on_screen(o) if name == "getGlobalVisibleRect" else [v.x, v.y] if name == "getHitRect" else [0, 0]
+      r = [p[0], p[1], p[0] + v.w, p[1] + v.h] if name != "getWindowVisibleDisplayFrame" else [0, 0, g.window.width, g.window.height]
+      for i in 4: put_slot(x.f, i, r[i])
+      ret 1
+    case "post": ret yes(post_run(g, x, 0))
+    case "postDelayed": ret yes(post_run(g, x, slot(a, 2)))
+    case "postOnAnimation": ret yes(post_run(g, x, 16))
+    case "removeCallbacks"
+      drop_posts(g, null, x)
+      ret 1
+    case "getHandler": ret ref(main_handler(t))
+    case "animate": ret ref(view_animator(t, o))
+    case "startAnimation", "setAnimation": start_animation(t, o, x)
+    case "clearAnimation"
+      if v.moves != null: v.moves.over = true
+      v.moves = null
+      dirty(t)
+    case "getAnimation": ret ref(v.moves.o) if v.moves != null else 0
+    case "getViewTreeObserver"
+      q = new_native(t, "android/view/ViewTreeObserver")
+      put_slot(q.f, 0, ref(o))
+      ret ref(q)
+    case "getDisplay": ret ref(new_native(t, "android/view/Display"))
+    case "getWindowToken", "getApplicationWindowToken", "getRootWindowInsets": ret ref(new_native(t, "android/os/Binder"))
+    case "setContentDescription": v.tags.set(-5, x)
+    case "getContentDescription": ret ref(v.tags.get(-5, null))
+    case "getDrawingCache"
+      s = new_picture(max(v.w, 1), max(v.h, 1), true)
+      b = new_board(s)
+      draw_native(t, b, v)
+      b.finish()
+      ret ref(new_bitmap_of(t, s))
+    case "buildDrawingCache": ret 0
+    case "getDrawableState": ret ref(new_array_of(find_class(t.vm, "[I"), 0))
+    case "showContextMenu": ret yes(open_context_menu(t, v, -1))
+    case "bringToFront"
+      if v.up != null
+        p = dv(v.up)
+        p.kids = [q for q in p.kids if q != o] + [o]
+        relay(t)
+      end
+    case "getBaseline": ret baseline(v)
+    case "toString": ret give(t, java_name(o.cls) + f"@{v.id:x}")
+    case "startActionMode": ret 0
+    # --- those with others in them ---
+    case "addView", "addViewInLayout"
+      at = -1
+      if n >= 2 and short[1] == 'I' and (n == 2 or short[2] == 'L'): at = int_at(a, 2)
+      if n == 3 and short[1] == 'I' and short[2] == 'I': dv(x).params = new_params(t, v, int_at(a, 2), int_at(a, 3))
+      elif n >= 2 and short[n - 1] == 'L': dv(x).params = obj_at(a, n)
+      add_view(t, o, x, at)
+    case "removeView", "removeViewInLayout": if x != null: remove_view(t, o, x)
+    case "removeViewAt": remove_view(t, o, v.kids[int_at(a, 1)])
+    case "removeAllViews", "removeAllViewsInLayout": for q in v.kids[:]: remove_view(t, o, q)
+    case "removeViews": for q in v.kids[int_at(a, 1):int_at(a, 1) + int_at(a, 2)]: remove_view(t, o, q)
+    case "getChildCount": ret len(v.kids)
+    case "getChildAt": ret ref(v.kids[int_at(a, 1)]) if int_at(a, 1) >= 0 and int_at(a, 1) < len(v.kids) else 0
+    case "indexOfChild"
+      for i, q in v.kids: if q == x: ret i
+      ret -1
+    case "measureChild", "measureChildWithMargins"
+      k = dv(x)
+      if name == "measureChild": measure(t, x, child_spec(int_at(a, 2), v.pl + v.pr, pw(k)), child_spec(int_at(a, 3), v.pt + v.pb, ph(k)))
+      else: measure_child(t, k, int_at(a, 2), int_at(a, 4), v.pl + v.pr + int_at(a, 3), v.pt + v.pb + int_at(a, 5))
+    case "measureChildren": for q in v.kids: if dv(q).shown != GONE: measure(t, q, child_spec(int_at(a, 1), v.pl + v.pr, pw(dv(q))), child_spec(int_at(a, 2), v.pt + v.pb, ph(dv(q))))
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _just_draw(g DApp, o JObj): g.drawn = false
+
+fn html_text(s str) str                          # without its marks
+  out = new_text()
+  i = 0
+  skip = false
+  while i < len(s)
+    if s[i] == '<'
+      e = i
+      while e < len(s) and s[e] != '>': e += 1
+      tag = lower(s[i + 1:e])
+      if starts(tag, "br") or starts(tag, "/p") or starts(tag, "/h") or starts(tag, "/div") or starts(tag, "/li") or starts(tag, "/tr"): out.add("\n")
+      if starts(tag, "li"): out.add("• ")
+      if starts(tag, "style") or starts(tag, "script") or starts(tag, "title"): skip = true
+      if starts(tag, "/style") or starts(tag, "/script") or starts(tag, "/title"): skip = false
+      i = e + 1
+      continue
+    end
+    if s[i] == '&'
+      e = find(s[i:], ";")
+      if e > 0 and e < 9
+        w = s[i + 1:i + e]
+        out.add("<" if w == "lt" else ">" if w == "gt" else "&" if w == "amp" else "\"" if w == "quot" else " " if w == "nbsp" else letter_text(int(w[1:])) if w[0] == '#' and is_digits(w[1:]) else "")
+        i += e + 1
+        continue
+      end
+    end
+    if not skip: out.add_byte(s[i])
+    i += 1
+  end
+  ret trim(out.text_str())
+end
+
+fn _text_view(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  v = dv(o)
+  short = t.m.short
+  n = len(short)
+  g = droid(t)
+  x = obj_at(a, 1) if n > 0 and short[0] == 'L' else null
+  switch t.name
+    case "setText"
+      if n > 0 and short[0] == 'I'
+        r = RVal(1, int_at(a, 1), null)
+        s = text_from(g.apk, g.theme, r)
+        if s == null or settled(g.apk, g.theme, r) == r
+          throw_new(t, "android/content/res/Resources$NotFoundException", f"String resource ID #0x{int_at(a, 1):x}")
+          ret 0
+        end
+        set_text(t, v, s)
+      else
+        v.spoken = x
+        set_text(t, v, any_text(t, x) if x != null else "")
+      end
+    case "getText": ret ref(editable(t, v)) if v.edit != null else give(t, v.text)
+    case "append"
+      s = (value(v.edit) if v.edit != null else v.text) + any_text(t, x)
+      set_text(t, v, s)
+      if v.edit != null
+        v.edit.at = len(v.edit.lines[v.edit.line])
+        v.edit.at2 = v.edit.at
+      end
+    case "length": ret long_of(new_string(t.vm, value(v.edit) if v.edit != null else v.text))
+    case "setTextColor"
+      v.shades = one_shade(int_at(a, 1)) if short[0] == 'I' else colors_of(x)
+      dirty(t)
+    case "getCurrentTextColor": ret shade_in(v.shades, v.state)
+    case "getTextColors": ret ref(new_colors(t, v.shades))
+    case "setHintTextColor": v.hint_shades = one_shade(int_at(a, 1)) if short[0] == 'I' else colors_of(x)
+    case "setTextSize"
+      z = float_at(a, n)
+      v.size = z
+      if n == 2
+        k = int_at(a, 1)
+        if k == 3: v.size = z * 160.0 / 72.0
+        elif k == 4: v.size = z * 160.0
+        elif k == 5: v.size = z * 160.0 / 25.4
+      end
+      v.lines_of = null
+      relay(t)
+    case "getTextSize": ret give_real(v.size)
+    case "setTypeface"
+      v.face = x
+      v.bold = bold_face(x) or n == 2 and int_at(a, 2) & 1 != 0
+      v.mono = mono_face(x)
+      v.lines_of = null
+      relay(t)
+    case "getTypeface": ret ref(v.face if v.face != null else constant(t, "android/graphics/Typeface", "DEFAULT_BOLD" if v.bold else "DEFAULT"))
+    case "setGravity"
+      v.gravity = int_at(a, 1)
+      dirty(t)
+    case "getGravity": ret v.gravity
+    case "setHint"
+      v.hint = any_text(t, x) if short[0] == 'L' and x != null else text_from(g.apk, g.theme, RVal(1, int_at(a, 1), null)) if short[0] == 'I' else ""
+      relay(t)
+    case "getHint": ret give(t, v.hint)
+    case "setLines"
+      v.least_lines = int_at(a, 1)
+      v.most_lines = int_at(a, 1)
+      relay(t)
+    case "setMaxLines", "setMinLines"
+      if t.name == "setMaxLines": v.most_lines = int_at(a, 1)
+      else: v.least_lines = int_at(a, 1)
+      v.lines_of = null
+      relay(t)
+    case "getMaxLines": ret v.most_lines
+    case "getLineCount": ret len(text_lines(v, max(v.w - v.pl - v.pr, 1)))
+    case "getLineHeight": ret line_high(v)
+    case "setSingleLine"
+      v.single = n == 0 or int_at(a, 1) != 0
+      v.lines_of = null
+      relay(t)
+    case "setHeight", "setWidth"
+      if t.name == "setHeight": v.least_h = int_at(a, 1)
+      else: v.least_w = int_at(a, 1)
+      relay(t)
+    case "setMaxWidth": v.most_w = int_at(a, 1)
+    case "setMaxHeight": v.most_h = int_at(a, 1)
+    case "setEllipsize": v.dots = x != null
+    case "setAllCaps"
+      v.caps = int_at(a, 1) != 0
+      v.lines_of = null
+      relay(t)
+    case "setLineSpacing"
+      v.more = float_at(a, 1)
+      v.times_ = float_at(a, 2)
+      relay(t)
+    case "setInputType", "setRawInputType": set_input(v, int_at(a, 1))
+    case "getInputType": ret v.input
+    case "setTransformationMethod"
+      if v.edit != null
+        v.input = 0x81 if x != null and x.s == "password" else v.input & ~0x80 | 1
+        dirty(t)
+      end
+    case "setFilters"
+      for q in items_of(t, x): if is_named(q, "android/text/InputFilter$LengthFilter") and v.edit != null: v.edit.most = int_at(q.f, 0)
+    case "addTextChangedListener": push(v.watchers, x)
+    case "removeTextChangedListener": v.watchers = [w for w in v.watchers if w != x]
+    case "setCompoundDrawables", "setCompoundDrawablesWithIntrinsicBounds", "setCompoundDrawablesRelative", "setCompoundDrawablesRelativeWithIntrinsicBounds"
+      for i in 4: set_side(t, v, i, obj_at(a, i + 1) if short[0] == 'L' else drawable_from(t, g.theme, RVal(1, int_at(a, i + 1), null)) if int_at(a, i + 1) != 0 else null)
+      relay(t)
+    case "getCompoundDrawables", "getCompoundDrawablesRelative": ret ref(new_items(t.vm, v.sides if v.sides != null else new JObj[4], "Landroid/graphics/drawable/Drawable;"))
+    case "setCompoundDrawablePadding": v.side_gap = int_at(a, 1)
+    case "setTextAppearance"
+      set_look_of_text(t, v, int_at(a, n))
+      relay(t)
+    case "setPaintFlags"
+      v.under = int_at(a, 1) & 8 != 0
+      v.through = int_at(a, 1) & 16 != 0
+      dirty(t)
+    case "getPaintFlags": ret (8 if v.under else 0) | (16 if v.through else 0) | 1
+    case "getPaint"
+      q = new_native(t, "android/text/TextPaint")
+      p = paint_of(q)
+      p.size = v.size
+      p.bold = v.bold
+      p.mono = v.mono
+      p.color = shade_in(v.shades, v.state)
+      ret ref(q)
+    case "setMovementMethod", "setTextIsSelectable", "setLinksClickable", "setAutoLinkMask", "setImeOptions", "setIncludeFontPadding", "setShadowLayer", "setLetterSpacing", "setTextScaleX", "setHorizontallyScrolling", "setMarqueeRepeatLimit", "setSelectAllOnFocus", "setCursorVisible", "setBreakStrategy", "setHyphenationFrequency", "setError", "setHighlightColor", "setLinkTextColor", "setPrivateImeOptions", "setImeActionLabel", "setShowSoftInputOnFocus", "setKeyListener", "setAutoSizeTextTypeWithDefaults", "setCustomSelectionActionModeCallback", "setThreshold", "setFreezesText", "setTextLocale", "setMinEms", "setMaxEms", "setEms", "setFontFeatureSettings", "setElegantTextHeight", "setTextCursorDrawable", "setCompoundDrawableTintList", "setTabStopDistance"
+      if t.name == "setError" and x != null and any_text(t, x) != ""
+        toast_of(t, any_text(t, x))
+        v.tags.set(-6, x)
+      end
+    case "getError": ret ref(v.tags.get(-6, null))
+    case "getImeOptions": ret 0
+    case "setSelection"
+      if v.edit != null
+        _edit_go(v.edit, part_of(new_string(t.vm, value(v.edit)), 0, min(int_at(a, 1), long_of(new_string(t.vm, value(v.edit))))), true)
+        if n == 2: _edit_go(v.edit, part_of(new_string(t.vm, value(v.edit)), 0, min(int_at(a, 2), long_of(new_string(t.vm, value(v.edit))))), false)
+        dirty(t)
+      end
+    case "getSelectionStart", "getSelectionEnd"
+      if v.edit == null: ret -1
+      e = v.edit
+      first = e.line * 100000 + e.at <= e.line2 * 100000 + e.at2
+      k = e.line if first == (t.name == "getSelectionStart") else e.line2
+      p = e.at if first == (t.name == "getSelectionStart") else e.at2
+      s = ""
+      for i in k: s = s + e.lines[i] + "\n"
+      ret long_of(new_string(t.vm, s + e.lines[k][:p]))
+    case "selectAll": if v.edit != null: choose_all(v.edit)
+    case "getEditableText": ret ref(editable(t, v))
+    case "getLayout": ret 0
+    case "onEditorAction": ret 0
+    case "setAdapter": v.adapter = x
+    case "showDropDown", "dismissDropDown": ret 0
+    # --- boxes and switches ---
+    case "setChecked": set_checked(t, v, int_at(a, 1) != 0)
+    case "isChecked": ret yes(v.state & CHECKED != 0)
+    case "toggle": set_checked(t, v, v.state & CHECKED == 0)
+    case "setButtonDrawable"
+      v.image = x if short[0] == 'L' else drawable_from(t, g.theme, RVal(1, int_at(a, 1), null))
+      dirty(t)
+    case "setButtonTintList": v.tint = colors_of(x)
+    case "setTextOn", "setTextOff"
+      if v.words_ == null: v.words_ = ["", ""]
+      v.words_[1 if t.name == "setTextOn" else 0] = any_text(t, x)
+      if is_named(o, "android/widget/ToggleButton"): set_text(t, v, v.words_[1 if v.state & CHECKED != 0 else 0])
+    case "getTextOn", "getTextOff": ret give(t, v.words_[1 if t.name == "getTextOn" else 0]) if v.words_ != null else 0
+    case "setShowText", "setCheckMarkDrawable": ret 0
+    # --- clocks ---
+    case "setBase"
+      v.last_ms = slot(a, 1)
+      _tick(g, o)
+    case "getBase": ret v.last_ms
+    case "start"
+      if v.last_ms == 0: v.last_ms = clock_ms()
+      v.stale = true
+      _tick(g, o)
+    case "stop": v.stale = false
+    case "setFormat": v.stretch = text_of(x) if x != null else ""
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _edit_go(e Edit, before str, both_ bool)
+  parts = split(before, "\n")
+  e.line = len(parts) - 1
+  e.at = len(parts[len(parts) - 1])
+  if both_
+    e.line2 = e.line
+    e.at2 = e.at
+  end
+end
+fn _tick(g DApp, o JObj)                         # a Chronometer
+  v = dv(o)
+  t = g.main
+  n = int(max(clock_ms() - v.last_ms, i64(0)) / 1000)
+  s = pad_zeros(str(n / 60 % 60), 2) + ":" + pad_zeros(str(n % 60), 2)
+  if n >= 3600: s = str(n / 3600) + ":" + s
+  set_text(t, v, replace(v.stretch, "%s", s) if v.stretch != "" else s)
+  f = v.hear.get("ChronometerTick", null)
+  if f != null: call_named(t, f, "onChronometerTick", "(Landroid/widget/Chronometer;)V", [ref(o)])
+  if v.stale: post_act(g, 1000 - (clock_ms() - v.last_ms) % 1000, _tick, o)
+end
+
+fn _image_view(t JThread, a ptr) i64
+  v = dv(obj_at(a, 0))
+  g = droid(t)
+  x = obj_at(a, 1) if len(t.m.short) > 0 and t.m.short[0] == 'L' else null
+  switch t.name
+    case "setImageResource": set_image(t, v, drawable_from(t, g.theme, RVal(1, int_at(a, 1), null)) if int_at(a, 1) != 0 else null)
+    case "setImageBitmap": set_image(t, v, image_drawable(t, picture_of(x)) if x != null else null)
+    case "setImageDrawable": set_image(t, v, x)
+    case "setImageURI"
+      d = read_all_of(t, x)
+      set_image(t, v, image_drawable(t, d) if d != null else null)
+    case "getDrawable": ret ref(v.image)
+    case "setScaleType"
+      v.fit = x.s
+      dirty(t)
+    case "getScaleType": ret ref(constant(t, "android/widget/ImageView$ScaleType", v.fit))
+    case "setImageMatrix"
+      v.matrix = matrix_of(x)[:]
+      dirty(t)
+    case "getImageMatrix"
+      q = new_native(t, "android/graphics/Matrix")
+      set_matrix(q, v.matrix[:] if v.matrix != null else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+      ret ref(q)
+    case "setColorFilter"
+      v.tint = one_shade(int_at(a, 1)) if t.m.short[0] == 'I' else null if x == null else one_shade(int_at(x.f, 0))
+      dirty(t)
+    case "clearColorFilter"
+      v.tint = null
+      if v.image != null: draw_of(v.image).tint = null
+      dirty(t)
+    case "setImageTintList"
+      v.tint = colors_of(x)
+      dirty(t)
+    case "setAdjustViewBounds": v.adjust = int_at(a, 1) != 0
+    case "setImageAlpha", "setAlpha"
+      if t.m.short[0] != 'I': ret miss(t)
+      v.alpha = float(int_at(a, 1)) / 255.0
+      dirty(t)
+    case "setMaxWidth": v.most_w = int_at(a, 1)
+    case "setMaxHeight": v.most_h = int_at(a, 1)
+    case "setCropToPadding", "setImageLevel", "setImageState", "setImageTintMode": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn read_all_of(t JThread, uri JObj) Picture
+  if uri == null: ret null
+  d = uri_data(t, uri)
+  ret read_picture_of(d) if d != null else null
+end
+
+fn _layout_view(t JThread, a ptr) i64            # LinearLayout, GridLayout, ScrollView, RadioGroup, ViewFlipper, ...
+  v = dv(obj_at(a, 0))
+  switch t.name
+    case "setOrientation"
+      v.tall = int_at(a, 1) != 0
+      relay(t)
+    case "getOrientation": ret yes(v.tall)
+    case "setGravity", "setHorizontalGravity", "setVerticalGravity"
+      v.gravity = int_at(a, 1)
+      relay(t)
+    case "setWeightSum": v.weights = float_at(a, 1)
+    case "getWeightSum": ret give_real(v.weights)
+    case "setBaselineAligned": v.flat = int_at(a, 1) == 0
+    case "setShowDividers": v.many = int_at(a, 1)
+    case "setDividerDrawable": v.divider = obj_at(a, 1)
+    case "setDividerPadding", "setMeasureWithLargestChildEnabled", "setUseDefaultMargins", "setAlignmentMode", "setRowOrderPreserved", "setColumnOrderPreserved", "setShrinkAllColumns", "setMeasureAllChildren", "setIgnoreGravity": ret 0
+    case "setColumnCount": v.columns = int_at(a, 1)
+    case "setRowCount": v.rows = int_at(a, 1)
+    case "getColumnCount": ret v.columns
+    case "getRowCount": ret max(v.rows, (len(v.kids) + max(v.columns, 1) - 1) / max(v.columns, 1))
+    case "setStretchAllColumns": v.stretch = "*" if int_at(a, 1) != 0 else ""
+    case "setColumnStretchable": if int_at(a, 2) != 0: v.stretch = v.stretch + "," + str(int_at(a, 1))
+    case "setFillViewport": v.fill = int_at(a, 1) != 0
+    case "check", "clearCheck"                   # RadioGroup
+      id = int_at(a, 1) if t.name == "check" else -1
+      q = find_view(v.o, id) if id != -1 else null
+      if q != null: set_checked(t, dv(q), true)
+      else
+        _others_off(t, v.o, null)
+        v.chosen = -1
+      end
+    case "getCheckedRadioButtonId": ret v.chosen
+    case "setDisplayedChild", "showNext", "showPrevious"
+      k = int_at(a, 1) if t.name[0] == 's' and t.name == "setDisplayedChild" else max(v.chosen, 0) + (1 if t.name == "showNext" else -1)
+      m = max(len(v.kids), 1)
+      v.chosen = (k % m + m) % m
+      for i, q in v.kids: dv(q).shown = 0 if i == v.chosen else GONE
+      relay(t)
+    case "getDisplayedChild": ret max(v.chosen, 0)
+    case "setInAnimation", "setOutAnimation", "setFlipInterval", "startFlipping", "stopFlipping", "setAutoStart": ret 0
+    case "getCurrentView": ret ref(v.kids[max(v.chosen, 0)]) if len(v.kids) > 0 else 0
+    case "spec"                                  # GridLayout.spec(start, size, alignment, weight)
+      ret miss(t)
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _grid_spec(t JThread, a ptr) i64
+  if t.name != "spec": ret _layout_view(t, a)
+  short = t.m.short
+  q = new_native(t, "android/widget/GridLayout$Spec")
+  put_slot(q.f, 0, int_at(a, 0))
+  put_slot(q.f, 1, 1)
+  if int_at(a, 0) == -0x80000000: put_slot(q.f, 0, -1)
+  if len(short) > 1 and short[1] == 'I': put_slot(q.f, 1, int_at(a, 1))
+  if short[len(short) - 1] == 'F': put_slot(q.f, 2, slot(a, len(short) - 1))
+  ret ref(q)
+end
+
+fn _bar_view(t JThread, a ptr) i64               # ProgressBar, SeekBar, RatingBar, NumberPicker
+  v = dv(obj_at(a, 0))
+  switch t.name
+    case "setProgress", "setValue"
+      v.endless = v.endless and not v.flat and v.kind == PROGRESS
+      set_value_of(t, v, int_at(a, 1), false)
+    case "getProgress", "getValue": ret v.value
+    case "setMax", "setMaxValue"
+      v.most = int_at(a, 1)
+      if v.value > v.most: v.value = v.most
+      dirty(t)
+    case "getMax", "getMaxValue": ret v.most
+    case "setMin", "setMinValue"
+      v.low = int_at(a, 1)
+      if v.value < v.low: v.value = v.low
+      dirty(t)
+    case "getMin", "getMinValue": ret v.low
+    case "setSecondaryProgress": v.second = int_at(a, 1)
+    case "getSecondaryProgress": ret v.second
+    case "incrementProgressBy": set_value_of(t, v, v.value + int_at(a, 1), false)
+    case "setIndeterminate"
+      v.endless = int_at(a, 1) != 0
+      dirty(t)
+    case "isIndeterminate": ret yes(v.endless)
+    case "setProgressTintList", "setIndeterminateTintList", "setThumbTintList": v.tint = colors_of(obj_at(a, 1))
+    case "setProgressDrawable", "setIndeterminateDrawable", "setThumb", "setThumbOffset", "setKeyProgressIncrement", "setInterpolator", "setProgressBackgroundTintList", "setSplitTrack", "setIsIndicator": ret 0
+    case "setRating": set_value_of(t, v, int(float_at(a, 1) * float(max(v.second, 1)) + 0.5), false)
+    case "getRating": ret give_real(float(v.value) / float(max(v.second, 1)))
+    case "setNumStars"
+      v.columns = int_at(a, 1)
+      v.most = v.columns
+      relay(t)
+    case "getNumStars": ret v.columns
+    case "setStepSize": v.second = max(int(1.0 / max(float_at(a, 1), 0.01) + 0.5), 1)
+    case "setDisplayedValues"
+      v.words_ = [x.s for x in items_of(t, obj_at(a, 1))] if slot(a, 1) != 0 else null
+      dirty(t)
+    case "setWrapSelectorWheel": v.adjust = int_at(a, 1) != 0
+    case "setOnLongPressUpdateInterval", "setFormatter": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+
+fn _list_view(t JThread, a ptr) i64              # ListView, GridView, Spinner
+  o = obj_at(a, 0)
+  v = dv(o)
+  g = droid(t)
+  switch t.name
+    case "setAdapter": set_adapter(t, v, obj_at(a, 1))
+    case "getAdapter": ret ref(v.adapter)
+    case "getCount": ret adapter_count(t, v.adapter) + len(v.heads) + len(v.feet)
+    case "getItemAtPosition": ret call_named(t, v.adapter, "getItem", "(I)Ljava/lang/Object;", [i64(int_at(a, 1) - len(v.heads))])
+    case "getItemIdAtPosition": ret call_named(t, v.adapter, "getItemId", "(I)J", [i64(int_at(a, 1) - len(v.heads))])
+    case "getFirstVisiblePosition": ret v.first * v.columns
+    case "getLastVisiblePosition": ret v.places[len(v.places) - 1] if v.places != null and len(v.places) > 0 else -1
+    case "getPositionForView"
+      for i, q in v.kids: if is_inside(obj_at(a, 1), q): ret v.places[i]
+      ret -1
+    case "pointToPosition"
+      i = _row_at(v, int_at(a, 1), int_at(a, 2))
+      ret v.places[i] if i >= 0 else -1
+    case "setSelection", "smoothScrollToPosition", "setSelectionFromTop"
+      if v.kind == SPINNER
+        v.chosen = int_at(a, 1)
+        relay(t)
+      else
+        v.first = max(int_at(a, 1) / v.columns, 0)
+        v.offset = int_at(a, 2) if t.name == "setSelectionFromTop" else 0
+        relay(t)
+      end
+    case "getSelectedItemPosition": ret (v.chosen if v.chosen >= 0 or v.adapter == null or adapter_count(t, v.adapter) == 0 else 0) if v.kind == SPINNER else v.chosen
+    case "getSelectedItem", "getSelectedItemId"
+      if v.adapter == null: ret 0
+      if adapter_count(t, v.adapter) == 0: ret 0
+      ret call_named(t, v.adapter, "getItem", "(I)Ljava/lang/Object;", [i64(max(v.chosen, 0))]) if t.name == "getSelectedItem" else call_named(t, v.adapter, "getItemId", "(I)J", [i64(max(v.chosen, 0))])
+    case "getSelectedView": ret ref(v.kids[0]) if len(v.kids) > 0 else 0
+    case "addHeaderView", "addFooterView"
+      if t.name == "addHeaderView": push(v.heads, obj_at(a, 1))
+      else: push(v.feet, obj_at(a, 1))
+      v.stale = true
+      relay(t)
+    case "removeHeaderView", "removeFooterView"
+      v.heads = [x for x in v.heads if x != obj_at(a, 1)]
+      v.feet = [x for x in v.feet if x != obj_at(a, 1)]
+      v.stale = true
+      relay(t)
+      ret 1
+    case "getHeaderViewsCount": ret len(v.heads)
+    case "getFooterViewsCount": ret len(v.feet)
+    case "setEmptyView", "getEmptyView"
+      if t.name == "getEmptyView": ret 0
+      v.tags.set(-8, obj_at(a, 1))
+    case "setDivider"
+      v.divider = obj_at(a, 1)
+      if v.divider == null: v.gap_y = 0
+      dirty(t)
+    case "setDividerHeight": v.gap_y = int_at(a, 1)
+    case "setChoiceMode": v.many = min(int_at(a, 1), 2)
+    case "getChoiceMode": ret v.many
+    case "setItemChecked"
+      if v.marks == null or v.many == 1: v.marks = new Map<i32, bool>
+      v.marks.set(int_at(a, 1), int_at(a, 2) != 0)
+      v.stale = true
+      relay(t)
+    case "isItemChecked": ret yes(v.marks != null and v.marks.get(int_at(a, 1), false))
+    case "getCheckedItemPosition"
+      if v.marks != null: for k, on in v.marks: if on: ret k
+      ret -1
+    case "getCheckedItemCount"
+      n = 0
+      if v.marks != null: for k, on in v.marks: if on: n += 1
+      ret n
+    case "getCheckedItemPositions"
+      q = new_native(t, "android/util/SparseBooleanArray")
+      if v.marks != null: for i in adapter_count(t, v.adapter): if v.marks.get(i, false): call_named(t, q, "put", "(IZ)V", [i64(i), 1])
+      ret ref(q)
+    case "clearChoices"
+      v.marks = null
+      v.stale = true
+      relay(t)
+    case "performItemClick"
+      for i, p in v.places: if p == int_at(a, 2): click_row(t, v, i)
+      ret 1
+    case "setNumColumns"
+      v.columns = max(int_at(a, 1), 1)
+      v.stale = true
+      relay(t)
+    case "getNumColumns": ret v.columns
+    case "setHorizontalSpacing": v.gap_x = int_at(a, 1)
+    case "setVerticalSpacing": v.gap_y = int_at(a, 1)
+    case "invalidateViews"
+      v.stale = true
+      relay(t)
+    case "setSelector", "setFastScrollEnabled", "setCacheColorHint", "setStackFromBottom", "setTranscriptMode", "setTextFilterEnabled", "setScrollingCacheEnabled", "setHeaderDividersEnabled", "setFooterDividersEnabled", "setItemsCanFocus", "setPrompt", "setPopupBackgroundDrawable", "setColumnWidth", "setStretchMode", "setDropDownWidth", "setGroupIndicator", "setRecyclerListener", "setDrawSelectorOnTop", "setPopupBackgroundResource", "setDropDownVerticalOffset": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+
+fn _web_view(t JThread, a ptr) i64
+  v = dv(obj_at(a, 0))
+  switch t.name
+    case "loadData": v.text = html_text(text_at_(a, 1))
+    case "loadDataWithBaseURL": v.text = html_text(text_at_(a, 2))
+    case "loadUrl"
+      s = text_at_(a, 1)
+      if starts(s, "file:///android_asset/")
+        d = droid(t).apk.asset(s[22:])
+        v.text = html_text(d) if d != null else ""
+      else: v.text = s + "\n\nБұл жүйеде әзірге желі жоқ."
+    case "getSettings": ret ref(new_native(t, "android/webkit/WebSettings"))
+    case "canGoBack": ret 0
+    case "getUrl", "getTitle": ret give(t, "")
+    case "<init>": ret miss(t)
+    else
+      if starts(t.name, "set") and natives.get("android/view/View", null) != null and t.name != "setLayoutParams" and t.name != "setVisibility" and t.name != "setBackgroundColor" and t.name != "setId": ret 0
+      ret miss(t)
+  end
+  dirty(t)
+  ret 0
+end
+fn asset(k Apk, name str) str
+  if not ("assets/" + name in k.files): ret null
+  ret unzip_file(k, "assets/" + name)
+end
+
+fn _rules(t JThread, a ptr) i64                  # the LayoutParams
+  o = obj_at(a, 0)
+  n = len(t.m.short)
+  switch t.name
+    case "<init>"
+      i = field_place(o.cls, "gravity")
+      if i >= 0: put_slot(o.f, i, -1)
+      if n >= 2 and t.m.short[0] == 'I'
+        put_slot(o.f, 0, slot(a, 1))
+        put_slot(o.f, 1, slot(a, 2))
+        if n == 3 and t.m.short[2] == 'F': put_field(o, "weight", slot(a, 3))
+        elif n == 3 and i >= 0: put_slot(o.f, i, slot(a, 3))
+      elif n == 1 and t.m.short[0] == 'L' and slot(a, 1) != 0
+        x = obj_at(a, 1)
+        for j in min(min(x.cls.count, o.cls.count), 6): put_slot(o.f, j, slot(x.f, j))
+      elif n == 2 and t.m.short[0] == 'L' and o.cls.name == "Landroid/widget/GridLayout$LayoutParams;"
+        put_slot(o.f, 0, WRAP)
+        put_slot(o.f, 1, WRAP)
+        put_field(o, "rowSpec", slot(a, 1))
+        put_field(o, "columnSpec", slot(a, 2))
+      elif n == 2 and t.m.short[0] == 'L'
+        x = tag_of(obj_at(a, 2))
+        if x != null
+          for j, name in x.names: if starts(name, "layout_"): _param(t, o, null, name[7:], x.vals[j])
+        end
+      elif n == 0
+        put_slot(o.f, 0, WRAP)
+        put_slot(o.f, 1, WRAP)
+      end
+    case "setMargins": for i in 4: put_slot(o.f, 2 + i, slot(a, 1 + i))
+    case "setMarginStart": put_slot(o.f, 2, slot(a, 1))
+    case "setMarginEnd": put_slot(o.f, 4, slot(a, 1))
+    case "getMarginStart": ret slot(o.f, 2)
+    case "getMarginEnd": ret slot(o.f, 4)
+    case "setGravity": put_field(o, "gravity", slot(a, 1))
+    case "addRule": rules_of(o)[int_at(a, 1)] = int_at(a, 2) if n > 1 else -1
+    case "removeRule": rules_of(o)[int_at(a, 1)] = 0
+    case "getRules": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+
+fn _attributes(t JThread, a ptr) i64             # AttributeSet
+  x = tag_of(obj_at(a, 0))
+  g = droid(t)
+  let v RVal = null
+  i = -1
+  if len(t.m.short) >= 2 and t.m.short[1] == 'L': v = attr(x, text_at_(a, 2))
+  elif len(t.m.short) >= 1 and t.m.short[0] == 'I'
+    i = int_at(a, 1)
+    v = x.vals[i] if i < len(x.vals) else null
+  end
+  switch t.name
+    case "getAttributeCount": ret len(x.names)
+    case "getAttributeName": ret give(t, x.names[i])
+    case "getAttributeNameResource": ret x.ids[i]
+    case "getAttributeValue"
+      if v == null: ret 0
+      if v.kind == 1: ret give(t, "@" + str(v.data))
+      ret give(t, text_from(g.apk, g.theme, v))
+    case "getAttributeIntValue", "getAttributeUnsignedIntValue": ret v.data if v != null and v.kind >= 16 else int(plain_number(v.text)) if v != null and v.kind == 3 else int_at(a, len(t.m.short))
+    case "getAttributeBooleanValue": ret yes(v.data != 0) if v != null else int_at(a, len(t.m.short))
+    case "getAttributeFloatValue": ret give_real(number_in(v)) if v != null else slot(a, len(t.m.short))
+    case "getAttributeResourceValue": ret v.data if v != null and v.kind == 1 else int_at(a, len(t.m.short))
+    case "getIdAttribute": ret give(t, "@" + str(attr_id(x)))
+    case "getStyleAttribute": ret attr(x, "style").data if attr(x, "style") != null else 0
+    case "getClassAttribute": ret give(t, attr_text(x, "class"))
+  end
+  ret miss(t)
+end
+
+fn _measure_spec(t JThread, a ptr) i64
+  s = int_at(a, 0)
+  switch t.name
+    case "getMode": ret spec_mode(s)
+    case "getSize": ret spec_size(s)
+    case "makeMeasureSpec": ret s & 0x3FFFFFFF | int_at(a, 1) & -0x40000000
+  end
+  ret miss(t)
+end
+
+fn _motion(t JThread, a ptr) i64                 # MotionEvent
+  o = obj_at(a, 0)
+  switch t.name
+    case "obtain"
+      e = DTouch(0, 0.0, 0.0, 0.0, 0.0, clock_ms(), clock_ms(), null)
+      if t.m.short[0] == 'L'
+        q = touch_of(o)
+        e = DTouch(q.action, q.x, q.y, q.raw_x, q.raw_y, q.time, q.down, null)
+      elif len(t.m.short) == 6
+        e.down = slot(a, 0)
+        e.time = slot(a, 1)
+        e.action = int_at(a, 2)
+        e.x = float_at(a, 3)
+        e.y = float_at(a, 4)
+        e.raw_x = e.x
+        e.raw_y = e.y
+      end
+      ret ref(new_motion(t, e))
+    case "obtainNoHistory": ret ref(o)
+  end
+  e = touch_of(o)
+  switch t.name
+    case "getAction", "getActionMasked": ret e.action
+    case "getX": ret give_real(e.x)
+    case "getY": ret give_real(e.y)
+    case "getRawX": ret give_real(e.raw_x)
+    case "getRawY": ret give_real(e.raw_y)
+    case "getEventTime": ret e.time
+    case "getDownTime": ret e.down
+    case "getPointerCount": ret 1
+    case "getPointerId", "getActionIndex", "findPointerIndex", "getHistorySize", "getMetaState", "getFlags", "getEdgeFlags", "getDeviceId", "getToolType", "getHistoricalEventTime": ret 0
+    case "getButtonState": ret 0
+    case "getSource": ret 0x1002
+    case "getPressure", "getSize": ret give_real(1.0)
+    case "setAction": e.action = int_at(a, 1)
+    case "offsetLocation"
+      e.x += float_at(a, 1)
+      e.y += float_at(a, 2)
+    case "setLocation"
+      e.x = float_at(a, 1)
+      e.y = float_at(a, 2)
+    case "recycle": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn new_motion(t JThread, e DTouch) JObj
+  o = new_native(t, "android/view/MotionEvent")
+  e.o = o
+  let p ptr = e
+  o.x = p
+  ret o
+end
+
+fn _inflater(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "from": ret ref(new_native(t, "android/view/LayoutInflater"))
+    case "inflate"
+      parent = obj_at(a, 2)
+      ret ref(inflate(t, int_at(a, 1), parent, int_at(a, 3) != 0 if len(t.m.short) > 2 else parent != null))
+    case "getContext": ret ref(app_context(t))
+    case "cloneInContext": ret ref(o)
+    case "setFactory", "setFactory2": ret 0
+    case "getFactory", "getFactory2": ret 0
+  end
+  ret miss(t)
+end
+
+# --- SurfaceView ---
+struct DSurface
+  view JObj
+  back Picture
+  drawing bool
+end
+fn _holder_of(t JThread, v DView) JObj
+  o = v.tags.get(-9, null)
+  if o == null
+    o = new_native(t, "android/view/SurfaceHolder$Of")
+    h = DSurface(v.o, null, false)
+    let p ptr = h
+    o.x = p
+    v.tags.set(-9, o)
+  end
+  ret o
+end
+fn _surface_view(t JThread, a ptr) i64
+  v = dv(obj_at(a, 0))
+  switch t.name
+    case "getHolder": ret ref(_holder_of(t, v))
+    case "setZOrderOnTop", "setZOrderMediaOverlay", "setSecure", "setOpaque": ret 0
+    case "setSurfaceTextureListener"
+      push(v.watchers, obj_at(a, 1))
+      ret 0
+    case "lockCanvas": ret call_named(t, _holder_of(t, v), "lockCanvas", "()Landroid/graphics/Canvas;", new i64[0])
+    case "unlockCanvasAndPost": ret call_named(t, _holder_of(t, v), "unlockCanvasAndPost", "(Landroid/graphics/Canvas;)V", [slot(a, 1)])
+    case "isAvailable": ret yes(v.image != null)
+  end
+  ret miss(t)
+end
+fn _surface_holder(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  let h DSurface = view(o.x)
+  v = dv(h.view)
+  switch t.name
+    case "addCallback"
+      push(v.watchers, obj_at(a, 1))
+      ret 0
+    case "removeCallback"
+      v.watchers = [x for x in v.watchers if x != obj_at(a, 1)]
+      ret 0
+    case "getSurface": ret ref(o)
+    case "isValid": ret yes(v.image != null)
+    case "lockCanvas", "lockHardwareCanvas"
+      s = picture_of(v.image)
+      if s == null: ret 0
+      if h.back == null or h.back.width != s.width or h.back.height != s.height: h.back = new_picture(s.width, s.height)
+      h.back.no_clip()
+      h.drawing = true
+      ret ref(new_canvas(t, new_board(h.back)))
+    case "unlockCanvasAndPost"
+      s = picture_of(v.image)
+      if s != null and h.back != null and s.width == h.back.width and s.height == h.back.height: s.copy(h.back, 0, 0, s.width, s.height, 0, 0)
+      h.drawing = false
+      dirty(t)
+      if t != droid(t).main: pause()
+      ret 0
+    case "getSurfaceFrame": ret ref(new_rect(t, 0, 0, v.w, v.h))
+    case "setFixedSize", "setFormat", "setType", "setKeepScreenOn", "setSizeFromLayout", "release": ret 0
+    case "isCreating": ret 0
+  end
+  ret miss(t)
+end
+fn surface_changed(t JThread, v DView, first bool)
+  if v.w <= 0 or v.h <= 0: ret
+  begins = v.image == null
+  v.image = new_bitmap_of(t, new_picture(v.w, v.h))
+  h = _holder_of(t, v)
+  for w in v.watchers[:]
+    if is_named(w, "android/view/TextureView$SurfaceTextureListener")
+      call_named(t, w, "onSurfaceTextureAvailable" if begins else "onSurfaceTextureSizeChanged", "(Landroid/graphics/SurfaceTexture;II)V", [ref(h), i64(v.w), i64(v.h)])
+      continue
+    end
+    if begins: call_named(t, w, "surfaceCreated", "(Landroid/view/SurfaceHolder;)V", [ref(h)])
+    if t.thrown == null: call_named(t, w, "surfaceChanged", "(Landroid/view/SurfaceHolder;III)V", [ref(h), 4, i64(v.w), i64(v.h)])
+  end
+end
+fn surface_gone(t JThread, v DView)
+  h = _holder_of(t, v)
+  for w in v.watchers[:]: if t.thrown == null and not is_named(w, "android/view/TextureView$SurfaceTextureListener"): call_named(t, w, "surfaceDestroyed", "(Landroid/view/SurfaceHolder;)V", [ref(h)])
+  v.image = null
+end
+fn start_droidview()
+  j = java_class
+  j("android/view/View", "java/lang/Object", "android/graphics/drawable/Drawable$Callback android/view/KeyEvent$Callback", "", _view)
+  j("android/view/ViewGroup", "android/view/View", "android/view/ViewParent android/view/ViewManager", "", _view)
+  j("android/view/SurfaceHolder$Of", "java/lang/Object", "android/view/SurfaceHolder", "", _surface_holder)
+  for x in ["android/view/SurfaceView", "android/view/TextureView"]: j(x, "android/view/View", "", "", _surface_view)
+  j("android/view/ViewStub", "android/view/View", "", "", _stub)
+  w = "android/widget/"
+  j(w + "TextView", "android/view/View", "", "", _text_view)
+  for x in ["Button TextView", "EditText TextView", "CompoundButton Button", "CheckBox CompoundButton", "RadioButton CompoundButton", "Switch CompoundButton", "ToggleButton CompoundButton", "CheckedTextView TextView", "AutoCompleteTextView EditText", "MultiAutoCompleteTextView AutoCompleteTextView", "Chronometer TextView", "TextClock TextView"]
+    p = split(x, " ")
+    j(w + p[0], w + p[1], "android/widget/Checkable" if find(x, "Compound") >= 0 or p[0] == "CheckedTextView" else "", "", _text_view)
+  end
+  j(w + "ImageView", "android/view/View", "", "", _image_view)
+  j(w + "ImageButton", w + "ImageView", "", "", _image_view)
+  j(w + "Space", "android/view/View", "", "", _view)
+  for x in ["LinearLayout", "FrameLayout", "RelativeLayout", "AbsoluteLayout"]: j(w + x, "android/view/ViewGroup", "", "", _layout_view)
+  j(w + "GridLayout", "android/view/ViewGroup", "", "", _grid_spec)
+  for x in ["RadioGroup LinearLayout", "TableRow LinearLayout", "TableLayout LinearLayout", "ScrollView FrameLayout", "HorizontalScrollView FrameLayout", "ViewAnimator FrameLayout", "ViewFlipper ViewAnimator", "ViewSwitcher ViewAnimator", "TabHost FrameLayout", "SearchView LinearLayout"]
+    p = split(x, " ")
+    j(w + p[0], w + p[1], "", "", _layout_view)
+  end
+  j(w + "ProgressBar", "android/view/View", "", "", _bar_view)
+  j(w + "AbsSeekBar", w + "ProgressBar", "", "", _bar_view)
+  j(w + "SeekBar", w + "AbsSeekBar", "", "", _bar_view)
+  j(w + "RatingBar", w + "AbsSeekBar", "", "", _bar_view)
+  j(w + "NumberPicker", w + "LinearLayout", "", "", _bar_view)
+  j(w + "AdapterView", "android/view/ViewGroup", "", "", _list_view)
+  j(w + "AbsListView", w + "AdapterView", "", "", _list_view)
+  j(w + "ListView", w + "AbsListView", "", "", _list_view)
+  j(w + "GridView", w + "AbsListView", "", "", _list_view)
+  j(w + "AbsSpinner", w + "AdapterView", "", "", _list_view)
+  j(w + "Spinner", w + "AbsSpinner", "android/content/DialogInterface$OnClickListener", "", _list_view)
+  j("android/webkit/WebView", "android/view/ViewGroup", "", "", _web_view)
+  j(w + "Adapter", "java/lang/Object", "", "", _adapter)
+  j(w + "ListAdapter", "java/lang/Object", w + "Adapter", "", _adapter)
+  j(w + "SpinnerAdapter", "java/lang/Object", w + "Adapter", "", _adapter)
+  j(w + "BaseAdapter", "java/lang/Object", w + "ListAdapter " + w + "SpinnerAdapter", "", _adapter)
+  j(w + "ArrayAdapter", w + "BaseAdapter", "", "", _adapter)
+  j(w + "SimpleAdapter", w + "BaseAdapter", "", "", _adapter)
+  j("android/text/Editable", "java/lang/Object", "java/lang/CharSequence android/text/Spannable java/lang/Appendable", "", null)
+  j("android/text/Spannable", "java/lang/Object", "android/text/Spanned", "", null)
+  j("android/text/Spanned", "java/lang/Object", "java/lang/CharSequence", "", null)
+  j("android/text/SpannableStringBuilder", "java/lang/AbstractStringBuilder", "android/text/Editable", "of", _editable)
+  j("android/text/SpannableString", "java/lang/AbstractStringBuilder", "android/text/Spannable", "of", _editable)
+  j("android/text/Editable$Of", "android/text/SpannableStringBuilder", "", "", _editable)
+  p = "android/view/ViewGroup$"
+  j(p + "LayoutParams", "java/lang/Object", "", "width height", _rules)
+  j(p + "MarginLayoutParams", p + "LayoutParams", "", "leftMargin topMargin rightMargin bottomMargin", _rules)
+  j(w + "LinearLayout$LayoutParams", p + "MarginLayoutParams", "", "weight gravity", _rules)
+  j(w + "TableLayout$LayoutParams", w + "LinearLayout$LayoutParams", "", "", _rules)
+  j(w + "TableRow$LayoutParams", w + "LinearLayout$LayoutParams", "", "column span", _rules)
+  j(w + "RadioGroup$LayoutParams", w + "LinearLayout$LayoutParams", "", "", _rules)
+  j(w + "FrameLayout$LayoutParams", p + "MarginLayoutParams", "", "gravity", _rules)
+  j(w + "RelativeLayout$LayoutParams", p + "MarginLayoutParams", "", "", _rules)
+  j(w + "GridLayout$LayoutParams", p + "MarginLayoutParams", "", "rowSpec columnSpec gravity", _rules)
+  j(w + "GridLayout$Spec", "java/lang/Object", "", "start size weight", null)
+  j(w + "AbsListView$LayoutParams", p + "LayoutParams", "", "", _rules)
+  j("android/util/AttributeSet", "java/lang/Object", "", "", _attributes)
+  j("android/util/AttributeSet$Of", "java/lang/Object", "android/util/AttributeSet android/content/res/XmlResourceParser", "", _attributes)
+  j("android/view/View$MeasureSpec", "java/lang/Object", "", "", _measure_spec)
+  j("android/view/MotionEvent", "android/view/InputEvent", "", "", _motion)
+  j("android/view/LayoutInflater", "java/lang/Object", "", "", _inflater)
+end
+
+fn _stub(t JThread, a ptr) i64                   # ViewStub: becomes another view when it is shown
+  o = obj_at(a, 0)
+  v = dv(o)
+  switch t.name
+    case "<init>"
+      v.context = obj_at(a, 1)
+      v.shown = GONE
+      x = tag_of(obj_at(a, 2)) if len(t.m.short) > 1 else null
+      if x != null
+        apply_tag(t, v, x)
+        r = attr(x, "layout")
+        if r != null: v.value = r.data
+        r = attr(x, "inflatedId")
+        if r != null: v.second = r.data
+      end
+      v.shown = GONE
+      ret 0
+    case "inflate", "setVisibility"
+      if t.name == "setVisibility" and int_at(a, 1) == GONE or v.up == null: ret 0
+      up = v.up
+      at = -1
+      for i, q in dv(up).kids: if q == o: at = i
+      n = inflate(t, v.value, up, false)
+      if n == null: ret 0
+      dv(n).params = v.params
+      if v.second != 0: dv(n).id = v.second
+      remove_view(t, up, o)
+      add_view(t, up, n, at)
+      ret ref(n)
+    case "setLayoutResource"
+      v.value = int_at(a, 1)
+      ret 0
+  end
+  ret miss(t)
+end

@@ -1,4 +1,5 @@
 """Disks that a computer starts from: one FAT16 partition holding the program as EFI/BOOT/BOOTX64.EFI."""
+import os
 import struct
 import time
 
@@ -37,18 +38,35 @@ def entries_for(name, short, attributes, cluster, size, stamp):
     return out + struct.pack('<11sB10xHHHI', short, attributes, *stamp, cluster, size)
 
 
-def image(program, files=()):
-    """A whole disk. `files` are more (name, bytes) for its main folder."""
+def tree(path):
+    """A file as (name, bytes), a folder as (name, [what is in it])."""
+    name = os.path.basename(os.path.abspath(path))
+    if os.path.isdir(path):
+        return name, [tree(os.path.join(path, x)) for x in sorted(os.listdir(path))]
+    with open(path, 'rb') as f:
+        return name, f.read()
+
+
+def image(program, files=(), room=0):
+    """A whole disk. `files` are more (name, bytes) for its main folder; for a folder, a list of such pairs stands in place of the
+    bytes. `room` bytes stay free."""
     t = time.localtime()
     stamp = (t.tm_hour << 11 | t.tm_min << 5 | t.tm_sec // 2, max(t.tm_year - 1980, 0) << 9 | t.tm_mon << 5 | t.tm_mday)
     root = [(name, data) for name, data in files] + [('EFI', [('BOOT', [('BOOTX64.EFI', program)])])]
-    total = sum(len(data) for _, data in files) + len(program)
+
+    def folder_size(items):
+        return 64 + sum(32 * (len(name) // 13 + 2) for name, _ in items)
+
+    def needed(items, step):
+        """Clusters of `step` bytes for all of them."""
+        return sum(needed(x, step) + folder_size(x) // step + 1 if isinstance(x, list) else -(-len(x) // step) for _, x in items)
+
     per = 1
-    while total // (per * SECTOR) + len(files) + 100 > 60000:
+    while (clusters := needed(root, per * SECTOR) + room // (per * SECTOR) + 100) > 60000:
         per *= 2
-    if per > 128:
-        raise ValueError("the files are too big for one disk (about 3 GB)")
-    clusters = max(4200, total // (per * SECTOR) + len(files) + 100)  # FAT16 has at least 4085
+        if per > 128:
+            raise ValueError("the files are too big for one disk (about 3 GB)")
+    clusters = max(4200, clusters)                                    # FAT16 has at least 4085
     fat_sectors = (clusters + 2) * 2 // SECTOR + 1
     root_entries = max(512, (sum(len(name) // 13 + 2 for name, _ in files) + 16) // 16 * 16)
     first = 1 + 2 * fat_sectors + root_entries * 32 // SECTOR
@@ -68,10 +86,8 @@ def image(program, files=()):
         """Store a folder and return (cluster, its entries). Its own cluster must be known first, so it comes before its files."""
         taken, out, own = set(), b'', 0
         if parent is not None:
-            own = len(fat)
-            fat.append(0xFFFF)
             at = len(area)
-            area.extend(bytes(per * SECTOR))
+            own = store(bytes(folder_size(items)))
             out = b''.join(struct.pack('<11sB10xHHHI', name.ljust(11), 16, *stamp, cluster, 0) for name, cluster in ((b'.', own), (b'..', parent)))
         for name, data in items:
             short = short_name(name, taken)

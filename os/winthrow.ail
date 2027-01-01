@@ -1,0 +1,812 @@
+# Errors that jump out of functions: RaiseException, throw and catch of C++, __try. A frame of the stack is undone with the table
+# that every function of a 64-bit program has (.pdata), then its handler is asked: first who wants the error, then everybody tidies up.
+use "std/text" "std/map" "cpu" "gfx" "icons" "desk" "ui" "win" "winc"
+
+const _CXX = -529697949                          # 0xE06D7363
+const _LAND = -2147483607                        # 0x80000029: a function says where to go on
+const _ROOM = 4096
+
+struct Walk
+  t Thread
+  room i64                                       # in the memory of the program: record, two pointers, what a handler gets, three contexts
+  cur ptr                                        # registers in this frame
+  prev ptr                                       # and in the one that called it
+  deep i32                                       # calls into the program that lie below
+  state i32                                      # 2 + the state the frame is said to have; 0: look it up
+  handler i64
+  data i64
+  frame i64
+  entry i64
+  base i64
+  pc i64
+end
+
+struct Try
+  low i32
+  high i32
+  last i32                                       # of its catch parts
+  first i32
+  count i32
+end
+
+struct Catch
+  how i32
+  type_ i64
+  object i32
+  place i64
+  frame i32
+  next i64[]                                     # where to go on, by number
+end
+
+struct Plan                                      # what the compiler wrote down about a function with try or objects to destroy
+  to i32[]                                       # per state the one around it
+  action i64[]
+  kind i32[]                                     # 0 a function with the frame, 1 destroys the object at `off`, 2 the one it points to
+  off i32[]
+  tries Try[]
+  catches Catch[]
+  places i32[]
+  states i32[]
+  frame i32                                      # FH4: where a catch part keeps the frame of its function; -1
+end
+
+struct Caught
+  low i32                                        # state to go back to
+  place i64
+  frame i64
+  object i64
+  info i64
+  base i64
+  next i64[]
+  state i32
+end
+
+extern _take_numbers "code" "480FAE01 C3" (ptr)  # FXSAVE64 [RCX]
+extern _set_numbers "code" "480FAE09 C3" (ptr)   # FXRSTOR64 [RCX]
+
+fn _reg(x ptr, i) i64 = get64(x + 120 + i * 8)
+fn _set_reg(x ptr, i, v i64): put64(x + 120 + i * 8, v)
+
+# --- registers at a call of the system ---
+fn _numbers(deep) ptr                            # XMM6..15 when the program was called at this depth
+  let t Thread = view(current.data)
+  let ks i64 = get64(program_state())
+  i = len(t.nest) - 1
+  while i > deep
+    ks = get64(pointer(ks) + 8)
+    i -= 1
+  end
+  ret pointer(ks) + 16
+end
+
+fn _area(t Thread) ptr                           # 16-aligned; the thread keeps it, for AIL frees what only a pointer into the middle leads to
+  if t.area == null: t.area = pixels(768)        # 224 of a frame and 512 of numbers
+  ret pointer(address(t.area) + 15 & -16)
+end
+
+fn _context(frame ptr, numbers ptr, x ptr)
+  for i in 154: put64(x + i * 8, 0)
+  store(x + 48, 0x10000B)
+  store(x + 52, 0x1F80)
+  put16(x + 56, 0x33)
+  put16(x + 66, 0x2B)
+  store(x + 68, 0x202)
+  for i, at in [192, 160, 168, 136, 216, 128, 176, 184, 152, 144, 160, 200, 120, 112, 104, 96]: _set_reg(x, i, get64(frame + at))
+  sp = get64(frame + 216)
+  put64(x + 248, get64(pointer(sp)))
+  put64(x + 152, sp + 8)
+  copy_bytes(x + 256, numbers, 512)
+  copy_bytes(x + 416, frame, 96)
+end
+
+fn _new_walk(c Call) Walk
+  t = c.me
+  room = give_memory(c.win, _ROOM + 16, true) + 15 & -16
+  if t.rooms == null: t.rooms = new i64[0]
+  push(t.rooms, room)
+  push(t.rooms, i64(len(t.nest)))
+  p = pointer(room)
+  area = _area(t)
+  _take_numbers(area)
+  w = Walk(t, room, p + 1536, p + 2784, len(t.nest), 0, 0, 0, 0, 0, 0, 0)
+  _context(c.frame, area, w.cur)
+  ret w
+end
+
+fn _free_rooms(t Thread, deep)
+  while t.rooms != null and len(t.rooms) > 0 and int(t.rooms[len(t.rooms) - 1]) >= deep
+    pop(t.rooms)
+    # they lie 16-aligned already: give_memory answers with such places
+    take_memory(t.p, pop(t.rooms))
+  end
+end
+
+fn _resume_at(t Thread, x ptr, deep)             # go on in the program with these registers; does not return
+  f = _area(t)
+  for i, at in [192, 208, 168, 136, 216, 128, 176, 184, 152, 144, 160, 200, 120, 112, 104, 96]: put64(f + at, _reg(x, i))
+  put64(f + 208, get64(x + 248))
+  put64(f + 200, 0x202)
+  copy_bytes(f, x + 416, 96)
+  area = f + 224
+  _take_numbers(area)
+  copy_bytes(area + 256, x + 512, 160)
+  _free_rooms(t, deep)
+  s = program_state()
+  while len(t.nest) > deep
+    ks = pointer(get64(s))
+    put64(pointer(get64(s + 56)), get64(ks))
+    put64(s, get64(ks + 8))
+    pop(t.nest)
+  end
+  t.frame = t.nest[deep - 1].frame if deep > 0 else null
+  _set_numbers(area)
+  resume_program(f)
+end
+
+# --- one frame up ---
+fn _module_with(p Win, at i64) Module
+  for m in p.modules
+    if at >= m.at and at < m.at + m.size: ret m
+  end
+  ret p.main if p.main != null and at >= p.main.at and at < p.main.at + p.main.size else null
+end
+
+fn _entry_of(m Module, at i64) i64               # the line of the table for this place
+  if m == null or m.exports == null: ret 0
+  d = pointer(m.at)
+  dir = d + load(d + 60) + 160
+  if load(dir) == 0: ret 0
+  t = pointer(m.at + load(dir))
+  let low i32 = 0
+  let high i32 = load(dir + 4) / 12 - 1
+  k = int(at - m.at)
+  while low <= high
+    i = (low + high) / 2
+    if k < load(t + i * 12): high = i - 1
+    elif k >= load(t + i * 12 + 4): low = i + 1
+    else: ret address(t + i * 12)
+  end
+  ret 0
+end
+
+fn _up(w Walk, x ptr, kind, base i64, entry i64) # undoes one function in x
+  w.handler = 0
+  if entry == 0
+    w.frame = _reg(x, 4)
+    put64(x + 248, get64(pointer(w.frame)))
+    _set_reg(x, 4, w.frame + 8)
+    ret
+  end
+  f = pointer(entry)
+  at = int(get64(x + 248) - base) - load(f)
+  first = true
+  while true
+    u = pointer(base + load(f + 8))
+    flags = int(u[0]) >> 3
+    n = int(u[2])
+    fp = u[3] & 15
+    if first
+      set_ = at >= u[1]
+      i = 0
+      while i < n and not set_
+        if u[5 + i * 2] & 15 == 3 and at >= u[4 + i * 2]: set_ = true
+        i += _code_size(u, i)
+      end
+      w.frame = _reg(x, fp) - i64(u[3] >> 4) * 16 if fp != 0 and set_ else _reg(x, 4)
+    end
+    i = 0
+    while i < n
+      c = u + 4 + i * 2
+      op = c[1] & 15
+      k = int(c[1]) >> 4
+      if not first or at >= c[0]
+        switch op
+          case 0:
+            _set_reg(x, k, get64(pointer(_reg(x, 4))))
+            _set_reg(x, 4, _reg(x, 4) + 8)
+          case 1: _set_reg(x, 4, _reg(x, 4) + (i64(get16(c + 2)) * 8 if k == 0 else i64(load(c + 2)) & 0xFFFFFFFF))
+          case 2: _set_reg(x, 4, _reg(x, 4) + k * 8 + 8)
+          case 3: _set_reg(x, 4, _reg(x, fp) - i64(u[3] >> 4) * 16)
+          case 4: _set_reg(x, k, get64(pointer(w.frame + i64(get16(c + 2)) * 8)))
+          case 5: _set_reg(x, k, get64(pointer(w.frame + (i64(load(c + 2)) & 0xFFFFFFFF))))
+          case 8: copy_bytes(x + 416 + k * 16, pointer(w.frame + i64(get16(c + 2)) * 16), 16)
+          case 9: copy_bytes(x + 416 + k * 16, pointer(w.frame + (i64(load(c + 2)) & 0xFFFFFFFF)), 16)
+          case 10:
+            s = pointer(_reg(x, 4) + k * 8)
+            put64(x + 248, get64(s))
+            _set_reg(x, 4, get64(s + 24))
+            ret
+        end
+      end
+      i += _code_size(u, i)
+    end
+    q = u + 4 + (n + 1 & ~1) * 2
+    if flags & 4 != 0
+      f = q
+      first = false
+      continue
+    end
+    if flags & kind != 0 and (not first or at >= u[1])
+      w.handler = base + load(q)
+      w.data = address(q) + 4
+    end
+    break
+  end
+  put64(x + 248, get64(pointer(_reg(x, 4))))
+  _set_reg(x, 4, _reg(x, 4) + 8)
+end
+
+fn _code_size(u ptr, i) i32
+  op = u[5 + i * 2] & 15
+  if op == 1: ret 2 if u[5 + i * 2] >> 4 == 0 else 3
+  if op == 4 or op == 8 or op == 6: ret 2
+  ret 3 if op == 5 or op == 9 else 1
+end
+
+fn _next(w Walk, kind) bool                      # w.cur and w.prev for the next frame; false at the end of the stack
+  t = w.t
+  while true
+    w.pc = get64(w.cur + 248)
+    if w.pc == t.p.stub_page                     # the system called this function
+      if w.deep == 0: ret false
+      lv = t.nest[w.deep - 1]
+      if lv.context != null
+        copy_bytes(w.cur, lv.context, 1232)
+        w.deep = lv.down
+        w.state = lv.state + 2
+      else
+        w.deep -= 1
+        if lv.frame == null: ret false
+        _context(lv.frame, _numbers(w.deep), w.cur)
+      end
+      continue
+    end
+    m = _module_with(t.p, w.pc)
+    if m == null: ret false
+    copy_bytes(w.prev, w.cur, 1232)
+    w.base = m.at
+    w.entry = _entry_of(m, w.pc)
+    _up(w, w.prev, kind, m.at, w.entry)
+    ret true
+  end
+  ret false
+end
+
+fn _advance(w Walk)
+  x = w.cur
+  w.cur = w.prev
+  w.prev = x
+  w.state = 0
+end
+
+fn _ask_handler(w Walk, record i64, context i64, own ptr, target i64, low i64) i32
+  d = pointer(w.room) + 176
+  put64(d, w.pc)
+  put64(d + 8, w.base)
+  put64(d + 16, w.entry)
+  put64(d + 24, w.frame)
+  put64(d + 32, target)
+  put64(d + 40, address(own))
+  put64(d + 48, w.handler)
+  put64(d + 56, w.data)
+  put64(d + 64, low)
+  put64(d + 72, w.state)
+  ret int(call_user(w.handler, record, w.frame, context, address(d)))
+end
+
+fn _dispatch(c Call, record i64) i64             # who wants it?
+  w = _new_walk(c)
+  whole = pointer(w.room) + 288
+  copy_bytes(whole, w.cur, 1232)
+  for i in 100000
+    if not _next(w, 1): break
+    if w.handler != 0 and _ask_handler(w, record, address(whole), w.prev, 0, 0) == 0
+      _free_rooms(c.me, len(c.me.nest))
+      ret 0
+    end
+    _advance(w)
+  end
+  _nobody(c, record)
+  ret 0
+end
+
+fn _nobody(c Call, record i64)
+  r = pointer(record)
+  code = load(r)
+  flush_all(c.win)
+  more = ""
+  if code == _CXX
+    more = "C++ қатесі"
+    t = _names_of(get64(r + 48), get64(r + 56))
+    if len(t) > 0: more = more + " " + t[0]
+  else: more = "қате 0x" + hex64(i64(code) & 0xFFFFFFFF)
+  log(f"{c.win.name}: nobody caught {more}")
+  toast(c.win.name + " тоқтатылды", f"Бағдарлама өзі ұстамаған {more}.", icon("error", 24))
+  end_program(c.win, code)
+end
+
+fn _unwind(c Call, frame i64, place i64, record_ i64, value i64, caught Caught)                    # everybody up to this frame tidies up
+  t = c.me
+  w = _new_walk(c)
+  record = record_
+  if record == 0
+    record = w.room
+    store(pointer(record), -1073741785)          # STATUS_UNWIND
+    put64(pointer(record) + 16, get64(w.cur + 248))
+  end
+  r = pointer(record)
+  let low i64 = 0
+  if caught != null: low = i64(0x100000000) + caught.low
+  found = false
+  for i in 100000
+    if not _next(w, 2): break
+    store(r + 4, load(r + 4) & ~0x20 | 2 | (0x20 if w.frame == frame else 0))
+    if w.handler != 0: _ask_handler(w, record, address(w.cur), w.cur, place, low)
+    if w.frame == frame
+      found = true
+      break
+    end
+    _advance(w)
+  end
+  if not found
+    log(f"{c.win.name}: the stack ends before {hex64(frame)}")
+    end_program(c.win, load(r))
+  end
+  to = place
+  _set_reg(w.cur, 0, value)
+  if caught != null
+    k = caught.next
+    push(t.nest, Level(c.frame, w.cur, w.deep, caught.state, caught.object, caught.info, caught.base))
+    to = _call_level(t, caught.place, caught.place, caught.frame, 0, 0)
+    pop(t.nest)
+    if caught.object != 0 and load(pointer(caught.info) + 4) != 0: call_user(caught.base + load(pointer(caught.info) + 4), caught.object, 0, 0, 0)
+    if to >= 0 and to < len(k): to = k[int(to)]
+  elif load(r) == _LAND
+    push(t.nest, Level(c.frame, w.cur, w.deep, -2, 0, 0, 0))
+    to = _call_level(t, get64(r + 32), record, 0, 0, 0)
+    pop(t.nest)
+  end
+  put64(w.cur + 248, to)
+  _resume_at(t, w.cur, w.deep)
+end
+
+fn _call_level(t Thread, place i64, a i64, b i64, c i64, d i64) i64
+  before = t.frame
+  sp = (get64(before + 216) - 512 & -16) - 8
+  put64(pointer(sp), t.p.stub_page)
+  r = enter_program(place, sp, a, b, c, d)
+  t.frame = before
+  ret r
+end
+
+# --- RaiseException and the functions about tables ---
+fn _raise(c Call) i64
+  code = c.i(0)
+  if code == 0x406D1388 or code == 0x40010006 or code == 0x4001000A: ret 0                         # words for a debugger
+  ret _throw_it(c, code, c.i(1) & 1, c.i(2) if c.a(3) != 0 else 0, c.a(3))
+end
+
+fn _throw_it(c Call, code, flags, count_, facts i64) i64
+  at = give_memory(c.win, 176, true)
+  r = pointer(at)
+  store(r, code)
+  store(r + 4, flags)
+  put64(r + 16, get64(pointer(get64(c.frame + 216))))
+  n = min(max(count_, 0), 15)
+  store(r + 24, n)
+  for i in n: put64(r + 32 + i * 8, get64(pointer(facts) + i * 8))
+  push(c.me.rooms, at)
+  push(c.me.rooms, i64(len(c.me.nest)))
+  ret _dispatch(c, at)
+end
+
+fn _capture(c Call) i64
+  w = _new_walk(c)
+  copy_bytes(c.p(0), w.cur, 1232)
+  _free_rooms(c.me, len(c.me.nest))
+  ret 0
+end
+
+fn _lookup(c Call) i64                           # RtlLookupFunctionEntry(place, base, history)
+  m = _module_with(c.win, c.a(0))
+  if m == null: ret 0
+  put64(c.p(1), m.at)
+  ret _entry_of(m, c.a(0))
+end
+
+fn _virtual(c Call) i64                          # RtlVirtualUnwind(kind, base, place, entry, context, data, frame, more)
+  w = Walk(c.me, 0, null, null, 0, 0, 0, 0, 0, 0, 0, 0)
+  put64(c.p(4) + 248, c.a(2))
+  _up(w, c.p(4), c.i(0), c.a(1), c.a(3))
+  if c.a(5) != 0: put64(c.p(5), w.data)
+  if c.a(6) != 0: put64(c.p(6), w.frame)
+  ret w.handler
+end
+
+fn _file_with(c Call) i64
+  m = _module_with(c.win, c.a(0))
+  put64(c.p(1), m.at if m != null else i64(0))
+  ret m.at if m != null else i64(0)
+end
+
+fn _restore(c Call) i64                          # RtlRestoreContext(context, record)
+  _resume_at(c.me, c.p(0), len(c.me.nest))
+  ret 0
+end
+
+fn _unwind_api(c Call) i64                       # RtlUnwindEx(frame, place, record, value, context, history), RtlUnwind
+  _unwind(c, c.a(0), c.a(1), c.a(2), c.a(3), null)
+  ret 0
+end
+
+# --- __try ---
+fn _c_handler(c Call) i64                        # record, frame, context, what the dispatcher knows
+  r = c.p(0)
+  d = c.p(3)
+  base = get64(d + 8)
+  pc = int(get64(d) - base)
+  t = pointer(get64(d + 56))
+  away = load(r + 4) & 0x66 != 0
+  for i in load(t)
+    e = t + 4 + i * 16
+    if pc < load(e) or pc >= load(e + 4): continue
+    if away
+      goal = int(get64(d + 32) - base)
+      if load(r + 4) & 0x20 != 0 and (goal >= load(e) and goal < load(e + 4) or load(e + 12) != 0 and load(e + 12) == goal): ret 1
+      if load(e + 12) == 0: call_user(base + load(e + 8), 1, c.a(1), 0, 0)
+    elif load(e + 12) != 0
+      answer = 1
+      if load(e + 8) != 1
+        two = give_memory(c.win, 16)
+        put64(pointer(two), c.a(0))
+        put64(pointer(two) + 8, c.a(2))
+        answer = int(call_user(base + load(e + 8), two, c.a(1), 0, 0))
+        take_memory(c.win, two)
+      end
+      if answer < 0: ret 0
+      if answer > 0: _unwind(c, c.a(1), base + load(e + 12), c.a(0), i64(load(r)) & 0xFFFFFFFF, null)
+    end
+  end
+  ret 1
+end
+
+# --- C++ ---
+global _p ptr                                    # reads numbers of one to five bytes
+
+fn _short_number() i32
+  b = int(_p[0])
+  n = 1 if b & 1 == 0 else 2 if b & 3 == 1 else 3 if b & 7 == 3 else 4 if b & 15 == 7 else 5
+  let v i64 = 0
+  if n == 5: v = i64(load(_p + 1)) << 5
+  else
+    for i in n: v = v | i64(_p[i]) << i * 8
+  end
+  _p = _p + n
+  ret int(v >> n)
+end
+
+fn _long_number() i32
+  _p = _p + 4
+  ret load(_p + -4)
+end
+
+fn _plan3(base i64, f ptr) Plan
+  k = Plan(new i32[0], new i64[0], new i32[0], new i32[0], new Try[0], new Catch[0], new i32[0], new i32[0], -1)
+  u = pointer(base + load(f + 8))
+  for i in load(f + 4)
+    push(k.to, load(u + i * 8))
+    push(k.action, base + load(u + i * 8 + 4) if load(u + i * 8 + 4) != 0 else i64(0))
+    push(k.kind, 0)
+    push(k.off, 0)
+  end
+  for i in load(f + 12)
+    q = pointer(base + load(f + 16)) + i * 20
+    push(k.tries, Try(load(q), load(q + 4), load(q + 8), len(k.catches), load(q + 12)))
+    for j in load(q + 12)
+      h = pointer(base + load(q + 16)) + j * 20
+      push(k.catches, Catch(load(h), base + load(h + 4) if load(h + 4) != 0 else i64(0), load(h + 8), base + load(h + 12), load(h + 16), new i64[0]))
+    end
+  end
+  for i in load(f + 20)
+    q = pointer(base + load(f + 24)) + i * 8
+    push(k.places, load(q))
+    push(k.states, load(q + 4))
+  end
+  ret k
+end
+
+fn _plan4(base i64, f ptr, begin) Plan           # the same in few bytes, since 2019
+  k = Plan(new i32[0], new i64[0], new i32[0], new i32[0], new Try[0], new Catch[0], new i32[0], new i32[0], -1)
+  _p = f + 1
+  head = int(f[0])
+  if head & 4 != 0: _short_number()
+  undo = _long_number() if head & 8 != 0 else 0
+  tries_ = _long_number() if head & 16 != 0 else 0
+  places_ = _long_number()
+  if head & 1 != 0: k.frame = _short_number()
+  if undo != 0
+    _p = pointer(base + undo)
+    starts_ = new i32[0]
+    for i in _short_number()
+      at = int(address(_p) - base)
+      v = _short_number()
+      kind = v & 3
+      to = -1
+      for j, x in starts_
+        if x == at - (v >> 2): to = j
+      end
+      push(starts_, at)
+      push(k.to, to)
+      push(k.action, base + _long_number() if kind != 0 else i64(0))
+      push(k.off, _short_number() if kind == 1 or kind == 2 else 0)
+      push(k.kind, kind if kind < 3 else 0)
+    end
+  end
+  if tries_ != 0
+    _p = pointer(base + tries_)
+    for i in _short_number()
+      low = _short_number()
+      high = _short_number()
+      last = _short_number()
+      list = _long_number()
+      stay = _p
+      _p = pointer(base + list)
+      n = _short_number()
+      push(k.tries, Try(low, high, last, len(k.catches), n))
+      for j in n
+        h = int(_p[0])
+        _p = _p + 1
+        x = Catch(0, 0, 0, 0, -1, new i64[0])
+        if h & 1 != 0: x.how = _short_number()
+        if h & 2 != 0: x.type_ = base + _long_number()
+        if h & 4 != 0: x.object = _short_number()
+        x.place = base + _long_number()
+        for z in h >> 4 & 3: push(x.next, base + (_long_number() if h & 8 != 0 else begin + _short_number()))
+        push(k.catches, x)
+      end
+      _p = stay
+    end
+  end
+  if head & 2 != 0                               # parts of the function that lie elsewhere have lists of their own
+    _p = pointer(base + places_)
+    for i in _short_number()
+      where = _long_number()
+      list = _long_number()
+      if where == begin: places_ = list
+    end
+  end
+  _p = pointer(base + places_)
+  at = begin
+  for i in _short_number()
+    at += _short_number()
+    push(k.places, at)
+    push(k.states, _short_number() - 1)
+  end
+  ret k
+end
+
+fn _names_of(info i64, base i64) str[]           # the types this object can be caught as
+  out = new str[0]
+  if info == 0: ret out
+  list = pointer(base + load(pointer(info) + 12))
+  for i in load(list): push(out, text_at(pointer(base + load(pointer(base + load(list + 4 + i * 4)) + 4)) + 16))
+  ret out
+end
+
+fn _shifted(at i64, m ptr) i64                   # the part of an object that is this base class
+  if at == 0: ret 0
+  r = at + load(m)
+  if load(m + 4) >= 0
+    r += load(m + 4)
+    r += load(pointer(get64(pointer(at + load(m + 4))) + load(m + 8)))
+  end
+  ret r
+end
+
+fn _wanted(h Catch, info i64, base i64) i64      # the way to catch it here: 0 none, 1 any, or a CatchableType
+  if h.type_ == 0: ret 1
+  name = text_at(pointer(h.type_) + 16)
+  if name == "": ret 1
+  if info == 0: ret 0
+  list = pointer(base + load(pointer(info) + 12))
+  how = load(pointer(info))
+  for i in load(list)
+    q = base + load(list + 4 + i * 4)
+    if text_at(pointer(base + load(pointer(q) + 4)) + 16) != name: continue
+    if load(pointer(q)) & 2 != 0 and h.how & 8 == 0: continue
+    if how & 1 != 0 and h.how & 1 == 0 or how & 2 != 0 and h.how & 2 == 0: continue
+    ret q
+  end
+  ret 0
+end
+
+fn _give_object(h Catch, q i64, frame i64, object i64, base i64)
+  if q == 1 or h.object == 0: ret
+  to = pointer(frame + h.object)
+  k = pointer(q)
+  if h.how & 8 != 0
+    put64(to, _shifted(object, k + 8))
+    ret
+  end
+  size = load(k + 20)
+  if load(k) & 1 != 0
+    copy_bytes(to, pointer(object), i64(size))
+    if size == 8: put64(to, _shifted(get64(to), k + 8))
+  elif load(k + 24) == 0: copy_bytes(to, pointer(_shifted(object, k + 8)), i64(size))
+  else: call_user(base + load(k + 24), address(to), _shifted(object, k + 8), 1, 0)
+end
+
+fn _cxx_handler(c Call, new_ bool) i64
+  r = c.p(0)
+  d = c.p(3)
+  base = get64(d + 8)
+  begin = load(pointer(get64(d + 16)))
+  f = pointer(base + load(pointer(get64(d + 56))))
+  k = _plan4(base, f, begin) if new_ else _plan3(base, f)
+  frame = c.a(1)
+  let home Try = null                            # the try whose catch part this function is
+  if k.frame >= 0: frame = get64(pointer(frame + k.frame))
+  for t in k.tries
+    for h in k.catches[t.first:t.first + t.count]
+      if h.place == base + begin and not new_
+        home = t
+        frame = get64(pointer(c.a(1) + h.frame))
+      end
+    end
+  end
+  state = -1
+  if load(d + 72) != 0: state = load(d + 72) - 2
+  else
+    pc = int(get64(d) - base)
+    for i, x in k.places
+      if pc >= x: state = k.states[i]
+    end
+  end
+  if load(r + 4) & 0x66 != 0                     # tidy up
+    low = home.high if home != null else -1
+    if load(r + 4) & 0x20 != 0 and get64(d + 64) >> 32 == 1: low = int(get64(d + 64) & 0xFFFFFFFF)
+    while state > low and state < len(k.to)
+      a = k.action[state]
+      kind = k.kind[state]
+      at = frame + k.off[state]
+      state = k.to[state]
+      if a == 0: continue
+      if kind == 0: call_user(a, a, frame, 0, 0)
+      else: call_user(a, at if kind == 1 else get64(pointer(at)), 0, 0, 0)
+    end
+    ret 1
+  end
+  if load(r) != _CXX: ret 1
+  object = get64(r + 40)
+  info = get64(r + 48)
+  from = get64(r + 56)
+  for t in k.tries
+    if state < t.low or state > t.high or home != null and t.low <= home.high: continue
+    for h in k.catches[t.first:t.first + t.count]
+      q = _wanted(h, info, from)
+      if q == 0: continue
+      _give_object(h, q, frame, object, from)
+      around = k.to[t.low] if t.low < len(k.to) else -1
+      _unwind(c, c.a(1), 0, c.a(0), 0, Caught(t.low, h.place, frame, object, info, from, h.next, around))
+    end
+  end
+  ret 1
+end
+
+fn _throw(c Call) i64                            # _CxxThrowException(object, what it is); both 0: the one caught now again
+  object = c.a(0)
+  info = c.a(1)
+  let base i64 = 0
+  if info != 0
+    m = _module_with(c.win, info)
+    base = m.at if m != null else i64(0)
+  else
+    i = len(c.me.nest) - 1
+    while i >= 0 and c.me.nest[i].info == 0: i -= 1
+    if i < 0: _nobody(c, address(_empty_record(c)))
+    lv = c.me.nest[i]
+    object = lv.object
+    info = lv.info
+    base = lv.base
+    lv.object = 0
+  end
+  at = give_memory(c.win, 32)
+  put64(pointer(at), 0x19930520)
+  put64(pointer(at) + 8, object)
+  put64(pointer(at) + 16, info)
+  put64(pointer(at) + 24, base)
+  ret _throw_it(c, _CXX, 1, 4, at)
+end
+
+fn _empty_record(c Call) ptr = pointer(give_memory(c.win, 176, true))
+
+# --- std::exception, type_info, dynamic_cast ---
+fn _make_exception(c Call, text i64, copy bool) i64
+  p = c.p(0)
+  put64(p, data_of(c.win, "??_7exception@@6B@"))
+  put64(p + 8, keep_text(c.win, text_at(pointer(text))) if copy and text != 0 else text)
+  store(p + 16, 1 if copy and text != 0 else 0)
+  ret c.a(0)
+end
+
+fn _copy_exception(c Call, from ptr, to ptr) i64 # { text, is it ours }
+  own = from[8] != 0 and get64(from) != 0
+  put64(to, keep_text(c.win, text_at(pointer(get64(from)))) if own else get64(from))
+  to[8] = 1 if own else 0
+  ret 0
+end
+
+fn _end_exception(c Call, p ptr) i64
+  if p[8] != 0: take_memory(c.win, get64(p))
+  put64(p, 0)
+  p[8] = 0
+  ret 0
+end
+
+fn _what(c Call) i64
+  t = get64(c.p(0) + 8)
+  ret t if t != 0 else keep_text(c.win, "Unknown exception")
+end
+
+fn _whole(at i64) ptr                            # what the compiler wrote about the class of this object
+  ret pointer(get64(pointer(get64(pointer(at)) - 8)))
+end
+
+fn _dynamic_cast(c Call) i64                     # __RTDynamicCast(object, offset of its table, its type, wanted type, is it a reference)
+  if c.a(0) == 0: ret 0
+  at = c.a(0) + c.i(1)
+  k = _whole(at)
+  base = address(k) - load(k + 20)
+  whole = at - load(k + 4)
+  if load(k + 8) != 0: whole -= load(pointer(at - load(k + 8)))
+  h = pointer(base + load(k + 16))
+  name = text_at(c.p(3) + 16)
+  for i in load(h + 8)
+    b = pointer(base + load(pointer(base + load(h + 12)) + i * 4))
+    if text_at(pointer(base + load(b)) + 16) == name: ret _shifted(whole, b + 8)
+  end
+  if c.i(4) != 0: _nobody(c, address(_empty_record(c)))
+  ret 0
+end
+
+fn _type_name(c Call) i64                        # type_info::name
+  t = text_at(c.p(0) + 16)
+  if len(t) > 4 and starts(t, ".?A") and find(t, "@@") > 0
+    parts = split(t[4:find(t, "@@")], "@")
+    out = "class " if t[3] == 'V' else "struct "
+    for i in len(parts): out = out + parts[len(parts) - 1 - i] + ("::" if i + 1 < len(parts) else "")
+    t = out
+  end
+  ret keep_text(c.win, t)
+end
+
+fn start_winthrow()
+  api("RaiseException", _raise)
+  api("RtlRaiseException", c => _dispatch(c, c.a(0)))
+  api("_CxxThrowException", _throw)
+  api("RtlCaptureContext", _capture)
+  api("RtlLookupFunctionEntry", _lookup)
+  api("RtlVirtualUnwind", _virtual)
+  api("RtlPcToFileHeader", _file_with)
+  api("RtlRestoreContext", _restore)
+  api("RtlUnwindEx", _unwind_api)
+  api("RtlUnwind", _unwind_api)
+  apis_of("__C_specific_handler _C_specific_handler", _c_handler)
+  apis_of("__CxxFrameHandler __CxxFrameHandler2 __CxxFrameHandler3", c => _cxx_handler(c, false))
+  api("__CxxFrameHandler4", c => _cxx_handler(c, true))
+
+  api("??0exception@@QEAA@AEBQEBD@Z", c => _make_exception(c, get64(c.p(1)), true))
+  api("??0exception@@QEAA@AEBQEBDH@Z", c => _make_exception(c, get64(c.p(1)), false))
+  api("??0exception@@QEAA@XZ", c => _make_exception(c, 0, false))
+  api("??0exception@@QEAA@AEBV0@@Z", c => _make_exception(c, get64(c.p(1) + 8), true))
+  api("??1exception@@UEAA@XZ", c => _end_exception(c, c.p(0) + 8))
+  api("?what@exception@@UEBAPEBDXZ", _what)
+  api("__std_exception_copy", c => _copy_exception(c, c.p(0), c.p(1)))
+  api("__std_exception_destroy", c => _end_exception(c, c.p(0)))
+  api("__RTDynamicCast", _dynamic_cast)
+  api("__RTtypeid", c => address(_whole(c.a(0))) - load(_whole(c.a(0)) + 20) + load(_whole(c.a(0)) + 12) if c.a(0) != 0 else i64(0))
+  apis_of("?name@type_info@@QEBAPEBDXZ __std_type_info_name", _type_name)
+  api("??8type_info@@QEBAHAEBV0@@Z", c => yes(text_at(c.p(0) + 16) == text_at(c.p(1) + 16)))
+  api("__std_type_info_compare", c => i64(0) if text_at(c.p(0) + 8) == text_at(c.p(1) + 8) else i64(1))
+  same_result("??1type_info@@UEAA@XZ __uncaught_exception __uncaught_exceptions __processing_throw __std_type_info_destroy_list _set_se_translator", 0)
+end

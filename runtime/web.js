@@ -9,6 +9,7 @@ async function ailStart(canvas, bytes, options = {}) {
   gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
   gl.getExtension('OES_texture_float_linear');
   const sharper = gl.getExtension('EXT_texture_filter_anisotropic');
+  gl.getExtension('KHR_parallel_shader_compile');
   // What another program may have left in this canvas.
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.useProgram(null);
@@ -68,6 +69,19 @@ async function ailStart(canvas, bytes, options = {}) {
     I32.set(made, p >> 2);
   };
   const names = new Map();                 // uniform places by program and address of the name
+  // The graphics card makes several programs at the same time, as long as nobody asks about one of them: whether it was accepted and where its uniforms are
+  // is asked when it is used for the first time.
+  const making = new Set();
+  const made = p => {
+    if (!making.delete(p)) return;
+    if (gl.getProgramParameter(things[p], gl.LINK_STATUS)) { gl.getUniformLocation(things[p], 'p'); return; }     // the first question brings all places
+    const said = [gl.getProgramInfoLog(things[p]), ...(gl.getAttachedShaders(things[p]) || []).map(s => gl.getShaderInfoLog(s))].filter(x => x).join('\n');
+    throw new Error('The graphics card rejected a program: ' + said);
+  };
+  const place = l => {
+    const x = places[l];
+    return x && x.of ? places[l] = gl.getUniformLocation(things[x.of], x.name) : x;
+  };
   let now = 0, unit = 0, strength = 1, at = [0, 0], color = [1, 1, 1, 1];
   const bound = [];
 
@@ -148,6 +162,16 @@ async function ailStart(canvas, bytes, options = {}) {
     web_file_read(name, p) { const f = files[text(name)]; look(); U8.set(f, p); },
     web_window(title) { player.title = text(title); return 1; },
     web_length(s) { player.length = s; },
+    // Waits for some of them, the last one first, while the others are made beside it. COMPLETION_STATUS_KHR would say it without waiting,
+    // but Chrome and Edge do not keep a program that was asked so: it would be made anew at every visit.
+    web_ready() {
+      const from = performance.now();
+      for (const p of [...making].reverse()) {
+        made(p);
+        if (performance.now() - from > 50) break;
+      }
+      return making.size ? 0 : 1;
+    },
     web_wide: () => canvas.width,
     web_high: () => canvas.height,
     web_letters(t, high, size, points) {
@@ -197,27 +221,24 @@ async function ailStart(canvas, bytes, options = {}) {
     glCreateProgram: () => keep(gl.createProgram()),
     glAttachShader: (p, s) => gl.attachShader(things[p], things[s]),
     glBindAttribLocation: (p, i, name) => gl.bindAttribLocation(things[p], i, text(name)),
-    glLinkProgram: p => gl.linkProgram(things[p]),
-    glGetProgramiv(p, what, to) { const v = gl.getProgramParameter(things[p], what); look(); I32[to >> 2] = v; },
+    glLinkProgram(p) { gl.linkProgram(things[p]); making.add(p); },
+    glGetProgramiv(p, what, to) { const v = what === 0x91B1 ? !making.has(p) : what === gl.LINK_STATUS && making.has(p) ? 1 : gl.getProgramParameter(things[p], what); look(); I32[to >> 2] = v; },
     glGetProgramInfoLog(p, n, done, to) { const b = writer.encode(gl.getProgramInfoLog(things[p]) || '').subarray(0, n - 1); look(); U8.set(b, to); U8[to + b.length] = 0; },
     glGetShaderInfoLog(s, n, done, to) { const b = writer.encode(gl.getShaderInfoLog(things[s]) || '').subarray(0, n - 1); look(); U8.set(b, to); U8[to + b.length] = 0; },
-    glUseProgram(p) { now = p; gl.useProgram(things[p]); },
+    glUseProgram(p) { made(p); now = p; gl.useProgram(things[p]); },
     glGetUniformLocation(p, name) {
       let known = names.get(p);
       if (!known) names.set(p, known = {});
       const s = name < held ? name : text(name);
-      if (known[s] === undefined) {
-        const place = gl.getUniformLocation(things[p], text(name));
-        known[s] = place ? places.push(place) - 1 : -1;
-      }
+      if (known[s] === undefined) known[s] = places.push({of: p, name: text(name)}) - 1;
       return known[s];
     },
-    glUniform1i: (l, v) => { if (l > 0) gl.uniform1i(places[l], v); },
-    glUniform1f: (l, v) => { if (l > 0) gl.uniform1f(places[l], v); },
-    glUniform3f: (l, a, b, c) => { if (l > 0) gl.uniform3f(places[l], a, b, c); },
-    glUniform3fv: (l, n, p) => { look(); if (l > 0) gl.uniform3fv(places[l], F32, p >> 2, n * 3); },
-    glUniform4fv: (l, n, p) => { look(); if (l > 0) gl.uniform4fv(places[l], F32, p >> 2, n * 4); },
-    glUniformMatrix4fv: (l, n, t, p) => { look(); if (l > 0) gl.uniformMatrix4fv(places[l], !!t, F32, p >> 2, n * 16); },
+    glUniform1i: (l, v) => gl.uniform1i(place(l), v),
+    glUniform1f: (l, v) => gl.uniform1f(place(l), v),
+    glUniform3f: (l, a, b, c) => gl.uniform3f(place(l), a, b, c),
+    glUniform3fv: (l, n, p) => { look(); gl.uniform3fv(place(l), F32, p >> 2, n * 3); },
+    glUniform4fv: (l, n, p) => { look(); gl.uniform4fv(place(l), F32, p >> 2, n * 4); },
+    glUniformMatrix4fv: (l, n, t, p) => { look(); gl.uniformMatrix4fv(place(l), !!t, F32, p >> 2, n * 16); },
     glGenBuffers: (n, p) => make(n, p, 'createBuffer'),
     glDeleteBuffers: (n, p) => drop(n, p, 'deleteBuffer'),
     glBindBuffer: (kind, b) => gl.bindBuffer(kind, things[b]),
@@ -271,6 +292,7 @@ async function ailStart(canvas, bytes, options = {}) {
     },
     glViewport: (x, y, w, h) => gl.viewport(x, y, w, h),
     glClear: what => gl.clear(what),
+    glFlush: () => gl.flush(),
     glClearColor: (r, g, b, a) => gl.clearColor(r, g, b, a),
     glEnable: what => { if (what !== 0x809D) gl.enable(what); },
     glDisable: what => { if (what !== 0x809D) gl.disable(what); },
@@ -297,7 +319,8 @@ async function ailStart(canvas, bytes, options = {}) {
   };
 
   const size = () => {
-    const scale = Math.min(window.devicePixelRatio || 1, options.sharp || 2);
+    const detail = player.paused && player.time > 0 ? options.pauseScale || 1 : 1;
+    const scale = Math.min(Math.max(window.devicePixelRatio || 1, detail), options.sharp || 2);
     let w = Math.max(canvas.clientWidth * scale, 16), h = Math.max(canvas.clientHeight * scale, 16);
     const most = options.points || 1280 * 720, k = Math.min(1, Math.sqrt(most / (w * h)));
     w = Math.round(w * k / 2) * 2;
@@ -371,6 +394,19 @@ async function ailStart(canvas, bytes, options = {}) {
   try {
     if (ail.begin) ail.begin();
     player.code = ail.main();
+    if (making.size) {
+      const later = () => new Promise(r => setTimeout(r, 20));
+      ail.frame(0);                              // a film begins now all programs that it needs, and draws when they are there
+      while (running && !functions.web_ready()) {
+        await later();
+        ail.frame(0);                            // it paints meanwhile what it can
+      }
+      ail.frame(0);                              // some are finished only when the card knows what they draw into
+      const drawn = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      while (running && gl.getSyncParameter(drawn, gl.SYNC_STATUS) === gl.UNSIGNALED) await later();
+      gl.deleteSync(drawn);
+    }
     player.started = performance.now() - begun;
     requestAnimationFrame(picture);
   } catch (e) { fail(e); }

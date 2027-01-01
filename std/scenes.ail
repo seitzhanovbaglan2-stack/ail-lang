@@ -72,6 +72,8 @@ fn _is_dark() bool
   ret _lit
 end
 
+fn _in_snow() bool = look != null and look.snow > 0.3      # a program without a film has no look
+
 fn _height_at(x f64, z f64) f64
   y = 0.0
   first = true
@@ -213,7 +215,7 @@ fn _branch(d f32[], p f64[])
 end
 
 # --- leaves: a twig is painted once, point by point, and lies on many small cards. kind: 0 broad, 1 birch, 2 bush ---
-global _twigs = new Paint3d[4]
+global _twigs = new Paint3d[8]              # from 4 on: the same in snow, without leaves
 const _TWIG = 256
 
 fn _twig_leaf(p i32[], x f64, y f64, dx f64, dy f64, long_ f64, wide f64, light f64)
@@ -236,8 +238,32 @@ fn _twig_leaf(p i32[], x f64, y f64, dx f64, dy f64, long_ f64, wide f64, light 
   end
 end
 
-fn _twig_paint(kind) Paint3d
+# A bare twig with snow along it: dark wood below, white above. Dots: 1000 wood, from 2000 on snow
+fn _snowy(p i32[], x f64, y f64, dx f64, dy f64, long_ f64, wide f64)
+  lump = 1.0
+  for i in int(long_)
+    if i % 9 == 0: lump = _between(0.65, 1.25)
+    w = wide * lump * (1.0 - 0.45 * i / long_)
+    cx = x + dx * i
+    cy = y + dy * i
+    for v in int(cy - w)..int(cy + w * 2) + 1
+      for u in int(cx - w)..int(cx + w) + 1
+        if u < 0 or u >= _TWIG or v < 0 or v >= _TWIG: continue
+        a = (u - cx) * (u - cx)
+        b = v - cy
+        if a + b * b < w * w: p[v * _TWIG + u] = 2000 + int(max(min(228 - b / w * 22 + _between(-8, 8), 255.0), 0.0))
+        elif a + (b - w) * (b - w) < w * w * 0.8 and p[v * _TWIG + u] < 2000: p[v * _TWIG + u] = 1000
+      end
+    end
+  end
+end
+
+fn _twig_paint(form) Paint3d
+  bare = _in_snow()
+  kind = form
+  if bare: kind = form + 4
   if _twigs[kind] != null: ret _twigs[kind]
+  kind = form
   dots = new i32[_TWIG * _TWIG]
   rows = 15 if kind == 0 else 19 if kind == 1 else 15
   long_ = 31.0 if kind == 0 else 20.0 if kind == 1 else 27.0
@@ -258,9 +284,12 @@ fn _twig_paint(kind) Paint3d
       f = 1.0 if i % 2 == 0 else -1.0
       turn_ = bend + f * _between(0.55, 1.15) if i < n * 2 else bend
       size = _between(0.75, 1.1) * (1.05 - 0.35 * w)
-      _twig_leaf(dots, px, py, sin(turn_), -cos(turn_), long_ * size, wide * size, _between(0.50, 0.88))
+      if bare
+        if kind == 2 or i % 3 != 1: _snowy(dots, px, py, sin(turn_), -cos(turn_), long_ * size * (1.2 if kind == 2 else 1.55), 4.2 if kind == 2 else 1.9)
+      else: _twig_leaf(dots, px, py, sin(turn_), -cos(turn_), long_ * size, wide * size, _between(0.50, 0.88))
     end
-    for i in int(l)                                # its wood
+    if bare: _snowy(dots, x, y, sin(a - side * 0.17), -cos(a - side * 0.17), l, 3.4 if branch == 6 else 2.6)
+    for i in (0 if bare else int(l))               # its wood
       w = i / l
       bend = a - side * w * 0.35
       px = x + sin(bend) * i
@@ -276,6 +305,11 @@ fn _twig_paint(kind) Paint3d
   for i in _TWIG * _TWIG
     k = dots[i]
     r = [105, 160, 62] if k == 0 else [96, 78, 62] if k == 1000 else [k * 62 / 100, k * 92 / 100, k * 36 / 100]
+    if bare
+      if k == 0: r = [176, 184, 198]
+      elif k == 1000: r = [58, 49, 44]
+      else: r = [k - 2000, k - 1997, min(k - 1990, 255)]
+    end
     points[i * 4] = r[2]
     points[i * 4 + 1] = r[1]
     points[i * 4 + 2] = r[0]
@@ -289,7 +323,7 @@ fn _twig_paint(kind) Paint3d
   paint.cut = 0.34
   paint.tint = 0xFFFFFF
   paint.weave = -1
-  _twigs[kind] = paint
+  _twigs[kind + (4 if bare else 0)] = paint
   ret paint
 end
 
@@ -347,7 +381,7 @@ fn _tuft(c _Crown, x f64, y f64, z f64, r f64, many, size f64, mx f64, my f64, m
 end
 
 fn _crown(t _Thing, c _Crown, kind, tint)
-  m = add(t.model, painted3d(c.points, c.at, c.order, copy_paint(_twig_paint(kind), tint)))
+  m = add(t.model, painted3d(c.points, c.at, c.order, copy_paint(_twig_paint(kind), 0xFFFFFF if _in_snow() else tint)))
   m.shine = 0.3
 end
 
@@ -1010,6 +1044,12 @@ fn _make_small(t _Thing, name str) bool
     surface(add(g, lathe([0, 0, 0.28, 0, 0.29, 0.03, 0.29, 0.28, 0.305, 0.30, 0.29, 0.32, 0.29, 0.58, 0.305, 0.60, 0.29, 0.62, 0.29, 0.87, 0.28, 0.90, 0.26, 0.88, 0, 0.88], 0x2A5A8A)), "paint")
     add(t.hard, put(cylinder(0.295, 0.9, 0), 0, 0.45, 0))
     t.kg = 30
+  elif name == "road_barrier"                            # of plastic, filled with water: keeps cars out of where the road is mended
+    _box(g, 1.95, 0.22, 0.50, 0, 0, 0, 0xC4201C, "plastic")
+    _box(g, 1.90, 0.34, 0.34, 0, 0.22, 0, 0xC4201C, "plastic")
+    _box(g, 1.85, 0.34, 0.22, 0, 0.56, 0, 0xC4201C, "plastic")
+    for i in 2: _box(g, 0.34, 0.10, 0.36, -0.5 + i * 1.0, 0.30, 0, 0x7A1210, "plastic")
+    _hard(t, 1.95, 0.9, 0.50, 0, 0, 0)
   elif name == "cone"
     _box(g, 0.36, 0.03, 0.36, 0, 0, 0, 0xE05A18, "plastic")
     _pole(g, 0.13, 0.025, 0.55, 0, 0.03, 0, 0xE05A18, "plastic")

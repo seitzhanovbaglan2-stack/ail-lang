@@ -1,7 +1,7 @@
 # AIL
 
-A compact language for AI-written code. It compiles straight to small Windows x64 EXE files ("Hello" is 1024 bytes), or to a program
-that starts a computer without any system, and needs only Python 3.10+.
+A compact language for AI-written code. It compiles straight to small Windows x64 EXE files ("Hello" is 1024 bytes), to programs
+for Linux, or to a program that starts a computer without any system, and needs only Python 3.10+.
 
 ```
 print("Hello")
@@ -119,6 +119,7 @@ print(first([2.5, 1], 0), first(["a"], ""))
 A line `# icon: car.png` in the program gives its EXE and its window that picture (256 x 256 is best).
 `args()` (0 is the program) `exit(code)` `alloc(n)` (a ptr) `pixels(n)` (the same for pictures: no addresses in it) `str_from(p, n)`
 `wide(s)` `from_wide(p)` (text for Windows functions ending in W) `address(p)` (an i64) `pointer(n)` (back to ptr)
+`let x Item = view(p)` (the memory at `p` read and written as a struct, or called as a function)
 
 **Modules** (`ail help NAME` shows how to use one; so do its first lines):
 
@@ -127,7 +128,10 @@ A line `# icon: car.png` in the program gives its EXE and its window that pictur
 | [std/text](std/text.ail) [std/list](std/list.ail) [std/sort](std/sort.ail) [std/map](std/map.ail) | join, replace, trim, columns; insert, remove, filter; sorting; from keys to values |
 | [std/math](std/math.ail) | gcd, factorial, divmod, is_prime, log10, hypot; numbers in base 2, 8 and 16 |
 | [std/file](std/file.ail) [std/time](std/time.ail) [std/process](std/process.ail) | files and folders; dates and clock; running other programs |
-| [std/json](std/json.ail) [std/net](std/net.ail) [std/server](std/server.ail) [std/sql](std/sql.ail) | JSON; HTTP(S) requests; web sites; SQLite databases |
+| [std/regex](std/regex.ail) [std/csv](std/csv.ail) | patterns in texts (the time never explodes, whatever the pattern); tables as CSV |
+| [std/tasks](std/tasks.ail) | several things at the same time: `at_once(urls, u => fetch("GET", u, "", "").body)`, `race`, `within(5000, f)`, other programs beside this one; no locks |
+| [std/check](std/check.ail) [std/fake](std/fake.ail) | for tests: all states that something can reach; files, clock, network and programs that exist only in a test |
+| [std/json](std/json.ail) [std/net](std/net.ail) [std/server](std/server.ail) [std/sql](std/sql.ail) | JSON, also to and from your structs (`from_json<Item[]>(text)`); HTTP(S) requests; web sites; SQLite databases |
 | [std/crypto](std/crypto.ail) | passwords, encryption, SHA-256, random tokens |
 | [std/app](std/app.ail) | **programs for people, one line for each thing:** pages, fields, buttons, big numbers, tables, charts; everything finds its own place and looks new, light or dark, in Kazakh, Russian or English |
 | [std/records](std/records.ail) | **a page that keeps things in a database, in one line:** `records("goods", "Name, Price: price, Count: number, Day: day")` gives the list, search, new, change, delete, sums, Excel, PDF and printing; calculated columns, columns taken from other tables, who added it and when; the database is copied by itself every day (14 days are kept) and can go back; `history_page()` tells who changed what. To start: `ail new app`; an example: [examples/programs/shop.ail](examples/programs/shop.ail) |
@@ -136,11 +140,13 @@ A line `# icon: car.png` in the program gives its EXE and its window that pictur
 | [std/qr](std/qr.ail) | QR codes: `qr_code("https://...")` |
 | [std/excel](std/excel.ail) [std/paper](std/paper.ail) [std/zip](std/zip.ail) | Excel and .csv files, read and written; reports as PDF and on the printer; .zip files; nothing has to be installed |
 | [std/window](std/window.ail) | desktop programs with the controls of Windows, or drawn by yourself: buttons, text, lists, menus, dialogs, pictures, drawing, keys, timers |
+| [std/tray](std/tray.ail) | a small ring beside the clock for a job that takes a while: `tray("backup")`, `tray_at(0.45, "108 / 240")`, `tray_end()`; a click opens a card with the time that is left and a cross that stops it; nothing comes up on the screen by itself |
 | [std/3d](std/3d.ail) | 3D scenes with light, shadows and .obj models |
-| [std/film](std/film.ail) | the same scenes as in a film: a story told step by step (`shot_of(3, "close", p.model)`, then what happens, `wait(1)`), cameras that find their place by themselves, moods, materials, lamps, rain, fire, grass, focus; saves .mp4 with its sound, .png, and .wav; slow motion; `ail film.ail check` finds mistakes and shows small pictures of all shots. **`ail help movie` is all that a film can do on one page, with moments to copy; `ail new movie` writes a long film to change** |
+| [std/film](std/film.ail) | the same scenes as in a film: a story told step by step (`shot_of(3, "close", p.model)`, then what happens, `wait(1)`), cameras that find their place by themselves, moods, materials, lamps, rain, fire, grass, focus; saves .mp4 with its sound, .png, and .wav, without a window, a ring beside the clock says how far it is; slow motion; `ail film.ail check` finds mistakes and shows small pictures of all shots. **`ail help movie` is all that a film can do on one page, with moments to copy; `ail new movie` writes a long film to change** |
 | [std/scenes](std/scenes.ail) | ready places in one line: `world("street")`, village, forest, park, beach, room, pier, coast, desert, winter, hill; houses, trees, furniture, traffic, crowds; a hero for games |
 | [std/road](std/road.ail) | **a situation on the road out of a few lines of text**, for tests of the road rules and lessons: `road NS 1`, `sign NS 2.4`, `light S go:sr +l`, `car cobalt 8A2A2A S W at 34 speed 40 after 2 me`; roads, lines, signs, traffic lights, trams, who waits for whom, motorcycles and cyclists with riders, people who walk across, bus stops, lanes for buses and bicycles, motorways with guard rails, lanes used in turn with lights over them, earth roads, snow in the mountains, fog, tractors, a car on a rope, an ambulance and the police with a siren, ways of your own for any car (`by x z x z`), arrows that ask a question and show the answer; seen from above, by a camera that glides, or from behind the wheel, with a mirror that works and a screen with the speed and the blinkers. **The easy way:** `asked 4` puts a car 4 m before the line at the moment of the question, `view from SE` finds the place of the camera, `time 3` the end, `row tree` and `grove bush` plant many at once, `words` lie on the road; `program.exe check` says in words what is hidden, too small or hits another, `program.exe look.png 0 3 5 7` shows four moments in one picture. A scene is 100 to 200 bytes and plays in a browser too |
-| [std/signs](std/signs.ail) [std/lorry](std/lorry.ail) | road signs of Kazakhstan drawn from a few words each: `sign("3.24:70", 0.45)`; lorries, tankers, sweepers, trams, trailers |
+| [std/signs](std/signs.ail) [std/lorry](std/lorry.ail) | road signs of Kazakhstan drawn from a few words each: `sign("3.24:70", 0.45)`; lorries, tankers, sweepers, fire trucks, trams, trailers |
+| [std/railway](std/railway.ail) | a railway over a road, its red lamp that goes on and off, a train with wagons: `railway3d(-6, 1, 3.5)`, `train3d(0x2F7FC0, 4)` |
 | [std/moto](std/moto.ail) | motorcycles and scooters with their riders: `m = moto("naked", 0x7A2A22)`, `ride_moto(p, m)`, then `m.speed = 12`, `m.steer = 5`, `m.blink = "left"`: the wheels turn, it leans into the bend, its lamps shine |
 | [std/person](std/person.ail) | realistic people: bodies with real proportions, skin with pores, hair of strands, clothes with folds. They walk, sit down on what is there (`sit_on(p, bench)`), talk, point, phone, dance, ride a bicycle, fall and get up, with feelings on their faces and every joint and finger to move. Each one looks different; `form(p, "fat", 0.5)`, `form(p, "age", 2)`, `form(p, "south", 1)`, `form(p, "nose long", 1)` change body and face. **One word dresses them:** `wear(p, "suit hat glasses")`, `wear(p, "winter")`, and Kazakh national dress with ornaments `wear(p, "kazakh")` (shapan, kamzol, koilek, saukele, kimeshek, borik, kalpak, tymaq, takiya), in any color: `p.coat.color`, `p.trim.color`; the cloth hangs around the legs and lies on the knees. [examples/scenes/kazakh.ail](examples/scenes/kazakh.ail) is a whole small film: a family before their yurt (`thing("yurt", x, z, 0)`). Nothing has to be installed: the shape is in [std/human.dat](std/human.dat), 166 KB, which every program with people carries |
 | [std/town](std/town.ail) [std/shymkent](std/shymkent.ail) | **a real city to walk, drive and fly through**: `t = town(shymkent(), "Тәуке хан")` has every street and house of Shymkent where it really is, on its real hills, with its bridges, day or night; the names of shops and streets on the walls, traffic lights, one-way streets; `town_traffic(t, 40)` with the cars of Kazakhstan, `town_rush(t, true)`, `town_crowd(t, 8)`, `town_sky(t, "night", "rain")`, `town_map(t)` (small map with street names; M opens the whole city, a click travels there), `town_go(t, x, z)`, `town_height`, `town_somewhere`, `town_goal`. A game to start from: `ail new city3d`. Map data: © OpenStreetMap contributors (ODbL), heights: NASA SRTM |
@@ -216,7 +222,7 @@ This does not work, and the error says what to write:
 | `{ name: "Ann", greet() { ... } }` | a class |
 | `None` where a number is expected, values of different types in one list | -1 or a flag; a struct |
 | `**options`, `async`, `setTimeout`, a `yield` without end | arguments by name; a plain call; `sleep(ms)`; a limit |
-| regular expressions | `find`, `split`, `starts`, `replace` |
+| `/a+/.test(s)`, `re.search(p, s)` | `regex_test(regex("a+"), s)` of std/regex; or `find`, `split`, `starts`, `replace` |
 
 ## Commands
 
@@ -227,6 +233,7 @@ This does not work, and the error says what to write:
 .\ail check prog.ail       list errors
 .\ail test prog.ail        run its tests, and those of the files it uses; a folder or nothing: of all files there
 .\ail build prog.ail -o a.exe
+.\ail build prog.ail --linux   a program for Linux
 ```
 
 Each error is one line with its position and a fix, and several are reported at once. A program that crashes, or that `--timeout SECONDS`
@@ -254,7 +261,36 @@ end
 ```
 
 Only failures are shown, with both values (`5 == 6 is false`) or the reason and lines of a crash; the other tests still run.
-Each test starts with fresh global variables. Elsewhere `assert x > 0` ends the program if it is false.
+Each test starts with fresh global variables. A test whose code and everything it calls are as they were when it passed is not run again, unless it
+asks for files, time, chance or other programs; `--again` runs all.
+
+**With many values:** a test with parameters runs 100 times (`--cases 5000` for more, `--seed 7` for others) with numbers, texts, arrays and structs.
+Of the values that make it fail the simplest are searched and shown:
+
+```
+test "all rows fit on the pages" (rows i32)
+  if rows >= 0: assert rows / 25 * 25 >= rows
+end
+```
+```
+FAILED shop.ail:2 in test "all rows fit on the pages": if rows >= 0: assert rows / 25 * 25 >= rows
+  with rows = 1    (the simplest found; first in case 1)
+  0 >= 1 is false
+```
+
+**Without the real world:** with `use "std/fake"` all code under test, also that in std, sees only what the test gives it. An EXE made by `ail build` is not changed by this:
+
+```
+test "the price comes from the file"
+  fake_files({"price.txt": "50"})
+  fake_clock("2027-01-01 12:00")
+  assert price() == 50
+end
+```
+
+**All states:** `explore(first, next, text, good)` of `std/check` goes through everything that can be reached and gives the shortest way to a state that must not be.
+
+Elsewhere `assert x > 0` ends the program if it is false.
 
 ## Security
 
@@ -278,7 +314,7 @@ one with a desktop, a calculator, notes and a game.
 
 ```
 .\ail my.ail                             try it in a window (an imitation of such a computer)
-.\ail build my.ail -o my.img notes.txt   a disk: write it to a USB stick; files after it go along
+.\ail build my.ail -o my.img notes.txt   a disk: write it to a USB stick; files and folders after it go along, --room 200 leaves 200 MB free
 .\ail build my.ail -o my.vhd             a disk for a virtual machine (Hyper-V generation 2, VirtualBox with EFI)
 .\ail build my.ail -o my.efi             only the program
 ```
@@ -289,6 +325,11 @@ A mistake (a null value, an index out of range, division by zero, endless recurs
 imitation also names the line. This was tried on a virtual computer (QEMU with UEFI firmware; IDE, USB, NVMe and VHD disks), not on a real one yet.
 The firmware's services do the work, so there is one program at a time and no driver but those of the firmware;
 `port_in`, `port_out` and machine code reach further.
+
+How far it goes: [os/](os/README.md) is a whole operating system in AIL, with a desktop like that of Windows; it opens programs made for Windows, Linux,
+Android and iOS, small and simple ones. `python os/make/build.py --run` starts it in QEMU.
+
+![The desktop with programs of four systems](docs/os.jpg)
 
 ## In a browser
 
@@ -307,7 +348,8 @@ fetch('scene.wasm').then(r => r.arrayBuffer()).then(b => ailStart(document.getEl
 </script>
 ```
 
-`p.play(3)` stops at second 3, `p.play()` goes on to the end, `p.time = 0` goes back. The same .wasm shows any number of scenes when a program reads what to
+`p.play(3)` stops at second 3, `p.play()` goes on to the end, `p.time = 0` goes back. `ailStart` is done when the first picture can be drawn: a browser that has not
+seen a scene yet needs some seconds for the programs of the graphics card, and it keeps them for the next visits. The same .wasm shows any number of scenes when a program reads what to
 show from a text file. A page may not wait, so a program ends with `run_film()` or `run3d()`, or gives a function to `web_loop(f)`, which gets the seconds; `action()`
 of `std/film` does not work there, there is no sound, and pictures from files and the modules made for Windows (`std/window`, `std/net`, `std/db`, ...) are missing: the
 compiler or the console of the browser says so. Memory is collected between pictures and between the lines of the main program, up to 512 MB: a road with cars takes 80 MB, a whole town
@@ -319,23 +361,43 @@ Split code into files and join them with `use`; each file is loaded once, and ci
 statements outside functions. Every function is cached on its own (in the `ail-cache` temp folder), so an edit recompiles just that function
 and those that depend on a changed signature. This works for functions that start with `fn` and end with `end` in the first column.
 
+## For Linux
+
+`.\ail build prog.ail --linux` makes one file, `prog`, for 64-bit Linux on x86-64. It needs no libraries there ("Hello" is about 8 KB).
+Take it to the computer and run it:
+
+```
+chmod +x prog
+./prog
+```
+
+On Linux itself `./ail.sh` is the same command as `.\ail`; there `--linux` goes without saying, and `--windows` makes an EXE.
+On Windows `.\ail prog.ail --linux` runs the program at once if Linux for Windows (WSL) is installed.
+
+- The language, files, `std/net`, `std/server`, `std/process`, `std/tasks`, `std/crypto`, `std/time` and `std/sql` work as on Windows.
+- `https://` needs the program `curl` there, and `std/sql` the library `libsqlite3.so.0`.
+- Windows, 3D, sound, printing and the PDF files of `std/paper` are not there yet: the compiler says so (E020), or `std/paper` when it runs.
+- `if on_linux` asks where the program is running. Functions of Linux libraries: `extern getpid "libc.so.6" () i32`.
+- A crash prints the reason and some numbers. `.\ail where prog.ail --linux NUMBERS` turns them into lines of the source.
+
 ## Folders
 
 | | |
 |---|---|
-| `ail.py` `ail.cmd` | the command |
-| `compiler/` | makes programs out of AIL code: x64 for Windows, RISC-V for chips, WebAssembly for browsers |
-| `runtime/` | what every program can use without `use`: for Windows, for computers without it, for chips, for browsers |
+| `ail.py` `ail.cmd` `ail.sh` | the command |
+| `compiler/` | makes programs out of AIL code: x64 for Windows and Linux, RISC-V for chips, WebAssembly for browsers |
+| `runtime/` | what every program can use without `use`: for Windows, for Linux, for computers without a system, for chips, for browsers |
 | `std/` | the modules: `use "std/window"` |
 | `templates/` | the programs of `ail new` |
+| `os/` | an operating system written in AIL |
 | `examples/` | the two programs above |
 
 ## Changing the compiler
 
 `ail.py` is the command, `compiler/ailc02.py` the driver. The steps are `function_parser.py` → `checker.py` → `function_codegen.py` →
-`pe64_compact.py`. `crash.py` runs a program and finds the lines of a crash; `testing.py` is `ail test`, `guide.py` is `ail new` and
+`pe64_compact.py` (`elf64.py` for Linux). `crash.py` (`crash_linux.py`) runs a program and finds the lines of a crash; `testing.py` is `ail test`, `guide.py` is `ail new` and
 `ail help`, `friendly.py` and `habits.py` know how other languages say it, `firmware.py` imitates a computer without Windows, `disk.py` makes a disk.
-Built-ins are AIL code in `runtime/prelude.ail` and, without Windows, `runtime/uefi.ail`; modules are in `std/`, programs of `ail new` in `templates/`.
+Built-ins are AIL code in `runtime/prelude.ail` and, without Windows, `runtime/uefi.ail`; Linux adds `runtime/linux.ail`; modules are in `std/`, programs of `ail new` in `templates/`.
 The people of `std/person` are calculated from `std/human.dat`; it was made once from the human shape of
 [MakeHuman](http://www.makehumancommunity.org), which its authors gave to everybody (CC0). Programs do not need MakeHuman.
 

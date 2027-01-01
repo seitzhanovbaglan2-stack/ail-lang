@@ -1,0 +1,1766 @@
+# What the screen of iOS stands on: colors, fonts, pictures, paths, texts in lines, and the functions of CoreGraphics.
+# Every program has a UiApp (k.ui). Colors, fonts, pictures and paths are objects of the program: argb in n; size in x and looks in kind;
+# a Picture in own and its scale in x; places in f.
+use "std/text" "std/map" "std/math" "std/png" "cpu" "gfx" "vec" "image" "arm" "objc" "found" "foundmore" "uikit"
+
+const PI = 3.141592653589793
+const F_BOLD = 1                                 # looks of a font
+const F_SLANT = 2
+const F_MONO = 4
+
+struct UiApp
+  k Phone
+  w f64                                          # the screen in points
+  h f64
+  dark bool
+  board Board
+  graphs UGraph[]                                # where the program draws now, the last one counts
+  windows UView[]
+  app i64
+  delegate i64
+  main i64                                       # the key window
+  laid bool
+  drawn bool
+  first UView                                    # the one that gets the keys
+  first_con i64
+  touch UTouch
+  anim UGroup                                    # inside of animateWithDuration
+  still bool                                     # performWithoutAnimation
+  moving UView[]
+  links Obj[]                                    # CADisplayLink
+  con i64                                        # hides the caret in a while
+  caret bool
+  caret_at i64
+  watched Map<i64, UView[]>                      # delegate -> who has it
+  colors Map<str, i64>
+  images Map<str, i64>
+  title str
+  begun bool
+  layouts i32
+  scene i64
+  bar_style i32
+  bar_hidden bool
+  busy bool                                      # is laying out
+  asked str                                      # openURL
+end
+struct UGraph
+  o Obj
+  b Board
+  size f64[]
+  scale f64
+  fill Brush
+  ink i32                                        # of lines
+  wide f64
+  cap i32
+  dash f64[]
+  path f64[]
+  alpha f64
+  shade f64[]                                    # x, y, blur
+  shade_color i32
+  mode str
+  kept UGraph[]
+end
+
+fn ui(k Phone) UiApp
+  let u UiApp = view(k.ui)
+  ret u
+end
+
+# --- keeping what is set and saying it again ---
+fn quiet(k Phone, o Obj, s str) i64
+  if o == null: ret miss(k)
+  t = k.arm
+  if starts(s, "set") and len(s) > 4 and ends(s, ":") and count_text(s, ":") == 1
+    key_ = lower(s[3:4]) + s[4:len(s) - 1]
+    v = arg(k, 0)
+    held = is_piece(k, v) and not ends(s, "elegate:") and not ends(s, "ource:") and not ends(s, "arget:")
+    if held: held = load(pointer(v - 8)) > 0
+    keep(k, o, key_, v, held)
+    o.kept[key_].f = [d_of(t, 0), d_of(t, 1), d_of(t, 2), d_of(t, 3)]
+    ret 0
+  end
+  if find(s, ":") >= 0: ret miss(k)
+  q = o.kept.get(s, o.kept.get(lower(s[2:3]) + s[3:] if starts(s, "is") and len(s) > 3 else s, null)) if o.kept != null else null
+  if q != null
+    if q.f != null: for i in 4: set_d(t, i, q.f[i])
+    ret q.v
+  end
+  four(k, 0.0, 0.0, 0.0, 0.0)
+  ret 0
+end
+fn kept_real(o Obj, name str, other f64) f64
+  if o == null: ret other
+  if o.kept == null: ret other
+  q = o.kept.get(name, null)
+  if q == null: ret other
+  ret q.f[0] if q.f != null else other
+end
+fn has_kept(o Obj, name str) bool
+  if o == null: ret false
+  if o.kept == null: ret false
+  ret name in o.kept
+end
+
+# --- numbers of the program ---
+fn reals_at(k Phone, a i64, n) f64[] = [bits_real(get_id(k, a + i * 8)) for i in n]
+fn put_reals(k Phone, a i64, v f64[]): for i, x in v: put_id(k, a + i * 8, real_bits(x))
+fn four_of(k Phone, from = 0) f64[] = [pd(k, from), pd(k, from + 1), pd(k, from + 2), pd(k, from + 3)]
+fn back4(k Phone, v f64[]) i64 = four(k, v[0], v[1], v[2], v[3])
+fn back2(k Phone, x f64, y f64) i64
+  set_d(k.arm, 0, x)
+  set_d(k.arm, 1, y)
+  ret 0
+end
+fn back_single(k Phone, v f64) i64
+  set_s(k.arm, 0, v)
+  ret 0
+end
+fn single(k Phone, i) f64 = s_of(k.arm, i)
+struct Single_
+  v f32
+end
+fn single_at(p ptr) f64
+  let q Single_ = view(p)
+  ret q.v
+end
+fn PLAIN() f64[] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+fn back_matrix(k Phone, m f64[]) i64             # goes where x8 says
+  put_reals(k, px(k, 8), m if m != null else PLAIN())
+  ret 0
+end
+fn is_plain(m f64[]) bool = m == null or abs(m[0] - 1.0) < 0.0000001 and abs(m[1]) < 0.0000001 and abs(m[2]) < 0.0000001 and abs(m[3] - 1.0) < 0.0000001 and m[4] == 0.0 and m[5] == 0.0
+fn flat(q f64[]) f64[] = [q[0], q[1], q[4], q[5], q[12], q[13]]      # CATransform3D seen from the front
+fn deep(m f64[]) f64[] = [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0]
+fn in_box(r f64[], x f64, y f64) bool = x >= r[0] and y >= r[1] and x < r[0] + r[2] and y < r[1] + r[3]
+fn moved_box(r f64[], m f64[]) f64[]             # x, y, w, h through a matrix
+  q = bounds_of(placed(m, box_path(r[0], r[1], r[2], r[3])))
+  ret [q[0], q[1], q[2] - q[0], q[3] - q[1]]
+end
+fn real_words(v f64) str = shortest_text(v) if v != floor(v) else str(i64(v))
+
+# --- colors ---
+fn argb(r f64, g f64, b f64, a f64) i32 = _byte(a) << 24 | _byte(r) << 16 | _byte(g) << 8 | _byte(b)
+fn _byte(v f64) i32 = int(min(max(v, 0.0), 1.0) * 255.0 + 0.5)
+fn parts_of_color(c) f64[] = [float(c >> 16 & 255) / 255.0, float(c >> 8 & 255) / 255.0, float(c & 255) / 255.0, float(c >> 24 & 255) / 255.0]
+fn new_color(k Phone, f f64[]) i64
+  o = make(k, "UIColor")
+  o.f = f
+  o.n = argb(f[0], f[1], f[2], f[3])
+  ret give(k, o)
+end
+fn color_id(k Phone, c) i64                      # one object for every color of the system
+  name = "#" + str(c)
+  u = ui(k)
+  a = u.colors.get(name, 0)
+  if a != 0: ret a
+  o = fixed_obj(k, "UIColor")
+  o.f = parts_of_color(c)
+  o.n = c
+  u.colors.set(name, o.at)
+  ret o.at
+end
+fn color_of(k Phone, a i64, other = 0) i32       # also of a CGColor, which is the same object
+  o = obj_of(k, a)
+  if o == null: ret other
+  ret int(o.n)
+end
+const WHITE = -1
+const BLACK = -0x1000000
+const BLUE = -0xFF8501                           # 007AFF
+
+fn named_color(k Phone, s str) i32               # 1: no such one
+  d = ui(k).dark
+  switch s
+    case "blackColor": ret BLACK
+    case "whiteColor": ret WHITE
+    case "clearColor": ret 0
+    case "darkGrayColor": ret 0xFF555555
+    case "lightGrayColor": ret 0xFFAAAAAA
+    case "grayColor": ret 0xFF808080
+    case "redColor": ret 0xFFFF0000
+    case "greenColor": ret 0xFF00FF00
+    case "blueColor": ret 0xFF0000FF
+    case "cyanColor": ret 0xFF00FFFF
+    case "yellowColor": ret 0xFFFFFF00
+    case "magentaColor": ret 0xFFFF00FF
+    case "orangeColor": ret 0xFFFF8000
+    case "purpleColor": ret 0xFF800080
+    case "brownColor": ret 0xFF996633
+    case "systemRedColor": ret 0xFFFF453A if d else 0xFFFF3B30
+    case "systemGreenColor": ret 0xFF30D158 if d else 0xFF34C759
+    case "systemBlueColor", "tintColor", "linkColor": ret 0xFF0A84FF if d else 0xFF007AFF
+    case "systemOrangeColor": ret 0xFFFF9F0A if d else 0xFFFF9500
+    case "systemYellowColor": ret 0xFFFFD60A if d else 0xFFFFCC00
+    case "systemPinkColor": ret 0xFFFF375F if d else 0xFFFF2D55
+    case "systemPurpleColor": ret 0xFFBF5AF2 if d else 0xFFAF52DE
+    case "systemTealColor": ret 0xFF40CBE0 if d else 0xFF30B0C7
+    case "systemCyanColor": ret 0xFF64D2FF if d else 0xFF32ADE6
+    case "systemMintColor": ret 0xFF63E6E2 if d else 0xFF00C7BE
+    case "systemIndigoColor": ret 0xFF5E5CE6 if d else 0xFF5856D6
+    case "systemBrownColor": ret 0xFFAC8E68 if d else 0xFFA2845E
+    case "systemGrayColor": ret 0xFF8E8E93
+    case "systemGray2Color": ret 0xFF636366 if d else 0xFFAEAEB2
+    case "systemGray3Color": ret 0xFF48484A if d else 0xFFC7C7CC
+    case "systemGray4Color": ret 0xFF3A3A3C if d else 0xFFD1D1D6
+    case "systemGray5Color": ret 0xFF2C2C2E if d else 0xFFE5E5EA
+    case "systemGray6Color": ret 0xFF1C1C1E if d else 0xFFF2F2F7
+    case "labelColor", "darkTextColor": ret WHITE if d else BLACK
+    case "lightTextColor": ret 0x99FFFFFF
+    case "secondaryLabelColor": ret 0x99EBEBF5 if d else 0x993C3C43
+    case "tertiaryLabelColor", "placeholderTextColor": ret 0x4CEBEBF5 if d else 0x4C3C3C43
+    case "quaternaryLabelColor": ret 0x28EBEBF5 if d else 0x2D3C3C43
+    case "systemBackgroundColor", "secondarySystemGroupedBackgroundColor": ret (0xFF1C1C1E if s[0] == 's' and s[1] == 'e' else BLACK) if d else WHITE
+    case "secondarySystemBackgroundColor", "systemGroupedBackgroundColor", "groupTableViewBackgroundColor", "tertiarySystemGroupedBackgroundColor": ret (BLACK if s == "systemGroupedBackgroundColor" else 0xFF1C1C1E) if d else 0xFFF2F2F7
+    case "tertiarySystemBackgroundColor": ret 0xFF2C2C2E if d else WHITE
+    case "separatorColor": ret 0x99545458 if d else 0x4A3C3C43
+    case "opaqueSeparatorColor": ret 0xFF38383A if d else 0xFFC6C6C8
+    case "systemFillColor": ret 0x5B787880 if d else 0x33787880
+    case "secondarySystemFillColor": ret 0x51787880 if d else 0x28787880
+    case "tertiarySystemFillColor": ret 0x3D767680 if d else 0x1E767680
+    case "quaternarySystemFillColor": ret 0x2D767680 if d else 0x14747480
+  end
+  ret 1
+end
+fn hue_color(h_ f64, s f64, v f64, a f64) f64[]
+  h = (h_ - floor(h_)) * 6.0
+  i = int(floor(h)) % 6
+  f = h - floor(h)
+  p = v * (1.0 - s)
+  q = v * (1.0 - s * f)
+  t = v * (1.0 - s * (1.0 - f))
+  switch i
+    case 0: ret [v, t, p, a]
+    case 1: ret [q, v, p, a]
+    case 2: ret [p, v, t, a]
+    case 3: ret [p, q, v, a]
+    case 4: ret [t, p, v, a]
+  end
+  ret [v, p, q, a]
+end
+fn color_hue(f f64[]) f64[]
+  high = max(max(f[0], f[1]), f[2])
+  low = min(min(f[0], f[1]), f[2])
+  d = high - low
+  h = 0.0
+  if d > 0.0
+    if high == f[0]: h = (f[1] - f[2]) / d
+    elif high == f[1]: h = 2.0 + (f[2] - f[0]) / d
+    else: h = 4.0 + (f[0] - f[1]) / d
+  end
+  h = h / 6.0
+  ret [h - floor(h), d / high if high > 0.0 else 0.0, high]
+end
+fn _color(k Phone, o Obj, s str) i64
+  switch s
+    case "initWithRed:green:blue:alpha:", "initWithWhite:alpha:", "initWithHue:saturation:brightness:alpha:", "initWithDisplayP3Red:green:blue:alpha:"
+      o.f = _color_from(k, s)
+      o.n = argb(o.f[0], o.f[1], o.f[2], o.f[3])
+      ret o.at
+    case "initWithCGColor:": ret hold(k, arg(k, 0))
+    case "CGColor", "CIColor", "resolvedColorWithTraitCollection:": ret o.at
+    case "set", "setFill", "setStroke"
+      g = graph_now(k)
+      if g == null: ret 0
+      if s != "setStroke": g.fill = brush_of(k, o)
+      if s != "setFill": g.ink = int(o.n)
+      ret 0
+    case "colorWithAlphaComponent:": ret new_color(k, [o.f[0], o.f[1], o.f[2], pd(k, 0)])
+    case "getRed:green:blue:alpha:"
+      for i in 4: if arg(k, i) != 0: put_reals(k, arg(k, i), [o.f[i]])
+      ret 1
+    case "getWhite:alpha:"
+      if arg(k, 0) != 0: put_reals(k, arg(k, 0), [o.f[0] * 0.3 + o.f[1] * 0.59 + o.f[2] * 0.11])
+      if arg(k, 1) != 0: put_reals(k, arg(k, 1), [o.f[3]])
+      ret 1
+    case "getHue:saturation:brightness:alpha:"
+      h = color_hue(o.f)
+      push(h, o.f[3])
+      for i in 4: if arg(k, i) != 0: put_reals(k, arg(k, i), [h[i]])
+      ret 1
+    case "isEqual:"
+      q = oarg(k, 0)
+      ret yes(q != null and isa(q, "UIColor") and q.n == o.n)
+    case "hash": ret o.n & 0xFFFFFFFF
+    case "description": ret string(k, "UIExtendedSRGBColorSpace " + " ".join([real_words(x) for x in o.f]))
+    case "copyWithZone:": ret hold(k, o.at)
+    case "encodeWithCoder:"
+      send(k, arg(k, 0), "encodeInteger:forKey:", [o.n, string(k, "argb")])
+      ret 0
+    case "initWithCoder:"
+      o.n = send(k, arg(k, 0), "decodeIntegerForKey:", [string(k, "argb")])
+      o.f = parts_of_color(int(o.n))
+      ret o.at
+  end
+  ret miss(k)
+end
+fn _color_from(k Phone, s str) f64[]
+  if find(s, "White:") >= 0: ret [pd(k, 0), pd(k, 0), pd(k, 0), pd(k, 1)]
+  if find(s, "Hue:") >= 0: ret hue_color(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))
+  ret four_of(k)
+end
+fn _color_plain(k Phone, c OClass, s str) i64
+  if starts(s, "colorWithRed:") or starts(s, "colorWithWhite:") or starts(s, "colorWithHue:") or starts(s, "colorWithDisplayP3Red:"): ret new_color(k, _color_from(k, s))
+  if s == "colorWithCGColor:": ret arg(k, 0)
+  if s == "colorWithPatternImage:"
+    o = obj_of(k, new_color(k, [0.5, 0.5, 0.5, 1.0]))
+    keep(k, o, "pattern", arg(k, 0))
+    ret o.at
+  end
+  if s == "colorWithDynamicProvider:": ret call_block(k, arg(k, 0), [traits_id(k)])
+  if s == "colorNamed:": ret 0
+  v = named_color(k, s)
+  if v != 1: ret color_id(k, v)
+  ret miss(k)
+end
+fn traits_id(k Phone) i64
+  o = obj_of(k, one_of(k, "UITraitCollection"))
+  if not has_kept(o, "horizontalSizeClass")
+    keep(k, o, "horizontalSizeClass", 1, false)
+    keep(k, o, "verticalSizeClass", 2, false)
+    keep(k, o, "displayScale", 0, false)
+    o.kept["displayScale"].f = [1.0, 0.0, 0.0, 0.0]
+  end
+  keep(k, o, "userInterfaceStyle", 2 if ui(k).dark else 1, false)
+  ret o.at
+end
+fn brush_of(k Phone, o Obj) Brush
+  p = kept(o, "pattern")
+  if p != 0
+    q = obj_of(k, p)
+    t = picture_of(q)
+    if t != null: ret Brush(4, 0, null, null, 0.0, 0.0, 0.0, 0.0, 1, t, [1.0 / q.x, 0.0, 0.0, 1.0 / q.x, 0.0, 0.0])
+  end
+  ret solid_brush(int(o.n))
+end
+
+# --- fonts ---
+fn font_id(k Phone, size f64, looks, name = "") i64
+  o = make(k, "UIFont")
+  o.x = max(size, 1.0)
+  o.kind = looks
+  o.s = name
+  ret give(k, o)
+end
+fn number_of_font(o Obj) i32 = font_for(o.x, o.kind & F_BOLD != 0, o.kind & F_MONO != 0)
+fn _looks_of_name(s str) i32
+  t = lower(s)
+  r = 0
+  for w in ["bold", "black", "heavy", "semibold", "medium"]: if find(t, w) >= 0: r = r | F_BOLD
+  if find(t, "italic") >= 0 or find(t, "oblique") >= 0: r = r | F_SLANT
+  for w in ["mono", "courier", "menlo", "consol"]: if find(t, w) >= 0: r = r | F_MONO
+  ret r
+end
+fn _name_of_font(o Obj) str
+  if o.s != "": ret o.s
+  if o.kind & F_MONO != 0: ret ".SFMono-" + ("Bold" if o.kind & 1 != 0 else "Regular")
+  ret ".SFUI-" + ("Bold" if o.kind & 1 != 0 else "Regular") + ("Italic" if o.kind & 2 != 0 else "")
+end
+fn _font(k Phone, o Obj, s str) i64
+  f = number_of_font(o)
+  switch s
+    case "pointSize": ret real(k, o.x)
+    case "lineHeight": ret real(k, float(text_high(f)))
+    case "ascender": ret real(k, float(text_ascent(f)))
+    case "descender": ret real(k, float(text_ascent(f) - text_high(f)))
+    case "capHeight": ret real(k, o.x * 0.705)
+    case "xHeight": ret real(k, o.x * 0.526)
+    case "leading": ret real(k, 0.0)
+    case "fontName": ret string(k, _name_of_font(o))
+    case "familyName": ret string(k, split(_name_of_font(o), "-")[0])
+    case "fontWithSize:": ret font_id(k, pd(k, 0), o.kind, o.s)
+    case "fontDescriptor": ret o.at                # a font is its own description
+    case "symbolicTraits": ret (2 if o.kind & 1 != 0 else 0) | (1 if o.kind & 2 != 0 else 0) | (1024 if o.kind & 4 != 0 else 0)
+    case "fontDescriptorWithSymbolicTraits:"
+      t = arg(k, 0)
+      ret font_id(k, o.x, (F_BOLD if t & 2 != 0 else 0) | (F_SLANT if t & 1 != 0 else 0) | (F_MONO if t & 1024 != 0 else 0), "")
+    case "fontDescriptorWithDesign:": ret font_id(k, o.x, o.kind | (F_MONO if find(sarg(k, 0), "Mono") >= 0 else 0), "")
+    case "isEqual:"
+      q = oarg(k, 0)
+      ret yes(q != null and isa(q, "UIFont") and q.x == o.x and q.kind == o.kind and q.s == o.s)
+    case "hash": ret i64(o.x * 16.0) + o.kind
+    case "copyWithZone:": ret hold(k, o.at)
+    case "description": ret string(k, f"<UICTFont> font-family: \"{_name_of_font(o)}\"; font-size: {real_words(o.x)}pt")
+  end
+  ret miss(k)
+end
+fn _size_of_style(s str) f64
+  for w in ["LargeTitle 34", "Title1 28", "Title2 22", "Title3 20", "Headline 17.01", "Subheadline 15", "Body 17", "Callout 16", "Footnote 13", "Caption1 12", "Caption2 11"]
+    p = split(w, " ")
+    if ends(s, p[0]): ret real_from(p[1])
+  end
+  ret 17.0
+end
+fn _font_plain(k Phone, c OClass, s str) i64
+  z = pd(k, 0) if pd(k, 0) > 0.0 else 17.0
+  switch s
+    case "systemFontOfSize:": ret font_id(k, z, 0)
+    case "boldSystemFontOfSize:": ret font_id(k, z, F_BOLD)
+    case "italicSystemFontOfSize:": ret font_id(k, z, F_SLANT)
+    case "systemFontOfSize:weight:", "monospacedDigitSystemFontOfSize:weight:", "systemFontOfSize:weight:width:": ret font_id(k, z, F_BOLD if pd(k, 1) > 0.2 else 0)
+    case "monospacedSystemFontOfSize:weight:": ret font_id(k, z, F_MONO | (F_BOLD if pd(k, 1) > 0.2 else 0))
+    case "fontWithName:size:": ret font_id(k, z, _looks_of_name(sarg(k, 0)), sarg(k, 0))
+    case "fontWithDescriptor:size:"
+      o = oarg(k, 0)
+      if o == null: ret font_id(k, z, 0)
+      ret font_id(k, pd(k, 0) if pd(k, 0) > 0.0 else o.x, o.kind, o.s)
+    case "preferredFontForTextStyle:", "preferredFontDescriptorWithTextStyle:"
+      v = _size_of_style(sarg(k, 0))
+      ret font_id(k, floor(v), F_BOLD if v != floor(v) else 0)
+    case "labelFontSize": ret real(k, 17.0)
+    case "buttonFontSize": ret real(k, 18.0)
+    case "smallSystemFontSize": ret real(k, 12.0)
+    case "systemFontSize": ret real(k, 14.0)
+    case "familyNames": ret strings_id(k, ["Helvetica Neue", "Menlo"])
+    case "fontNamesForFamilyName:": ret strings_id(k, [sarg(k, 0), sarg(k, 0) + "-Bold"])
+  end
+  ret miss(k)
+end
+
+# --- texts in lines ---
+struct ULook                                     # how some letters look
+  size f64
+  bold bool
+  mono bool
+  slant bool
+  color i32
+  back i32
+  line i32                                       # 1 under, 2 through
+  gap f64                                        # between the lines
+  align i32                                      # -1: as the label says
+  up f64                                         # above the line
+end
+struct UPart
+  s str
+  look ULook
+  font i32
+  kind i32                                       # 0 a word, 1 spaces, 2 a new line, 3 a letter that stands alone
+  x f64
+  y f64                                          # where the letters stand
+  w f64
+  row i32
+  from i32                                       # its place in the text, in bytes
+end
+struct UFlow
+  parts UPart[]
+  w f64
+  h f64
+  rows i32
+  wide f64[]                                     # of every row
+  tops f64[]
+  align i32
+end
+
+fn look_from(k Phone, table Obj, base ULook) ULook
+  if table == null: ret base
+  if table.table == null: ret base
+  l = ULook(base.size, base.bold, base.mono, base.slant, base.color, base.back, base.line, base.gap, base.align, base.up)
+  f = obj_of(k, text_get(k, table, "NSFontAttributeName"))
+  if f != null and isa(f, "UIFont")
+    l.size = f.x
+    l.bold = f.kind & F_BOLD != 0
+    l.mono = f.kind & F_MONO != 0
+    l.slant = f.kind & F_SLANT != 0
+  end
+  c = obj_of(k, text_get(k, table, "NSForegroundColorAttributeName"))
+  if c != null: l.color = int(c.n)
+  c = obj_of(k, text_get(k, table, "NSBackgroundColorAttributeName"))
+  if c != null: l.back = int(c.n)
+  for i, w in ["NSUnderlineStyleAttributeName", "NSStrikethroughStyleAttributeName"]
+    n = obj_of(k, text_get(k, table, w))
+    if n != null: l.line = l.line | (i + 1 if whole_of(n) != 0 else 0)
+  end
+  if text_get(k, table, "NSLinkAttributeName") != 0
+    l.color = BLUE
+    l.line = 1
+  end
+  n = obj_of(k, text_get(k, table, "NSBaselineOffsetAttributeName"))
+  if n != null: l.up = real_of(n)
+  p = obj_of(k, text_get(k, table, "NSParagraphStyleAttributeName"))
+  if p != null
+    l.gap = kept_real(p, "lineSpacing", 0.0)
+    if has_kept(p, "alignment"): l.align = int(kept(p, "alignment"))
+  end
+  ret l
+end
+
+fn _split_run(out UPart[], s str, from, to, look ULook)
+  font = font_for(look.size, look.bold, look.mono)
+  i = from
+  while i < to
+    c = s[i]
+    j = i + 1
+    kind = 0
+    if c == '\n' or c == '\r'
+      kind = 2
+      if c == '\r' and j < to: if s[j] == '\n': j += 1
+    elif c == ' ' or c == '\t'
+      kind = 1
+      while j < to and (s[j] == ' ' or s[j] == '\t'): j += 1
+    elif c >= 0xE3 and c < 0xF0
+      kind = 3
+      j = min(i + 3, to)
+    else: while j < to and s[j] != ' ' and s[j] != '\n' and s[j] != '\t' and s[j] != '\r' and not (s[j] >= 0xE3 and s[j] < 0xF0): j += 1
+    p = replace(s[i:j], "\t", "    ") if kind == 1 else s[i:j]
+    push(out, UPart(p, look, font, kind, 0.0, 0.0, 0.0 if kind == 2 else float(text_wide(font, p)), 0, i))
+    i = j
+  end
+end
+fn _cut_part(p UPart, room f64) UPart            # what does not fit into the room comes back; at least one letter stays
+  n = text_fits(p.font, p.s, max(int(room), 0))
+  if n < 1
+    letter_from(p.s, 0)
+    n = letter_long()
+  end
+  if n >= len(p.s): ret null
+  q = UPart(p.s[n:], p.look, p.font, p.kind, 0.0, 0.0, 0.0, 0, p.from + n)
+  q.w = float(text_wide(p.font, q.s))
+  p.s = p.s[:n]
+  p.w = float(text_wide(p.font, p.s))
+  ret q
+end
+
+fn flow_text(k Phone, s str, rich Obj, base ULook, width_ f64, most, mode) UFlow
+  width = max(width_, 1.0)
+  all = new UPart[0]
+  if rich == null: _split_run(all, s, 0, len(s), base)
+  else
+    runs_of(k, rich)
+    at = 0
+    for i, x in rich.list
+      to = byte_place(rich.s, int(rich.raw[i + 1])) if i + 1 < len(rich.raw) else len(rich.s)
+      _split_run(all, rich.s, at, to, look_from(k, obj_of(k, x), base))
+      at = to
+    end
+  end
+  f = UFlow(new UPart[0], 0.0, 0.0, 0, new f64[0], new f64[0], -1)
+  i = 0
+  n = len(all)
+  y = 0.0
+  while i < n or f.rows == 0 or (all[n - 1].kind == 2 and i == n)
+    row = new UPart[0]
+    w = 0.0
+    any = false
+    last = most > 0 and f.rows == most - 1
+    ending = base if n == 0 else all[min(i, n - 1)].look
+    if last and mode >= 2
+      while i < n and all[min(i, n - 1)].kind != 2
+        push(row, all[i])
+        w += all[i].w
+        i += 1
+      end
+      more = i < n - 1
+      if (w > width + 0.5 or more) and mode != 2 and len(row) > 0: _dots(row, width, mode, w)
+      i = n + 1
+    else
+      while i < n
+        p = all[i]
+        if p.kind == 2
+          i += 1
+          if i == n: i = n - 1 if all[n - 1].kind != 2 else n
+          break
+        end
+        if p.kind == 1
+          if len(row) > 0 or f.rows == 0 or all[max(i - 1, 0)].kind == 2: push(row, p)
+          w += p.w if len(row) > 0 else 0.0
+          i += 1
+          continue
+        end
+        j = i + 1
+        cw = p.w
+        if p.kind == 0
+          while j < n and all[min(j, n - 1)].kind == 0
+            cw += all[j].w
+            j += 1
+          end
+        end
+        if w + cw <= width + 0.5
+          for q in i..j: push(row, all[q])
+          w += cw
+          any = true
+          i = j
+          continue
+        end
+        if any: break
+        any = true
+        rest = _cut_part(p, width - w)
+        push(row, p)
+        w += p.w
+        if rest == null: i += 1
+        else: all[i] = rest
+      end
+      if i >= n: i = n + 1 if n == 0 or all[n - 1].kind != 2 or f.rows > 0 and len(row) == 0 and i > n else n
+    end
+    while len(row) > 0 and row[max(len(row) - 1, 0)].kind == 1: pop(row)
+    up = 0.0
+    down = 0.0
+    gap = ending.gap
+    if len(row) == 0
+      q = font_for(ending.size, ending.bold, ending.mono)
+      up = float(text_ascent(q))
+      down = float(text_high(q)) - up
+    end
+    x = 0.0
+    for p in row
+      up = max(up, float(text_ascent(p.font)) + p.look.up)
+      down = max(down, float(text_high(p.font) - text_ascent(p.font)))
+      gap = max(gap, p.look.gap)
+      if p.look.align >= 0: f.align = p.look.align
+    end
+    for p in row
+      p.x = x
+      p.y = y + up - p.look.up
+      p.row = f.rows
+      x += p.w
+      push(f.parts, p)
+    end
+    push(f.wide, x)
+    push(f.tops, y)
+    f.w = max(f.w, x)
+    y += up + down
+    f.h = y
+    y += gap
+    f.rows += 1
+    if last or i > n: break
+  end
+  ret f
+end
+fn _dots(row UPart[], width f64, mode, w_ f64)
+  w = w_
+  l = row[len(row) - 1] if mode != 3 else row[0]
+  dots = UPart("…", l.look, l.font, 0, 0.0, 0.0, float(text_wide(l.font, "…")), 0, l.from)
+  room = width - dots.w
+  if mode == 3                                   # the end stays
+    while len(row) > 1 and w - row[0].w >= room
+      w -= row[0].w
+      for i in len(row) - 1: row[i] = row[i + 1]
+      pop(row)
+    end
+    p = row[0]
+    while w > room and len(p.s) > 0
+      letter_from(p.s, 0)
+      p.s = p.s[letter_long():]
+      w -= p.w
+      p.w = float(text_wide(p.font, p.s))
+      w += p.w
+    end
+    push(row, null)
+    for i in len(row) - 1: row[len(row) - 1 - i] = row[len(row) - 2 - i]
+    row[0] = dots
+    ret
+  end
+  tail = ""
+  if mode == 5 and len(row) > 0                  # the middle goes
+    all = join([p.s for p in row], "")
+    n = max(text_fits(l.font, all, int(room / 2.0)), 1)
+    k = len(all)
+    while k > n
+      q = k - 1
+      while q > n and all[q] & 0xC0 == 0x80: q -= 1
+      if float(text_wide(l.font, all[q:])) > room / 2.0: break
+      k = q
+    end
+    while len(row) > 1: pop(row)
+    row[0].s = all[:n] + "…" + all[k:]
+    row[0].kind = 0
+    row[0].w = float(text_wide(l.font, row[0].s))
+    ret
+  end
+  while len(row) > 1 and w - row[max(len(row) - 1, 0)].w >= room: w -= pop(row).w
+  p = row[len(row) - 1]
+  if w > room
+    w -= p.w
+    _cut_part(p, room - w)
+  end
+  while len(p.s) > 0 and p.s[max(len(p.s) - 1, 0)] == ' ': p.s = p.s[:len(p.s) - 1]
+  p.w = float(text_wide(p.font, p.s))
+  p.kind = 0
+  push(row, dots)
+end
+fn row_shift(f UFlow, row, w f64, align_) f64    # align: 0 left, 1 middle, 2 right
+  align = f.align if f.align >= 0 and f.align < 3 else align_
+  ret floor((w - f.wide[row]) / 2.0) if align == 1 else w - f.wide[row] if align == 2 else 0.0
+end
+fn draw_flow(b Board, f UFlow, x f64, y f64, w f64, align, color = 1)          # color 1: every part its own
+  for p in f.parts
+    px_ = x + p.x + row_shift(f, p.row, w, align)
+    c = color if color != 1 else p.look.color
+    if p.look.back != 0: b.fill_path(box_path(px_, y + p.y - float(text_ascent(p.font)), p.w, float(text_high(p.font))), solid_brush(p.look.back))
+    if p.look.slant
+      n = b.save()
+      b.use_matrix([1.0, 0.0, -0.2, 1.0, px_, y + p.y])
+      b.put_text(p.s, 0.0, 0.0, p.look.size, p.look.bold, p.look.mono, c)
+      b.restore_to(n)
+    elif p.kind != 1: b.put_text(p.s, px_, y + p.y, p.look.size, p.look.bold, p.look.mono, c)
+    if p.look.line & 1 != 0: b.fill_path(box_path(px_, y + p.y + 2.0, p.w, max(floor(p.look.size / 14.0), 1.0)), solid_brush(c))
+    if p.look.line & 2 != 0: b.fill_path(box_path(px_, y + p.y - p.look.size * 0.27, p.w, max(floor(p.look.size / 14.0), 1.0)), solid_brush(c))
+  end
+end
+fn plain_look(size f64, bold bool, color) ULook = ULook(size, bold, false, false, color, 0, 0, 0.0, -1, 0.0)
+
+fn _draw_words(k Phone, o Obj, s str) i64        # what NSString and NSAttributedString draw by themselves
+  rich = o if o.list != null or isa(o, "NSAttributedString") else null
+  base = plain_look(12.0, false, BLACK)
+  i = 0
+  attributes = 0
+  switch s
+    case "sizeWithAttributes:", "drawAtPoint:withAttributes:", "drawInRect:withAttributes:": attributes = arg(k, 0)
+    case "sizeWithFont:", "drawAtPoint:withFont:", "drawInRect:withFont:", "sizeWithFont:constrainedToSize:", "sizeWithFont:constrainedToSize:lineBreakMode:", "drawInRect:withFont:lineBreakMode:alignment:"
+      f = oarg(k, 0)
+      if f != null: base = plain_look(f.x, f.kind & 1 != 0, graph_now(k).fill.color if starts(s, "draw") and graph_now(k) != null else BLACK)
+      if s == "drawInRect:withFont:lineBreakMode:alignment:": base.align = int(arg(k, 2))
+    case "size", "drawAtPoint:", "drawInRect:": i = 0
+    case "boundingRectWithSize:options:attributes:context:", "drawWithRect:options:attributes:context:": attributes = arg(k, 1)
+    case "boundingRectWithSize:options:context:", "drawWithRect:options:context:": i = 0
+    else: ret miss(k)
+  end
+  if attributes != 0: base = look_from(k, obj_of(k, attributes), base)
+  if starts(s, "size") or starts(s, "bounding")
+    w = 100000.0
+    most = 0
+    if starts(s, "bounding")
+      w = pd(k, 0)
+      if arg(k, 0) & 1 == 0: most = 1            # without NSStringDrawingUsesLineFragmentOrigin: one line
+      if most == 1: w = 100000.0
+    elif find(s, "constrainedToSize") >= 0: w = pd(k, 0)
+    f = flow_text(k, o.s, rich, base, w, most, 0)
+    if starts(s, "bounding"): ret four(k, 0.0, 0.0, f.w, f.h)
+    ret back2(k, f.w, f.h)
+  end
+  g = graph_now(k)
+  if g == null: ret 0
+  x = pd(k, 0)
+  y = pd(k, 1)
+  w = pd(k, 2) if find(s, "Rect:") >= 0 else 100000.0
+  f = flow_text(k, o.s, rich, base, w, 0, 0)
+  _begin_mode(g)
+  if find(s, "Rect:") >= 0
+    n = g.b.save()
+    g.b.clip_box(x, y, w + 2.0, max(pd(k, 3), 1.0) + 2.0)
+    draw_flow(g.b, f, x, y, w, 0)
+    g.b.restore_to(n)
+  else: draw_flow(g.b, f, x, y, f.w, 0)
+  _end_mode(g)
+  if s == "drawAtPoint:withFont:": ret back2(k, f.w, f.h)
+  ret 0
+end
+
+# --- where the program draws ---
+fn graph_now(k Phone) UGraph
+  u = ui(k)
+  ret u.graphs[len(u.graphs) - 1] if len(u.graphs) > 0 else null
+end
+fn _graph_ptr(g UGraph) ptr = g
+fn begin_graph(k Phone, b Board, w f64, h f64, scale f64) UGraph
+  o = make(k, "CGContext")
+  g = UGraph(o, b, [w, h], scale, solid_brush(BLACK), BLACK, 1.0, 0, null, new f64[0], 1.0, null, 0, "", new UGraph[0])
+  o.own = _graph_ptr(g)
+  push(ui(k).graphs, g)
+  ret g
+end
+fn end_graph(k Phone)
+  u = ui(k)
+  if len(u.graphs) == 0: ret
+  g = pop(u.graphs)
+  later(k, g.o.at)
+end
+fn graph_of(k Phone, a i64) UGraph
+  o = obj_of(k, a)
+  if o == null: ret null
+  if o.own == null: ret null
+  let g UGraph = view(o.own)
+  ret g
+end
+fn _begin_mode(g UGraph)
+  if g.alpha < 1.0
+    g.b.save()
+    g.b.solid = int(float(g.b.solid) * g.alpha)
+  end
+  if g.mode != "": g.b.begin_layer(255)
+end
+fn _end_mode(g UGraph)
+  if g.mode != "": g.b.end_with_mode(g.mode)
+  if g.alpha < 1.0: g.b.restore()
+end
+fn _fill_it(g UGraph, at f64[], brush Brush)
+  if len(at) < 6: ret
+  _begin_mode(g)
+  if g.shade != null and g.shade_color != 0
+    q = bounds_of([x for x in at if x != GAP])
+    g.b.shadow_box(q[0] + g.shade[0], q[1] + g.shade[1], q[2] - q[0], q[3] - q[1], 2.0, max(g.shade[2], 1.0), g.shade_color)
+  end
+  g.b.fill_path(at, brush)
+  _end_mode(g)
+end
+fn _stroke_it(g UGraph, at f64[], wide f64, cap, dash f64[], color)
+  if len(at) < 4: ret
+  _begin_mode(g)
+  g.b.stroke_path(at, wide, solid_brush(color), false, cap, dash)
+  _end_mode(g)
+end
+fn _save_graph(g UGraph)
+  push(g.kept, UGraph(null, null, null, 0.0, g.fill, g.ink, g.wide, g.cap, g.dash, null, g.alpha, g.shade, g.shade_color, g.mode, null))
+  g.b.save()
+end
+fn _restore_graph(g UGraph)
+  if len(g.kept) == 0: ret
+  q = pop(g.kept)
+  g.fill = q.fill
+  g.ink = q.ink
+  g.wide = q.wide
+  g.cap = q.cap
+  g.dash = q.dash
+  g.alpha = q.alpha
+  g.shade = q.shade
+  g.shade_color = q.shade_color
+  g.mode = q.mode
+  g.b.restore()
+end
+global _MODES str[]
+fn mode_name(n i64) str                          # CGBlendMode
+  if _MODES == null: _MODES = ["", "MULTIPLY", "SCREEN", "MULTIPLY", "DARKEN", "LIGHTEN", "SCREEN", "MULTIPLY", "", "", "", "", "", "", "", "", "CLEAR", "SRC", "SRC_IN", "SRC_OUT", "SRC_ATOP", "DST_OVER", "DST_IN", "DST_OUT", "DST_ATOP", "XOR", "DARKEN", "ADD"]
+  ret _MODES[int(n)] if n >= 0 and n < len(_MODES) else ""
+end
+
+# --- paths: f is x, y, x, y ..., GAP, GAP between pieces ---
+fn new_path(k Phone, at f64[], name = "UIBezierPath") Obj
+  o = make(k, name)
+  o.f = at
+  o.x = 1.0
+  ret o
+end
+fn arc_points(x f64, y f64, r f64, from f64, to_ f64, up bool) f64[]   # up: the angle grows
+  to = to_
+  if up
+    while to < from: to += 2.0 * PI
+    if to - from > 2.0 * PI: to = from + 2.0 * PI
+  else
+    while to > from: to -= 2.0 * PI
+    if from - to > 2.0 * PI: to = from - 2.0 * PI
+  end
+  ret arc_path(x - r, y - r, r * 2.0, r * 2.0, from * 180.0 / PI, (to - from) * 180.0 / PI)
+end
+fn start_piece(at f64[], x f64, y f64)
+  if len(at) > 0
+    push(at, GAP)
+    push(at, GAP)
+  end
+  push(at, x)
+  push(at, y)
+end
+fn add_points(at f64[], more f64[], apart bool)  # apart: a piece of its own
+  if len(more) == 0: ret
+  if apart and len(at) > 0
+    push(at, GAP)
+    push(at, GAP)
+  end
+  for x in more: push(at, x)
+end
+fn close_piece(at f64[])
+  n = len(at)
+  if n < 4: ret
+  i = n - 2
+  while i >= 2 and at[max(i - 2, 0)] != GAP: i -= 2
+  push(at, at[i])
+  push(at, at[i + 1])
+end
+fn _add_shape(at f64[], more f64[])              # a closed one
+  add_points(at, more, true)
+  close_piece(at)
+end
+fn _reversed(at f64[]) f64[]
+  out = new f64[0]
+  for i in len(at) / 2
+    push(out, at[len(at) - 2 - i * 2])
+    push(out, at[len(at) - 1 - i * 2])
+  end
+  ret out
+end
+fn inside_path(at f64[], x f64, y f64) bool
+  hit_ = false
+  i = 0
+  n = len(at) / 2
+  while i < n
+    j = i
+    while j < n and at[min(j, n - 1) * 2] != GAP: j += 1
+    for a in i..j
+      b = a + 1 if a + 1 < j else i
+      if (at[a * 2 + 1] > y) != (at[b * 2 + 1] > y)
+        if x < (at[b * 2] - at[a * 2]) * (y - at[a * 2 + 1]) / (at[b * 2 + 1] - at[a * 2 + 1]) + at[a * 2]: hit_ = not hit_
+      end
+    end
+    i = j + 1
+  end
+  ret hit_
+end
+fn box_of_path(at f64[]) f64[]
+  l = [x for x in at if x != GAP]
+  if len(l) < 2: ret [0.0, 0.0, 0.0, 0.0]
+  q = bounds_of(l)
+  ret [q[0], q[1], q[2] - q[0], q[3] - q[1]]
+end
+fn rounded(x f64, y f64, w f64, h f64, r f64, corners) f64[]           # corners: 1 left top, 2 right top, 4 left bottom, 8 right bottom
+  q = min(r, min(w, h) / 2.0)
+  if q <= 0.0: ret box_path(x, y, w, h)
+  if corners & 15 == 15: ret round_path(x, y, w, h, q, q)
+  a = q if corners & 1 != 0 else 0.0
+  b = q if corners & 2 != 0 else 0.0
+  c = q if corners & 8 != 0 else 0.0
+  d = q if corners & 4 != 0 else 0.0
+  ret corners_path(x, y, w, h, [a, a, b, b, c, c, d, d])
+end
+fn part_of_path(at f64[], from f64, to f64) f64[]                      # strokeStart, strokeEnd: 0 .. 1 of its length
+  if from <= 0.0 and to >= 1.0: ret at
+  long_ = 0.0
+  for i in range(0, len(at) - 2, 2): if at[i] != GAP and at[i + 2] != GAP: long_ += sqrt((at[i + 2] - at[i]) * (at[i + 2] - at[i]) + (at[i + 3] - at[i + 1]) * (at[i + 3] - at[i + 1]))
+  a = from * long_
+  b = to * long_
+  out = new f64[0]
+  done = 0.0
+  for i in range(0, len(at) - 2, 2)
+    if at[i] == GAP or at[i + 2] == GAP: continue
+    dx = at[i + 2] - at[i]
+    dy = at[i + 3] - at[i + 1]
+    l = sqrt(dx * dx + dy * dy)
+    if l == 0.0: continue
+    if done + l > a and done < b
+      t1 = max(a - done, 0.0) / l
+      t2 = min(b - done, l) / l
+      if len(out) == 0 or i == 0 or at[max(i - 2, 0)] == GAP: start_piece(out, at[i] + dx * t1, at[i + 1] + dy * t1)
+      push(out, at[i] + dx * t2)
+      push(out, at[i + 1] + dy * t2)
+    end
+    done += l
+  end
+  ret out
+end
+fn _path(k Phone, o Obj, s str) i64
+  if o.f == null
+    o.f = new f64[0]
+    o.x = 1.0
+  end
+  at = o.f
+  switch s
+    case "init": ret o.at
+    case "moveToPoint:": start_piece(at, pd(k, 0), pd(k, 1))
+    case "addLineToPoint:"
+      push(at, pd(k, 0))
+      push(at, pd(k, 1))
+    case "addCurveToPoint:controlPoint1:controlPoint2:": if len(at) > 1: curve_to(at, pd(k, 2), pd(k, 3), pd(k, 4), pd(k, 5), pd(k, 0), pd(k, 1))
+    case "addQuadCurveToPoint:controlPoint:": if len(at) > 1: bow_to(at, pd(k, 2), pd(k, 3), pd(k, 0), pd(k, 1))
+    case "addArcWithCenter:radius:startAngle:endAngle:clockwise:": add_points(at, arc_points(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3), pd(k, 4), arg(k, 0) & 255 != 0), false)
+    case "closePath": close_piece(at)
+    case "removeAllPoints": o.f = new f64[0]
+    case "appendPath:": if oarg(k, 0) != null: add_points(at, oarg(k, 0).f, true)
+    case "applyTransform:": o.f = _through(at, reals_at(k, arg(k, 0), 6))
+    case "bounds": ret back4(k, box_of_path(at))
+    case "isEmpty": ret yes(len(at) == 0)
+    case "currentPoint": ret back2(k, at[len(at) - 2], at[len(at) - 1]) if len(at) > 1 else back2(k, 0.0, 0.0)
+    case "containsPoint:": ret yes(inside_path(at, pd(k, 0), pd(k, 1)))
+    case "bezierPathByReversingPath": ret give(k, new_path(k, _reversed(at)))
+    case "copyWithZone:"
+      q = new_path(k, at[:], o.cls.name)
+      q.x = o.x
+      ret q.at
+    case "CGPath": ret o.at
+    case "setCGPath:": o.f = oarg(k, 0).f[:] if oarg(k, 0) != null else new f64[0]
+    case "lineWidth": ret real(k, o.x)
+    case "setLineWidth:": o.x = pd(k, 0)
+    case "setLineDash:count:phase:": o.raw = [real_bits(x) for x in reals_at(k, arg(k, 0), int(arg(k, 1)))] if arg(k, 0) != 0 and arg(k, 1) > 0 else null
+    case "fill", "fillWithBlendMode:alpha:": if graph_now(k) != null: _fill_it(graph_now(k), at, graph_now(k).fill)
+    case "stroke", "strokeWithBlendMode:alpha:": if graph_now(k) != null: _stroke_it(graph_now(k), at, o.x, int(kept(o, "lineCapStyle")), [bits_real(x) for x in o.raw] if o.raw != null else null, graph_now(k).ink)
+    case "addClip": if graph_now(k) != null and len(at) > 5: graph_now(k).b.clip_path(at)
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+fn _through(at f64[], m f64[]) f64[]
+  out = new f64[0]
+  for i in range(0, len(at), 2)
+    if at[i] == GAP
+      push(out, GAP)
+      push(out, GAP)
+    else: for x in placed(m, [at[i], at[i + 1]]): push(out, x)
+  end
+  ret out
+end
+fn _path_plain(k Phone, c OClass, s str) i64
+  at = new f64[0]
+  x = pd(k, 0)
+  y = pd(k, 1)
+  w = pd(k, 2)
+  h = pd(k, 3)
+  switch s
+    case "bezierPath": x = 0.0
+    case "bezierPathWithRect:": _add_shape(at, box_path(x, y, w, h))
+    case "bezierPathWithOvalInRect:": _add_shape(at, oval_path(x, y, w, h))
+    case "bezierPathWithRoundedRect:cornerRadius:": _add_shape(at, rounded(x, y, w, h, pd(k, 4), 15))
+    case "bezierPathWithRoundedRect:byRoundingCorners:cornerRadii:": _add_shape(at, rounded(x, y, w, h, pd(k, 4), int(arg(k, 0) & 15)))
+    case "bezierPathWithArcCenter:radius:startAngle:endAngle:clockwise:": at = arc_points(x, y, w, h, pd(k, 4), arg(k, 0) & 255 != 0)
+    case "bezierPathWithCGPath:": at = oarg(k, 0).f[:] if oarg(k, 0) != null else at
+    else: ret miss(k)
+  end
+  ret give(k, new_path(k, at))
+end
+
+# --- pictures ---
+fn _pic_ptr(p Picture) ptr = p
+fn picture_of(o Obj) Picture
+  if o == null: ret null
+  if o.own == null: ret null
+  let p Picture = view(o.own)
+  ret p
+end
+fn image_id(k Phone, p Picture, scale = 1.0) i64
+  if p == null: ret 0
+  o = make(k, "UIImage")
+  o.own = _pic_ptr(p)
+  o.x = scale
+  ret give(k, o)
+end
+fn image_size(o Obj) f64[]
+  p = picture_of(o)
+  ret [float(p.width) / o.x, float(p.height) / o.x] if p != null else [0.0, 0.0]
+end
+fn image_named(k Phone, name str) i64
+  u = ui(k)
+  if name == "": ret 0
+  a = u.images.get(name, -1)
+  if a >= 0: ret a
+  end_ = end_of_path(name)
+  base = name[:len(name) - len(end_) - 1] if end_ != "" else name
+  a = 0
+  for e in ([end_] if end_ != "" else ["png", "jpg", "jpeg", "gif", ""])
+    for z in ["@2x", "@3x", "", "@2x~iphone", "~iphone"]
+      p = resource(k, base + z, e)
+      if p == null: continue
+      t = read_picture(file_text(k, bundle_path(k) + "/" + p))
+      if t == null: continue
+      o = obj_of(k, image_id(k, t, 2.0 if starts(z, "@2x") else 3.0 if z == "@3x" else 1.0))
+      o.s = name
+      a = hold(k, o.at)
+      break
+    end
+    if a != 0: break
+  end
+  if a == 0: tell(k, "no picture with the name " + name)
+  u.images.set(name, a)
+  ret a
+end
+# Symbols of the system, 24 x 24: s lines, f filled.
+fn symbol_paths(name str) str
+  switch name
+    case "plus": ret "s M12,4 L12,20 M4,12 L20,12"
+    case "minus": ret "s M4,12 L20,12"
+    case "xmark", "multiply": ret "s M5,5 L19,19 M19,5 L5,19"
+    case "checkmark": ret "s M4,13 L10,19 L20,5"
+    case "chevron.right", "chevron.forward": ret "s M8,4 L16,12 L8,20"
+    case "chevron.left", "chevron.backward": ret "s M16,4 L8,12 L16,20"
+    case "chevron.up": ret "s M4,16 L12,8 L20,16"
+    case "chevron.down": ret "s M4,8 L12,16 L20,8"
+    case "arrow.left", "arrow.backward": ret "s M21,12 L4,12 M11,5 L4,12 L11,19"
+    case "arrow.right", "arrow.forward": ret "s M3,12 L20,12 M13,5 L20,12 L13,19"
+    case "arrow.up": ret "s M12,21 L12,4 M5,11 L12,4 L19,11"
+    case "arrow.down": ret "s M12,3 L12,20 M5,13 L12,20 L19,13"
+    case "arrow.clockwise", "arrow.counterclockwise", "arrow.triangle.2.circlepath": ret "s M19,8 A8,8 0 1 0 20,13 M20,3 L20,9 L14,9"
+    case "trash", "trash.fill": ret "s M4,6 L20,6 M9,6 L9,3.5 L15,3.5 L15,6 M6,6 L7,21 L17,21 L18,6 M10,10 L10,17 M14,10 L14,17"
+    case "gear", "gearshape", "gearshape.fill": ret "s M12,8.5 A3.5,3.5 0 1 0 12.01,8.5 M12,2.5 L12,5.5 M12,18.5 L12,21.5 M2.5,12 L5.5,12 M18.5,12 L21.5,12 M5.3,5.3 L7.4,7.4 M16.6,16.6 L18.7,18.7 M18.7,5.3 L16.6,7.4 M7.4,16.6 L5.3,18.7 M12,5.5 A6.5,6.5 0 1 0 12.01,5.5"
+    case "star": ret "s M12,3 L14.8,9 L21.4,9.8 L16.5,14.3 L17.8,20.8 L12,17.6 L6.2,20.8 L7.5,14.3 L2.6,9.8 L9.2,9 Z"
+    case "star.fill": ret "f M12,2.5 L15,8.8 L21.8,9.6 L16.8,14.4 L18.1,21.3 L12,18 L5.9,21.3 L7.2,14.4 L2.2,9.6 L9,8.8 Z"
+    case "heart": ret "s M12,20.5 C2,13 2.5,8 4.5,5.8 C7,3.2 10.5,4.2 12,7.2 C13.5,4.2 17,3.2 19.5,5.8 C21.5,8 22,13 12,20.5 Z"
+    case "heart.fill": ret "f M12,21 C1.5,13.2 2,7.8 4.2,5.5 C6.8,2.8 10.5,3.8 12,7 C13.5,3.8 17.2,2.8 19.8,5.5 C22,7.8 22.5,13.2 12,21 Z"
+    case "house": ret "s M3,11.5 L12,3.5 L21,11.5 M5.5,10 L5.5,20.5 L10,20.5 L10,14 L14,14 L14,20.5 L18.5,20.5 L18.5,10"
+    case "house.fill": ret "f M12,2.8 L22,11.8 L19.5,11.8 L19.5,21 L14,21 L14,14 L10,14 L10,21 L4.5,21 L4.5,11.8 L2,11.8 Z"
+    case "person", "person.crop.circle": ret "s M12,4 A4,4 0 1 0 12.01,4 M4,21 C4,15.5 8,14 12,14 C16,14 20,15.5 20,21 Z"
+    case "person.fill": ret "f M12,3.5 A4.3,4.3 0 1 0 12.01,3.5 Z M3.5,21 C3.5,15.5 8,13.6 12,13.6 C16,13.6 20.5,15.5 20.5,21 Z"
+    case "magnifyingglass": ret "s M10,4 A6.5,6.5 0 1 0 10.01,4 M14.8,15.2 L20.5,21"
+    case "square.and.arrow.up": ret "s M8,9 L5,9 L5,21 L19,21 L19,9 L16,9 M12,15 L12,3 M8,6.5 L12,2.5 L16,6.5"
+    case "pencil", "square.and.pencil": ret "s M4,20 L5,15.5 L16,4.5 L19.5,8 L8.5,19 Z"
+    case "photo": ret "s M3,5 L21,5 L21,19 L3,19 Z M3,16 L9,11 L14,15.5 L17,13 L21,16.5 M16,8 A1.2,1.2 0 1 0 16.01,8"
+    case "camera", "camera.fill": ret "s M3,7.5 L8,7.5 L9.5,5 L14.5,5 L16,7.5 L21,7.5 L21,19 L3,19 Z M12,9.5 A3.6,3.6 0 1 0 12.01,9.5"
+    case "play.fill", "play": ret "f M6,3.5 L20.5,12 L6,20.5 Z"
+    case "pause.fill", "pause": ret "f M6,4 L10,4 L10,20 L6,20 Z M14,4 L18,4 L18,20 L14,20 Z"
+    case "stop.fill", "stop", "square.fill": ret "f M4.5,4.5 L19.5,4.5 L19.5,19.5 L4.5,19.5 Z"
+    case "square": ret "s M4,4 L20,4 L20,20 L4,20 Z"
+    case "circle": ret "s M12,3 A9,9 0 1 0 12.01,3"
+    case "circle.fill": ret "f M12,2.5 A9.5,9.5 0 1 0 12.01,2.5 Z"
+    case "bell", "bell.fill": ret "s M4.5,17 C7,15 6.5,12 6.5,10 C6.5,6.5 9,4.5 12,4.5 C15,4.5 17.5,6.5 17.5,10 C17.5,12 17,15 19.5,17 Z M10,20 A2.2,2.2 0 0 0 14,20"
+    case "clock", "timer", "stopwatch": ret "s M12,3 A9,9 0 1 0 12.01,3 M12,7 L12,12.5 L15.5,14.5"
+    case "calendar": ret "s M4,5.5 L20,5.5 L20,20 L4,20 Z M4,10 L20,10 M8,3 L8,7 M16,3 L16,7"
+    case "envelope", "envelope.fill": ret "s M3,5.5 L21,5.5 L21,18.5 L3,18.5 Z M3,6.5 L12,13.5 L21,6.5"
+    case "phone", "phone.fill": ret "s M6,3.5 L9.5,4 L10.5,8 L8.3,9.7 C9.5,12.2 11.8,14.5 14.3,15.7 L16,13.5 L20,14.5 L20.5,18 C19,21 14,20.5 9.5,16 C4,10.5 3.5,5 6,3.5 Z"
+    case "folder", "folder.fill": ret "s M3,6 L9.5,6 L11.5,8.5 L21,8.5 L21,19 L3,19 Z"
+    case "doc", "doc.text": ret "s M6,3 L14,3 L18.5,7.5 L18.5,21 L6,21 Z M9,11 L15.5,11 M9,14 L15.5,14 M9,17 L13,17"
+    case "list.bullet", "list.dash", "line.horizontal.3": ret "s M8,6 L21,6 M8,12 L21,12 M8,18 L21,18 M3.5,6 L4,6 M3.5,12 L4,12 M3.5,18 L4,18"
+    case "ellipsis": ret "f M5,10 A2,2 0 1 0 5.01,10 Z M12,10 A2,2 0 1 0 12.01,10 Z M19,10 A2,2 0 1 0 19.01,10 Z"
+    case "info.circle", "info.circle.fill": ret "s M12,3 A9,9 0 1 0 12.01,3 M12,11 L12,17 M12,7.2 L12,7.6"
+    case "questionmark.circle", "questionmark": ret "s M12,3 A9,9 0 1 0 12.01,3 M9,9.5 C9,5.8 15,5.8 15,9.5 C15,12 12,11.8 12,14.3 M12,17 L12,17.4"
+    case "exclamationmark.triangle", "exclamationmark.triangle.fill": ret "s M12,3.5 L22,20.5 L2,20.5 Z M12,9.5 L12,14.5 M12,17.3 L12,17.7"
+    case "moon", "moon.fill": ret "f M14.5,3 C7,3 3,8.5 4,14 C5.5,21 14.5,23.5 20,16.5 C13,18 9,10.5 14.5,3 Z"
+    case "sun.max", "sun.max.fill": ret "s M12,7.5 A4.5,4.5 0 1 0 12.01,7.5 M12,1.8 L12,4.2 M12,19.8 L12,22.2 M1.8,12 L4.2,12 M19.8,12 L22.2,12 M4.8,4.8 L6.5,6.5 M17.5,17.5 L19.2,19.2 M19.2,4.8 L17.5,6.5 M6.5,17.5 L4.8,19.2"
+    case "bookmark", "bookmark.fill": ret "s M6,3 L18,3 L18,21 L12,16.5 L6,21 Z"
+    case "tag", "tag.fill": ret "s M3,3.5 L12,3.5 L21,12.5 L13,20.5 L3.5,11.5 Z M7.5,6.8 A1,1 0 1 0 7.51,6.8"
+    case "flag", "flag.fill": ret "s M5,21.5 L5,4 C9,2 13,6 19,4 L19,14 C13,16 9,12 5,14"
+    case "cart", "cart.fill": ret "s M2.5,4 L5.5,4 L8,15.5 L18.5,15.5 L20.5,7 L6.2,7 M9,18.5 A1.4,1.4 0 1 0 9.01,18.5 M17,18.5 A1.4,1.4 0 1 0 17.01,18.5"
+    case "plus.circle", "plus.circle.fill": ret "s M12,3 A9,9 0 1 0 12.01,3 M12,7.5 L12,16.5 M7.5,12 L16.5,12"
+    case "minus.circle", "minus.circle.fill": ret "s M12,3 A9,9 0 1 0 12.01,3 M7.5,12 L16.5,12"
+    case "xmark.circle", "xmark.circle.fill": ret "s M12,3 A9,9 0 1 0 12.01,3 M8.5,8.5 L15.5,15.5 M15.5,8.5 L8.5,15.5"
+    case "checkmark.circle", "checkmark.circle.fill": ret "s M12,3 A9,9 0 1 0 12.01,3 M7.5,12.5 L11,16 L16.5,8.5"
+    case "bolt", "bolt.fill": ret "f M13.5,2 L5,13.5 L11,13.5 L10,22 L19,10 L12.8,10 Z"
+    case "lock", "lock.fill": ret "s M5.5,10.5 L18.5,10.5 L18.5,21 L5.5,21 Z M8,10.5 L8,7.5 C8,2.5 16,2.5 16,7.5 L16,10.5"
+    case "gamecontroller", "gamecontroller.fill": ret "s M7,7 L17,7 C21,7 22.5,17.5 19.5,17.5 C17.5,17.5 17,14.5 15,14.5 L9,14.5 C7,14.5 6.5,17.5 4.5,17.5 C1.5,17.5 3,7 7,7 Z M8,9 L8,12.4 M6.3,10.7 L9.7,10.7 M15.5,9.6 L15.6,9.6 M17,11.6 L17.1,11.6"
+    case "music.note": ret "s M9,18 L9,5 L19,3 L19,16 M6.5,15.8 A2.4,2.4 0 1 0 6.51,15.8 M16.5,13.8 A2.4,2.4 0 1 0 16.51,13.8"
+    case "map", "location", "mappin", "location.fill": ret "s M12,21.5 C6,14 5,12 5,9.5 C5,5.5 8,3 12,3 C16,3 19,5.5 19,9.5 C19,12 18,14 12,21.5 Z M12,7 A2.5,2.5 0 1 0 12.01,7"
+  end
+  ret ""
+end
+fn symbol_picture(name str, size f64, scale f64) Picture
+  s = symbol_paths(name)
+  if s == "": ret null
+  n = int(size * scale + 0.5)
+  p = new_picture(n, n, true)
+  b = new_board(p)
+  b.stretch(float(n) / 24.0, float(n) / 24.0)
+  at = read_path(s[2:])
+  if s[0] == 's': b.stroke_path(at, 1.9, solid_brush(BLACK), false, 1)
+  else: b.fill_path(at, solid_brush(BLACK))
+  b.finish()
+  ret p
+end
+fn symbol_id(k Phone, name str, size f64) i64
+  u = ui(k)
+  key_ = "*" + name + str(int(size))
+  a = u.images.get(key_, -1)
+  if a >= 0: ret a
+  a = image_id(k, symbol_picture(name, size, 2.0), 2.0)
+  if a != 0
+    o = obj_of(k, a)
+    o.kind = 2                                   # takes the color of what shows it
+    o.s = name
+    hold(k, a)
+  else: tell(k, "no symbol with the name " + name)
+  u.images.set(key_, a)
+  ret a
+end
+fn png_of(o Obj) str
+  p = picture_of(o)
+  if p == null: ret ""
+  let at ptr = p.points
+  ret png(at, p.width, p.height, true, not p.clear)
+end
+# Draws a picture into a box; color: 0, or the one for a picture that is only a shape.
+fn draw_image(b Board, o Obj, x f64, y f64, w f64, h f64, solid = 255, color = 0)
+  p = picture_of(o)
+  if p == null or w <= 0.0 or h <= 0.0: ret
+  if o.kind == 2 and o.s != "" and w * abs(b.m[0]) > float(p.width) * 1.2    # a symbol grows without steps
+    s = symbol_paths(o.s)
+    n = b.save()
+    b.move_by(x, y)
+    b.stretch(w / 24.0, h / 24.0)
+    br = solid_brush(color if color != 0 else BLACK)
+    if s[0] == 's': b.stroke_path(read_path(s[2:]), 1.9, br, false, 1)
+    else: b.fill_path(read_path(s[2:]), br)
+    b.restore_to(n)
+    ret
+  end
+  if color != 0: p = recolored(p, 0xFF000000 | color)
+  a = solid * (color >> 24 & 255) / 255 if color != 0 else solid
+  if o.f != null and len(o.f) == 4               # edges that do not grow: top, left, bottom, right
+    z = o.x
+    xs = [0, int(o.f[1] * z), p.width - int(o.f[3] * z), p.width]
+    ys = [0, int(o.f[0] * z), p.height - int(o.f[2] * z), p.height]
+    tx = [x, x + o.f[1], x + w - o.f[3], x + w]
+    ty = [y, y + o.f[0], y + h - o.f[2], y + h]
+    for i in 3: for j in 3
+      if xs[i + 1] > xs[i] and ys[j + 1] > ys[j] and tx[i + 1] > tx[i] and ty[j + 1] > ty[j]: b.put_image(p, xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j], tx[i], ty[j], tx[i + 1] - tx[i], ty[j + 1] - ty[j], a)
+    end
+    ret
+  end
+  b.put_image(p, 0, 0, p.width, p.height, x, y, w, h, a)
+end
+fn _image(k Phone, o Obj, s str) i64
+  p = picture_of(o)
+  z = image_size(o)
+  switch s
+    case "initWithData:", "initWithData:scale:", "initWithContentsOfFile:"
+      t = null
+      if s == "initWithContentsOfFile:"
+        path = sarg(k, 0)
+        d = file_text(k, path)
+        if d == null: d = file_text(k, path + ".png")
+        t = read_picture(d) if d != null else null
+      else: t = read_picture(data_text(k, oarg(k, 0))) if arg(k, 0) != 0 else null
+      if t == null: ret 0
+      o.own = _pic_ptr(t)
+      o.x = pd(k, 0) if s == "initWithData:scale:" else 2.0 if find(sarg(k, 0) if s == "initWithContentsOfFile:" else "", "@2x") >= 0 else 1.0
+      ret o.at
+    case "initWithCGImage:", "initWithCGImage:scale:orientation:"
+      q = oarg(k, 0)
+      if q == null: ret 0
+      o.own = q.own
+      o.x = pd(k, 0) if len(s) > 20 else 1.0
+      ret o.at
+    case "init"
+      o.x = 1.0
+      ret o.at
+    case "size": ret back2(k, z[0], z[1])
+    case "scale": ret real(k, o.x)
+    case "CGImage", "CIImage": ret o.at if p != null else 0
+    case "imageOrientation": ret 0
+    case "renderingMode": ret o.kind
+    case "imageWithRenderingMode:", "imageWithTintColor:", "imageWithTintColor:renderingMode:", "resizableImageWithCapInsets:", "resizableImageWithCapInsets:resizingMode:", "stretchableImageWithLeftCapWidth:topCapHeight:", "imageByApplyingSymbolConfiguration:", "imageWithConfiguration:", "imageFlippedForRightToLeftLayoutDirection", "imageWithHorizontallyFlippedOrientation"
+      c = oarg(k, 0) if find(s, "Tint") >= 0 else null
+      q = obj_of(k, image_id(k, recolored(p, 0xFF000000 | int(c.n)) if c != null and p != null else p, o.x))
+      if q == null: ret o.at
+      q.s = o.s
+      q.kind = o.kind
+      q.f = o.f
+      if s == "imageWithRenderingMode:": q.kind = int(arg(k, 0))
+      if c != null: q.kind = 1
+      if starts(s, "resizable"): q.f = four_of(k)
+      if starts(s, "stretch")
+        l = float(int(arg(k, 0)))
+        t = float(int(arg(k, 1)))
+        q.f = [t, l, z[1] - t - 1.0, z[0] - l - 1.0]
+      end
+      if find(s, "onfiguration:") >= 0 and arg(k, 0) != 0 and symbol_paths(o.s) != ""
+        c = oarg(k, 0)
+        if c.x > 0.0: ret symbol_id(k, o.s, c.x * 1.25)
+      end
+      ret q.at
+    case "drawInRect:", "drawInRect:blendMode:alpha:": if graph_now(k) != null: _draw_in(k, o, pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3), pd(k, 4) if len(s) > 12 else 1.0, mode_name(arg(k, 0)) if len(s) > 12 else "")
+    case "drawAtPoint:", "drawAtPoint:blendMode:alpha:": if graph_now(k) != null: _draw_in(k, o, pd(k, 0), pd(k, 1), z[0], z[1], pd(k, 2) if len(s) > 13 else 1.0, "")
+    case "isEqual:": ret yes(oarg(k, 0) != null and oarg(k, 0).own == o.own)
+    case "copyWithZone:": ret hold(k, o.at)
+    case "capInsets": ret back4(k, o.f) if o.f != null else four(k, 0.0, 0.0, 0.0, 0.0)
+    case "description": ret string(k, f"<UIImage:0x{digits_of(o.at, 16, false)}>, {{{real_words(z[0])}, {real_words(z[1])}}}")
+    case "encodeWithCoder:"
+      send(k, arg(k, 0), "encodeObject:forKey:", [data_id(k, png_of(o)), string(k, "png")])
+    case "initWithCoder:"
+      t = obj_of(k, send(k, arg(k, 0), "decodeObjectForKey:", [string(k, "png")]))
+      if t == null: ret 0
+      o.own = _pic_ptr(read_picture(data_text(k, t)))
+      o.x = 1.0
+      ret o.at
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+fn _draw_in(k Phone, o Obj, x f64, y f64, w f64, h f64, alpha f64, mode str)
+  g = graph_now(k)
+  if mode != "": g.b.begin_layer(255)
+  draw_image(g.b, o, x, y, w, h, int(alpha * g.alpha * 255.0), g.fill.color if o.kind == 2 else 0)
+  if mode != "": g.b.end_with_mode(mode)
+end
+fn _image_plain(k Phone, c OClass, s str) i64
+  switch s
+    case "imageNamed:", "imageNamed:inBundle:compatibleWithTraitCollection:", "imageNamed:inBundle:withConfiguration:": ret image_named(k, sarg(k, 0)) if arg(k, 0) != 0 else 0
+    case "systemImageNamed:": ret symbol_id(k, sarg(k, 0), 21.0)
+    case "systemImageNamed:withConfiguration:": ret symbol_id(k, sarg(k, 0), oarg(k, 1).x * 1.25 if oarg(k, 1) != null and oarg(k, 1).x > 0.0 else 21.0)
+    case "imageWithData:", "imageWithContentsOfFile:", "imageWithCGImage:", "imageWithData:scale:", "imageWithCGImage:scale:orientation:": ret later(k, send(k, send(k, c.at, "alloc"), "init" + upper(s[5:6]) + s[6:], [arg(k, 0), arg(k, 1)], [pd(k, 0)]))
+    case "animatedImageWithImages:duration:": ret items(k, arg(k, 0))[0] if len(items(k, arg(k, 0))) > 0 else 0
+  end
+  ret miss(k)
+end
+fn _symbol_config_plain(k Phone, c OClass, s str) i64
+  o = make(k, "UIImageSymbolConfiguration")
+  if starts(s, "configurationWithPointSize:"): o.x = pd(k, 0)
+  elif starts(s, "configurationWithFont:") and oarg(k, 0) != null: o.x = oarg(k, 0).x
+  elif starts(s, "configurationWithTextStyle:"): o.x = _size_of_style(sarg(k, 0))
+  ret give(k, o)
+end
+
+# --- drawing into a picture ---
+fn _begin_image(k Phone, w f64, h f64, solid_ bool, scale_ f64) UGraph
+  scale = scale_ if scale_ > 0.0 else 1.0
+  p = new_picture(max(int(ceil(w * scale)), 1), max(int(ceil(h * scale)), 1), true)
+  if solid_: p.fill(0, 0, p.width, p.height, -0x1000000)
+  b = new_board(p)
+  if scale != 1.0: b.stretch(scale, scale)
+  ret begin_graph(k, b, w, h, scale)
+end
+fn _image_now(k Phone) i64                       # what is drawn so far
+  g = graph_now(k)
+  if g == null: ret 0
+  l = g.b
+  s = l.s
+  p = new_picture(s.width, s.height, true)
+  for i, v in s.points: p.points[i] = v
+  ret image_id(k, p, g.scale)
+end
+fn _renderer(k Phone, o Obj, s str) i64          # UIGraphicsImageRenderer
+  switch s
+    case "initWithSize:", "initWithSize:format:", "initWithBounds:", "initWithBounds:format:"
+      o.f = [pd(k, 0), pd(k, 1)] if starts(s, "initWithSize") else [pd(k, 2), pd(k, 3)]
+      f = oarg(k, 0) if ends(s, "format:") else null
+      o.x = kept_real(f, "scale", 1.0)
+      o.kind = int(kept(f, "opaque"))
+      ret o.at
+    case "imageWithActions:", "PNGDataWithActions:", "JPEGDataWithCompressionQuality:actions:"
+      g = _begin_image(k, o.f[0], o.f[1], o.kind != 0, o.x)
+      call_block(k, arg(k, 0), [g.o.at])
+      g.b.finish()
+      r = _image_now(k)
+      end_graph(k)
+      ret r if s == "imageWithActions:" else data_id(k, png_of(obj_of(k, r)))
+  end
+  ret quiet(k, o, s)
+end
+fn _context(k Phone, o Obj, s str) i64           # what the block of a renderer gets
+  g = graph_of(k, o.at)
+  switch s
+    case "CGContext": ret o.at
+    case "fillRect:": _fill_it(g, box_path(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3)), g.fill)
+    case "strokeRect:": _stroke_it(g, _closed(box_path(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))), g.wide, 0, null, g.ink)
+    case "clipToRect:": g.b.clip_box(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))
+    case "currentImage": ret _image_now(k)
+    else: ret quiet(k, o, s)
+  end
+  ret 0
+end
+fn _closed(at f64[]) f64[]
+  close_piece(at)
+  ret at
+end
+
+# --- CoreGraphics ---
+fn _g(name str, f fn(Phone, UGraph) i64)         # a function whose first argument is the context
+  if _drawers == null: _drawers = new Map<str, fn(Phone, UGraph) i64>
+  _drawers.set("_" + name, f)
+  system_function(name, _draw_by_name)
+end
+global _drawers Map<str, fn(Phone, UGraph) i64>
+fn _draw_by_name(k Phone) i64
+  g = graph_of(k, px(k, 0))
+  if g == null: ret 0
+  f = _drawers[k.called]
+  ret f(k, g)
+end
+
+fn start_uibase()
+  system_class("UIColor", "NSObject", _color, _color_plain)
+  system_class("CGColor", "UIColor", null, null)
+  system_class("UIFont", "NSObject", _font, _font_plain)
+  system_class("UIFontDescriptor", "UIFont", null, null)
+  system_class("UIBezierPath", "NSObject", _path, _path_plain)
+  system_class("CGPath", "UIBezierPath", null, null)
+  system_class("UIImage", "NSObject", _image, _image_plain)
+  system_class("UIImageConfiguration", "NSObject", quiet, null)
+  system_class("UIImageSymbolConfiguration", "UIImageConfiguration", null, _symbol_config_plain)
+  system_class("UIGraphicsImageRenderer", "NSObject", _renderer, null)
+  system_class("UIGraphicsImageRendererFormat", "NSObject", quiet, _format_plain)
+  system_class("CGContext", "NSObject", _context, null)
+  system_class("NSParagraphStyle", "NSObject", _paragraph, _paragraph_plain)
+  system_class("NSMutableParagraphStyle", "NSParagraphStyle", null, null)
+  system_class("NSShadow", "NSObject", quiet, null)
+  system_class("CGGradient", "NSObject", quiet, null)
+  system_class("UITraitCollection", "NSObject", quiet, _traits_plain)
+  more_of_string = _draw_words
+  more_of_attributed = _draw_words
+  _start_boxes()
+  _start_drawers()
+end
+fn _format_plain(k Phone, c OClass, s str) i64 = give(k, make(k, "UIGraphicsImageRendererFormat")) if s == "defaultFormat" or s == "preferredFormat" else miss(k)
+fn _paragraph(k Phone, o Obj, s str) i64
+  if s == "copyWithZone:" or s == "mutableCopyWithZone:"
+    q = make(k, "NSMutableParagraphStyle")
+    if o.kept != null
+      for n, x in o.kept
+        keep(k, q, n, x.v, x.held)
+        q.kept[n].f = x.f
+      end
+    end
+    ret q.at
+  end
+  if s == "setParagraphStyle:": ret 0
+  if s == "isEqual:": ret yes(arg(k, 0) == o.at)
+  ret quiet(k, o, s)
+end
+fn _paragraph_plain(k Phone, c OClass, s str) i64 = give(k, make(k, "NSParagraphStyle")) if s == "defaultParagraphStyle" else miss(k)
+fn _traits_plain(k Phone, c OClass, s str) i64 = traits_id(k) if find(s, "raitCollection") >= 0 else miss(k)
+
+global _real_values Map<str, f64[]>
+fn _reals_named(k Phone, name str) i64
+  v = _real_values[name]
+  a = fixed_room(k, len(v) * 8)
+  put_reals(k, a, v)
+  ret a
+end
+fn real_values(names_ str, v f64[])              # numbers that the program finds under a name
+  if _real_values == null: _real_values = new Map<str, f64[]>
+  for n in split(names_, " ")
+    _real_values.set("_" + n, v)
+    system_value(n, _reals_named)
+  end
+end
+
+fn _start_boxes()
+  real_values("CGRectZero CGPointZero CGSizeZero UIEdgeInsetsZero UIOffsetZero NSDirectionalEdgeInsetsZero", [0.0, 0.0, 0.0, 0.0])
+  real_values("CGRectNull CGRectInfinite", [1.0e300, 1.0e300, 0.0, 0.0])
+  real_values("CGAffineTransformIdentity", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+  real_values("CATransform3DIdentity", deep([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]))
+  for w in ["UltraLight -0.8", "Thin -0.6", "Light -0.4", "Regular 0", "Medium 0.23", "Semibold 0.3", "Bold 0.4", "Heavy 0.56", "Black 0.62"]
+    p = split(w, " ")
+    real_values("UIFontWeight" + p[0], [real_from(p[1])])
+  end
+  real_values("UITableViewAutomaticDimension UIViewNoIntrinsicMetric UICollectionViewFlowLayoutAutomaticSize", [-1.0, -1.0])
+  real_values("UILayoutFittingCompressedSize", [0.0, 0.0])
+  real_values("UILayoutFittingExpandedSize", [10000.0, 10000.0])
+  real_values("UIScrollViewDecelerationRateNormal", [0.998])
+  real_values("UIScrollViewDecelerationRateFast", [0.99])
+  system_function("CGRectGetMinX", k => real(k, min(pd(k, 0), pd(k, 0) + pd(k, 2))))
+  system_function("CGRectGetMidX", k => real(k, pd(k, 0) + pd(k, 2) / 2.0))
+  system_function("CGRectGetMaxX", k => real(k, max(pd(k, 0), pd(k, 0) + pd(k, 2))))
+  system_function("CGRectGetMinY", k => real(k, min(pd(k, 1), pd(k, 1) + pd(k, 3))))
+  system_function("CGRectGetMidY", k => real(k, pd(k, 1) + pd(k, 3) / 2.0))
+  system_function("CGRectGetMaxY", k => real(k, max(pd(k, 1), pd(k, 1) + pd(k, 3))))
+  system_function("CGRectGetWidth", k => real(k, abs(pd(k, 2))))
+  system_function("CGRectGetHeight", k => real(k, abs(pd(k, 3))))
+  system_function("CGRectInset", k => four(k, pd(k, 0) + pd(k, 4), pd(k, 1) + pd(k, 5), pd(k, 2) - pd(k, 4) * 2.0, pd(k, 3) - pd(k, 5) * 2.0))
+  system_function("CGRectOffset", k => four(k, pd(k, 0) + pd(k, 4), pd(k, 1) + pd(k, 5), pd(k, 2), pd(k, 3)))
+  system_function("CGRectStandardize", k => four(k, min(pd(k, 0), pd(k, 0) + pd(k, 2)), min(pd(k, 1), pd(k, 1) + pd(k, 3)), abs(pd(k, 2)), abs(pd(k, 3))))
+  system_function("CGRectIntegral", k => four(k, floor(pd(k, 0)), floor(pd(k, 1)), ceil(pd(k, 0) + pd(k, 2)) - floor(pd(k, 0)), ceil(pd(k, 1) + pd(k, 3)) - floor(pd(k, 1))))
+  system_function("CGRectUnion", k => back4(k, both_boxes(four_of(k), four_of(k, 4))))
+  system_function("CGRectIntersection", k => back4(k, common_box(four_of(k), four_of(k, 4))))
+  system_function("CGRectIntersectsRect", k => yes(common_box(four_of(k), four_of(k, 4))[2] > 0.0))
+  system_function("CGRectContainsPoint", k => yes(in_box(four_of(k), pd(k, 4), pd(k, 5))))
+  system_function("CGRectContainsRect", k => yes(pd(k, 4) >= pd(k, 0) and pd(k, 5) >= pd(k, 1) and pd(k, 4) + pd(k, 6) <= pd(k, 0) + pd(k, 2) and pd(k, 5) + pd(k, 7) <= pd(k, 1) + pd(k, 3)))
+  system_function("CGRectEqualToRect UIEdgeInsetsEqualToEdgeInsets", k => yes(pd(k, 0) == pd(k, 4) and pd(k, 1) == pd(k, 5) and pd(k, 2) == pd(k, 6) and pd(k, 3) == pd(k, 7)))
+  system_function("CGRectIsEmpty", k => yes(pd(k, 2) <= 0.0 or pd(k, 3) <= 0.0))
+  system_function("CGRectIsNull CGRectIsInfinite", k => yes(pd(k, 0) > 1.0e299))
+  system_function("CGPointEqualToPoint CGSizeEqualToSize", k => yes(pd(k, 0) == pd(k, 2) and pd(k, 1) == pd(k, 3)))
+  system_function("CGRectDivide", _divide)
+  system_function("NSStringFromCGRect NSStringFromUIEdgeInsets", _box_words)
+  system_function("NSStringFromCGPoint NSStringFromCGSize", k => string(k, f"{{{real_words(pd(k, 0))}, {real_words(pd(k, 1))}}}"))
+  system_function("NSStringFromCGAffineTransform", k => string(k, "[" + ", ".join([real_words(x) for x in reals_at(k, px(k, 0), 6)]) + "]"))
+  system_function("CGRectFromString CGPointFromString CGSizeFromString UIEdgeInsetsFromString", _box_from)
+  system_function("CGAffineTransformMake", k => back_matrix(k, [pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3), pd(k, 4), pd(k, 5)]))
+  system_function("CGAffineTransformMakeRotation", k => back_matrix(k, turned(pd(k, 0) * 180.0 / PI)))
+  system_function("CGAffineTransformMakeScale", k => back_matrix(k, [pd(k, 0), 0.0, 0.0, pd(k, 1), 0.0, 0.0]))
+  system_function("CGAffineTransformMakeTranslation", k => back_matrix(k, [1.0, 0.0, 0.0, 1.0, pd(k, 0), pd(k, 1)]))
+  system_function("CGAffineTransformRotate", k => back_matrix(k, both(turned(pd(k, 0) * 180.0 / PI), reals_at(k, px(k, 0), 6))))
+  system_function("CGAffineTransformScale", k => back_matrix(k, both([pd(k, 0), 0.0, 0.0, pd(k, 1), 0.0, 0.0], reals_at(k, px(k, 0), 6))))
+  system_function("CGAffineTransformTranslate", k => back_matrix(k, both([1.0, 0.0, 0.0, 1.0, pd(k, 0), pd(k, 1)], reals_at(k, px(k, 0), 6))))
+  system_function("CGAffineTransformConcat", k => back_matrix(k, both(reals_at(k, px(k, 0), 6), reals_at(k, px(k, 1), 6))))
+  system_function("CGAffineTransformInvert", k => back_matrix(k, back_from(reals_at(k, px(k, 0), 6))))
+  system_function("CGAffineTransformIsIdentity", k => yes(is_plain(reals_at(k, px(k, 0), 6))))
+  system_function("CGAffineTransformEqualToTransform", k => yes(is_plain(both(reals_at(k, px(k, 0), 6), back_from(reals_at(k, px(k, 1), 6))))))
+  system_function("CGPointApplyAffineTransform", _point_through)
+  system_function("CGSizeApplyAffineTransform", _size_through)
+  system_function("CGRectApplyAffineTransform", k => back4(k, moved_box(four_of(k), reals_at(k, px(k, 0), 6))))
+  system_function("CATransform3DMakeRotation", k => back_matrix(k, deep(_turn3(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3)))))
+  system_function("CATransform3DMakeScale", k => back_matrix(k, deep([pd(k, 0), 0.0, 0.0, pd(k, 1), 0.0, 0.0])))
+  system_function("CATransform3DMakeTranslation", k => back_matrix(k, deep([1.0, 0.0, 0.0, 1.0, pd(k, 0), pd(k, 1)])))
+  system_function("CATransform3DRotate", k => back_matrix(k, deep(both(_turn3(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3)), flat(reals_at(k, px(k, 0), 16))))))
+  system_function("CATransform3DScale", k => back_matrix(k, deep(both([pd(k, 0), 0.0, 0.0, pd(k, 1), 0.0, 0.0], flat(reals_at(k, px(k, 0), 16))))))
+  system_function("CATransform3DTranslate", k => back_matrix(k, deep(both([1.0, 0.0, 0.0, 1.0, pd(k, 0), pd(k, 1)], flat(reals_at(k, px(k, 0), 16))))))
+  system_function("CATransform3DConcat", k => back_matrix(k, deep(both(flat(reals_at(k, px(k, 0), 16)), flat(reals_at(k, px(k, 1), 16))))))
+  system_function("CATransform3DMakeAffineTransform", k => back_matrix(k, deep(reals_at(k, px(k, 0), 6))))
+  system_function("CATransform3DGetAffineTransform", k => back_matrix(k, flat(reals_at(k, px(k, 0), 16))))
+  system_function("CATransform3DIsAffine", k => 1)
+  system_function("CATransform3DIsIdentity", k => yes(is_plain(flat(reals_at(k, px(k, 0), 16)))))
+end
+fn _turn3(a f64, x f64, y f64, z f64) f64[]      # around x and y it only gets narrower
+  if z != 0.0: ret turned(a * 180.0 / PI * (1.0 if z > 0.0 else -1.0))
+  if x != 0.0: ret [1.0, 0.0, 0.0, cos(a), 0.0, 0.0]
+  if y != 0.0: ret [cos(a), 0.0, 0.0, 1.0, 0.0, 0.0]
+  ret PLAIN()
+end
+fn both_boxes(a f64[], b f64[]) f64[]
+  if a[0] > 1.0e299: ret b
+  if b[0] > 1.0e299: ret a
+  x = min(a[0], b[0])
+  y = min(a[1], b[1])
+  ret [x, y, max(a[0] + a[2], b[0] + b[2]) - x, max(a[1] + a[3], b[1] + b[3]) - y]
+end
+fn common_box(a f64[], b f64[]) f64[]
+  x = max(a[0], b[0])
+  y = max(a[1], b[1])
+  w = min(a[0] + a[2], b[0] + b[2]) - x
+  h = min(a[1] + a[3], b[1] + b[3]) - y
+  ret [x, y, w, h] if w > 0.0 and h > 0.0 else [1.0e300, 1.0e300, 0.0, 0.0]
+end
+fn _divide(k Phone) i64                          # (rect, *slice, *rest, amount, edge)
+  r = four_of(k)
+  d = pd(k, 4)
+  e = px(k, 2)
+  a = r[:]
+  b = r[:]
+  i = 0 if e & 1 == 0 else 1
+  d = min(max(d, 0.0), r[i + 2])
+  a[i + 2] = d
+  b[i + 2] = r[i + 2] - d
+  if e < 2: b[i] = r[i] + d
+  else: a[i] = r[i] + r[i + 2] - d
+  put_reals(k, px(k, 0), a)
+  put_reals(k, px(k, 1), b)
+  ret 0
+end
+fn _box_words(k Phone) i64
+  w = [real_words(x) for x in four_of(k)]
+  if k.called == "_NSStringFromUIEdgeInsets": ret string(k, f"{{{w[0]}, {w[1]}, {w[2]}, {w[3]}}}")
+  ret string(k, f"{{{{{w[0]}, {w[1]}}}, {{{w[2]}, {w[3]}}}}}")
+end
+fn _box_from(k Phone) i64
+  i = 0
+  for w in split(replace(replace(text_of_id(k, px(k, 0)), "{", ""), "}", ""), ",")
+    if i < 4: set_d(k.arm, i, real_in(trim(w)))
+    i += 1
+  end
+  ret 0
+end
+fn _point_through(k Phone) i64
+  q = placed(reals_at(k, px(k, 0), 6), [pd(k, 0), pd(k, 1)])
+  ret back2(k, q[0], q[1])
+end
+fn _size_through(k Phone) i64
+  m = reals_at(k, px(k, 0), 6)
+  ret back2(k, pd(k, 0) * m[0] + pd(k, 1) * m[2], pd(k, 0) * m[1] + pd(k, 1) * m[3])
+end
+
+fn _on_path(k Phone, m i64, x f64, y f64) f64[] = [x, y] if m == 0 else placed(reals_at(k, m, 6), [x, y])
+fn _start_drawers()
+  system_function("UIGraphicsGetCurrentContext", k => graph_now(k).o.at if graph_now(k) != null else 0)
+  system_function("UIGraphicsBeginImageContext", k => _begun(_begin_image(k, pd(k, 0), pd(k, 1), false, 1.0)))
+  system_function("UIGraphicsBeginImageContextWithOptions", k => _begun(_begin_image(k, pd(k, 0), pd(k, 1), px(k, 0) & 255 != 0, pd(k, 2))))
+  system_function("UIGraphicsGetImageFromCurrentImageContext", _image_now)
+  system_function("UIGraphicsEndImageContext UIGraphicsPopContext", _end_image)
+  system_function("UIGraphicsPushContext", _push_graph)
+  system_function("UIImagePNGRepresentation UIImageJPEGRepresentation", k => data_id(k, png_of(obj_of(k, px(k, 0)))) if picture_of(obj_of(k, px(k, 0))) != null else 0)
+  system_function("UIImageWriteToSavedPhotosAlbum", k => 0)
+  system_function("UIRectFill", k => _rect_fill(k, false))
+  system_function("UIRectFrame", k => _rect_fill(k, true))
+  system_function("UIRectClip", k => yes(graph_now(k) != null and graph_now(k).b.clip_box(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))))
+  system_function("CGColorSpaceCreateDeviceRGB CGColorSpaceCreateDeviceGray CGColorSpaceCreateWithName", k => one_of(k, "NSObject"))
+  system_function("CGColorSpaceRelease CGColorSpaceRetain", k => px(k, 0))
+  system_function("CGColorCreate", k => hold(k, new_color(k, reals_at(k, px(k, 1), 4))))
+  system_function("CGColorCreateGenericRGB CGColorCreateSRGB", k => hold(k, new_color(k, four_of(k))))
+  system_function("CGColorCreateCopyWithAlpha", k => hold(k, new_color(k, obj_of(k, px(k, 0)).f[:3] + [pd(k, 0)])))
+  system_function("CGColorRetain CGPathRetain CGContextRetain CGImageRetain CGGradientRetain CGFontRetain", k => hold(k, px(k, 0)))
+  system_function("CGColorRelease CGPathRelease CGContextRelease CGImageRelease CGGradientRelease CGDataProviderRelease CGFontRelease", _let_go)
+  system_function("CGColorGetComponents", _color_parts)
+  system_function("CGColorGetNumberOfComponents", k => 4)
+  system_function("CGColorGetAlpha", k => real(k, obj_of(k, px(k, 0)).f[3] if obj_of(k, px(k, 0)) != null else 0.0))
+  system_function("CGColorEqualToColor", k => yes(color_of(k, px(k, 0)) == color_of(k, px(k, 1))))
+  system_function("CGImageGetWidth", k => picture_of(obj_of(k, px(k, 0))).width if picture_of(obj_of(k, px(k, 0))) != null else 0)
+  system_function("CGImageGetHeight", k => picture_of(obj_of(k, px(k, 0))).height if picture_of(obj_of(k, px(k, 0))) != null else 0)
+  system_function("CGImageCreateWithImageInRect", _part_of_image)
+  system_function("CGGradientCreateWithColorComponents", _gradient)
+  system_function("CGGradientCreateWithColors", _gradient_of)
+  system_function("CGPathCreateMutable", k => new_path(k, new f64[0], "CGPath").at)
+  system_function("CGPathCreateCopy CGPathCreateMutableCopy", k => new_path(k, obj_of(k, px(k, 0)).f[:], "CGPath").at if px(k, 0) != 0 else 0)
+  system_function("CGPathCreateWithRect", k => new_path(k, _closed(box_path(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))), "CGPath").at)
+  system_function("CGPathCreateWithEllipseInRect", k => new_path(k, _closed(oval_path(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))), "CGPath").at)
+  system_function("CGPathCreateWithRoundedRect", k => new_path(k, _closed(rounded(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3), pd(k, 4), 15)), "CGPath").at)
+  system_function("CGPathGetBoundingBox CGPathGetPathBoundingBox", k => back4(k, box_of_path(obj_of(k, px(k, 0)).f)) if px(k, 0) != 0 else 0)
+  system_function("CGPathContainsPoint", k => yes(px(k, 0) != 0 and inside_path(obj_of(k, px(k, 0)).f, pd(k, 0), pd(k, 1))))
+  system_function("CGPathIsEmpty", k => yes(px(k, 0) == 0 or len(obj_of(k, px(k, 0)).f) == 0))
+  system_function("CGPathMoveToPoint CGPathAddLineToPoint CGPathAddCurveToPoint CGPathAddQuadCurveToPoint CGPathAddArc CGPathCloseSubpath CGPathAddRect CGPathAddEllipseInRect CGPathAddPath CGPathAddRoundedRect", _build_path)
+  _g("CGContextSaveGState", (k, g) => _with_zero(_save_graph_(g)))
+  _g("CGContextRestoreGState", (k, g) => _with_zero(_restore_graph_(g)))
+  for n in ["TranslateCTM", "ScaleCTM", "RotateCTM", "ConcatCTM", "SetFillColorWithColor", "SetStrokeColorWithColor", "SetRGBFillColor", "SetRGBStrokeColor", "SetGrayFillColor", "SetGrayStrokeColor", "SetFillColor", "SetStrokeColor", "SetLineWidth", "SetLineCap", "SetAlpha", "SetLineDash", "SetShadowWithColor", "SetShadow", "SetBlendMode", "BeginPath", "MoveToPoint", "AddLineToPoint", "AddCurveToPoint", "AddQuadCurveToPoint", "AddArc", "AddRect", "AddEllipseInRect", "AddPath", "ClosePath", "FillPath", "EOFillPath", "StrokePath", "DrawPath", "Clip", "EOClip", "ClipToRect", "FillRect", "FillRects", "StrokeRect", "StrokeRectWithWidth", "FillEllipseInRect", "StrokeEllipseInRect", "ClearRect", "DrawLinearGradient", "DrawRadialGradient", "DrawImage", "AddLines", "StrokeLineSegments", "SetLineJoin", "SetMiterLimit", "SetFlatness", "SetShouldAntialias", "SetAllowsAntialiasing", "SetInterpolationQuality", "BeginTransparencyLayer", "EndTransparencyLayer", "SetFillColorSpace", "SetStrokeColorSpace", "Flush", "Synchronize", "SetTextMatrix", "SetTextPosition", "SetTextDrawingMode", "SetPatternPhase", "GetClipBoundingBox", "IsPathEmpty", "GetCTM"]: _g("CGContext" + n, _draw)
+end
+fn _begun(g UGraph) i64 = 0
+fn _with_zero(a i64) i64 = 0
+fn _save_graph_(g UGraph) i64
+  _save_graph(g)
+  ret 0
+end
+fn _restore_graph_(g UGraph) i64
+  _restore_graph(g)
+  ret 0
+end
+fn _let_go(k Phone) i64
+  drop(k, px(k, 0))
+  ret 0
+end
+fn _end_image(k Phone) i64
+  g = graph_now(k)
+  if g != null: g.b.finish()
+  end_graph(k)
+  ret 0
+end
+fn _push_graph(k Phone) i64
+  g = graph_of(k, px(k, 0))
+  if g != null
+    hold(k, px(k, 0))
+    push(ui(k).graphs, g)
+  end
+  ret 0
+end
+fn _rect_fill(k Phone, frame bool) i64
+  g = graph_now(k)
+  if g == null: ret 0
+  at = box_path(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))
+  if frame: _stroke_it(g, _closed(at), 1.0, 0, null, g.fill.color)
+  else: _fill_it(g, at, g.fill)
+  ret 0
+end
+fn _color_parts(k Phone) i64
+  o = obj_of(k, px(k, 0))
+  if o == null: ret 0
+  a = kept(o, "parts")
+  if a != 0: ret a
+  a = new_piece(k, 32)
+  store(pointer(a - 8), 1)
+  store(pointer(a - 4), 0)
+  put_reals(k, a, o.f)
+  keep(k, o, "parts", a, false)
+  ret a
+end
+fn _part_of_image(k Phone) i64
+  o = obj_of(k, px(k, 0))
+  p = picture_of(o)
+  if p == null: ret 0
+  x = min(max(int(pd(k, 0)), 0), p.width - 1)
+  y = min(max(int(pd(k, 1)), 0), p.height - 1)
+  ret hold(k, image_id(k, part_of_image(p, x, y, min(max(int(pd(k, 2)), 1), p.width - x), min(max(int(pd(k, 3)), 1), p.height - y)), 1.0))
+end
+fn _gradient(k Phone) i64                        # (space, components, locations, count)
+  o = make(k, "CGGradient")
+  n = int(px(k, 3))
+  f = reals_at(k, px(k, 1), n * 4)
+  o.raw = [i64(argb(f[i * 4], f[i * 4 + 1], f[i * 4 + 2], f[i * 4 + 3])) for i in n]
+  o.f = reals_at(k, px(k, 2), n) if px(k, 2) != 0 else even_steps(n)
+  ret o.at
+end
+fn _gradient_of(k Phone) i64                     # (space, CFArray of colors, locations)
+  o = make(k, "CGGradient")
+  l = items(k, px(k, 1))
+  o.raw = [i64(color_of(k, x)) for x in l]
+  o.f = reals_at(k, px(k, 2), len(l)) if px(k, 2) != 0 else even_steps(len(l))
+  ret o.at
+end
+fn gradient_brush(colors i64[], steps f64[], kind, x1 f64, y1 f64, x2 f64, y2 f64) Brush
+  if len(colors) == 0: ret solid_brush(0)
+  if len(colors) == 1: ret solid_brush(int(colors[0]))
+  ret Brush(kind, 0, [int(x) for x in colors], steps, x1, y1, x2, y2, 0, null, null)
+end
+fn _build_path(k Phone) i64                      # (path, matrix, numbers)
+  o = obj_of(k, px(k, 0))
+  if o == null: ret 0
+  if o.f == null: o.f = new f64[0]
+  m = px(k, 1)
+  at = o.f
+  p = _on_path(k, m, pd(k, 0), pd(k, 1))
+  switch k.called[7:]
+    case "MoveToPoint": start_piece(at, p[0], p[1])
+    case "AddLineToPoint"
+      push(at, p[0])
+      push(at, p[1])
+    case "AddCurveToPoint"
+      q = _on_path(k, m, pd(k, 2), pd(k, 3))
+      r = _on_path(k, m, pd(k, 4), pd(k, 5))
+      if len(at) > 1: curve_to(at, p[0], p[1], q[0], q[1], r[0], r[1])
+    case "AddQuadCurveToPoint"
+      q = _on_path(k, m, pd(k, 2), pd(k, 3))
+      if len(at) > 1: bow_to(at, p[0], p[1], q[0], q[1])
+    case "AddArc": add_points(at, _through_or(k, m, arc_points(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3), pd(k, 4), px(k, 2) & 255 == 0)), false)
+    case "CloseSubpath": close_piece(at)
+    case "AddRect": _add_shape(at, _through_or(k, m, box_path(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))))
+    case "AddEllipseInRect": _add_shape(at, _through_or(k, m, oval_path(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3))))
+    case "AddRoundedRect": _add_shape(at, _through_or(k, m, rounded(pd(k, 0), pd(k, 1), pd(k, 2), pd(k, 3), pd(k, 4), 15)))
+    case "AddPath": if px(k, 2) != 0: add_points(at, _through_or(k, m, obj_of(k, px(k, 2)).f), true)
+  end
+  ret 0
+end
+fn _through_or(k Phone, m i64, at f64[]) f64[] = at if m == 0 else _through(at, reals_at(k, m, 6))
+
+fn _draw(k Phone, g UGraph) i64
+  b = g.b
+  x = pd(k, 0)
+  y = pd(k, 1)
+  w = pd(k, 2)
+  h = pd(k, 3)
+  switch k.called[10:]
+    case "TranslateCTM": b.move_by(x, y)
+    case "ScaleCTM": b.stretch(x, y)
+    case "RotateCTM": b.turn_by(x * 180.0 / PI)
+    case "ConcatCTM": b.use_matrix(reals_at(k, px(k, 1), 6))
+    case "GetCTM": ret back_matrix(k, b.m)
+    case "SetFillColorWithColor": g.fill = brush_of(k, obj_of(k, px(k, 1))) if px(k, 1) != 0 else solid_brush(0)
+    case "SetStrokeColorWithColor": g.ink = color_of(k, px(k, 1))
+    case "SetRGBFillColor": g.fill = solid_brush(argb(x, y, w, h))
+    case "SetRGBStrokeColor": g.ink = argb(x, y, w, h)
+    case "SetGrayFillColor": g.fill = solid_brush(argb(x, x, x, y))
+    case "SetGrayStrokeColor": g.ink = argb(x, x, x, y)
+    case "SetFillColor", "SetStrokeColor"
+      f = reals_at(k, px(k, 1), 4)
+      if k.called[13] == 'F': g.fill = solid_brush(argb(f[0], f[1], f[2], f[3]))
+      else: g.ink = argb(f[0], f[1], f[2], f[3])
+    case "SetLineWidth": g.wide = x
+    case "SetLineCap": g.cap = int(px(k, 1))
+    case "SetAlpha": g.alpha = x
+    case "SetBlendMode": g.mode = mode_name(px(k, 1))
+    case "SetLineDash": g.dash = reals_at(k, px(k, 1), int(px(k, 2))) if px(k, 1) != 0 and px(k, 2) > 0 else null
+    case "SetShadowWithColor", "SetShadow"
+      g.shade = [x, y, w]
+      g.shade_color = 0x55000000 if ends(k.called, "SetShadow") else color_of(k, px(k, 1))
+    case "BeginPath": g.path = new f64[0]
+    case "MoveToPoint": start_piece(g.path, x, y)
+    case "AddLineToPoint"
+      push(g.path, x)
+      push(g.path, y)
+    case "AddLines"
+      f = reals_at(k, px(k, 1), int(px(k, 2)) * 2)
+      add_points(g.path, f, true)
+    case "StrokeLineSegments"
+      f = reals_at(k, px(k, 1), int(px(k, 2)) * 2)
+      for i in range(0, len(f) - 3, 4): _stroke_it(g, f[i:i + 4], g.wide, g.cap, g.dash, g.ink)
+    case "AddCurveToPoint": if len(g.path) > 1: curve_to(g.path, x, y, w, h, pd(k, 4), pd(k, 5))
+    case "AddQuadCurveToPoint": if len(g.path) > 1: bow_to(g.path, x, y, w, h)
+    case "AddArc": add_points(g.path, arc_points(x, y, w, h, pd(k, 4), int(px(k, 1)) == 0), false)
+    case "AddRect": _add_shape(g.path, box_path(x, y, w, h))
+    case "AddEllipseInRect": _add_shape(g.path, oval_path(x, y, w, h))
+    case "AddPath": if px(k, 1) != 0: add_points(g.path, obj_of(k, px(k, 1)).f, true)
+    case "ClosePath": close_piece(g.path)
+    case "IsPathEmpty": ret yes(len(g.path) == 0)
+    case "FillPath", "EOFillPath"
+      _fill_it(g, g.path, g.fill)
+      g.path = new f64[0]
+    case "StrokePath"
+      _stroke_it(g, g.path, g.wide, g.cap, g.dash, g.ink)
+      g.path = new f64[0]
+    case "DrawPath"
+      n = px(k, 1)
+      if n != 2: _fill_it(g, g.path, g.fill)
+      if n >= 2: _stroke_it(g, g.path, g.wide, g.cap, g.dash, g.ink)
+      g.path = new f64[0]
+    case "Clip", "EOClip"
+      if len(g.path) > 5: b.clip_path(g.path)
+      g.path = new f64[0]
+    case "ClipToRect": b.clip_box(x, y, w, h)
+    case "GetClipBoundingBox": ret four(k, 0.0, 0.0, g.size[0], g.size[1])
+    case "FillRect": _fill_it(g, box_path(x, y, w, h), g.fill)
+    case "FillRects": for i in int(px(k, 2))
+      f = reals_at(k, px(k, 1) + i * 32, 4)
+      _fill_it(g, box_path(f[0], f[1], f[2], f[3]), g.fill)
+    end
+    case "StrokeRect": _stroke_it(g, _closed(box_path(x, y, w, h)), g.wide, g.cap, g.dash, g.ink)
+    case "StrokeRectWithWidth": _stroke_it(g, _closed(box_path(x, y, w, h)), pd(k, 4), g.cap, g.dash, g.ink)
+    case "FillEllipseInRect": _fill_it(g, oval_path(x, y, w, h), g.fill)
+    case "StrokeEllipseInRect": _stroke_it(g, _closed(oval_path(x, y, w, h)), g.wide, g.cap, g.dash, g.ink)
+    case "ClearRect"
+      b.begin_layer(255)
+      b.fill_path(box_path(x, y, w, h), solid_brush(BLACK))
+      b.end_with_mode("CLEAR")
+    case "DrawLinearGradient", "DrawRadialGradient"
+      o = obj_of(k, px(k, 1))
+      if o == null: ret 0
+      q = gradient_brush(o.raw, o.f, 1, x, y, w, h) if k.called[14] == 'L' else gradient_brush(o.raw, o.f, 2, pd(k, 3), pd(k, 4), pd(k, 5), 0.0)
+      _begin_mode(g)
+      b.fill_path(box_path(0.0, 0.0, g.size[0], g.size[1]), q)
+      _end_mode(g)
+    case "DrawImage"                             # stands on its head, as it is on iOS
+      o = obj_of(k, px(k, 1))
+      if o == null: ret 0
+      n = b.save()
+      b.use_matrix([1.0, 0.0, 0.0, -1.0, 0.0, y * 2.0 + h])
+      _begin_mode(g)
+      draw_image(b, o, x, y, w, h)
+      _end_mode(g)
+      b.restore_to(n)
+    case "BeginTransparencyLayer": b.save()
+    case "EndTransparencyLayer": b.restore()
+  end
+  ret 0
+end

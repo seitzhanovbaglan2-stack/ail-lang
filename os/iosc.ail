@@ -1,0 +1,1283 @@
+# The functions in C that programs of iOS call: the C library, Grand Central Dispatch, Core Foundation and the loose functions of Foundation.
+use "std/text" "std/map" "std/math" "cpu" "gfx" "arm" "macho" "objc" "found" "foundmore" "plist" "winc" "real"
+
+fn say(k Phone, s str)                           # what the program writes for its author
+  for l in split(s, "\n")
+    if l == "": continue
+    to_log("ios: " + l)
+    push(k.words, l)
+  end
+  if len(k.words) > 400: k.words = k.words[200:]
+end
+fn ps(k Phone, i) f64 = s_of(k.arm, i)
+fn single(k Phone, v f64) i64
+  set_s(k.arm, 0, v)
+  ret 0
+end
+fn rest(k Phone) i64 = px(k, 31)                 # where the arguments behind the named ones lie
+fn _t(k Phone, i) str = c_text(k, px(k, i))
+fn _int(k Phone, i) i32 = int(px(k, i))
+fn _room(k Phone, a i64, n i64) ptr              # so many bytes can be used there
+  if n > 0: at(k.arm, a + n - 1)
+  ret at(k.arm, a) if n > 0 and k.arm.bad == 0 else k.arm.bin
+end
+
+# --- memory ---
+fn _copy(k Phone) i64                            # memcpy, memmove
+  a = px(k, 0)
+  b = px(k, 1)
+  n = px(k, 2)
+  if n <= 0: ret a
+  p = _room(k, a, n)
+  q = _room(k, b, n)
+  if k.arm.bad != 0: ret a
+  if a <= b or a >= b + n: copy_bytes(p, q, n)
+  else
+    t = pixels(int(n))
+    copy_bytes(t, q, n)
+    copy_bytes(p, t, n)
+  end
+  ret a
+end
+fn _fill_with(k Phone, a i64, v, n i64) i64
+  if n <= 0: ret a
+  p = _room(k, a, n)
+  if k.arm.bad != 0: ret a
+  if v == 0
+    clear_bytes(p, n)
+    ret a
+  end
+  p[0] = v
+  done = i64(1)
+  while done < n
+    m = min(done, n - done)
+    copy_bytes(pointer(a + done), p, m)
+    done += m
+  end
+  ret a
+end
+fn _fill_pattern(k Phone, size) i64              # memset_pattern4, 8, 16
+  n = px(k, 2)
+  p = _room(k, px(k, 0), n)
+  if k.arm.bad != 0: ret 0
+  q = at(k.arm, px(k, 1))
+  i = i64(0)
+  while i < n
+    copy_bytes(pointer(address(p) + i), q, min(i64(size), n - i))
+    i += size
+  end
+  ret 0
+end
+fn _compare_bytes(k Phone, a i64, b i64, n i64, ends_ bool, small bool) i64
+  for i in int(min(n, i64(0x7FFFFFFF)))
+    x = int(at(k.arm, a + i)[0])
+    y = int(at(k.arm, b + i)[0])
+    if small
+      if x >= 'A' and x <= 'Z': x += 32
+      if y >= 'A' and y <= 'Z': y += 32
+    end
+    if x != y: ret -1 if x < y else 1
+    if ends_ and x == 0 or k.arm.bad != 0: ret 0
+  end
+  ret 0
+end
+fn _grow(k Phone) i64                            # realloc
+  a = px(k, 0)
+  n = px(k, 1)
+  if a == 0: ret new_piece(k, n, false)
+  old = piece_size(a)
+  if n <= old and n * 2 > old: ret a
+  b = new_piece(k, n, false)
+  if b == 0: ret 0
+  copy_bytes(pointer(b), pointer(a), min(old, n))
+  drop_piece(k, a)
+  ret b
+end
+fn _free(k Phone) i64
+  if px(k, 0) != 0 and is_piece(k, px(k, 0)): drop_piece(k, px(k, 0))
+  ret 0
+end
+fn _duplicate(k Phone, s str) i64
+  a = new_piece(k, len(s) + 1, false)
+  put_c_text(k, a, s)
+  ret a
+end
+
+# --- texts ---
+fn _length(k Phone) i64
+  a = px(k, 0)
+  if a == 0
+    at(k.arm, a)
+    ret 0
+  end
+  p = pointer(a)
+  end_ = k.arm.high - a
+  n = i64(0)
+  if a < k.arm.low: at(k.arm, a)
+  while n < end_ and k.arm.bad == 0
+    if p[int(n)] == 0: ret n
+    n += 1
+  end
+  ret n
+end
+fn _find_letter(k Phone, last bool) i64          # strchr, strrchr
+  a = px(k, 0)
+  c = _int(k, 1) & 255
+  r = i64(0)
+  while k.arm.bad == 0
+    b = int(at(k.arm, a)[0])
+    if b == c
+      r = a
+      if not last: ret r
+    end
+    if b == 0: ret r
+    a += 1
+  end
+  ret 0
+end
+fn _find_byte(k Phone) i64
+  a = px(k, 0)
+  for i in int(px(k, 2)): if at(k.arm, a + i)[0] == (_int(k, 1) & 255): ret a + i
+  ret 0
+end
+fn _put_some(k Phone, a i64, s str, room i64) i64          # strlcpy: always with a 0
+  if room > 0: put_c_text(k, a, s[:int(min(i64(len(s)), room - 1))])
+  ret len(s)
+end
+fn _copy_some(k Phone) i64                       # strncpy: fills up with zeros
+  s = _t(k, 1)
+  for i in int(px(k, 2)): at(k.arm, px(k, 0) + i)[0] = int(s[i]) if i < len(s) else 0
+  ret px(k, 0)
+end
+global _strtok i64
+fn _next_part(k Phone, keep_ i64) i64            # strtok, strtok_r
+  a = px(k, 0)
+  if a == 0: a = get_id(k, keep_)
+  if a == 0: ret 0
+  d = _t(k, 1)
+  while at(k.arm, a)[0] != 0 and find(d, letter_text(at(k.arm, a)[0])) >= 0: a += 1
+  if at(k.arm, a)[0] == 0
+    put_id(k, keep_, 0)
+    ret 0
+  end
+  b = a
+  while at(k.arm, b)[0] != 0 and find(d, letter_text(at(k.arm, b)[0])) < 0: b += 1
+  if at(k.arm, b)[0] == 0: put_id(k, keep_, 0)
+  else
+    at(k.arm, b)[0] = 0
+    put_id(k, keep_, b + 1)
+  end
+  ret a
+end
+fn _span(k Phone, among bool) i64
+  s = _t(k, 0)
+  d = _t(k, 1)
+  for i, b in s: if (find(d, letter_text(b)) >= 0) != among: ret i
+  ret len(s)
+end
+fn _whole_number(k Phone) i64                    # strtol(text, end, base)
+  s = _t(k, 0)
+  base = _int(k, 2)
+  i = 0
+  while i < len(s) and (s[i] == ' ' or s[i] >= 9 and s[i] <= 13): i += 1
+  minus = i < len(s) and s[i] == '-'
+  if i < len(s) and (s[i] == '-' or s[i] == '+'): i += 1
+  if (base == 0 or base == 16) and (starts_at(s, "0x", i) or starts_at(s, "0X", i))
+    base = 16
+    i += 2
+  elif base == 0: base = 8 if i < len(s) and s[i] == '0' else 10
+  v = i64(0)
+  from = i
+  while i < len(s)
+    c = int(s[i])
+    d = c - '0' if c >= '0' and c <= '9' else c - 'a' + 10 if c >= 'a' and c <= 'z' else c - 'A' + 10 if c >= 'A' and c <= 'Z' else 99
+    if d >= base: break
+    v = v * base + d
+    i += 1
+  end
+  if px(k, 1) != 0: put_id(k, px(k, 1), px(k, 0) + (i if i > from else 0))
+  ret -v if minus else v
+end
+fn _real_number(k Phone) f64
+  s = _t(k, 0)
+  t = trim_left(s)
+  n = 0
+  while n < len(t) and (t[n] >= '0' and t[n] <= '9' or t[n] == '.' or t[n] == '-' or t[n] == '+' or t[n] == 'e' or t[n] == 'E'): n += 1
+  while n > 0 and (t[n - 1] == 'e' or t[n - 1] == 'E' or t[n - 1] == '+' or t[n - 1] == '-'): n -= 1
+  if px(k, 1) != 0: put_id(k, px(k, 1), px(k, 0) + (len(s) - len(t) + n if n > 0 else 0))
+  ret real_in(t)
+end
+fn _print_into(k Phone, a i64, room i64, s str) i64
+  if room > 0 and a != 0: put_c_text(k, a, s[:int(min(i64(len(s)), room - 1))])
+  ret len(s)
+end
+const _SPACE = 0x4000
+fn rune_bits(c) i64
+  v = i64(0)
+  if c >= 'a' and c <= 'z': v |= 0x100 | 0x1000 | 0x800 | 0x40000
+  if c >= 'A' and c <= 'Z': v |= 0x100 | 0x8000 | 0x800 | 0x40000
+  if c >= '0' and c <= '9': v |= 0x400 | 0x800 | 0x40000 | 0x10000
+  if c >= 'a' and c <= 'f' or c >= 'A' and c <= 'F': v |= 0x10000
+  if c == 32 or c >= 9 and c <= 13: v |= 0x4000
+  if c == 32 or c == 9: v |= 0x20000
+  if c == 32: v |= 0x40000
+  if c < 32 or c == 127: v |= 0x200
+  if c > 32 and c < 127 and v == 0: v |= 0x2000 | 0x800 | 0x40000
+  ret v
+end
+fn _rune_table(k Phone, name str) i64
+  a = fixed_room(k, 60 + 256 * 12)
+  for c in 256
+    p = pointer(a)
+    store(p + 60 + c * 4, int(rune_bits(c)) if c < 128 else 0)
+    store(p + 60 + 1024 + c * 4, c + 32 if c >= 'A' and c <= 'Z' else c)
+    store(p + 60 + 2048 + c * 4, c - 32 if c >= 'a' and c <= 'z' else c)
+  end
+  ret a
+end
+
+# --- files ---
+struct IFile
+  path str                                       # null: the output of the program
+  s str
+  at i32
+  writing bool
+  changed bool
+  old str                                        # put back by ungetc
+end
+fn _file_ptr(f IFile) ptr = f
+fn _file(k Phone, a i64) IFile
+  o = obj_of(k, a)
+  if o == null: ret null
+  if o.own == null: ret null
+  let f IFile = view(o.own)
+  ret f
+end
+fn _path(k Phone, i) str
+  p = _t(k, i)
+  ret p if starts(p, "/") else "/" + p
+end
+fn _open_file(k Phone) i64
+  path = _path(k, 0)
+  mode = _t(k, 1)
+  s = file_text(k, path)
+  if mode[:1] == "r" and s == null: ret 0
+  if mode[:1] == "w": s = ""
+  if s == null: s = ""
+  w = mode[:1] != "r" or find(mode, "+") >= 0
+  if w and mode[:1] != "r": if not put_file(k, path, s): ret 0
+  o = make(k, "NSObject")
+  o.own = _file_ptr(IFile(path, s, len(s) if mode[:1] == "a" else 0, w, false, ""))
+  ret o.at
+end
+fn _flush(k Phone, f IFile) i64
+  if f == null: ret 0
+  if f.changed and f.path != null: put_file(k, f.path, f.s)
+  f.changed = false
+  ret 0
+end
+fn _close_file(k Phone) i64
+  _flush(k, _file(k, px(k, 0)))
+  if _file(k, px(k, 0)) != null: drop(k, px(k, 0))
+  ret 0
+end
+fn _write_file(k Phone, f IFile, s str) i64
+  if f == null: ret -1
+  if f.path == null
+    say(k, s)
+    ret len(s)
+  end
+  if not f.writing: ret -1
+  f.s = f.s + s if f.at == len(f.s) else f.s[:f.at] + s + (f.s[f.at + len(s):] if f.at + len(s) < len(f.s) else "")
+  f.at += len(s)
+  f.changed = true
+  ret len(s)
+end
+fn _read_file(k Phone) i64                       # fread(to, size, count, file)
+  f = _file(k, px(k, 3))
+  if f == null or px(k, 1) <= 0: ret 0
+  n = min(px(k, 1) * px(k, 2), i64(len(f.s) - f.at))
+  n -= n % px(k, 1)
+  if n <= 0
+    f.old = "end"
+    ret 0
+  end
+  put_bytes(k, px(k, 0), f.s[f.at:f.at + int(n)])
+  f.at += int(n)
+  ret n / px(k, 1)
+end
+fn _get_line(k Phone) i64                        # fgets(to, room, file)
+  f = _file(k, px(k, 2))
+  if f == null: ret 0
+  if f.at >= len(f.s)
+    f.old = "end"
+    ret 0
+  end
+  i = find_from(f.s, "\n", f.at)
+  e = min(i + 1 if i >= 0 else len(f.s), f.at + _int(k, 1) - 1)
+  put_c_text(k, px(k, 0), f.s[f.at:e])
+  f.at = e
+  ret px(k, 0)
+end
+fn _get_letter(k Phone) i64
+  f = _file(k, px(k, 0))
+  if f == null: ret -1
+  if f.at >= len(f.s)
+    f.old = "end"
+    ret -1
+  end
+  f.at += 1
+  ret f.s[f.at - 1]
+end
+fn _seek(k Phone) i64
+  f = _file(k, px(k, 0))
+  if f == null: ret -1
+  f.at = max(int(px(k, 1)) + (f.at if _int(k, 2) == 1 else len(f.s) if _int(k, 2) == 2 else 0), 0)
+  f.old = ""
+  if f.at > len(f.s)
+    if f.writing: f.s = f.s + zeros_text(f.at - len(f.s))
+    else: f.at = len(f.s)
+  end
+  ret 0
+end
+fn _output(k Phone, name str) i64                # stdout, stderr, stdin
+  a = fixed_room(k, 8)
+  o = fixed_obj(k, "NSObject")
+  o.own = _file_ptr(IFile(null, "", 0, true, false, ""))
+  put_id(k, a, o.at)
+  ret a
+end
+fn _state(k Phone) i64                           # stat(path, to)
+  w = about_file(k, _path(k, 0))
+  if w == null: ret -1
+  a = px(k, 1)
+  clear_bytes(at(k.arm, a), 144)
+  put16(at(k.arm, a + 4), 0x41ED if w[0] != 0 else 0x81A4)
+  put_id(k, a + 48, w[2] / 1000)
+  put_id(k, a + 96, w[1])
+  ret 0
+end
+fn _remove(k Phone) i64
+  p = real_path(k, _path(k, 0))
+  f = outside.remove
+  if p == null: ret -1
+  ret 0 if f(p) else -1
+end
+fn _rename(k Phone) i64
+  s = file_text(k, _path(k, 0))
+  if s == null: ret -1
+  if not put_file(k, _path(k, 1), s): ret -1
+  ret _remove(k)
+end
+
+# --- the clock ---
+fn _tm(k Phone, a i64, sec i64, zone i64) i64
+  p = date_pieces(sec * 1000, zone)
+  l = [p[5], p[4], p[3], p[2], p[1], p[0] - 1900, p[7] - 1, p[8] - 1, 0]
+  for i, v in l: store(at(k.arm, a + i * 4), v)
+  put_id(k, a + 40, zone / 1000)
+  put_id(k, a + 48, fixed_text(k, "GMT" if zone == 0 else "+05"))
+  ret a
+end
+fn _tm_room(k Phone) i64
+  a = k.names.get("tm", 0)
+  if a == 0
+    a = fixed_room(k, 64)
+    k.names.set("tm", a)
+  end
+  ret a
+end
+fn _tm_ms(k Phone, a i64, zone i64) i64
+  l = [load(at(k.arm, a + i * 4)) for i in 6]
+  m = l[4]
+  y = l[5] + 1900 + (m / 12 if m >= 0 else (m - 11) / 12)
+  m = (m % 12 + 12) % 12
+  ret days_of(y, m, 1) * 86400000 + i64(l[3] - 1) * 86400000 + i64(l[2]) * 3600000 + i64(l[1]) * 60000 + i64(l[0]) * 1000 - zone
+end
+fn _time_words(k Phone) i64                      # strftime(to, room, form, tm)
+  f = _t(k, 2)
+  ms = _tm_ms(k, px(k, 3), ZONE)
+  f = replace(replace(replace(replace(f, "%F", "%Y-%m-%d"), "%T", "%H:%M:%S"), "%D", "%m/%d/%y"), "%R", "%H:%M")
+  f = replace(replace(replace(f, "%c", "%a %b %e %H:%M:%S %Y"), "%x", "%m/%d/%y"), "%X", "%H:%M:%S")
+  out = ""
+  i = 0
+  while i < len(f)
+    if f[i] != '%' or i + 1 >= len(f)
+      out = out + f[i:i + 1]
+      i += 1
+      continue
+    end
+    w = ""
+    switch f[i + 1]
+      case 'Y': w = "yyyy"
+      case 'y': w = "yy"
+      case 'm': w = "MM"
+      case 'd': w = "dd"
+      case 'e': w = "d"
+      case 'H': w = "HH"
+      case 'I': w = "hh"
+      case 'M': w = "mm"
+      case 'S': w = "ss"
+      case 'B': w = "MMMM"
+      case 'b', 'h': w = "MMM"
+      case 'A': w = "EEEE"
+      case 'a': w = "EEE"
+      case 'p': w = "a"
+      case 'j': w = "DDD"
+      case 'z': w = "Z"
+      case 'Z': w = "z"
+    end
+    t = date_words(w, ms, ZONE) if w != "" else "%" if f[i + 1] == '%' else ""
+    out = out + (pad_left(t, 2) if f[i + 1] == 'e' else t)
+    i += 2
+  end
+  if len(out) + 1 > px(k, 1): ret 0
+  put_c_text(k, px(k, 0), out)
+  ret len(out)
+end
+fn _nano() i64 = cycles() / clock_cycles() * 1000000 + cycles() % clock_cycles() * 1000000 / clock_cycles()
+fn _time_pair(k Phone, a i64, monotone bool, part i64) i64           # seconds and the rest
+  if a == 0: ret 0
+  if monotone
+    n = _nano()
+    put_id(k, a, n / 1000000000)
+    put_id(k, a + 8, n % 1000000000 / part)
+  else
+    ms = now_1970()
+    put_id(k, a, ms / 1000)
+    put_id(k, a + 8, ms % 1000 * 1000000 / part)
+  end
+  ret 0
+end
+
+# --- sorting and searching ---
+fn _sort(k Phone) i64                            # qsort(base, count, size, compare)
+  a = px(k, 0)
+  n = _int(k, 1)
+  w = _int(k, 2)
+  f = px(k, 3)
+  if n < 2 or w <= 0: ret 0
+  _room(k, a, i64(n) * w)
+  if k.arm.bad != 0: ret 0
+  b = new_piece(k, i64(n) * w, false)
+  _merge(k, a, b, n, w, f)
+  drop_piece(k, b)
+  ret 0
+end
+fn _merge(k Phone, a i64, b i64, n, w, f i64)
+  if n < 2 or k.arm.bad != 0: ret
+  m = n / 2
+  _merge(k, a, b, m, w, f)
+  _merge(k, a + i64(m) * w, b, n - m, w, f)
+  copy_bytes(pointer(b), pointer(a), i64(n) * w)
+  i = 0
+  j = m
+  for q in n
+    left_ = j >= n
+    if not left_ and i < m: left_ = int(call_at(k, f, [b + i64(i) * w, b + i64(j) * w])) <= 0
+    if left_
+      copy_bytes(pointer(a + i64(q) * w), pointer(b + i64(i) * w), w)
+      i += 1
+    else
+      copy_bytes(pointer(a + i64(q) * w), pointer(b + i64(j) * w), w)
+      j += 1
+    end
+  end
+end
+fn _search(k Phone) i64                          # bsearch(key, base, count, size, compare)
+  key_ = px(k, 0)
+  a = px(k, 1)
+  w = px(k, 3)
+  f = px(k, 4)
+  low = i64(0)
+  high = px(k, 2)
+  while low < high
+    m = (low + high) / 2
+    r = int(call_at(k, f, [key_, a + m * w]))
+    if r == 0: ret a + m * w
+    if r < 0: high = m
+    else: low = m + 1
+  end
+  ret 0
+end
+
+# --- the state of the processor: setjmp, longjmp ---
+fn _set_jump(k Phone) i64
+  a = px(k, 0)
+  for i in 13: put_id(k, a + i * 8, px(k, 19 + i))          # x19 .. x30, sp
+  for i in 8: put_id(k, a + 104 + i * 8, real_bits(pd(k, 8 + i)))
+  ret 0
+end
+fn _long_jump(k Phone) i64
+  a = px(k, 0)
+  v = px(k, 1)
+  for i in 13: set_x(k.arm, 19 + i, get_id(k, a + i * 8))
+  for i in 8: set_d(k.arm, 8 + i, bits_real(get_id(k, a + 104 + i * 8)))
+  go(k.arm, x_of(k.arm, 30))                     # behind the setjmp
+  ret v if int(v) != 0 else 1
+end
+
+# --- Grand Central Dispatch: everything is done by the one thread there is, one after the other ---
+fn _new_queue(k Phone, name str) i64
+  o = make(k, "OS_dispatch_queue")
+  o.s = name
+  ret o.at
+end
+fn _global_queue(k Phone) i64
+  a = k.names.get("queue", 0)
+  if a == 0
+    o = fixed_obj(k, "OS_dispatch_queue")
+    o.s = "com.apple.root.default-qos"
+    a = o.at
+    k.names.set("queue", a)
+  end
+  ret a
+end
+fn _once(k Phone, block_ bool) i64
+  a = px(k, 0)
+  if get_id(k, a) == -1: ret 0
+  put_id(k, a, -1)
+  if block_: call_block(k, px(k, 1))
+  else: call_at(k, px(k, 2), [px(k, 1)])
+  ret 0
+end
+fn _when(k Phone, t i64) i64 = 0x3FFFFFFFFFFF if t < 0 else max((t - _nano()) / 1000000, i64(0))      # ms from now
+fn _later_f(k Phone, ms i64, what i64, f i64) i64          # a function instead of a block
+  p = post_act(k, ms, _run_f)
+  o = make(k, "NSObject")
+  o.raw = [f, what]
+  p.what = o.at
+  ret 0
+end
+fn _run_f(k Phone, p Post)
+  o = obj_of(k, p.what)
+  call_at(k, o.raw[0], [o.raw[1]])
+end
+fn _group_leave(k Phone, a i64) i64
+  o = obj_of(k, a)
+  if o == null: ret 0
+  o.n -= 1
+  if o.n <= 0 and o.list != null
+    l = o.list
+    o.list = null
+    for b in l
+      post_block(k, 0, b)
+      drop(k, b)
+    end
+  end
+  ret 0
+end
+fn _group_async(k Phone) i64
+  o = obj_of(k, px(k, 0))
+  o.n += 1
+  p = post_act(k, 0, _run_grouped)
+  q = make(k, "NSObject")
+  keep(k, q, "group", px(k, 0))
+  keep(k, q, "block", copy_block(k, px(k, 2)))
+  p.what = q.at
+  ret 0
+end
+fn _run_grouped(k Phone, p Post)
+  o = obj_of(k, p.what)
+  call_block(k, kept(o, "block"))
+  _group_leave(k, kept(o, "group"))
+end
+fn _group_notify(k Phone) i64
+  o = obj_of(k, px(k, 0))
+  if o.n <= 0: post_block(k, 0, px(k, 2))
+  else
+    if o.list == null: o.list = new i64[0]
+    push(o.list, copy_block(k, px(k, 2)))
+  end
+  ret 0
+end
+fn _wait_until(k Phone, o Obj, group bool, ms i64) i64       # 0: it came; else too late
+  end_ = clock_ms() + ms
+  f = outside.wait
+  hold(k, o.at)
+  r = i64(49)
+  while k.arm.bad == 0 and not k.over and k.thrown == 0
+    if o.n <= 0 if group else o.n > 0
+      if not group: o.n -= 1
+      r = 0
+      break
+    end
+    if clock_ms() >= end_: break
+    if run_posts(k, 1) == 0: f(k, 3)
+  end
+  drop(k, o.at)
+  ret r
+end
+fn _source_go(k Phone, o Obj)
+  if o.kind != 1 or o.raw == null or kept(o, "handler") == 0: ret
+  p = Post(0, 0, hold(k, kept(o, "handler")), 0, "", 0, max(o.raw[1] / 1000000, i64(1)) if o.raw[1] > 0 else 0, null, null)
+  post(k, _when(k, o.raw[0]), p)
+  o.n = p.number
+end
+fn _source_stop(k Phone, o Obj)
+  for p in k.posts[:]: if p.number == o.n and o.n != 0: end_post(k, p)
+  o.n = 0
+end
+fn _source(k Phone, o Obj, what str) i64
+  if o == null: ret 0
+  switch what
+    case "resume"
+      if o.kind == 1: ret 0
+      o.kind = 1
+      _source_go(k, o)
+    case "suspend"
+      o.kind = 0
+      _source_stop(k, o)
+    case "cancel"
+      _source_stop(k, o)
+      o.kind = 2
+      if kept(o, "cancel") != 0: post_block(k, 0, kept(o, "cancel"))
+    case "handler": keep(k, o, "handler", copy_block(k, px(k, 1)))
+    case "on cancel": keep(k, o, "cancel", copy_block(k, px(k, 1)))
+    case "timer"
+      _source_stop(k, o)
+      o.raw = [px(k, 1), px(k, 2)]
+      _source_go(k, o)
+  end
+  ret 0
+end
+fn _apply(k Phone) i64                           # dispatch_apply(count, queue, block)
+  b = px(k, 2)
+  for i in _int(k, 0): if k.thrown == 0: call_block(k, b, [i64(i)])
+  ret 0
+end
+
+# --- threads: what they do is done when the main thread waits or has nothing to do ---
+fn _new_thread(k Phone) i64                      # pthread_create(to, attributes, function, argument)
+  o = make(k, "NSObject")
+  o.raw = [px(k, 2), px(k, 3), 0, 0]
+  p = post_act(k, 0, _run_thread)
+  p.what = hold(k, o.at)
+  put_id(k, px(k, 0), o.at)
+  ret 0
+end
+fn _run_thread(k Phone, p Post)
+  o = obj_of(k, p.what)
+  if o.raw[2] != 0: ret
+  o.raw[2] = 1
+  o.raw[3] = call_at(k, o.raw[0], [o.raw[1]])
+end
+fn _join_thread(k Phone) i64
+  o = obj_of(k, px(k, 0))
+  if o == null: ret 0
+  if o.raw != null
+    if o.raw[2] == 0
+      o.raw[2] = 1
+      to = px(k, 1)
+      o.raw[3] = call_at(k, o.raw[0], [o.raw[1]])
+      if to != 0: put_id(k, to, o.raw[3])
+    elif px(k, 1) != 0: put_id(k, px(k, 1), o.raw[3])
+  end
+  ret 0
+end
+fn _add_to(k Phone, a i64, v i64, wide_ bool) i64          # OSAtomicAdd: the new value
+  if wide_
+    put_id(k, a, get_id(k, a) + v)
+    ret get_id(k, a)
+  end
+  store(at(k.arm, a), load(at(k.arm, a)) + int(v))
+  ret load(at(k.arm, a))
+end
+fn _swap_if(k Phone, wide_ bool) i64             # OSAtomicCompareAndSwap(old, new, place)
+  a = px(k, 2)
+  if wide_
+    if get_id(k, a) != px(k, 0): ret 0
+    put_id(k, a, px(k, 1))
+  else
+    if load(at(k.arm, a)) != _int(k, 0): ret 0
+    store(at(k.arm, a), _int(k, 1))
+  end
+  ret 1
+end
+
+# --- the loose functions of Foundation ---
+fn _paths_for(k Phone) i64                       # NSSearchPathForDirectoriesInDomains
+  switch px(k, 0)
+    case 9: ret strings_id(k, [DATA_FOLDER + "/Documents"])
+    case 5: ret strings_id(k, [DATA_FOLDER + "/Library"])
+    case 13: ret strings_id(k, [DATA_FOLDER + "/Library/Caches"])
+    case 14: ret strings_id(k, [DATA_FOLDER + "/Library/Application Support"])
+  end
+  ret strings_id(k, [DATA_FOLDER + "/Documents"])
+end
+fn _exit(k Phone) i64
+  save_settings(k)
+  k.over = true
+  k.arm.back = true
+  ret 0
+end
+fn _abort(k Phone, why str) i64
+  if k.crash == "": k.crash = why
+  stop_arm(k.arm, why)
+  ret 0
+end
+fn _about_device(k Phone, name str) i64          # sysctlbyname
+  v = "iPhone7,2" if name == "hw.machine" else "N61AP" if name == "hw.model" else "16H5" if name == "kern.osversion" else ""
+  if v != ""
+    if px(k, 1) != 0: put_c_text(k, px(k, 1), v)
+    if px(k, 2) != 0: put_id(k, px(k, 2), len(v) + 1)
+    ret 0
+  end
+  if px(k, 1) != 0: put_id(k, px(k, 1), 2 if find(name, "cpu") >= 0 else 0x40000000 if find(name, "mem") >= 0 else 0)
+  ret 0
+end
+fn _cf_text(k Phone, i) i64 = send(k, px(k, i), "UTF8String")
+
+fn _on_reals(names_ str, f fn(f64) f64)
+  if _reals == null: _reals = new Map<str, fn(f64) f64>
+  for n in split(names_, " ")
+    _reals.set("_" + n, f)
+    system_function(n + " " + n + "f", _on_real)
+  end
+end
+global _reals Map<str, fn(f64) f64>
+fn _on_real(k Phone) i64
+  let q Op = view(k.arm.pc)
+  n = k.arm.names[q.x]
+  f = _reals.get(n, null)
+  if f != null: ret real(k, f(pd(k, 0)))
+  f = _reals[n[:len(n) - 1]]
+  ret single(k, f(ps(k, 0)))
+end
+fn _round_away(x f64) f64 = floor(x + 0.5) if x >= 0.0 else -floor(0.5 - x)
+fn round_even(x f64) f64
+  r = floor(x + 0.5)
+  if r - x == 0.5 and r / 2.0 != floor(r / 2.0): r -= 1.0
+  ret r
+end
+fn _cut_part(x f64) f64 = floor(x) if x >= 0.0 else -floor(-x)
+fn rest_of(x f64, y f64) f64                     # fmod, exact
+  a = abs(x)
+  b = abs(y)
+  if b == 0.0 or a - a != 0.0 or x != x or y != y: ret (x - x) / (x - x)
+  if b - b != 0.0 or a < b: ret x
+  if a / b < 4503599627370496.0
+    r = a - floor(a / b) * b
+    if r < 0.0: r += b
+    if a / b < 1048576.0 and b == floor(b) and a == floor(a) or r >= 0.0 and r < b and a / b < 1048576.0: ret -r if x < 0.0 else r
+  end
+  while a >= b
+    c = b
+    while c * 2.0 <= a: c *= 2.0
+    a -= c
+  end
+  ret -a if x < 0.0 else a
+end
+
+fn start_iosc()
+  # memory and texts
+  system_function("malloc malloc_type_malloc valloc", k => new_piece(k, max(px(k, 0), i64(1)), false))
+  system_function("calloc", k => new_piece(k, max(px(k, 0) * px(k, 1), i64(1))))
+  system_function("realloc reallocf", _grow)
+  system_function("free cfree", _free)
+  system_function("posix_memalign", k => _aligned(k))
+  system_function("malloc_size malloc_good_size", k => piece_size(px(k, 0)) if is_piece(k, px(k, 0)) else px(k, 0))
+  system_function("_Znwm _Znam _ZnwmRKSt9nothrow_t", k => new_piece(k, max(px(k, 0), i64(1)), false))
+  system_function("_ZdlPv _ZdaPv _ZdlPvm _ZdaPvm", _free)
+  system_function("memcpy memmove __memcpy_chk __memmove_chk", _copy)
+  system_function("memset __memset_chk", k => _fill_with(k, px(k, 0), _int(k, 1) & 255, px(k, 2)))
+  system_function("bzero __bzero", k => _fill_with(k, px(k, 0), 0, px(k, 1)))
+  system_function("memset_pattern16", k => _fill_pattern(k, 16))
+  system_function("memset_pattern8", k => _fill_pattern(k, 8))
+  system_function("memset_pattern4", k => _fill_pattern(k, 4))
+  system_function("memcmp bcmp", k => _compare_bytes(k, px(k, 0), px(k, 1), px(k, 2), false, false))
+  system_function("memchr", _find_byte)
+  system_function("strlen", _length)
+  system_function("strnlen", k => min(_length(k), px(k, 1)))
+  system_function("strcmp strcoll", k => _compare_bytes(k, px(k, 0), px(k, 1), 0x7FFFFFFF, true, false))
+  system_function("strncmp", k => _compare_bytes(k, px(k, 0), px(k, 1), px(k, 2), true, false))
+  system_function("strcasecmp", k => _compare_bytes(k, px(k, 0), px(k, 1), 0x7FFFFFFF, true, true))
+  system_function("strncasecmp", k => _compare_bytes(k, px(k, 0), px(k, 1), px(k, 2), true, true))
+  system_function("strcpy __strcpy_chk", k => _with(px(k, 0), _put_some(k, px(k, 0), _t(k, 1), 0x7FFFFFFF)))
+  system_function("stpcpy", k => px(k, 0) + _put_some(k, px(k, 0), _t(k, 1), 0x7FFFFFFF))
+  system_function("strcat __strcat_chk", k => _with(px(k, 0), _put_some(k, px(k, 0) + len(_t(k, 0)), _t(k, 1), 0x7FFFFFFF)))
+  system_function("strncat __strncat_chk", k => _with(px(k, 0), _put_some(k, px(k, 0) + len(_t(k, 0)), _t(k, 1), px(k, 2) + 1)))
+  system_function("strlcpy __strlcpy_chk", k => _put_some(k, px(k, 0), _t(k, 1), px(k, 2)))
+  system_function("strlcat __strlcat_chk", k => len(_t(k, 0)) + _put_some(k, px(k, 0) + len(_t(k, 0)), _t(k, 1), px(k, 2) - len(_t(k, 0))))
+  system_function("strncpy __strncpy_chk", _copy_some)
+  system_function("strdup", k => _duplicate(k, _t(k, 0)))
+  system_function("strndup", k => _duplicate(k, _t(k, 0)[:int(min(px(k, 1), i64(len(_t(k, 0)))))]))
+  system_function("strchr index", k => _find_letter(k, false))
+  system_function("strrchr rindex", k => _find_letter(k, true))
+  system_function("strstr", k => _place_of(px(k, 0), find(_t(k, 0), _t(k, 1))) if _t(k, 1) != "" else px(k, 0))
+  system_function("strcasestr", k => _place_of(px(k, 0), find(lower(_t(k, 0)), lower(_t(k, 1)))))
+  system_function("strpbrk", k => _place_of(px(k, 0), int(_span(k, false))) if _span(k, false) < len(_t(k, 0)) else 0)
+  system_function("strspn", k => _span(k, true))
+  system_function("strcspn", k => _span(k, false))
+  system_function("strtok", k => _next_part(k, _named_room(k, "strtok")))
+  system_function("strtok_r", k => _next_part(k, px(k, 2)))
+  system_function("strerror", k => fixed_text(k, "Error " + str(_int(k, 0))))
+  system_function("strtol strtoll strtoul strtoull strtoimax", _whole_number)
+  system_function("strtod", k => real(k, _real_number(k)))
+  system_function("strtof", k => single(k, _real_number(k)))
+  system_function("atoi atol atoll", k => whole_in(_t(k, 0)))
+  system_function("atof", k => real(k, real_in(_t(k, 0))))
+  system_function("abs labs llabs", k => _positive(k))
+  system_function("tolower", k => px(k, 0) + 32 if _int(k, 0) >= 'A' and _int(k, 0) <= 'Z' else px(k, 0))
+  system_function("toupper", k => px(k, 0) - 32 if _int(k, 0) >= 'a' and _int(k, 0) <= 'z' else px(k, 0))
+  system_function("__tolower", k => px(k, 0))
+  system_function("__toupper", k => px(k, 0))
+  system_function("isalpha", k => rune_bits(_int(k, 0)) & 0x100)
+  system_function("isdigit", k => rune_bits(_int(k, 0)) & 0x400)
+  system_function("isalnum", k => rune_bits(_int(k, 0)) & 0x500)
+  system_function("isspace", k => rune_bits(_int(k, 0)) & 0x4000)
+  system_function("isupper", k => rune_bits(_int(k, 0)) & 0x8000)
+  system_function("islower", k => rune_bits(_int(k, 0)) & 0x1000)
+  system_function("ispunct", k => rune_bits(_int(k, 0)) & 0x2000)
+  system_function("isxdigit", k => rune_bits(_int(k, 0)) & 0x10000)
+  system_function("isprint", k => rune_bits(_int(k, 0)) & 0x40000)
+  system_function("__maskrune", k => rune_bits(_int(k, 0)) & px(k, 1) if _int(k, 0) < 128 else 0)
+  system_value("_DefaultRuneLocale", _rune_table)
+  # writing and reading
+  system_function("NSLog", k => _said(k, formatted(k, text_of_id(k, px(k, 0)), rest(k))))
+  system_function("NSLogv", k => _said(k, formatted(k, text_of_id(k, px(k, 0)), px(k, 1))))
+  system_function("printf", k => _said(k, formatted(k, _t(k, 0), rest(k), false)))
+  system_function("vprintf", k => _said(k, formatted(k, _t(k, 0), px(k, 1), false)))
+  system_function("puts perror", k => _said(k, _t(k, 0)))
+  system_function("putchar", k => px(k, 0))
+  system_function("fprintf", k => _write_file(k, _file(k, px(k, 0)), formatted(k, _t(k, 1), rest(k), false)))
+  system_function("vfprintf", k => _write_file(k, _file(k, px(k, 0)), formatted(k, _t(k, 1), px(k, 2), false)))
+  system_function("fputs", k => _write_file(k, _file(k, px(k, 1)), _t(k, 0)))
+  system_function("fputc putc", k => _with(px(k, 0), _write_file(k, _file(k, px(k, 1)), byte_text(_int(k, 0)))))
+  system_function("fwrite", k => _write_file(k, _file(k, px(k, 3)), bytes_at(k, px(k, 0), int(px(k, 1) * px(k, 2)))) / max(px(k, 1), i64(1)))
+  system_function("sprintf", k => _print_into(k, px(k, 0), 0x7FFFFFFF, formatted(k, _t(k, 1), rest(k), false)))
+  system_function("__sprintf_chk", k => _print_into(k, px(k, 0), 0x7FFFFFFF, formatted(k, _t(k, 3), rest(k), false)))
+  system_function("snprintf", k => _print_into(k, px(k, 0), px(k, 1), formatted(k, _t(k, 2), rest(k), false)))
+  system_function("__snprintf_chk", k => _print_into(k, px(k, 0), px(k, 1), formatted(k, _t(k, 4), rest(k), false)))
+  system_function("vsprintf", k => _print_into(k, px(k, 0), 0x7FFFFFFF, formatted(k, _t(k, 1), px(k, 2), false)))
+  system_function("vsnprintf", k => _print_into(k, px(k, 0), px(k, 1), formatted(k, _t(k, 2), px(k, 3), false)))
+  system_function("__vsnprintf_chk", k => _print_into(k, px(k, 0), px(k, 1), formatted(k, _t(k, 4), px(k, 5), false)))
+  system_function("asprintf", k => _printed_new(k, formatted(k, _t(k, 1), rest(k), false)))
+  system_function("vasprintf", k => _printed_new(k, formatted(k, _t(k, 1), px(k, 2), false)))
+  system_function("sscanf", k => scanned(Source(null, _t(k, 0), 0, null), _t(k, 1), Values(null, rest(k), 0), false))
+  system_function("fopen", _open_file)
+  system_function("fclose", _close_file)
+  system_function("fflush", k => _flush(k, _file(k, px(k, 0))))
+  system_function("fread", _read_file)
+  system_function("fgets", _get_line)
+  system_function("fgetc getc", _get_letter)
+  system_function("ungetc", k => _back_one(k, _file(k, px(k, 1))))
+  system_function("fseek fseeko", _seek)
+  system_function("ftell ftello", k => _file(k, px(k, 0)).at)
+  system_function("rewind", k => _rewound(k, _file(k, px(k, 0))))
+  system_function("feof", k => yes(_file(k, px(k, 0)).old == "end"))
+  system_function("ferror fileno clearerr setbuf setvbuf", k => 0)
+  system_function("access", k => 0 if about_file(k, _path(k, 0)) != null else -1)
+  system_function("stat lstat", _state)
+  system_function("unlink remove rmdir", _remove)
+  system_function("rename", _rename)
+  system_function("mkdir", k => 0 if send(k, one_of(k, "NSFileManager"), "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", [string(k, _path(k, 0)), i64(1), i64(0), i64(0)]) != 0 else -1)
+  system_value("__stdoutp __stderrp __stdinp", _output)
+  # numbers
+  _on_reals("sin", x => sin(x))
+  _on_reals("cos", x => cos(x))
+  _on_reals("tan", x => tan(x))
+  _on_reals("asin", asin_of)
+  _on_reals("acos", acos_of)
+  _on_reals("atan", x => atan2(x, 1.0))
+  _on_reals("sinh", x => (exp(x) - exp(-x)) / 2.0)
+  _on_reals("cosh", x => (exp(x) + exp(-x)) / 2.0)
+  _on_reals("tanh", x => 1.0 if x > 20.0 else -1.0 if x < -20.0 else (exp(x) - exp(-x)) / (exp(x) + exp(-x)))
+  _on_reals("exp", x => exp(x))
+  _on_reals("exp2 __exp2", x => pow(2.0, x))
+  _on_reals("__exp10", x => pow(10.0, x))
+  _on_reals("expm1", x => exp(x) - 1.0 if abs(x) > 0.00001 else x + x * x / 2.0)
+  _on_reals("log", x => ln(x) if x > 0.0 else (x - x) / (x - x) if x < 0.0 or x != x else -1.0e308 * 10.0)
+  _on_reals("log1p", x => ln(1.0 + x) if abs(x) > 0.00001 else x - x * x / 2.0)
+  _on_reals("log2", x => log2(x))
+  _on_reals("log10", x => log10(x))
+  _on_reals("sqrt", x => sqrt(x))
+  _on_reals("cbrt", x => cbrt(x))
+  _on_reals("floor", x => floor(x))
+  _on_reals("ceil", x => ceil(x))
+  _on_reals("round", _round_away)
+  _on_reals("rint nearbyint", round_even)
+  _on_reals("trunc", _cut_part)
+  _on_reals("fabs", x => abs(x))
+  system_function("pow", k => real(k, pow(pd(k, 0), pd(k, 1))))
+  system_function("powf", k => single(k, pow(ps(k, 0), ps(k, 1))))
+  system_function("atan2", k => real(k, atan2(pd(k, 0), pd(k, 1))))
+  system_function("atan2f", k => single(k, atan2(ps(k, 0), ps(k, 1))))
+  system_function("fmod", k => real(k, rest_of(pd(k, 0), pd(k, 1))))
+  system_function("fmodf", k => single(k, rest_of(ps(k, 0), ps(k, 1))))
+  system_function("hypot", k => real(k, hypot(pd(k, 0), pd(k, 1))))
+  system_function("hypotf", k => single(k, hypot(ps(k, 0), ps(k, 1))))
+  system_function("fmin", k => real(k, min(pd(k, 0), pd(k, 1))))
+  system_function("fminf", k => single(k, min(ps(k, 0), ps(k, 1))))
+  system_function("fmax", k => real(k, max(pd(k, 0), pd(k, 1))))
+  system_function("fmaxf", k => single(k, max(ps(k, 0), ps(k, 1))))
+  system_function("fdim", k => real(k, max(pd(k, 0) - pd(k, 1), 0.0)))
+  system_function("ldexp scalbn", k => real(k, pd(k, 0) * pow(2.0, float(_int(k, 0)))))
+  system_function("lround llround lrint", k => i64(_round_away(pd(k, 0))))
+  system_function("lroundf llroundf lrintf", k => i64(_round_away(ps(k, 0))))
+  system_function("modf", k => _parted(k))
+  system_function("__sincos_stret", k => _sin_cos(k))
+  system_function("__sincosf_stret", k => _sin_cos_f(k))
+  system_function("rand random arc4random", k => i64(random(0x7FFFFFFF)))
+  system_function("arc4random_uniform", k => i64(random(_int(k, 0))) if _int(k, 0) > 0 else 0)
+  system_function("arc4random_buf", k => _random_bytes(k, px(k, 0), px(k, 1)))
+  system_function("SecRandomCopyBytes", k => _random_bytes(k, px(k, 2), px(k, 1)))
+  system_function("drand48", k => real(k, float(random(0x7FFFFFFF)) / 2147483647.0))
+  system_function("srand srandom srand48 arc4random_stir", k => 0)
+  # the clock
+  system_function("time", k => _time(k))
+  system_function("gettimeofday", k => _time_pair(k, px(k, 0), false, 1000))
+  system_function("clock_gettime", k => _time_pair(k, px(k, 1), _int(k, 0) != 0, 1))
+  system_function("clock", k => _nano() / 1000)
+  system_function("mach_absolute_time mach_continuous_time", k => _nano())
+  system_function("mach_timebase_info", k => _timebase(k))
+  system_function("localtime", k => _tm(k, _tm_room(k), get_id(k, px(k, 0)), ZONE))
+  system_function("localtime_r", k => _tm(k, px(k, 1), get_id(k, px(k, 0)), ZONE))
+  system_function("gmtime", k => _tm(k, _tm_room(k), get_id(k, px(k, 0)), 0))
+  system_function("gmtime_r", k => _tm(k, px(k, 1), get_id(k, px(k, 0)), 0))
+  system_function("mktime timelocal", k => _tm_ms(k, px(k, 0), ZONE) / 1000)
+  system_function("timegm", k => _tm_ms(k, px(k, 0), 0) / 1000)
+  system_function("difftime", k => real(k, float(px(k, 0) - px(k, 1))))
+  system_function("strftime", _time_words)
+  system_function("sleep", k => _slept(k, px(k, 0) * 1000))
+  system_function("usleep", k => _slept(k, (px(k, 0) & 0xFFFFFFFF) / 1000))
+  system_function("nanosleep", k => _slept(k, get_id(k, px(k, 0)) * 1000 + get_id(k, px(k, 0) + 8) / 1000000))
+  # order
+  system_function("qsort mergesort heapsort", _sort)
+  system_function("bsearch", _search)
+  system_function("setjmp _setjmp sigsetjmp", _set_jump)
+  system_function("longjmp _longjmp siglongjmp", _long_jump)
+  # the program
+  system_function("exit _exit _Exit", _exit)
+  system_function("abort", k => _abort(k, "abort() was called"))
+  system_function("__stack_chk_fail", k => _abort(k, "a local array was written past its end"))
+  system_value("__stack_chk_guard", (k, name) => _filled(k, 0x5AC3967A00))
+  system_function("__assert_rtn", k => _abort(k, f"Assertion failed: ({_t(k, 3)}), function {_t(k, 0)}, file {_t(k, 1)}, line {_int(k, 2)}."))
+  system_function("getenv setlocale signal sigaction atexit __cxa_atexit getpid NSSetUncaughtExceptionHandler dlopen dlsym dlclose sysconf backtrace", k => 0)
+  system_function("NSGetUncaughtExceptionHandler setenv putenv madvise issetugid", k => 0)
+  system_function("__error", k => _named_room(k, "errno"))
+  system_function("sysctlbyname", k => _about_device(k, _t(k, 0)))
+  system_function("uname", k => _uname(k))
+  system_function("__cxa_guard_acquire", k => yes(at(k.arm, px(k, 0))[0] == 0))
+  system_function("__cxa_guard_release", k => _set_byte(k, px(k, 0), 1))
+  system_function("__cxa_guard_abort", k => 0)
+  system_function("__cxa_pure_virtual", k => _abort(k, "a pure virtual function was called"))
+  system_value("__dso_handle _mh_execute_header environ", (k, name) => k.arm.text if name == "__mh_execute_header" else fixed_room(k, 16))
+  system_function("os_log_create", k => fixed_obj(k, "NSObject").at)
+  system_function("os_log_type_enabled _os_log_impl _os_log_debug_impl _os_log_error_impl os_release os_retain syslog", k => 0)
+  # threads
+  system_function("pthread_create", _new_thread)
+  system_function("pthread_join", _join_thread)
+  system_function("pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_mutex_trylock pthread_mutex_destroy pthread_mutexattr_init pthread_mutexattr_settype pthread_mutexattr_destroy pthread_cond_init pthread_cond_signal pthread_cond_broadcast pthread_cond_wait pthread_cond_timedwait pthread_cond_destroy pthread_rwlock_init pthread_rwlock_rdlock pthread_rwlock_wrlock pthread_rwlock_unlock pthread_rwlock_destroy pthread_attr_init pthread_attr_setdetachstate pthread_attr_setstacksize pthread_attr_destroy pthread_detach pthread_setname_np pthread_set_qos_class_self_np sched_yield pthread_attr_setschedparam", k => 0)
+  system_function("os_unfair_lock_lock os_unfair_lock_unlock OSSpinLockLock OSSpinLockUnlock OSMemoryBarrier", k => 0)
+  system_function("os_unfair_lock_trylock OSSpinLockTry pthread_main_np", k => 1)
+  system_function("pthread_self", k => k.arm.own)
+  system_function("pthread_equal", k => yes(px(k, 0) == px(k, 1)))
+  system_function("pthread_once", k => _once_f(k))
+  system_function("pthread_key_create", k => _new_key(k))
+  system_function("pthread_getspecific", k => k.names.get("key " + str(px(k, 0) & 0xFFFFFFFF), 0))
+  system_function("pthread_setspecific", k => _set_key(k))
+  system_function("OSAtomicIncrement32 OSAtomicIncrement32Barrier", k => _add_to(k, px(k, 0), 1, false))
+  system_function("OSAtomicDecrement32 OSAtomicDecrement32Barrier", k => _add_to(k, px(k, 0), -1, false))
+  system_function("OSAtomicAdd32 OSAtomicAdd32Barrier", k => _add_to(k, px(k, 1), px(k, 0), false))
+  system_function("OSAtomicIncrement64 OSAtomicIncrement64Barrier", k => _add_to(k, px(k, 0), 1, true))
+  system_function("OSAtomicDecrement64 OSAtomicDecrement64Barrier", k => _add_to(k, px(k, 0), -1, true))
+  system_function("OSAtomicAdd64 OSAtomicAdd64Barrier", k => _add_to(k, px(k, 1), px(k, 0), true))
+  system_function("OSAtomicCompareAndSwap32 OSAtomicCompareAndSwap32Barrier OSAtomicCompareAndSwapInt", k => _swap_if(k, false))
+  system_function("OSAtomicCompareAndSwap64 OSAtomicCompareAndSwap64Barrier OSAtomicCompareAndSwapPtr OSAtomicCompareAndSwapPtrBarrier OSAtomicCompareAndSwapLong", k => _swap_if(k, true))
+  # dispatch
+  for n in ["OS_dispatch_queue", "OS_dispatch_group", "OS_dispatch_semaphore", "OS_dispatch_source", "OS_dispatch_data"]: system_class(n, "NSObject", null, null)
+  system_value("_dispatch_main_q", (k, name) => _main_queue(k))
+  system_value("_dispatch_source_type_timer _dispatch_queue_attr_concurrent _dispatch_source_type_read _dispatch_source_type_write", (k, name) => fixed_obj(k, "NSObject").at)
+  system_function("dispatch_get_main_queue", _main_queue)
+  system_function("dispatch_get_global_queue dispatch_get_current_queue", _global_queue)
+  system_function("dispatch_queue_create dispatch_queue_create_with_target$V2", k => _new_queue(k, _t(k, 0) if px(k, 0) != 0 else ""))
+  system_function("dispatch_queue_get_label", k => fixed_text(k, obj_of(k, px(k, 0)).s) if px(k, 0) != 0 else fixed_text(k, "com.apple.main-thread"))
+  system_function("dispatch_queue_attr_make_with_qos_class dispatch_queue_attr_make_with_autorelease_frequency dispatch_set_target_queue dispatch_queue_set_specific dispatch_get_specific dispatch_queue_get_specific", k => 0)
+  system_function("dispatch_async dispatch_barrier_async", k => _posted(post_block(k, 0, px(k, 1))))
+  system_function("dispatch_sync dispatch_barrier_sync dispatch_async_and_wait", k => _with(0, call_block(k, px(k, 1))))
+  system_function("dispatch_after", k => _posted(post_block(k, _when(k, px(k, 0)), px(k, 2))))
+  system_function("dispatch_async_f dispatch_barrier_async_f", k => _later_f(k, 0, px(k, 1), px(k, 2)))
+  system_function("dispatch_after_f", k => _later_f(k, _when(k, px(k, 0)), px(k, 2), px(k, 3)))
+  system_function("dispatch_sync_f", k => _with(0, call_at(k, px(k, 2), [px(k, 1)])))
+  system_function("dispatch_once", k => _once(k, true))
+  system_function("dispatch_once_f", k => _once(k, false))
+  system_function("dispatch_apply", _apply)
+  system_function("dispatch_time dispatch_walltime", k => -1 if px(k, 0) == -1 or px(k, 1) == 0x7FFFFFFFFFFFFFFF else (px(k, 0) if px(k, 0) != 0 else _nano()) + px(k, 1))
+  system_function("dispatch_retain", k => hold(k, px(k, 0)))
+  system_function("dispatch_release", k => _with(0, _dropped(k)))
+  system_function("dispatch_group_create", k => make(k, "OS_dispatch_group").at)
+  system_function("dispatch_group_enter", k => _counted(k))
+  system_function("dispatch_group_leave", k => _group_leave(k, px(k, 0)))
+  system_function("dispatch_group_async", _group_async)
+  system_function("dispatch_group_notify", _group_notify)
+  system_function("dispatch_group_wait", k => _wait_until(k, obj_of(k, px(k, 0)), true, _when(k, px(k, 1))))
+  system_function("dispatch_semaphore_create", k => _new_semaphore(k))
+  system_function("dispatch_semaphore_signal", k => _counted(k))
+  system_function("dispatch_semaphore_wait", k => _wait_until(k, obj_of(k, px(k, 0)), false, _when(k, px(k, 1))))
+  system_function("dispatch_source_create", k => make(k, "OS_dispatch_source").at)
+  system_function("dispatch_source_set_timer", k => _source(k, obj_of(k, px(k, 0)), "timer"))
+  system_function("dispatch_source_set_event_handler", k => _source(k, obj_of(k, px(k, 0)), "handler"))
+  system_function("dispatch_source_set_cancel_handler", k => _source(k, obj_of(k, px(k, 0)), "on cancel"))
+  system_function("dispatch_resume dispatch_activate", k => _source(k, obj_of(k, px(k, 0)), "resume"))
+  system_function("dispatch_suspend", k => _source(k, obj_of(k, px(k, 0)), "suspend"))
+  system_function("dispatch_source_cancel", k => _source(k, obj_of(k, px(k, 0)), "cancel"))
+  system_function("dispatch_source_testcancel", k => yes(obj_of(k, px(k, 0)).kind == 2))
+  system_function("dispatch_block_create", k => later(k, copy_block(k, px(k, 1))))
+  # Foundation
+  system_function("NSStringFromClass", k => string(k, class_at(k, px(k, 0)).name) if px(k, 0) != 0 else 0)
+  system_function("NSStringFromSelector", k => string(k, _t(k, 0)) if px(k, 0) != 0 else 0)
+  system_function("NSSelectorFromString", k => sel_of(k, text_of_id(k, px(k, 0))) if px(k, 0) != 0 else 0)
+  system_function("NSStringFromProtocol", k => string(k, c_text(k, get_id(k, px(k, 0) + 8))) if px(k, 0) != 0 else 0)
+  system_function("NSStringFromRange", k => string(k, "{" + str(px(k, 0)) + ", " + str(px(k, 1)) + "}"))
+  system_function("NSRangeFromString", k => _range_from(k, text_of_id(k, px(k, 0))))
+  system_function("NSIntersectionRange", k => _both_ranges(k))
+  system_function("NSUnionRange", k => span_back(k, min(px(k, 0), px(k, 2)), max(px(k, 0) + px(k, 1), px(k, 2) + px(k, 3)) - min(px(k, 0), px(k, 2))))
+  system_function("NSHomeDirectory", k => string(k, DATA_FOLDER))
+  system_function("NSTemporaryDirectory", k => string(k, DATA_FOLDER + "/tmp/"))
+  system_function("NSUserName NSFullUserName", k => string(k, "mobile"))
+  system_function("NSSearchPathForDirectoriesInDomains", _paths_for)
+  system_function("NSAllocateCollectable", k => new_piece(k, px(k, 0)))
+  system_function("_NSDictionaryOfVariableBindings", k => _bindings(k))
+  # Core Foundation
+  system_function("CFRetain CFBridgingRetain", k => hold(k, px(k, 0)))
+  system_function("CFRelease", k => _with(0, _dropped(k)))
+  system_function("CFBridgingRelease CFMakeCollectable CFAutorelease", k => later(k, px(k, 0)))
+  system_function("CFAbsoluteTimeGetCurrent", k => real(k, now_2001()))
+  system_function("CFEqual", k => yes(same(k, px(k, 0), px(k, 1))))
+  system_function("CFHash", k => send(k, px(k, 0), "hash"))
+  system_function("CFGetTypeID CFStringGetTypeID CFNumberGetTypeID", k => _type_number(k))
+  system_function("CFArrayGetTypeID", k => 19)
+  system_function("CFDictionaryGetTypeID", k => 18)
+  system_function("CFStringCreateWithCString CFStringCreateWithCStringNoCopy", k => new_str(k, _t(k, 1)).at)
+  system_function("CFStringCreateWithFormat", k => new_str(k, formatted(k, text_of_id(k, px(k, 2)), rest(k))).at)
+  system_function("CFStringCreateCopy", k => send(k, px(k, 1), "copy"))
+  system_function("CFStringCreateMutableCopy", k => send(k, px(k, 2), "mutableCopy"))
+  system_function("CFStringCreateMutable", k => hold(k, send(k, class_named(k, "NSMutableString").at, "string")))
+  system_function("CFStringGetLength", k => send(k, px(k, 0), "length"))
+  system_function("CFStringGetCharacterAtIndex", k => send(k, px(k, 0), "characterAtIndex:", [px(k, 1)]))
+  system_function("CFStringGetCStringPtr", k => _cf_text(k, 0))
+  system_function("CFStringGetCString", k => send(k, px(k, 0), "getCString:maxLength:encoding:", [px(k, 1), px(k, 2), i64(4)]))
+  system_function("CFStringCompare", k => send(k, px(k, 0), "compare:options:", [px(k, 1), px(k, 2)]))
+  system_function("CFStringAppend", k => send(k, px(k, 0), "appendString:", [px(k, 1)]))
+  system_function("CFStringTransform", k => 1)
+  system_function("CFArrayGetCount CFDictionaryGetCount CFSetGetCount", k => send(k, px(k, 0), "count"))
+  system_function("CFArrayGetValueAtIndex", k => send(k, px(k, 0), "objectAtIndex:", [px(k, 1)]))
+  system_function("CFArrayCreateMutable", k => hold(k, send(k, class_named(k, "NSMutableArray").at, "array")))
+  system_function("CFArrayCreate", k => hold(k, send(k, class_named(k, "NSArray").at, "arrayWithObjects:count:", [px(k, 1), px(k, 2)])))
+  system_function("CFArrayAppendValue", k => send(k, px(k, 0), "addObject:", [px(k, 1)]))
+  system_function("CFDictionaryCreateMutable", k => new_table(k).at)
+  system_function("CFDictionaryCreate", k => hold(k, send(k, class_named(k, "NSDictionary").at, "dictionaryWithObjects:forKeys:count:", [px(k, 2), px(k, 1), px(k, 3)])))
+  system_function("CFDictionaryGetValue", k => send(k, px(k, 0), "objectForKey:", [px(k, 1)]))
+  system_function("CFDictionarySetValue CFDictionaryAddValue", k => send(k, px(k, 0), "setObject:forKey:", [px(k, 2), px(k, 1)]))
+  system_function("CFDictionaryRemoveValue", k => send(k, px(k, 0), "removeObjectForKey:", [px(k, 1)]))
+  system_function("CFDataGetLength", k => send(k, px(k, 0), "length"))
+  system_function("CFDataGetBytePtr", k => send(k, px(k, 0), "bytes"))
+  system_function("CFDataGetMutableBytePtr", k => send(k, px(k, 0), "mutableBytes"))
+  system_function("CFDataCreate", k => hold(k, send(k, class_named(k, "NSData").at, "dataWithBytes:length:", [px(k, 1), px(k, 2)])))
+  system_function("CFDataCreateMutable", k => hold(k, send(k, class_named(k, "NSMutableData").at, "data")))
+  system_function("CFDataAppendBytes", k => send(k, px(k, 0), "appendBytes:length:", [px(k, 1), px(k, 2)]))
+  system_function("CFNumberGetValue", k => _number_value(k))
+  system_function("CFBooleanGetValue", k => send(k, px(k, 0), "boolValue"))
+  system_value("kCFBooleanTrue kCFBooleanFalse kCFNull", (k, name) => _filled(k, _constant(k, name)))
+  system_value("kCFAllocatorDefault kCFAllocatorNull kCFAllocatorMalloc kCFTypeArrayCallBacks kCFTypeDictionaryKeyCallBacks kCFTypeDictionaryValueCallBacks kCFCopyStringDictionaryKeyCallBacks kCFTypeSetCallBacks", (k, name) => fixed_room(k, 64))
+  system_value("kCFAbsoluteTimeIntervalSince1970 NSTimeIntervalSince1970", (k, name) => _filled(k, real_bits(978307200.0)))
+  system_value("NSNotFound", (k, name) => _filled(k, NOT_FOUND))
+  system_value("NSFoundationVersionNumber kCFCoreFoundationVersionNumber", (k, name) => _filled(k, real_bits(1560.10)))
+  system_function("CFUUIDCreate", k => send(k, send(k, class_named(k, "NSUUID").at, "alloc"), "init"))
+  system_function("CFUUIDCreateString", k => hold(k, send(k, px(k, 1), "UUIDString")))
+  system_function("CFBundleGetMainBundle", k => one_of(k, "NSBundle"))
+  system_function("CFBundleGetValueForInfoDictionaryKey", k => send(k, px(k, 0), "objectForInfoDictionaryKey:", [px(k, 1)]))
+  system_function("CFRunLoopGetCurrent CFRunLoopGetMain", k => one_of(k, "NSRunLoop"))
+  system_function("CFRunLoopStop CFRunLoopWakeUp CFRunLoopAddSource CFRunLoopRemoveSource CFShow", k => 0)
+  system_function("CFRunLoopRunInMode", k => _with(1, _slept(k, i64(pd(k, 0) * 1000.0))))
+  system_function("CFURLCreateStringByAddingPercentEscapes", k => hold(k, send(k, px(k, 1), "stringByAddingPercentEscapesUsingEncoding:", [i64(4)])))
+  # sums of bytes
+  system_function("CC_MD5", k => _digest(k, md_5(bytes_at(k, px(k, 0), _int(k, 1)))))
+  system_function("CC_SHA1", k => _digest(k, sha_1(bytes_at(k, px(k, 0), _int(k, 1)))))
+  system_function("CC_SHA256", k => _digest(k, sha_256(bytes_at(k, px(k, 0), _int(k, 1)))))
+  # what is kept safe: nothing is there, nothing can be put there
+  system_function("SecItemCopyMatching SecItemUpdate SecItemDelete", k => -25300)
+  system_function("SecItemAdd", k => 0)
+end
+fn byte_text(b) str
+  t = new_text()
+  t.add_byte(b & 255)
+  ret t.text_str()
+end
+fn _with(v i64, other i64) i64 = v
+fn _posted(p Post) i64 = 0
+fn _said(k Phone, s str) i64
+  if k.thrown == 0: say(k, s)
+  ret len(s)
+end
+fn _dropped(k Phone) i64
+  if px(k, 0) != 0: drop(k, px(k, 0))
+  ret 0
+end
+fn _aligned(k Phone) i64                         # pieces lie at multiples of 16
+  put_id(k, px(k, 0), new_piece(k, max(px(k, 2), i64(1)), false))
+  ret 0
+end
+fn _place_of(a i64, i) i64 = a + i if i >= 0 else 0
+fn _named_room(k Phone, name str) i64
+  a = k.names.get(name, 0)
+  if a == 0
+    a = fixed_room(k, 16)
+    k.names.set(name, a)
+  end
+  ret a
+end
+fn _positive(k Phone) i64
+  v = px(k, 0)
+  let q Op = view(k.arm.pc)
+  if k.arm.names[q.x] == "_abs": v = int(v)
+  ret -v if v < 0 else v
+end
+fn _printed_new(k Phone, s str) i64
+  put_id(k, px(k, 0), _duplicate(k, s))
+  ret len(s)
+end
+fn _back_one(k Phone, f IFile) i64
+  if f == null or f.at == 0: ret -1
+  f.at -= 1
+  ret px(k, 0)
+end
+fn _rewound(k Phone, f IFile) i64
+  if f != null
+    f.at = 0
+    f.old = ""
+  end
+  ret 0
+end
+fn _parted(k Phone) i64
+  x = pd(k, 0)
+  put_id(k, px(k, 0), real_bits(_cut_part(x)))
+  ret real(k, x - _cut_part(x))
+end
+fn _sin_cos(k Phone) i64
+  x = pd(k, 0)
+  set_d(k.arm, 0, sin(x))
+  set_d(k.arm, 1, cos(x))
+  ret 0
+end
+fn _sin_cos_f(k Phone) i64
+  x = ps(k, 0)
+  set_s(k.arm, 0, sin(x))
+  set_s(k.arm, 1, cos(x))
+  ret 0
+end
+fn _random_bytes(k Phone, a i64, n i64) i64
+  for i in int(n): at(k.arm, a + i)[0] = random(256)
+  ret 0
+end
+fn _time(k Phone) i64
+  t = now_1970() / 1000
+  if px(k, 0) != 0: put_id(k, px(k, 0), t)
+  ret t
+end
+fn _timebase(k Phone) i64
+  put_id(k, px(k, 0), 0x100000001)
+  ret 0
+end
+fn _slept(k Phone, ms i64) i64
+  wait_for(k, ms)
+  ret 0
+end
+fn _filled(k Phone, v i64) i64
+  a = fixed_room(k, 16)
+  put_id(k, a, v)
+  ret a
+end
+fn _constant(k Phone, name str) i64 = null_id(k) if name == "_kCFNull" else hold(k, number_id(k, 1 if name == "_kCFBooleanTrue" else 0, 'B'))
+fn _uname(k Phone) i64
+  l = ["Darwin", "iPhone", "18.7.0", "Darwin Kernel Version 18.7.0", "iPhone7,2"]
+  for i, s in l: put_c_text(k, px(k, 0) + i * 256, s)
+  ret 0
+end
+fn _set_byte(k Phone, a i64, v) i64
+  at(k.arm, a)[0] = v
+  ret 0
+end
+fn _once_f(k Phone) i64
+  a = px(k, 0)
+  if get_id(k, a) == 1: ret 0
+  put_id(k, a, 1)
+  call_at(k, px(k, 1), [i64(0)])
+  ret 0
+end
+fn _new_key(k Phone) i64
+  n = k.names.get("keys", 0) + 1
+  k.names.set("keys", n)
+  put_id(k, px(k, 0), n)
+  ret 0
+end
+fn _set_key(k Phone) i64
+  k.names.set("key " + str(px(k, 0) & 0xFFFFFFFF), px(k, 1))
+  ret 0
+end
+fn _main_queue(k Phone) i64
+  a = k.names.get("main queue", 0)
+  if a == 0
+    o = fixed_obj(k, "OS_dispatch_queue")
+    o.s = "com.apple.main-thread"
+    a = o.at
+    k.names.set("main queue", a)
+  end
+  ret a
+end
+fn _counted(k Phone) i64
+  o = obj_of(k, px(k, 0))
+  if o != null: o.n += 1
+  ret 0
+end
+fn _new_semaphore(k Phone) i64
+  o = make(k, "OS_dispatch_semaphore")
+  o.n = px(k, 0)
+  ret o.at
+end
+fn _range_from(k Phone, s str) i64
+  t = split(replace(replace(s, "{", ""), "}", ""), ",")
+  ret span_back(k, whole_in(t[0]), whole_in(t[1]) if len(t) > 1 else 0)
+end
+fn _both_ranges(k Phone) i64
+  a = max(px(k, 0), px(k, 2))
+  b = min(px(k, 0) + px(k, 1), px(k, 2) + px(k, 3))
+  ret span_back(k, a, b - a) if b > a else span_back(k, 0, 0)
+end
+fn _bindings(k Phone) i64                        # NSDictionaryOfVariableBindings(a, b)
+  names_ = split(text_of_id(k, px(k, 0)), ",")
+  d = new_table(k, "NSDictionary")
+  v = px(k, 1)
+  for i, n in names_
+    if i > 0: v = get_id(k, rest(k) + (i - 1) * 8)
+    if v != 0: table_put(k, d, string(k, trim(n)), v)
+  end
+  ret give(k, d)
+end
+fn _type_number(k Phone) i64
+  let q Op = view(k.arm.pc)
+  n = k.arm.names[q.x]
+  if n == "_CFStringGetTypeID": ret 7
+  if n == "_CFNumberGetTypeID": ret 22
+  o = obj_of(k, px(k, 0))
+  ret 7 if isa(o, "NSString") else 22 if isa(o, "NSNumber") else 19 if isa(o, "NSArray") else 18 if isa(o, "NSDictionary") else 1
+end
+fn _number_value(k Phone) i64                    # CFNumberGetValue(number, type, to)
+  o = obj_of(k, px(k, 0))
+  a = px(k, 2)
+  switch _int(k, 1)
+    case 6, 13: put_id(k, a, real_bits(real_of(o)))
+    case 5, 12
+      let q RegS = view(at(k.arm, a))
+      q.v = real_of(o)
+    case 4, 10, 11, 14: put_id(k, a, whole_of(o))
+    case 16: put_id(k, a, real_bits(real_of(o)))
+    else: store(at(k.arm, a), int(whole_of(o)))
+  end
+  ret 1
+end
+fn _digest(k Phone, s str) i64                   # s: as hex or as bytes
+  if px(k, 2) != 0: put_bytes(k, px(k, 2), s)
+  ret px(k, 2)
+end

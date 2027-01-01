@@ -1,0 +1,922 @@
+# More programs of the system: pictures and photos, drawing, clock with a calendar, mines, and the keyboard on the screen.
+use "std/text" "std/map" "std/png" "std/os" "cpu" "gfx" "icons" "input" "disk" "desk" "edit" "ui" "shell" "image" "apps"
+
+fn start_extra()
+  add_app("Суреттер", "picture", pictures)
+  add_app("Сурет салу", "paint", painting)
+  add_app("Сағат", "clock", clock_window)
+  add_app("Мина", "mine", mines)
+  add_app("Экран пернетақтасы", "keyboard", _keyboard_task)
+  for end_ in ["png", "bmp", "jpg", "jpeg", "gif"]: openers.set(end_, p => _open_picture(p))
+  on_clock = _open_clock
+  on_keyboard = toggle_keyboard
+  on_layout = _other_layout
+  on_own_wallpaper = _own_wallpaper
+  set_mouse_speed(int(settings.get("mouse", "4")))
+end
+
+fn _open_picture(path str): start_with("Суреттер", pictures, path)
+fn _other_layout()
+  touch_bar()
+  if _board != null
+    _draw_board()
+    _board.show()
+  end
+end
+
+fn _open_clock(): start_app(app_named("Сағат"))
+
+fn _what() str
+  t = current.kind
+  current.kind = ""
+  ret t if find(t, "\\") >= 0 else ""
+end
+
+fn _is_picture(name str) bool
+  e = path_end(name)
+  ret e == "png" or e == "bmp" or e == "jpg" or e == "jpeg" or e == "gif"
+end
+
+# --- pictures ---
+fn pictures()
+  path = _what()
+  if path == "": path = choose_file("Суретті ашу", false, "", PICTURES)
+  if path == "": ret
+  w = open_window(path_name(path), icon("picture", 48), 900, 600)
+  w.program = "Суреттер"
+  w.least_width = 420
+  w.least_height = 260
+  u = new_ui(w)
+  let p Picture = null
+  let list = new str[0]
+  folder = path_folder(path)
+  for f in _files_of(folder): if not f.folder and _is_picture(f.name): push(list, path_in(folder, f.name))
+  load_ = true
+  let view_ Picture = null                       # what was drawn last, and how
+  drawn = ""
+  zoom = 0                                       # percent, 0: as large as fits
+  mid_x = 0                                      # the point of the picture in the middle
+  mid_y = 0
+  last_x = 0
+  last_y = 0
+  while u.wait()
+    s = u.s
+    if load_
+      load_ = false
+      s.fill(0, 0, w.width, w.height, 0x1B1B1B)
+      s.text_in(0, 0, w.width, w.height, NORMAL, "Ашылып жатыр...", 0xC8C8C8, 1)
+      w.show()
+      data = read_all(path)
+      p = read_picture(data) if data != null else null
+      data = null
+      zoom = 0
+      drawn = ""
+      w.rename(path_name(path) + (f" - {p.width} × {p.height}" if p != null else ""))
+    end
+    high = w.height - 48
+    back = 0x1B1B1B if look.dark else 0xE4E8ED
+    fit = 100
+    if p != null
+      fit = max(min(min(w.width * 100 / p.width, high * 100 / p.height), 100), 1)
+      now = zoom if zoom > 0 else fit
+      order = ""
+      k = u.key
+      if k != null
+        if k.letter == '+' or k.letter == '=': order = "+"
+        elif k.letter == '-': order = "-"
+        elif k.code == 'R': order = "turn"
+        elif k.code == '0': order = "fit"
+      end
+      if u.wheel != 0 and u.y < high: order = "+" if u.wheel < 0 else "-"
+      # the line below
+      x = w.width / 2 - 190
+      y = high + 8
+      if u.button(x + 88, y, 40, 32, "-"): order = "-"
+      if u.button(x + 132, y, 72, 32, f"{now}%"): order = "fit" if zoom > 0 else "whole"
+      if u.button(x + 208, y, 40, 32, "+"): order = "+"
+      if u.button(x + 252, y, 64, 32, "Бұру"): order = "turn"
+      if u.button(x + 320, y, 90, 32, "Тұсқағаз")
+        if _make_wallpaper(p): toast("Тұсқағаз қойылды", path_name(path), icon("picture", 24))
+        else: toast("Тұсқағаз қойылмады", "Дискіге жазу мүмкін болмады", icon("warning", 24))
+      end
+      if zoom == 0
+        mid_x = p.width / 2
+        mid_y = p.height / 2
+      end
+      switch order
+        case "+", "-":
+          zoom = min(max(now * 5 / 4 + 1, 2), 800) if order == "+" else max(now * 4 / 5, 2)
+          if zoom <= fit: zoom = 0
+        case "fit": zoom = 0
+        case "whole": zoom = 100
+        case "turn":
+          p = _turned(p)
+          zoom = 0
+          drawn = ""
+      end
+      fit = max(min(min(w.width * 100 / p.width, high * 100 / p.height), 100), 1)
+      now = zoom if zoom > 0 else fit
+      if u.event.kind == DOWN
+        last_x = u.x
+        last_y = u.y
+      elif u.held and u.from_y < high and zoom > 0
+        mid_x -= (u.x - last_x) * 100 / now
+        mid_y -= (u.y - last_y) * 100 / now
+        last_x = u.x
+        last_y = u.y
+      end
+      mid_x = min(max(mid_x, 0), p.width)
+      mid_y = min(max(mid_y, 0), p.height)
+      about = f"{now} {mid_x} {mid_y} {w.width} {high} {back}"
+      if about != drawn
+        drawn = about
+        view_ = new_picture(w.width, high)
+        view_.fill(0, 0, w.width, high, back)
+        a = max(p.width * now / 100, 1)
+        b = max(p.height * now / 100, 1)
+        if zoom == 0                             # exactly as large as the window allows
+          if i64(p.width) * high > i64(p.height) * w.width and p.width > w.width
+            a = w.width
+            b = max(int(i64(p.height) * w.width / p.width), 1)
+          elif p.height > high
+            b = high
+            a = max(int(i64(p.width) * high / p.height), 1)
+          end
+        end
+        view_.put_sized(p, w.width / 2 - mid_x * a / p.width, high / 2 - mid_y * b / p.height, a, b)
+      end
+      s.copy(view_, 0, 0, w.width, high, 0, 0)
+    else
+      s.fill(0, 0, w.width, high, back)
+      s.text_in(0, 0, w.width, high, NORMAL, "Бұл суретті оқу мүмкін болмады", look.faint, 1)
+    end
+    s.fill(0, high, w.width, 1, look.line)
+    step = 0
+    if u.button(w.width / 2 - 190, high + 8, 40, 32, "<") : step = -1
+    if u.button(w.width / 2 - 146, high + 8, 40, 32, ">"): step = 1
+    if u.key != null
+      if u.key.code == 37: step = -1
+      elif u.key.code == 39 or u.key.code == 32: step = 1
+      elif u.key.code == 27: send(w, Event(CLOSE, w, 0, 0, 0, null, 0, 0))
+    end
+    if step != 0 and len(list) > 1
+      at = 0
+      for i, f in list: if lower(f) == lower(path): at = i
+      path = list[(at + step + len(list)) % len(list)]
+      load_ = true
+    end
+    u.done()
+    if load_: send(w, Event(FOCUS, w, 0, 0, 0, null, 0, 0))
+  end
+end
+
+fn _files_of(folder str) Found[]
+  l = list_folder(folder)
+  ret l if l != null else new Found[0]
+end
+
+fn _turned(p Picture) Picture                    # a quarter to the right
+  q = new_picture(p.height, p.width, p.clear)
+  for y in p.height
+    for x in p.width: q.points[x * q.width + q.width - 1 - y] = p.points[y * p.width + x]
+    if y & 15 == 0: breathe()
+  end
+  ret q
+end
+
+const _WALL = "C:\\System\\wallpaper.png"
+global _wall Picture
+
+fn _covering(p Picture) Picture                  # the whole screen, what is too much is cut off
+  out = new_picture(desk_width, desk_height)
+  a = desk_width
+  b = int(i64(p.height) * desk_width / p.width)
+  if b < desk_height
+    b = desk_height
+    a = int(i64(p.width) * desk_height / p.height)
+  end
+  out.put_sized(p, (desk_width - a) / 2, (desk_height - b) / 2, max(a, 1), max(b, 1))
+  ret out
+end
+
+fn _make_wallpaper(p Picture) bool
+  q = _covering(p)
+  xs = new i32[len(q.points)]
+  for i in len(xs): xs[i] = q.points[i] | -16777216
+  make_folder("C:\\System")
+  if not write_all(_WALL, png(xs, q.width, q.height, true, true)): ret false
+  _wall = q
+  keep_setting("wallpaper", "4")
+  use_look()
+  ret true
+end
+
+fn _own_wallpaper() Picture                      # null: there is none
+  if _wall == null
+    d = read_all(_WALL)
+    p = read_picture(d) if d != null else null
+    if p != null: _wall = p if p.width == desk_width and p.height == desk_height else _covering(p)
+  end
+  ret _wall
+end
+
+# --- drawing ---
+const _BRUSH = 0
+const _RUBBER = 1
+const _LINE = 2
+const _FRAME = 3
+const _OVAL = 4
+const _POUR = 5
+
+fn painting()
+  w = open_window("Сурет салу", icon("paint", 48), 940, 600)
+  w.program = "Сурет салу"
+  w.least_width = 700
+  w.least_height = 320
+  u = new_ui(w)
+  paper = new_picture(900, 500)
+  paper.fill(0, 0, paper.width, paper.height, 0xFFFFFF)
+  before = new Picture[0]
+  let start_ Picture = null                      # as it was when the button went down
+  tool = _BRUSH
+  thick = 4
+  color = 0x1B1B1B
+  colors = [0x1B1B1B, 0x7A7A7A, 0xFFFFFF, 0xE5484D, 0xF5A623, 0xFFE14D, 0x46A758, 0x00AFCA, 0x2F80ED, 0x8A5CF0, 0xE667A8, 0x7A4B24]
+  let last_x = 0
+  let last_y = 0
+  from_x = 0
+  from_y = 0
+  drawing = false
+  saved = true
+  while true
+    if not u.wait()
+      if saved: break
+      n = ask("Сурет салу", "Сурет сақталмаған. Сақтау керек пе?", ["Сақтау", "Сақтамау", "Болдырмау"], "question")
+      if n == 1: break
+      if n == 0 and _save_paper(paper): break
+      w.closed = false
+      show_window(w)
+      drawing = false
+      u.held = false
+      continue
+    end
+    s = u.s
+    s.fill(0, 0, w.width, 84, look.card)
+    s.fill(0, 84, w.width, 1, look.line)
+    order = ""
+    if u.button(8, 8, 64, 30, "Жаңа"): order = "new"
+    if u.button(76, 8, 64, 30, "Ашу"): order = "open"
+    if u.button(144, 8, 72, 30, "Сақтау"): order = "save"
+    if u.button(220, 8, 80, 30, "Қайтару"): order = "undo"
+    for i, n in ["Қылқалам", "Өшіргіш", "Сызық", "Төртбұрыш", "Сопақша", "Бояу құю"]
+      if u.button(8 + i * 92, 46, 88, 30, n, tool == i): tool = i
+    end
+    for i, t in [2, 4, 8, 16, 30]
+      x = 316 + i * 38
+      if u.area(x, 8, 34, 30) or thick == t: s.round(x, 8, 34, 30, 5, look.press if thick == t else look.hover)
+      s.disc(x + 17 - min(t, 24) / 2, 23 - min(t, 24) / 2, min(t, 24), look.text)
+      if u.hit(x, 8, 34, 30): thick = t
+    end
+    for i, c in colors
+      x = w.width - 12 - (6 - i % 6) * 34
+      y = 8 + i / 6 * 35
+      if c == color: s.ring(x - 2, y - 2, 34, 34, 8, look.accent, 2)
+      s.round(x + 2, y + 2, 26, 26, 5, c)
+      s.ring(x + 2, y + 2, 26, 26, 5, look.line)
+      u.area(x, y, 30, 30)
+      if u.hit(x, y, 30, 30): color = c
+    end
+    if u.key != null and u.key.control
+      if u.key.code == 'Z': order = "undo"
+      elif u.key.code == 'S': order = "save"
+      elif u.key.code == 'N': order = "new"
+      elif u.key.code == 'O': order = "open"
+    end
+    # the paper, smaller if the window is
+    top = 94
+    room_x = w.width - 20
+    room_y = w.height - top - 10
+    a = paper.width
+    b = paper.height
+    if a > room_x or b > room_y
+      if i64(a) * room_y > i64(b) * room_x
+        b = max(b * room_x / a, 1)
+        a = room_x
+      else
+        a = max(a * room_y / b, 1)
+        b = room_y
+      end
+    end
+    left = (w.width - a) / 2
+    x = (u.x - left) * paper.width / a
+    y = (u.y - top) * paper.height / b
+    inside = u.x >= left and u.x < left + a and u.y >= top and u.y < top + b
+    begins = u.event.kind == DOWN and u.event.button == 1 or u.event.kind == DOUBLE
+    if begins and inside and order == ""
+      start_ = _same(paper)
+      push(before, start_)
+      if len(before) > 15: before = before[1:]
+      saved = false
+      if tool == _POUR: _pour(paper, x, y, color)
+      else
+        drawing = true
+        from_x = x
+        from_y = y
+        last_x = x
+        last_y = y
+      end
+    end
+    if drawing
+      if tool == _BRUSH or tool == _RUBBER
+        paper.stroke(last_x * 16 + 8, last_y * 16 + 8, x * 16 + 8, y * 16 + 8, (thick if tool == _BRUSH else thick * 2) * 16, color if tool == _BRUSH else 0xFFFFFF)
+        last_x = x
+        last_y = y
+      else
+        paper.copy(start_, 0, 0, paper.width, paper.height, 0, 0)
+        _figure(paper, tool, from_x, from_y, x, y, thick, color)
+      end
+      if not u.held: drawing = false
+    end
+    s.fill(0, 85, w.width, w.height - 85, 0x2A2A2A if look.dark else 0xD5DBE2)
+    if a == paper.width and b == paper.height: s.copy(paper, 0, 0, a, b, left, top)
+    else: s.put_sized(paper, left, top, a, b)
+    set_hand(0)
+    u.done()
+    switch order
+      case "undo":
+        if len(before) > 0
+          paper = pop(before)
+          saved = false
+        end
+      case "save": if _save_paper(paper): saved = true
+      case "new", "open":
+        n = 0 if saved else ask("Сурет салу", "Қазіргі сурет сақталмаған. Жалғастыру керек пе?", ["Жалғастыру", "Болдырмау"], "question")
+        if n == 0 and order == "new"
+          paper = new_picture(900, 500)
+          paper.fill(0, 0, 900, 500, 0xFFFFFF)
+          before = new Picture[0]
+          saved = true
+        elif n == 0
+          f = choose_file("Суретті ашу", false, "", PICTURES)
+          d = read_all(f) if f != "" else null
+          p = read_picture(d) if d != null else null
+          if p != null
+            k = max(max((p.width + 1599) / 1600, (p.height + 1199) / 1200), 1)
+            paper = new_picture(p.width / k, p.height / k)
+            paper.fill(0, 0, paper.width, paper.height, 0xFFFFFF)
+            paper.put_sized(p, 0, 0, paper.width, paper.height)
+            before = new Picture[0]
+            saved = true
+          elif f != "": toast("Сурет ашылмады", path_name(f), icon("warning", 24))
+        end
+    end
+    if order != "": send(w, Event(FOCUS, w, 0, 0, 0, null, 0, 0))
+  end
+end
+
+fn _same(p Picture) Picture
+  q = new_picture(p.width, p.height)
+  q.copy(p, 0, 0, p.width, p.height, 0, 0)
+  ret q
+end
+
+fn _save_paper(p Picture) bool
+  make_folder(PICTURES)
+  f = choose_file("Суретті сақтау", true, "Сурет.png", PICTURES)
+  if f == "": ret false
+  if path_end(f) != "png": f = f + ".png"
+  xs = new i32[len(p.points)]
+  for i in len(xs): xs[i] = p.points[i] | -16777216
+  if write_all(f, png(xs, p.width, p.height, true, true)): ret true
+  toast("Сақталмады", f, icon("warning", 24))
+  ret false
+end
+
+fn _figure(p Picture, tool, x1, y1, x2, y2, thick, color)
+  t = thick * 16
+  a = x1 * 16 + 8
+  b = y1 * 16 + 8
+  c = x2 * 16 + 8
+  d = y2 * 16 + 8
+  if tool == _LINE: p.stroke(a, b, c, d, t, color)
+  elif tool == _FRAME
+    p.stroke(a, b, c, b, t, color)
+    p.stroke(c, b, c, d, t, color)
+    p.stroke(c, d, a, d, t, color)
+    p.stroke(a, d, a, b, t, color)
+  else
+    mx = (a + c) / 2
+    my = (b + d) / 2
+    rx = float(abs(c - a)) / 2.0
+    ry = float(abs(d - b)) / 2.0
+    n = min(max((abs(c - a) + abs(d - b)) / 160, 16), 120)
+    ox = mx + int(rx)
+    oy = my
+    for i in 1..n + 1
+      angle = float(i) * 6.2831853 / float(n)
+      nx = mx + int(cos(angle) * rx)
+      ny = my + int(sin(angle) * ry)
+      p.stroke(ox, oy, nx, ny, t, color)
+      ox = nx
+      oy = ny
+    end
+  end
+end
+
+fn _near(a, b) bool                              # also the soft edges of a line, up to its middle
+  ret abs((a >> 16 & 255) - (b >> 16 & 255)) < 110 and abs((a >> 8 & 255) - (b >> 8 & 255)) < 110 and abs((a & 255) - (b & 255)) < 110
+end
+
+fn _pour(p Picture, x, y, color)                 # everything of this color around the point
+  xs = p.points
+  old = xs[y * p.width + x] & 0xFFFFFF
+  done_ = new bool[len(xs)]
+  work = [y * p.width + x]
+  while len(work) > 0
+    at = pop(work)
+    if done_[at] or not _near(xs[at], old): continue
+    row = at / p.width * p.width
+    a = at
+    while a > row and not done_[a - 1] and _near(xs[a - 1], old): a -= 1
+    let up = false
+    let down = false
+    while a < row + p.width
+      if done_[a] or not _near(xs[a], old): break
+      xs[a] = color
+      done_[a] = true
+      if row > 0
+        same = not done_[a - p.width] and _near(xs[a - p.width], old)
+        if same and not up: push(work, a - p.width)
+        up = same
+      end
+      if row + p.width < len(xs)
+        same = not done_[a + p.width] and _near(xs[a + p.width], old)
+        if same and not down: push(work, a + p.width)
+        down = same
+      end
+      a += 1
+    end
+  end
+end
+
+# --- clock ---
+fn week_day(year, month, day) i32                # 0 Monday
+  y = year - 1 if month < 3 else year
+  ret (y + y / 4 - y / 100 + y / 400 + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][month - 1] + day + 6) % 7
+end
+
+fn month_days(year, month) i32
+  if month == 2: ret 29 if year % 4 == 0 and year % 100 != 0 or year % 400 == 0 else 28
+  ret 30 if month == 4 or month == 6 or month == 9 or month == 11 else 31
+end
+
+fn _months() str[] = ["Қаңтар", "Ақпан", "Наурыз", "Сәуір", "Мамыр", "Маусым", "Шілде", "Тамыз", "Қыркүйек", "Қазан", "Қараша", "Желтоқсан"]
+fn _pad(n i64) str = pad_zeros(str(n), 2)
+
+fn _hand_of(s Picture, x, y, turn f64, long, thick, color)            # turn 0..1 from above
+  angle = turn * 6.2831853
+  s.stroke(x * 16, y * 16, x * 16 + int(sin(angle) * float(long * 16)), y * 16 - int(cos(angle) * float(long * 16)), thick, color)
+end
+
+fn clock_window()
+  w = open_window("Сағат", icon("clock", 48), 700, 420)
+  w.program = "Сағат"
+  w.least_width = 700
+  w.least_height = 420
+  u = new_ui(w)
+  c = clock()
+  year = c.year
+  month = c.month
+  page = 0
+  let run_from i64 = 0                           # the stopwatch: since when, and what it had before
+  let run_had i64 = 0
+  laps = new i64[0]
+  let left i64 = 300000                          # the timer
+  let until i64 = 0
+  while u.wait()
+    s = u.s
+    c = clock()
+    now = clock_ms()
+    for i, n in ["Күнтізбе", "Секундомер", "Таймер"]
+      if u.button(16 + i * 124, 12, 118, 32, n, page == i): page = i
+    end
+    if until != 0 and now >= until
+      until = 0
+      left = 300000
+      page = 2
+      toast("Таймер", "Уақыт бітті", icon("clock", 24))
+      focus_on(w)
+    end
+    if page == 0
+      x = 150
+      y = 210
+      s.disc(x - 112, y - 112, 224, look.card)
+      s.ring(x - 112, y - 112, 224, 224, 112, look.line, 2)
+      for i in 12
+        angle = float(i) * 0.5235988
+        k = 96 if i % 3 == 0 else 101
+        s.stroke(x * 16 + int(sin(angle) * float(k * 16)), y * 16 - int(cos(angle) * float(k * 16)), x * 16 + int(sin(angle) * 1696.0), y * 16 - int(cos(angle) * 1696.0), 44 if i % 3 == 0 else 28, look.text if i % 3 == 0 else look.faint)
+      end
+      _hand_of(s, x, y, (float(c.hour % 12) + float(c.minute) / 60.0) / 12.0, 58, 88, look.text)
+      _hand_of(s, x, y, (float(c.minute) + float(c.second) / 60.0) / 60.0, 84, 60, look.text)
+      _hand_of(s, x, y, float(c.second) / 60.0, 92, 26, look.accent)
+      s.disc(x - 6, y - 6, 12, look.accent)
+      s.text_in(38, 340, 224, 34, TITLE, f"{_pad(c.hour)}:{_pad(c.minute)}:{_pad(c.second)}", look.text, 1)
+      s.text_in(28, 374, 244, 24, NORMAL, f"{c.day} {lower(_months()[min(max(c.month, 1), 12) - 1])}, {["дүйсенбі", "сейсенбі", "сәрсенбі", "бейсенбі", "жұма", "сенбі", "жексенбі"][week_day(c.year, max(c.month, 1), c.day)]}", look.faint, 1)
+      left_ = 310
+      s.round(left_, 64, 372, 336, 8, look.card)
+      s.ring(left_, 64, 372, 336, 8, look.line)
+      s.text(left_ + 20, 80, TITLE, f"{_months()[month - 1]} {year}", look.text)
+      move = 0
+      if u.button(left_ + 244, 76, 36, 30, "<"): move = -1
+      if u.button(left_ + 284, 76, 36, 30, "•"): move = 99
+      if u.button(left_ + 324, 76, 36, 30, ">"): move = 1
+      if u.wheel != 0 and u.x > left_: move = 1 if u.wheel > 0 else -1
+      if move == 99
+        year = c.year
+        month = c.month
+      elif move != 0
+        month += move
+        if month < 1
+          month = 12
+          year -= 1
+        elif month > 12
+          month = 1
+          year += 1
+        end
+      end
+      for i, n in ["Дс", "Сс", "Ср", "Бс", "Жм", "Сн", "Жс"]: s.text_in(left_ + 11 + i * 50, 120, 50, 22, NORMAL, n, look.faint if i < 5 else 0xE5484D, 1)
+      first = week_day(year, month, 1)
+      for d in month_days(year, month)
+        at = first + d
+        cx = left_ + 11 + at % 7 * 50
+        cy = 146 + at / 7 * 40
+        today = year == c.year and month == c.month and d + 1 == c.day
+        if today: s.disc(cx + 8, cy + 2, 34, look.accent)
+        s.text_in(cx, cy, 50, 38, MEDIUM, str(d + 1), 0xFFFFFF if today else look.text if at % 7 < 5 else 0xE5484D, 1)
+      end
+    elif page == 1
+      all_ = run_had + (now - run_from if run_from != 0 else i64(0))
+      s.text_in(0, 80, w.width, 70, CLOCK, f"{_pad(all_ / 60000)}:{_pad(all_ / 1000 % 60)},{_pad(all_ / 10 % 100)}", look.text, 1)
+      x = w.width / 2
+      if u.button(x - 190, 170, 120, 36, "Тоқтату" if run_from != 0 else "Бастау", true) or u.key != null and u.key.code == 32
+        if run_from != 0
+          run_had = all_
+          run_from = 0
+        else: run_from = now
+      end
+      if u.button(x - 60, 170, 120, 36, "Белгі") and all_ > 0: laps = [all_] + laps
+      if u.button(x + 70, 170, 120, 36, "Нөлдеу")
+        run_had = 0
+        run_from = 0
+        laps = new i64[0]
+      end
+      for i, l in laps
+        if 226 + i * 26 > w.height - 24: break
+        gap = l - (laps[i + 1] if i + 1 < len(laps) else i64(0))
+        s.text_in(x - 190, 224 + i * 26, 80, 24, NORMAL, f"{len(laps) - i}", look.faint)
+        s.text_in(x - 110, 224 + i * 26, 140, 24, NORMAL, f"+{_pad(gap / 60000)}:{_pad(gap / 1000 % 60)},{_pad(gap / 10 % 100)}", look.faint)
+        s.text_in(x + 40, 224 + i * 26, 150, 24, NORMAL, f"{_pad(l / 60000)}:{_pad(l / 1000 % 60)},{_pad(l / 10 % 100)}", look.text, 2)
+      end
+    else
+      rest_ = until - now if until != 0 else left
+      sec = (rest_ + 999) / 1000
+      s.text_in(0, 90, w.width, 70, CLOCK, f"{_pad(sec / 3600)}:{_pad(sec / 60 % 60)}:{_pad(sec % 60)}", look.text, 1)
+      x = w.width / 2
+      if until == 0
+        for i, n in ["-1 мин", "+10 с", "+1 мин", "+5 мин", "+1 сағ"]
+          if u.button(x - 225 + i * 90, 180, 84, 34, n): left = min(max(left + [-60000, 10000, 60000, 300000, 3600000][i], i64(0)), i64(86400000))
+        end
+      end
+      if u.button(x - 125, 232, 120, 36, "Тоқтату" if until != 0 else "Бастау", true)
+        if until != 0
+          left = rest_
+          until = 0
+        elif left > 0: until = now + left
+      end
+      if u.button(x + 5, 232, 120, 36, "Нөлдеу")
+        until = 0
+        left = 0
+      end
+      s.text_in(0, 290, w.width, 24, NORMAL, "Уақыт біткенше бұл терезені жаппаңыз, кішірейтуге болады", look.faint, 1)
+    end
+    u.tick = 50 if page == 1 and run_from != 0 else 250 if until != 0 else 1000
+    u.done()
+  end
+end
+
+# --- mines ---
+struct _Field
+  wide i32
+  high i32
+  many i32
+  mine bool[]
+  open bool[]
+  flag bool[]
+  laid bool
+end
+
+fn _new_field(level) _Field
+  w = [9, 16, 30][level]
+  h = [9, 16, 16][level]
+  ret _Field(w, h, [10, 40, 99][level], new bool[w * h], new bool[w * h], new bool[w * h], false)
+end
+
+fn _around(f _Field, at) i32[]
+  out = new i32[0]
+  for dy in -1..2
+    for dx in -1..2
+      x = at % f.wide + dx
+      y = at / f.wide + dy
+      if (dx != 0 or dy != 0) and x >= 0 and y >= 0 and x < f.wide and y < f.high: push(out, y * f.wide + x)
+    end
+  end
+  ret out
+end
+
+fn _mines_near(f _Field, at) i32
+  n = 0
+  for k in _around(f, at): if f.mine[k]: n += 1
+  ret n
+end
+
+fn _uncover(f _Field, at) bool                   # false: it was a mine
+  if f.flag[at] or f.open[at]: ret true
+  if not f.laid                                  # the first one and those around it are always free
+    f.laid = true
+    free = _around(f, at) + [at]
+    left = f.many
+    while left > 0
+      k = random(len(f.mine))
+      if f.mine[k] or k in free: continue
+      f.mine[k] = true
+      left -= 1
+    end
+  end
+  f.open[at] = true
+  if f.mine[at]: ret false
+  work = [at]
+  while len(work) > 0
+    k = pop(work)
+    if _mines_near(f, k) > 0: continue
+    for o in _around(f, k)
+      if not f.open[o] and not f.flag[o]
+        f.open[o] = true
+        push(work, o)
+      end
+    end
+  end
+  ret true
+end
+
+fn mines()
+  level = min(max(int(settings.get("mines", "0")), 0), 2)
+  w = open_window("Мина", icon("mine", 48), 400, 360)
+  w.program = "Мина"
+  w.fixed = true
+  u = new_ui(w)
+  const_ = 28                                    # points of a cell
+  f = _new_field(level)
+  let began i64 = 0
+  took_ = 0
+  state = 0                                      # 1 lost, 2 won
+  again = true
+  while u.wait()
+    if again
+      again = false
+      f = _new_field(level)
+      state = 0
+      began = 0
+      took_ = 0
+      wide_ = max(f.wide * const_ + 24, 400)
+      high_ = f.high * const_ + 104
+      if w.width != wide_ or w.height != high_
+        w.resize(wide_, high_)
+        w.move_window(max((desk_width - wide_) / 2, 0), max((desk_height - BAR_HIGH - high_ - TITLE_HIGH) / 2, 0))
+        u.s = w.face
+        u.s.fill(0, 0, w.width, w.height, look.back)
+      end
+    end
+    s = u.s
+    for i, n in ["Оңай", "Орташа", "Қиын"]
+      if u.button(12 + i * 82, 10, 78, 30, n, level == i)
+        level = i
+        keep_setting("mines", str(level))
+        again = true
+      end
+    end
+    if u.button(w.width - 112, 10, 100, 30, "Жаңа ойын"): again = true
+    left = (w.width - f.wide * const_) / 2
+    top = 84
+    flags = 0
+    for k in f.flag: if k: flags += 1
+    if u.over(left, top, f.wide * const_, f.high * const_) and state == 0 and not again
+      at = (u.y - top) / const_ * f.wide + (u.x - left) / const_
+      if u.right and not f.open[at]: f.flag[at] = not f.flag[at]
+      elif u.twice and f.open[at]                # all that is left around a number whose flags are set
+        n = 0
+        for k in _around(f, at): if f.flag[k]: n += 1
+        if n > 0 and n == _mines_near(f, at)
+          for k in _around(f, at): if not _uncover(f, k): state = 1
+        end
+      elif u.clicked and u.from_x >= left and u.from_y >= top
+        from = (u.from_y - top) / const_ * f.wide + (u.from_x - left) / const_
+        if from == at
+          if began == 0: began = clock_ms()
+          if not _uncover(f, at): state = 1
+        end
+      end
+      hidden = 0
+      for k in f.open: if not k: hidden += 1
+      if state == 0 and hidden == f.many
+        state = 2
+        key = f"mines{level}"
+        best = int(settings.get(key, "9999"))
+        took_ = int((clock_ms() - began) / 1000)
+        if took_ < best: keep_setting(key, str(took_))
+      end
+    end
+    if state == 0 and began != 0: took_ = int((clock_ms() - began) / 1000)
+    best = settings.get(f"mines{level}", "")
+    about = "Жеңдіңіз!" if state == 2 else "Мина жарылды" if state == 1 else f"Мина: {f.many - flags}"
+    s.text(14, 54, MEDIUM, about, 0xE5484D if state == 1 else 0x46A758 if state == 2 else look.text)
+    s.text_in(0, 50, w.width - 14, 24, NORMAL, f"{took_} с" + (f"   үздік: {best} с" if best != "" else ""), look.faint, 2)
+    for i in f.wide * f.high
+      x = left + i % f.wide * const_
+      y = top + i / f.wide * const_
+      hot = u.area(x, y, const_, const_)
+      if f.open[i]
+        s.fill(x, y, const_ - 1, const_ - 1, look.card)
+        n = _mines_near(f, i) if not f.mine[i] else 0
+        if n > 0: s.text_in(x, y, const_, const_, MEDIUM_BOLD, str(n), [0, 0x2F80ED, 0x2E9E54, 0xE5484D, 0x6B3FD0, 0xB0561E, 0x0F8C8C, 0x555555, 0x888888][n], 1)
+      else: s.round(x, y, const_ - 1, const_ - 1, 4, mix(look.accent, 0xFFFFFF, 120 if hot and state == 0 else 80))
+      if f.mine[i] and (f.open[i] or state != 0 and not f.flag[i])
+        if f.open[i]: s.fill(x, y, const_ - 1, const_ - 1, 0xE5484D)
+        s.disc(x + 7, y + 7, 13, 0x1B1B1B)
+        s.disc(x + 10, y + 10, 4, 0xFFFFFF)
+      end
+      if f.flag[i] and not f.open[i]
+        s.fill(x + 10, y + 6, 2, 16, 0x1B1B1B)
+        s.shape([(x + 12) * 16, (y + 6) * 16, (x + 21) * 16, (y + 10) * 16, (x + 12) * 16, (y + 15) * 16], 0xE5484D)
+      end
+    end
+    u.tick = 1000 if state == 0 and began != 0 else 0
+    u.done()
+    if again: send(w, Event(FOCUS, w, 0, 0, 0, null, 0, 0))
+  end
+end
+
+# --- the keyboard on the screen: for computers whose keys do not work, and for letters that are not on the keys ---
+struct _Cap
+  name str                                       # "" for a letter
+  at i32                                         # which letter of the layout
+  code i32
+  x i32
+  y i32
+  wide i32
+end
+
+global _board Window
+global _caps _Cap[]
+global _cap_hot = -1
+global _cap_down = -1
+global _with_shift = false
+global _with_control = false
+global _with_alt = false
+global _locked = false                           # Caps Lock
+
+fn _row(y, names str[], codes i32[], wides i32[])                     # "*12+12": letters 12..23 of the layout; widths in quarters
+  x = 0
+  for i, n in names
+    if n[0] == '*'
+      parts = split(n[1:], "+")
+      for k in int(parts[1])
+        push(_caps, _Cap("", int(parts[0]) + k, 0, x, y, 4))
+        x += 4
+      end
+    else
+      push(_caps, _Cap(n, -1, codes[i], x, y, wides[i]))
+      x += wides[i]
+    end
+  end
+end
+
+const _CAP_WIDE = 13                             # points of a quarter
+const _CAP_HIGH = 46
+
+fn toggle_keyboard()
+  if _board != null
+    b = _board
+    _board = null
+    close_window(b)
+    if not b.small: ret                          # it was put away: then it comes back
+  end
+  if _caps == null
+    _caps = new _Cap[0]
+    _row(0, ["Esc", "*0+12", "Backspace"], [27, 0, 8], [4, 0, 8])
+    _row(1, ["Tab", "*12+12", "*35+1", "Del"], [9, 0, 0, 46], [5, 0, 0, 3])
+    _row(2, ["Caps", "*24+11", "Enter"], [20, 0, 13], [7, 0, 9])
+    _row(3, ["Shift", "*36+10", "up", "End"], [16, 0, 38, 35], [9, 0, 4, 7])
+    _row(4, ["Ctrl", "Win", "Alt", "lang", " ", "left", "down", "right"], [17, 91, 18, -1, 32, 37, 40, 39], [6, 5, 5, 6, 26, 4, 4, 4])
+  end
+  w = new_window("Экран пернетақтасы", icon("keyboard", 48), 60 * _CAP_WIDE + 12, 5 * _CAP_HIGH + 12, FRAMED, null)
+  w.above = true
+  w.quiet = true
+  w.stays = true
+  w.fixed = true
+  w.x = (desk_width - w.width) / 2
+  w.y = desk_height - BAR_HIGH - w.height - TITLE_HIGH - 10
+  w.on_event = _board_event
+  _board = w
+  _cap_hot = -1
+  _draw_board()
+  show_window(w)
+end
+
+fn _keyboard_task(): if _board == null: toggle_keyboard()
+
+fn _cap_letter(c _Cap) i32
+  l = layouts[layout]
+  plain = letter_code(l.plain, c.at)
+  big = letter_code(l.shifted, c.at)
+  word = big != plain and (big >= 'A' and big <= 'Z' or big >= 0x400 and big < 0x2000)
+  ret big if _with_shift != (_locked and word) else plain
+end
+
+fn _arrow(s Picture, x, y, dx, dy, color)        # its point at x + dx, y + dy
+  s.stroke((x - dx) * 16, (y - dy) * 16, (x + dx) * 16, (y + dy) * 16, 26, color)
+  for k in [-1, 1]: s.stroke((x + dx) * 16, (y + dy) * 16, (x + dx / 3 + k * dy / 2) * 16, (y + dy / 3 + k * dx / 2) * 16, 26, color)
+end
+
+fn _draw_board()
+  if _board == null: ret
+  s = _board.face
+  s.fill(0, 0, s.width, s.height, look.back)
+  for i, c in _caps
+    x = 6 + c.x * _CAP_WIDE + 2
+    y = 6 + c.y * _CAP_HIGH + 2
+    wide_ = c.wide * _CAP_WIDE - 4
+    high = _CAP_HIGH - 4
+    on = c.code == 16 and _with_shift or c.code == 17 and _with_control or c.code == 18 and _with_alt or c.code == 20 and _locked
+    back = look.accent if on else look.card if c.at >= 0 or c.code == 32 else mix(look.back, look.card, 110)
+    if i == _cap_down: back = mix(back, look.text, 60)
+    elif i == _cap_hot: back = mix(back, look.text, 20)
+    color = 0xFFFFFF if on else look.text
+    s.round(x, y, wide_, high, 5, back)
+    s.ring(x, y, wide_, high, 5, look.line)
+    mx = x + wide_ / 2
+    my = y + high / 2
+    if c.at >= 0: s.text_in(x, y, wide_, high, MEDIUM, letter_text(_cap_letter(c)), color, 1)
+    elif c.name == "left": _arrow(s, mx, my, -7, 0, color)
+    elif c.name == "right": _arrow(s, mx, my, 7, 0, color)
+    elif c.name == "up": _arrow(s, mx, my, 0, -7, color)
+    elif c.name == "down": _arrow(s, mx, my, 0, 7, color)
+    elif c.name == "lang": s.text_in(x, y, wide_, high, NORMAL, layouts[layout].name, color, 1)
+    else: s.text_in(x, y, wide_, high, NORMAL, c.name, color, 1)
+  end
+end
+
+fn _board_event(e Event)
+  if _board == null: ret
+  if e.kind == CLOSE
+    toggle_keyboard()
+    ret
+  end
+  if e.kind != MOVE and e.kind != DOWN and e.kind != DOUBLE and e.kind != UP: ret
+  hot = -1
+  for i, c in _caps
+    x = 6 + c.x * _CAP_WIDE
+    y = 6 + c.y * _CAP_HIGH
+    if e.x >= x and e.x < x + c.wide * _CAP_WIDE and e.y >= y and e.y < y + _CAP_HIGH: hot = i
+  end
+  if e.kind == MOVE and hot == _cap_hot: ret
+  _cap_hot = hot
+  if e.kind == UP: _cap_down = -1
+  press = (e.kind == DOWN or e.kind == DOUBLE) and e.button == 1 and hot >= 0
+  if press: _cap_down = hot
+  b = _board
+  if press: _strike(_caps[hot])
+  if _board != b: ret
+  _draw_board()
+  _board.show()
+end
+
+fn _strike(c _Cap)
+  switch c.code
+    case 16: _with_shift = not _with_shift
+    case 17: _with_control = not _with_control
+    case 18: _with_alt = not _with_alt
+    case 20: _locked = not _locked
+    case -1: next_layout()
+    else
+      code = key_of_letter(c.at) if c.at >= 0 else c.code
+      letter = _cap_letter(c) if c.at >= 0 else code if code == 13 or code == 8 or code == 9 or code == 27 or code == 32 else 0
+      shift = _with_shift
+      control = _with_control
+      alt = _with_alt
+      _with_shift = false                        # they count for one key
+      _with_control = false
+      _with_alt = false
+      for down in [true, false]: press_key(Key(code, letter, down, shift, control, alt, code == 91 and down))
+  end
+end

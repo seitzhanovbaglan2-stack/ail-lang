@@ -12,6 +12,7 @@ extern __web_window "web" "web_window" (ptr) i32
 extern __web_length "web" "web_length" (f64)
 extern __web_wide "web" "web_wide" () i32
 extern __web_high "web" "web_high" () i32
+extern __web_ready "web" "web_ready" () i32
 extern __web_letters "web" "web_letters" (ptr, i32, ptr, ptr) i32
 extern __grow_memory "wasm" "4000" (i32) i32
 extern __copy "wasm" "FC0A0000" (ptr, ptr, i32)
@@ -56,7 +57,8 @@ fn __more_room(size)
     if size < __end - __heap: ret
   end
   more = max(size + 65535 >> 16, max(__end - __heap >> 18, 32))
-  if __end - __heap + (more << 16) > __MOST: more = size + 65535 >> 16
+  left = __MOST - (__end - __heap) >> 16                 # near the end all of it at once: a thousand small steps would take seconds
+  if more > left: more = max(size + 65535 >> 16, left)
   if __end - __heap + (more << 16) > __MOST or __grow_memory(more) < 0: __no_memory()
   store(pointer(__end), more << 16)
   __turn(__end)
@@ -149,6 +151,9 @@ fn web_events(f fn(i32, i32, i32)): __web_events = f
 
 fn web_length(seconds f64): __web_length(seconds)
 
+# Has the graphics card made all programs that were asked for? Until then the page can live on.
+fn web_ready() bool = __web_ready() != 0
+
 fn web_window(title str) ptr = pointer(i64(__web_window(title)))
 
 # The letters of a text, white, as points: 4 bytes each. size becomes their width and height.
@@ -218,8 +223,10 @@ fn __os_SetWindowTextW(w ptr, text ptr) i32 = __web_window(text)
 fn __os_GetFileAttributesW(path ptr) i32 = -1 if __web_file_size(path) < 0 else 0
 
 fn firmware() ptr = null
+fn firmware_image() ptr = null
 fn firmware_service(low i64, high i64) ptr = null
 fn firmware_key(wait bool) i32 = -1
+fn firmware_stack(low i64, high i64, at i64): ret
 fn board() i32 = 0
 
 fn wide(s str) ptr = s                          # JavaScript reads UTF-8

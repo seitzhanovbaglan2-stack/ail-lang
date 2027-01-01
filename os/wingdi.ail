@@ -1,0 +1,2485 @@
+# Drawing for Windows programs: gdi32.dll and msimg32.dll. gdiplus.dll is in winplus.ail, windows and controls are in winui.ail.
+use "std/text" "std/map" "std/math" "std/png" "cpu" "gfx" "icons" "disk" "desk" "image" "win" "winui"
+
+struct Gdi                                       # what a handle of GDI stands for
+  h i64
+  kind str                                       # pen, brush, font, bitmap, region
+  owner Win                                      # null: always there
+  color i32
+  style i32
+  wide i32
+  empty bool
+  font i32
+  high i32                                       # as the program gave it
+  heavy i32
+  slanted bool
+  under bool
+  face str
+  s Picture                                      # of a bitmap
+  bits i64                                       # its points in the memory of the program
+  bpp i32
+  step i32                                       # bytes of a line
+  down bool                                      # the first line is the top one
+  same bool                                      # s lies right on the bits
+  colors i32[]
+  rects i32[]                                    # of a region: left, top, right, bottom, ...
+  pattern Gdi
+end
+
+struct Dc                                        # where a program draws
+  h i64
+  owner Win
+  s Picture
+  x0 i32                                         # where its corner is on s
+  y0 i32
+  wnd Wnd                                        # null: only memory
+  base i32[]                                     # what may be drawn on, as places on s
+  region i32[]                                   # what the program allows itself, from the corner of the dc; null: everything
+  rects i32[]                                    # both together
+  pen Gdi
+  brush Gdi
+  font Gdi
+  bitmap Gdi
+  ink i32
+  back i32
+  solid_back bool
+  align i32
+  x i32
+  y i32
+  rop i32
+  stretch i32
+  mode i32                                       # of mapping
+  wx i32                                         # where the window of the mapping begins and how long it is, the same for the view
+  wy i32
+  wex i32
+  wey i32
+  vx i32
+  vy i32
+  vex i32
+  vey i32
+  saved Dc[]
+  pen_color i32
+  brush_color i32
+  holds bool                                     # shown only at the end of painting
+  hx1 i32
+  hy1 i32
+  hx2 i32
+  hy2 i32
+  path i32[]                                     # while a path is noted: x, y in 1/16, pieces parted by a pair of _CUT
+  noting bool
+  extra i32                                      # between letters
+end
+
+const _CUT = -0x40000000
+
+global _gdi Gdi[]
+global _dcs Dc[]
+global _stock Gdi[]
+
+fn new_gdi(p Win, kind str) Gdi
+  g = Gdi(0, kind, p, 0, 0, 1, false, NORMAL, 0, 400, false, false, "", null, 0, 32, 0, true, true, null, null, null)
+  for i, x in _gdi
+    if x == null
+      g.h = 0x1000000 + i64(i) * 4
+      _gdi[i] = g
+      ret g
+    end
+  end
+  g.h = 0x1000000 + i64(len(_gdi)) * 4
+  push(_gdi, g)
+  ret g
+end
+
+fn gdi_of(h i64) Gdi
+  i = int(h - 0x1000000) >> 2
+  if h < 0x1000000 or i >= len(_gdi): ret null
+  ret _gdi[i]
+end
+
+fn dc_of(h i64) Dc
+  i = int(h - 0x2000000) >> 2
+  if h < 0x2000000 or i >= len(_dcs): ret null
+  ret _dcs[i]
+end
+
+fn swap_color(c) i32 = (c & 255) << 16 | c & 0xFF00 | c >> 16 & 255                 # COLORREF has red lowest
+
+fn new_dc(p Win, s Picture, x0, y0, base i32[], wnd Wnd) Dc
+  d = Dc(0, p, s, x0, y0, wnd, base, null, base, _stock[7], _stock[0], _stock[13], null, 0, 0xFFFFFF, true, 0, 0, 0, 13, 3, 1, 0, 0, 1, 1, 0, 0, 1, 1, new Dc[0], 0, 0xFFFFFF, false, 0, 0, 0, 0, null, false, 0)
+  for i, x in _dcs
+    if x == null
+      d.h = 0x2000000 + i64(i) * 4
+      _dcs[i] = d
+      ret d
+    end
+  end
+  d.h = 0x2000000 + i64(len(_dcs)) * 4
+  push(_dcs, d)
+  ret d
+end
+
+fn drop_dc(d Dc)
+  if d == null: ret
+  release_held(d)
+  _dcs[int(d.h - 0x2000000) >> 2] = null
+end
+
+fn drop_gdi(g Gdi)
+  if g == null: ret
+  if g.owner == null: ret
+  if g.bits != 0 and not g.owner.over: drop_pages_of(g.owner, g.bits)
+  _gdi[int(g.h - 0x1000000) >> 2] = null
+end
+
+fn drop_pages_of(p Win, at i64)
+  r = region_at(p.space, at)
+  if r != null: cut_region(p.space, r.from, r.to, true)
+end
+
+fn forget_drawing(p Win)                         # the program is over
+  for i, g in _gdi
+    if g != null and g.owner == p: _gdi[i] = null
+  end
+  for i, d in _dcs
+    if d != null and d.owner == p: _dcs[i] = null
+  end
+end
+
+# --- rectangles that together are a region ---
+fn rects_and(a i32[], b i32[]) i32[]
+  out = new i32[0]
+  for i in range(0, len(a), 4)
+    for j in range(0, len(b), 4)
+      l = max(a[i], b[j])
+      t = max(a[i + 1], b[j + 1])
+      r = min(a[i + 2], b[j + 2])
+      u = min(a[i + 3], b[j + 3])
+      if l < r and t < u
+        push(out, l)
+        push(out, t)
+        push(out, r)
+        push(out, u)
+      end
+    end
+  end
+  ret out
+end
+
+fn rects_without(a i32[], l, t, r, b) i32[]      # a, but not this part
+  out = new i32[0]
+  for i in range(0, len(a), 4)
+    x1 = a[i]
+    y1 = a[i + 1]
+    x2 = a[i + 2]
+    y2 = a[i + 3]
+    if l >= x2 or r <= x1 or t >= y2 or b <= y1
+      for v in [x1, y1, x2, y2]: push(out, v)
+      continue
+    end
+    if t > y1
+      for v in [x1, y1, x2, t]: push(out, v)
+      y1 = t
+    end
+    if b < y2
+      for v in [x1, b, x2, y2]: push(out, v)
+      y2 = b
+    end
+    if l > x1
+      for v in [x1, y1, l, y2]: push(out, v)
+    end
+    if r < x2
+      for v in [r, y1, x2, y2]: push(out, v)
+    end
+  end
+  ret out
+end
+
+fn rects_minus(a i32[], b i32[]) i32[]
+  out = a
+  for i in range(0, len(b), 4): out = rects_without(out, b[i], b[i + 1], b[i + 2], b[i + 3])
+  ret out
+end
+
+fn rects_box(a i32[]) i32[]
+  if len(a) == 0: ret [0, 0, 0, 0]
+  out = [a[0], a[1], a[2], a[3]]
+  for i in range(4, len(a), 4)
+    out[0] = min(out[0], a[i])
+    out[1] = min(out[1], a[i + 1])
+    out[2] = max(out[2], a[i + 2])
+    out[3] = max(out[3], a[i + 3])
+  end
+  ret out
+end
+
+fn moved_rects(a i32[], dx, dy) i32[] = [v + (dx if i & 1 == 0 else dy) for i, v in a]
+
+fn renew_clip(d Dc)
+  d.rects = d.base if d.region == null else rects_and(d.base, moved_rects(d.region, d.x0, d.y0))
+end
+
+# --- before and after drawing ---
+# DIB sections whose lines are not kept as ours are copied here and back, only the lines that are used.
+fn load_lines(g Gdi, from_, to_)
+  if g == null: ret
+  if g.bits == 0 or g.same: ret
+  for y in max(from_, 0)..min(to_, g.s.height)
+    row = y if g.down else g.s.height - 1 - y
+    line_in(pointer(g.bits + i64(row) * g.step), g.bpp, g.colors, g.s, y)
+  end
+end
+
+fn keep_lines(g Gdi, from_, to_)
+  if g == null: ret
+  if g.bits == 0 or g.same: ret
+  for y in max(from_, 0)..min(to_, g.s.height)
+    row = y if g.down else g.s.height - 1 - y
+    line_out(pointer(g.bits + i64(row) * g.step), g.bpp, g.colors, g.s, y)
+  end
+end
+
+fn line_in(q ptr, bpp, colors i32[], s Picture, y)
+  xs = s.points
+  at = y * s.width
+  switch bpp
+    case 32: copy_points(view_of(s) + at * 4, q, i64(s.width))
+    case 24: for x in s.width: xs[at + x] = q[x * 3] | q[x * 3 + 1] << 8 | q[x * 3 + 2] << 16
+    case 16:
+      for x in s.width
+        v = get16(q + x * 2)
+        xs[at + x] = (v >> 10 & 31) * 255 / 31 << 16 | (v >> 5 & 31) * 255 / 31 << 8 | (v & 31) * 255 / 31
+      end
+    case 17:                                     # 5, 6, 5
+      for x in s.width
+        v = get16(q + x * 2)
+        xs[at + x] = (v >> 11 & 31) * 255 / 31 << 16 | (v >> 5 & 63) * 255 / 63 << 8 | (v & 31) * 255 / 31
+      end
+    case 8: for x in s.width: xs[at + x] = colors[q[x]]
+    case 4: for x in s.width: xs[at + x] = colors[q[x >> 1] >> (4 if x & 1 == 0 else 0) & 15]
+    case 1: for x in s.width: xs[at + x] = colors[q[x >> 3] >> 7 - (x & 7) & 1]
+  end
+end
+
+fn view_of(s Picture) ptr
+  let p ptr = s.points
+  ret p
+end
+
+global _near_color = -1
+global _near = 0
+
+fn _nearest(colors i32[], c) i32
+  if c == _near_color: ret _near
+  best = 0x7FFFFFFF
+  for i, v in colors
+    a = (v >> 16 & 255) - (c >> 16 & 255)
+    b = (v >> 8 & 255) - (c >> 8 & 255)
+    e = (v & 255) - (c & 255)
+    k = a * a + b * b + e * e
+    if k < best
+      best = k
+      _near = i
+    end
+  end
+  _near_color = c
+  ret _near
+end
+
+fn line_out(q ptr, bpp, colors i32[], s Picture, y)
+  xs = s.points
+  at = y * s.width
+  _near_color = -1
+  switch bpp
+    case 32: copy_points(q, view_of(s) + at * 4, i64(s.width))
+    case 24:
+      for x in s.width
+        v = xs[at + x]
+        q[x * 3] = v & 255
+        q[x * 3 + 1] = v >> 8 & 255
+        q[x * 3 + 2] = v >> 16 & 255
+      end
+    case 16: for x in s.width: put16(q + x * 2, (xs[at + x] >> 19 & 31) << 10 | (xs[at + x] >> 11 & 31) << 5 | xs[at + x] >> 3 & 31)
+    case 17: for x in s.width: put16(q + x * 2, (xs[at + x] >> 19 & 31) << 11 | (xs[at + x] >> 10 & 63) << 5 | xs[at + x] >> 3 & 31)
+    case 8: for x in s.width: q[x] = _nearest(colors, xs[at + x] & 0xFFFFFF)
+    case 4:
+      for x in s.width
+        v = _nearest(colors, xs[at + x] & 0xFFFFFF)
+        q[x >> 1] = q[x >> 1] & 0x0F | v << 4 if x & 1 == 0 else q[x >> 1] & 0xF0 | v
+      end
+    case 1:
+      for x in s.width
+        bit = 128 >> (x & 7)
+        q[x >> 3] = q[x >> 3] | bit if _nearest(colors, xs[at + x] & 0xFFFFFF) == 1 else q[x >> 3] & ~bit
+      end
+  end
+end
+
+fn begin_drawing(d Dc, y, high): load_lines(d.bitmap, y, y + high)    # places on s
+
+fn end_drawing(d Dc, x, y, width, high)
+  d.s.no_clip()
+  keep_lines(d.bitmap, y, y + high)
+  if d.wnd == null: ret
+  if d.holds
+    if d.hx2 <= d.hx1
+      d.hx1 = x
+      d.hy1 = y
+      d.hx2 = x + width
+      d.hy2 = y + high
+    else
+      d.hx1 = min(d.hx1, x)
+      d.hy1 = min(d.hy1, y)
+      d.hx2 = max(d.hx2, x + width)
+      d.hy2 = max(d.hy2, y + high)
+    end
+  else: show_place(d, x, y, width, high)
+end
+
+fn show_place(d Dc, x, y, width, high)
+  w = window_of(d.wnd)
+  if w == null: ret
+  if w.face != d.s                               # it has another size since
+    if w.face.clear: ret
+    w.face.copy(d.s, x, y, width, high, x, y)
+  end
+  w.show_part(x, y, width, high)
+end
+
+fn release_held(d Dc)
+  if d.holds and d.hx2 > d.hx1: show_place(d, d.hx1, d.hy1, d.hx2 - d.hx1, d.hy2 - d.hy1)
+  d.holds = false
+  d.hx2 = 0
+  d.hx1 = 0
+end
+
+fn part_of(d Dc, k): d.s.clip(d.rects[k * 4], d.rects[k * 4 + 1], d.rects[k * 4 + 2] - d.rects[k * 4], d.rects[k * 4 + 3] - d.rects[k * 4 + 1])
+fn parts_of(d Dc) i32 = len(d.rects) / 4
+
+fn px(d Dc, x) i32 = ((x - d.wx) * d.vex / d.wex if d.vex != d.wex else x - d.wx) + d.vx + d.x0
+fn py(d Dc, y) i32 = ((y - d.wy) * d.vey / d.wey if d.vey != d.wey else y - d.wy) + d.vy + d.y0
+fn plen(d Dc, x) i32 = x * d.vex / d.wex if d.vex != d.wex else x
+fn phigh(d Dc, y) i32 = y * d.vey / d.wey if d.vey != d.wey else y
+
+# --- what everything is made of ---
+fn brush_color(d Dc, b Gdi) i32 = d.brush_color if b == _stock[18] else b.color
+fn pen_color(d Dc, p Gdi) i32 = d.pen_color if p == _stock[19] else p.color
+
+fn fill_area(d Dc, b Gdi, x, y, width, high)     # places on s; within the clip that is set
+  if b == null: ret
+  if b.empty: ret
+  s = d.s
+  if b.pattern != null
+    p = b.pattern.s
+    for j in range(floor_step(max(y, s.top) - d.y0, p.height) + d.y0, min(y + high, s.bottom), p.height)
+      for i in range(floor_step(max(x, s.left) - d.x0, p.width) + d.x0, min(x + width, s.right), p.width)
+        l = max(i, x)
+        t = max(j, y)
+        if b.pattern.bpp == 1
+          for v in t..min(j + p.height, y + high)
+            for u in l..min(i + p.width, x + width): s.dot(u, v, d.ink if p.points[(v - j) * p.width + u - i] == 0 else d.back)
+          end
+        else: s.copy(p, l - i, t - j, min(i + p.width, x + width) - l, min(j + p.height, y + high) - t, l, t)
+      end
+    end
+    ret
+  end
+  if b.style < 0
+    s.fill(x, y, width, high, brush_color(d, b))
+    ret
+  end
+  if d.solid_back: s.fill(x, y, width, high, d.back)
+  for v in max(y, s.top)..min(y + high, s.bottom)
+    for u in max(x, s.left)..min(x + width, s.right)
+      i = u - d.x0 & 7
+      j = v - d.y0 & 7
+      on = false
+      switch b.style
+        case 0: on = j == 3
+        case 1: on = i == 3
+        case 2: on = i == j
+        case 3: on = i + j == 7
+        case 4: on = i == 3 or j == 3
+        case 5: on = i == j or i + j == 7
+      end
+      if on: s.dot(u, v, b.color)
+    end
+  end
+end
+
+fn floor_step(v, step) i32
+  r = v % step
+  if r < 0: r += step
+  ret v - r
+end
+
+fn _rop_point(d Dc, x, y, c)                     # for lines that change what is there
+  s = d.s
+  if x < s.left or x >= s.right or y < s.top or y >= s.bottom: ret
+  i = y * s.width + x
+  v = s.points[i]
+  switch d.rop
+    case 1: v = 0
+    case 2: v = ~(v | c)
+    case 3: v = v & ~c
+    case 4: v = ~c
+    case 5: v = c & ~v
+    case 6: v = ~v
+    case 7: v = v ^ c
+    case 8: v = ~(v & c)
+    case 9: v = v & c
+    case 10: v = ~(v ^ c)
+    case 11: ret
+    case 12: v = v | ~c
+    case 14: v = c | ~v
+    case 15: v = v | c
+    case 16: v = 0xFFFFFF
+    else: v = c
+  end
+  s.points[i] = v & 0xFFFFFF
+end
+
+fn _thin(d Dc, x1, y1, x2, y2, c, style)         # a line of points; the last one is not drawn, as in Windows
+  dx = abs(x2 - x1)
+  dy = abs(y2 - y1)
+  if d.rop == 13 and style == 0 and (dx == 0 or dy == 0)
+    if dx == 0 and dy == 0: ret
+    if dy == 0: d.s.fill(x1 if x2 > x1 else x2 + 1, y1, dx, 1, c)
+    else: d.s.fill(x1, y1 if y2 > y1 else y2 + 1, 1, dy, c)
+    ret
+  end
+  sx = 1 if x2 > x1 else -1
+  sy = 1 if y2 > y1 else -1
+  e = dx - dy
+  x = x1
+  y = y1
+  n = 0
+  while x != x2 or y != y2
+    on = true
+    switch style
+      case 1: on = n % 24 < 18
+      case 2: on = n % 6 < 3
+      case 3: on = n % 24 < 9 or n % 24 >= 15 and n % 24 < 18
+      case 4: on = n % 24 < 9 or n % 6 < 3 and n % 24 >= 12
+    end
+    if on
+      if d.rop == 13: d.s.dot(x, y, c)
+      else: _rop_point(d, x, y, c)
+    end
+    n += 1
+    k = e * 2
+    if k > -dy
+      e -= dy
+      x += sx
+    end
+    if k < dx
+      e += dx
+      y += sy
+    end
+  end
+end
+
+fn draw_line(d Dc, x1, y1, x2, y2)               # with the pen, places on s
+  p = d.pen
+  if p.empty: ret
+  c = pen_color(d, p)
+  w = max(plen(d, p.wide), 1)
+  if w <= 1 or d.rop != 13: _thin(d, x1, y1, x2, y2, c, p.style & 15)
+  elif x1 == x2 or y1 == y2                      # straight ones stay sharp
+    h = w / 2
+    r = h if p.style & 0xF00 == 0 else 0
+    if y1 == y2: d.s.round(min(x1, x2) - r, y1 - h, abs(x2 - x1) + r * 2, w, r, c)
+    else: d.s.round(x1 - h, min(y1, y2) - r, w, abs(y2 - y1) + r * 2, r, c)
+  else: d.s.stroke(x1 * 16 + 8, y1 * 16 + 8, x2 * 16 + 8, y2 * 16 + 8, w * 16, c)
+end
+
+fn _bounds_of(at i32[], more) i32[]              # x, y, width, height of places in 1/16
+  l = 0x7FFFFFFF
+  t = 0x7FFFFFFF
+  r = -0x7FFFFFFF
+  b = -0x7FFFFFFF
+  for i in len(at) / 2
+    if at[i * 2] == _CUT: continue
+    l = min(l, at[i * 2])
+    r = max(r, at[i * 2])
+    t = min(t, at[i * 2 + 1])
+    b = max(b, at[i * 2 + 1])
+  end
+  ret [(l >> 4) - more, (t >> 4) - more, (r - l >> 4) + 2 + more * 2, (b - t >> 4) + 2 + more * 2]
+end
+
+fn draw_shape(d Dc, at i32[], outline bool)      # a closed one: filled with the brush, its edge with the pen; 1/16 points on s
+  if d.noting
+    for v in at: push(d.path, v)
+    push(d.path, _CUT)
+    push(d.path, _CUT)
+    ret
+  end
+  k = _bounds_of(at, d.pen.wide + 1)
+  begin_drawing(d, k[1], k[3])
+  for i in parts_of(d)
+    part_of(d, i)
+    fill_shape(d, d.brush, at)
+    if outline and not d.pen.empty: edge_shape(d, at, true)
+  end
+  end_drawing(d, k[0], k[1], k[2], k[3])
+end
+
+fn fill_shape(d Dc, b Gdi, at i32[])
+  if b.empty: ret
+  if b.pattern == null and b.style < 0
+    d.s.shape(at, brush_color(d, b))
+    ret
+  end
+  k = _bounds_of(at, 1)                          # through a mask
+  mask = new_picture(k[2], k[3], true)
+  mask.shape([v - (k[0] if i & 1 == 0 else k[1]) * 16 for i, v in at], 0xFFFFFF)
+  room = new_picture(k[2], k[3])
+  room.copy(d.s, k[0], k[1], k[2], k[3], 0, 0)
+  s = d.s
+  l = s.left
+  t = s.top
+  r = s.right
+  u = s.bottom
+  fill_area(d, b, k[0], k[1], k[2], k[3])
+  for y in max(t, k[1])..min(u, k[1] + k[3])
+    for x in max(l, k[0])..min(r, k[0] + k[2])
+      i = (y - k[1]) * k[2] + x - k[0]
+      s.points[y * s.width + x] = mix(room.points[i], s.points[y * s.width + x], mask.points[i] >> 24 & 255)
+    end
+  end
+end
+
+fn edge_shape(d Dc, at i32[], closed bool)
+  c = pen_color(d, d.pen)
+  w = max(plen(d, d.pen.wide) * 16, 18)
+  n = len(at) / 2
+  for i in n - (0 if closed else 1)
+    j = (i + 1) % n
+    if at[i * 2] == _CUT or at[j * 2] == _CUT: continue
+    x1 = at[i * 2]
+    y1 = at[i * 2 + 1]
+    x2 = at[j * 2]
+    y2 = at[j * 2 + 1]
+    if (x1 == x2 or y1 == y2) and w <= 18 or d.rop != 13: _thin(d, x1 >> 4, y1 >> 4, (x2 >> 4) + (0 if y1 == y2 else 0), y2 >> 4, c, d.pen.style & 15)
+    else: d.s.stroke(x1, y1, x2, y2, w, c)
+  end
+end
+
+fn oval(x1, y1, x2, y2) i32[]                    # in 1/16 points
+  ret arc_of(x1, y1, x2, y2, 0.0, 6.283185307179586, false)
+end
+
+fn arc_of(x1, y1, x2, y2, from f64, turn f64, last bool) i32[]        # against the clock from the right, as angles on a screen: y goes down
+  let rx = float(x2 - x1) / 2.0
+  let ry = float(y2 - y1) / 2.0
+  let mx = float(x1 + x2) / 2.0
+  let my = float(y1 + y2) / 2.0
+  n = max(int(sqrt(abs(rx) + abs(ry)) * abs(turn) * 0.7), 6)
+  out = new i32[0]
+  for i in n + (1 if last else 0)
+    a = from + turn * float(i) / float(n)
+    push(out, int(floor(mx + cos(a) * rx + 0.5)))
+    push(out, int(floor(my + sin(a) * ry + 0.5)))
+  end
+  ret out
+end
+
+fn _ring_shape(x1, y1, x2, y2, w) i32[]          # the line of an ellipse as one shape
+  a = oval(x1 - w / 2, y1 - w / 2, x2 + w / 2, y2 + w / 2)
+  b = oval(x1 + (w + 1) / 2, y1 + (w + 1) / 2, x2 - (w + 1) / 2, y2 - (w + 1) / 2)
+  ret a + [a[0], a[1]] + b + [b[0], b[1]]
+end
+
+fn draw_oval(d Dc, x1, y1, x2, y2)               # places on s
+  if d.noting
+    draw_shape(d, oval(x1 * 16, y1 * 16, x2 * 16, y2 * 16), false)
+    ret
+  end
+  w = 0 if d.pen.empty else max(plen(d, d.pen.wide), 1)
+  begin_drawing(d, y1 - w, y2 - y1 + w * 2)
+  h = 8 if w > 0 else 0
+  for i in parts_of(d)
+    part_of(d, i)
+    fill_shape(d, d.brush, oval(x1 * 16 + h, y1 * 16 + h, x2 * 16 - h, y2 * 16 - h))
+    if w > 0: d.s.shape(_ring_shape(x1 * 16 + h, y1 * 16 + h, x2 * 16 - h, y2 * 16 - h, w * 16), pen_color(d, d.pen))
+  end
+  end_drawing(d, x1 - w, y1 - w, x2 - x1 + w * 2, y2 - y1 + w * 2)
+end
+
+fn draw_box(d Dc, x1, y1, x2, y2)                # Rectangle
+  w = 0 if d.pen.empty else max(plen(d, d.pen.wide), 1)
+  begin_drawing(d, y1 - w, y2 - y1 + w * 2)
+  c = pen_color(d, d.pen)
+  for i in parts_of(d)
+    part_of(d, i)
+    if d.rop == 13: fill_area(d, d.brush, x1 + w / 2, y1 + w / 2, x2 - x1 - w / 2, y2 - y1 - w / 2)
+    elif not d.brush.empty
+      for y in y1..y2
+        for x in x1..x2: _rop_point(d, x, y, brush_color(d, d.brush))
+      end
+    end
+    if w == 0: continue
+    if w == 1 or d.rop != 13
+      _thin(d, x1, y1, x2 - 1, y1, c, d.pen.style & 15)
+      _thin(d, x2 - 1, y1, x2 - 1, y2 - 1, c, d.pen.style & 15)
+      _thin(d, x2 - 1, y2 - 1, x1, y2 - 1, c, d.pen.style & 15)
+      _thin(d, x1, y2 - 1, x1, y1, c, d.pen.style & 15)
+    else
+      h = w / 2
+      d.s.fill(x1 - h, y1 - h, x2 - x1 + w - 1, w, c)
+      d.s.fill(x1 - h, y2 - 1 - h, x2 - x1 + w - 1, w, c)
+      d.s.fill(x1 - h, y1 - h, w, y2 - y1 + w - 1, c)
+      d.s.fill(x2 - 1 - h, y1 - h, w, y2 - y1 + w - 1, c)
+    end
+  end
+  end_drawing(d, x1 - w, y1 - w, x2 - x1 + w * 2, y2 - y1 + w * 2)
+end
+
+fn round_shape(x1, y1, x2, y2, rx, ry) i32[]     # in 1/16
+  out = new i32[0]
+  for k in 4
+    l = x2 - rx * 2 if k == 0 or k == 3 else x1
+    t = y2 - ry * 2 if k < 2 else y1
+    for v in arc_of(l, t, l + rx * 2, t + ry * 2, float(k) * 1.5707963267948966, 1.5707963267948966, true): push(out, v)
+  end
+  ret out
+end
+
+fn draw_text(d Dc, x_, y_, t str, area i32[] = null)                  # places on s, by the alignment that is set; returns nothing
+  f = d.font.font
+  wide_ = text_wide(f, t) + d.extra * len(letters(t))
+  x = x_
+  y = y_
+  if d.align & 6 == 6: x -= wide_ / 2
+  elif d.align & 2 != 0: x -= wide_
+  if d.align & 24 == 24: y -= text_ascent(f)
+  elif d.align & 8 != 0: y -= text_high(f)
+  high = text_high(f)
+  begin_drawing(d, y, high)
+  for i in parts_of(d)
+    part_of(d, i)
+    if area != null: d.s.clip_more(area[0], area[1], area[2] - area[0], area[3] - area[1])
+    if d.solid_back: d.s.fill(x, y, wide_, high, d.back)
+    if d.extra == 0: d.s.text(x, y, f, t, d.ink)
+    else
+      at = x
+      for l in letters(t): at = d.s.text(at, y, f, l, d.ink) + d.extra
+    end
+    if d.font.under: d.s.fill(x, y + text_ascent(f) + 2, wide_, max(high / 16, 1), d.ink)
+    if d.font.slanted and false: ret
+  end
+  end_drawing(d, x, y, wide_, high)
+end
+
+# --- pictures ---
+fn rop3(code, p, s, q) i32                       # code: which of the 8 cases of pattern, source, destination give 1
+  out = 0
+  for i in 8
+    if code >> i & 1 == 0: continue
+    a = p if i & 4 != 0 else ~p
+    b = s if i & 2 != 0 else ~s
+    c = q if i & 1 != 0 else ~q
+    out = out | a & b & c
+  end
+  ret out & 0xFFFFFF
+end
+
+fn put_block(d Dc, x, y, width, high, e Dc, sx, sy, sw, sh, code)     # BitBlt and StretchBlt; places on both pictures, e null: no source
+  w = abs(width)
+  h = abs(high)
+  if w == 0 or h == 0: ret
+  x1 = x if width > 0 else x + width + 1
+  y1 = y if high > 0 else y + high + 1
+  begin_drawing(d, y1, h)
+  op = code >> 16 & 255
+  if e != null: load_lines(e.bitmap, sy, sy + abs(sh))
+  plain = op == 0xCC and e != null and width == sw and high == sh and width > 0 and high > 0
+  mono_from = false
+  mono_to = d.bitmap != null
+  if mono_to: mono_to = d.bitmap.bpp == 1 and d.bitmap.bits == 0
+  if e != null and e.bitmap != null: mono_from = e.bitmap.bpp == 1 and e.bitmap.bits == 0
+  if mono_from or mono_to: plain = plain and mono_from and mono_to
+  brush_c = brush_color(d, d.brush)
+  from = null
+  if e != null: from = e.s
+  if from == d.s and plain and (sy < y1 or sy == y1 and sx < x1)     # onto itself: over a copy
+    from = new_picture(w, h)
+    from.copy(d.s, sx, sy, w, h, 0, 0)
+    sx = 0
+    sy = 0
+  end
+  for i in parts_of(d)
+    part_of(d, i)
+    if plain
+      if from == d.s or from.clear != d.s.clear or e.wnd == null: d.s.copy(from, sx, sy, w, h, x1, y1)
+      else: d.s.copy(from, sx, sy, w, h, x1, y1)
+      continue
+    end
+    if op == 0xF0
+      fill_area(d, d.brush, x1, y1, w, h)
+      continue
+    end
+    if op == 0 or op == 255
+      d.s.fill(x1, y1, w, h, 0 if op == 0 else 0xFFFFFF)
+      continue
+    end
+    xs = d.s.points
+    smooth = op == 0xCC and not mono_from and not mono_to and d.stretch == 4 and (sw > w * 3 / 2 or sh > h * 3 / 2) and sw > 0 and sh > 0
+    if smooth                                    # made much smaller: the middle of several points
+      part = new_picture(sw, sh)
+      part.copy(from, sx, sy, sw, sh, 0, 0)
+      d.s.put_sized(part, x1, y1, w, h)
+      continue
+    end
+    for v in max(y1, d.s.top)..min(y1 + h, d.s.bottom)
+      v2 = sy + (v - y1) * sh / h if high > 0 else sy + (h - 1 - v + y1) * sh / h
+      if from != null and (v2 < 0 or v2 >= from.height): continue
+      at = v * d.s.width
+      for u in max(x1, d.s.left)..min(x1 + w, d.s.right)
+        c = 0
+        if from != null
+          u2 = sx + (u - x1) * sw / w if width > 0 else sx + (w - 1 - u + x1) * sw / w
+          if u2 < 0 or u2 >= from.width: continue
+          c = from.points[v2 * from.width + u2]
+          if mono_from and not mono_to: c = d.ink if c & 0xFFFFFF == 0 else d.back
+          elif mono_to and not mono_from: c = 0xFFFFFF if c & 0xFFFFFF == e.back else 0
+        end
+        if op == 0xCC: xs[at + u] = c
+        elif op == 0x88: xs[at + u] = xs[at + u] & c
+        elif op == 0xEE: xs[at + u] = xs[at + u] | c
+        elif op == 0x66: xs[at + u] = (xs[at + u] ^ c) & 0xFFFFFF
+        else: xs[at + u] = rop3(op, brush_c, c, xs[at + u])
+      end
+    end
+  end
+  end_drawing(d, x1, y1, w, h)
+end
+
+fn _blit(c Call, stretched bool) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  k = 2 if stretched else 0
+  e = dc_of(c.a(5))
+  sw = c.i(8) if stretched else c.i(3)
+  sh = c.i(9) if stretched else c.i(4)
+  code = c.i(8 + k)
+  sx = 0
+  sy = 0
+  if e != null
+    sx = px(e, c.i(6))
+    sy = py(e, c.i(7))
+    if e.vex != e.wex: sw = plen(e, sw)
+    if e.vey != e.wey: sh = phigh(e, sh)
+  end
+  put_block(d, px(d, c.i(1)), py(d, c.i(2)), plen(d, c.i(3)), phigh(d, c.i(4)), e, sx, sy, sw, sh, code)
+  ret 1
+end
+
+fn _blend(c Call) i64                            # AlphaBlend(dc, x, y, w, h, from, sx, sy, sw, sh, how)
+  d = dc_of(c.a(0))
+  e = dc_of(c.a(5))
+  if d == null or e == null: ret 0
+  how = c.i(10)
+  whole = how >> 16 & 255
+  own = how >> 24 & 1 == 1
+  x = px(d, c.i(1))
+  y = py(d, c.i(2))
+  w = c.i(3)
+  h = c.i(4)
+  begin_drawing(d, y, h)
+  load_lines(e.bitmap, 0, e.s.height)
+  for i in parts_of(d)
+    part_of(d, i)
+    for v in max(y, d.s.top)..min(y + h, d.s.bottom)
+      v2 = py(e, c.i(7)) + (v - y) * c.i(9) / h
+      if v2 < 0 or v2 >= e.s.height: continue
+      for u in max(x, d.s.left)..min(x + w, d.s.right)
+        u2 = px(e, c.i(6)) + (u - x) * c.i(8) / w
+        if u2 < 0 or u2 >= e.s.width: continue
+        q = e.s.points[v2 * e.s.width + u2]
+        k = v * d.s.width + u
+        a = (q >> 24 & 255) * whole / 255 if own else whole
+        if a == 0: continue
+        if own                                   # its colors are already multiplied
+          t = d.s.points[k]
+          r = min((q >> 16 & 255) * whole / 255 + (t >> 16 & 255) * (255 - a) / 255, 255)
+          g = min((q >> 8 & 255) * whole / 255 + (t >> 8 & 255) * (255 - a) / 255, 255)
+          b = min((q & 255) * whole / 255 + (t & 255) * (255 - a) / 255, 255)
+          d.s.points[k] = max(a, t >> 24 & 255) << 24 | r << 16 | g << 8 | b
+        else: d.s.points[k] = mix(d.s.points[k], q, a)
+      end
+    end
+  end
+  end_drawing(d, x, y, w, h)
+  ret 1
+end
+
+fn _transparent(c Call) i64                      # TransparentBlt(dc, x, y, w, h, from, sx, sy, sw, sh, color)
+  d = dc_of(c.a(0))
+  e = dc_of(c.a(5))
+  if d == null or e == null: ret 0
+  key = swap_color(c.i(10))
+  x = px(d, c.i(1))
+  y = py(d, c.i(2))
+  begin_drawing(d, y, c.i(4))
+  load_lines(e.bitmap, 0, e.s.height)
+  for i in parts_of(d)
+    part_of(d, i)
+    for v in c.i(4)
+      v2 = py(e, c.i(7)) + v * c.i(9) / c.i(4)
+      if v2 < 0 or v2 >= e.s.height: continue
+      for u in c.i(3)
+        u2 = px(e, c.i(6)) + u * c.i(8) / c.i(3)
+        if u2 < 0 or u2 >= e.s.width: continue
+        q = e.s.points[v2 * e.s.width + u2] & 0xFFFFFF
+        if q != key: d.s.dot(x + u, y + v, q)
+      end
+    end
+  end
+  end_drawing(d, x, y, c.i(3), c.i(4))
+  ret 1
+end
+
+fn _gradient(c Call) i64                         # GradientFill(dc, corners, count, mesh, count, how)
+  d = dc_of(c.a(0))
+  if d == null or c.i(5) > 1: ret 0
+  for i in c.i(4)
+    a = c.p(1) + load(c.p(3) + i * 8) * 16
+    b = c.p(1) + load(c.p(3) + i * 8 + 4) * 16
+    c1 = a[9] << 16 | a[11] << 8 | a[13]
+    c2 = b[9] << 16 | b[11] << 8 | b[13]
+    x1 = px(d, load(a))
+    y1 = py(d, load(a + 4))
+    x2 = px(d, load(b))
+    y2 = py(d, load(b + 4))
+    begin_drawing(d, y1, y2 - y1)
+    for k in parts_of(d)
+      part_of(d, k)
+      if c.i(5) == 1: d.s.slope(x1, y1, x2 - x1, y2 - y1, c1, c2)
+      else
+        for x in x1..x2: d.s.fill(x, y1, 1, y2 - y1, mix(c1, c2, (x - x1) * 255 / max(x2 - x1 - 1, 1)))
+      end
+    end
+    end_drawing(d, x1, y1, x2 - x1, y2 - y1)
+  end
+  ret 1
+end
+
+# --- bitmaps of programs ---
+struct Head                                      # BITMAPINFO
+  width i32
+  height i32
+  down bool
+  bpp i32
+  packed i32
+  colors i32[]
+  size i32                                       # of the head with its colors
+end
+
+fn head_of(p ptr, usage = 0) Head
+  size = load(p)
+  h = Head(0, 0, false, 0, 0, null, 0)
+  if size == 12
+    h.width = get16(p + 4)
+    h.height = get16(p + 6)
+    h.bpp = get16(p + 10)
+  else
+    h.width = load(p + 4)
+    h.height = load(p + 8)
+    h.bpp = get16(p + 14)
+    h.packed = load(p + 16)
+  end
+  if h.height < 0
+    h.height = -h.height
+    h.down = true
+  end
+  at = size
+  if h.packed == 3
+    if h.bpp == 16 and load(p + 40) == 0xF800: h.bpp = 17
+    if size == 40: at += 12
+  end
+  if h.bpp <= 8
+    n = 1 << h.bpp
+    if size != 12
+      used = load(p + 32)
+      if used > 0 and used < n: n = used
+    end
+    h.colors = new i32[1 << h.bpp]
+    if usage == 0
+      for i in n: h.colors[i] = load(p + at + i * (3 if size == 12 else 4)) & 0xFFFFFF
+    end
+    at += n * (3 if size == 12 else 4)
+  end
+  h.size = at
+  ret h
+end
+
+fn step_of(width, bpp) i32 = (width * (16 if bpp == 17 else bpp) + 31) / 32 * 4
+
+fn picture_from(h Head, bits ptr) Picture        # a copy
+  s = new_picture(h.width, h.height)
+  step = step_of(h.width, h.bpp)
+  for y in h.height: line_in(bits + (y if h.down else h.height - 1 - y) * step, h.bpp, h.colors, s, y)
+  ret s
+end
+
+fn _dib_section(c Call) i64                      # CreateDIBSection(dc, info, usage, bits out, map, offset)
+  h = head_of(c.p(1), c.i(2))
+  if h.width <= 0 or h.height == 0: ret 0
+  g = new_gdi(c.win, "bitmap")
+  g.bpp = h.bpp
+  g.down = h.down
+  g.colors = h.colors
+  g.step = step_of(h.width, h.bpp)
+  size = i64(g.step) * h.height
+  at = new_memory(c.win.space, size + 8192)
+  g.bits = at + 4096
+  g.same = h.bpp == 32 and h.down
+  if g.same
+    q = pointer(g.bits)
+    store(q + -8, h.width * h.height)
+    store(q + -4, 0)
+    let points i32[] = view(q)
+    g.s = Picture(points, h.width, h.height, 0, 0, h.width, h.height, false)
+  else: g.s = new_picture(h.width, h.height)
+  if c.a(3) != 0: put64(c.p(3), g.bits)
+  ret g.h
+end
+
+fn new_bitmap(p Win, s Picture, bpp = 32) Gdi
+  g = new_gdi(p, "bitmap")
+  g.s = s
+  g.bpp = bpp
+  g.step = step_of(s.width, bpp)
+  ret g
+end
+
+fn _make_bitmap(c Call, w, h, bpp, bits ptr) i64                      # CreateBitmap: lines are even numbers of bytes
+  s = new_picture(max(w, 1), max(h, 1))
+  if bits != null
+    step = (w * bpp + 15) / 16 * 2
+    for y in h: line_in(bits + y * step, bpp, [0, 0xFFFFFF], s, y)
+  end
+  ret new_bitmap(c.win, s, 1 if bpp == 1 else 32).h
+end
+
+fn _dib_bitmap(c Call) i64                       # CreateDIBitmap(dc, head, how, bits, info, usage)
+  h = head_of(c.p(1))
+  s = new_picture(h.width, h.height)
+  if c.i(2) & 4 != 0 and c.a(3) != 0: s = picture_from(head_of(c.p(4)), c.p(3))
+  ret new_bitmap(c.win, s).h
+end
+
+fn _put_dib(c Call, stretched bool) i64          # SetDIBitsToDevice(dc, x, y, w, h, sx, sy, first, lines, bits, info, usage), StretchDIBits(dc, x, y, w, h, sx, sy, sw, sh, bits, info, usage, rop)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  h = head_of(c.p(10), c.i(11))
+  if c.a(9) == 0: ret 0
+  sw = c.i(7) if stretched else c.i(3)
+  sh = c.i(8) if stretched else c.i(4)
+  if not stretched and c.i(8) < h.height: h.height = c.i(8)
+  s = null
+  if h.bpp == 32 and h.down                      # used where it lies, without a copy
+    q = c.p(9)
+    if stretched and sw == c.i(3) and sh == c.i(4) and c.i(12) == 0xCC0020
+      x = px(d, c.i(1))
+      y = py(d, c.i(2))
+      begin_drawing(d, y, sh)
+      for k in parts_of(d)
+        part_of(d, k)
+        l = max(max(x, d.s.left), x - c.i(5))
+        r = min(min(x + sw, d.s.right), x - c.i(5) + h.width)
+        for v in max(max(y, d.s.top), y - c.i(6))..min(min(y + sh, d.s.bottom), y - c.i(6) + h.height)
+          if r > l: copy_points(view_of(d.s) + (v * d.s.width + l) * 4, q + ((v - y + c.i(6)) * h.width + l - x + c.i(5)) * 4, i64(r - l))
+        end
+      end
+      end_drawing(d, x, y, sw, sh)
+      ret h.height
+    end
+  end
+  s = picture_from(h, c.p(9))
+  sy = c.i(6)
+  if not h.down: sy = h.height - sy - abs(sh)    # counted from below
+  e = Dc(0, c.win, s, 0, 0, null, null, null, null, d.pen, d.brush, d.font, null, 0, 0xFFFFFF, true, 0, 0, 0, 13, 3, 1, 0, 0, 1, 1, 0, 0, 1, 1, null, 0, 0, false, 0, 0, 0, 0, null, false, 0)
+  put_block(d, px(d, c.i(1)), py(d, c.i(2)), plen(d, c.i(3)), phigh(d, c.i(4)), e, c.i(5), max(sy, 0), sw, sh, c.i(12) if stretched else 0xCC0020)
+  ret h.height
+end
+
+fn _get_dib(c Call) i64                          # GetDIBits(dc, bitmap, first, lines, bits, info, usage)
+  g = gdi_of(c.a(1))
+  if g == null: ret 0
+  if g.s == null: ret 0
+  p = c.p(5)
+  if get16(p + 14) == 0                          # only the facts
+    store(p + 4, g.s.width)
+    store(p + 8, g.s.height)
+    put16(p + 12, 1)
+    put16(p + 14, 32)
+    store(p + 16, 0)
+    store(p + 20, g.s.width * g.s.height * 4)
+    ret 1
+  end
+  h = head_of(p, 1)
+  store(p + 20, step_of(h.width, h.bpp) * h.height)
+  if c.a(4) == 0: ret h.height
+  if h.bpp <= 8
+    n = 1 << h.bpp
+    for i in n
+      h.colors[i] = [0, 0xFFFFFF][i] if h.bpp == 1 else i * 0x10101 if h.bpp == 8 else i * 0x111111
+      store(p + load(p) + i * 4, h.colors[i])
+    end
+  end
+  load_lines(g, 0, g.s.height)
+  step = step_of(h.width, h.bpp)
+  s = g.s
+  if h.width != s.width
+    s = new_picture(h.width, h.height)
+    s.copy(g.s, 0, 0, g.s.width, g.s.height, 0, 0)
+  end
+  for i in c.i(3)
+    row = c.i(2) + i
+    y = row if h.down else h.height - 1 - row
+    if y < 0 or y >= s.height: continue
+    line_out(c.p(4) + i * step, h.bpp, h.colors, s, y)
+  end
+  ret c.i(3)
+end
+
+fn _set_dib(c Call) i64                          # SetDIBits(dc, bitmap, first, lines, bits, info, usage)
+  g = gdi_of(c.a(1))
+  if g == null: ret 0
+  h = head_of(c.p(5), c.i(6))
+  step = step_of(h.width, h.bpp)
+  s = new_picture(h.width, 1)
+  for i in c.i(3)
+    row = c.i(2) + i
+    y = row if h.down else h.height - 1 - row
+    line_in(c.p(4) + i * step, h.bpp, h.colors, s, 0)
+    g.s.no_clip()
+    g.s.copy(s, 0, 0, h.width, 1, 0, y)
+  end
+  keep_lines(g, 0, g.s.height)
+  ret c.i(3)
+end
+
+fn _bitmap_bits(c Call, put bool) i64            # GetBitmapBits(bitmap, size, to), SetBitmapBits
+  g = gdi_of(c.a(0))
+  if g == null: ret 0
+  step = (g.s.width * g.bpp + 15) / 16 * 2
+  n = min(c.i(1) / step, g.s.height)
+  for y in n
+    if put: line_in(c.p(2) + y * step, g.bpp, [0, 0xFFFFFF], g.s, y)
+    else: line_out(c.p(2) + y * step, g.bpp, [0, 0xFFFFFF], g.s, y)
+  end
+  ret n * step
+end
+
+# --- choosing and asking ---
+fn _select(c Call) i64
+  d = dc_of(c.a(0))
+  g = gdi_of(c.a(1))
+  if d == null or g == null: ret 0
+  let old i64 = 0
+  switch g.kind
+    case "pen":
+      old = d.pen.h
+      d.pen = g
+    case "brush":
+      old = d.brush.h
+      d.brush = g
+    case "font":
+      old = d.font.h
+      d.font = g
+    case "bitmap":
+      if d.wnd != null: ret 0
+      if d.bitmap != null: old = d.bitmap.h
+      d.bitmap = g
+      d.s = g.s
+      d.base = [0, 0, g.s.width, g.s.height]
+      renew_clip(d)
+    case "region":
+      d.region = g.rects
+      renew_clip(d)
+      ret 2
+  end
+  ret old
+end
+
+fn _object_facts(c Call) i64                     # GetObject(h, size, to)
+  g = gdi_of(c.a(0))
+  if g == null: ret 0
+  b = c.p(2)
+  switch g.kind
+    case "bitmap":
+      if c.a(2) == 0: ret 32
+      full = c.i(1) >= 104 and g.bits != 0
+      clear_bytes(b, 104 if full else 32)
+      store(b + 4, g.s.width)
+      store(b + 8, g.s.height)
+      bpp = 16 if g.bpp == 17 else g.bpp
+      store(b + 12, g.step if g.bits != 0 else (g.s.width * bpp + 15) / 16 * 2)
+      put16(b + 16, 1)
+      put16(b + 18, bpp)
+      put64(b + 24, g.bits)
+      if not full: ret 32
+      store(b + 32, 40)
+      store(b + 36, g.s.width)
+      store(b + 40, -g.s.height if g.down else g.s.height)
+      put16(b + 44, 1)
+      put16(b + 46, bpp)
+      store(b + 52, g.step * g.s.height)
+      ret 104
+    case "font":
+      n = 92 if c.wide else 60
+      if c.a(2) == 0: ret n
+      put_font(b, g, c.wide)
+      ret n
+    case "pen":
+      if c.a(2) == 0: ret 16
+      store(b, 5 if g.empty else g.style & 15)
+      store(b + 4, g.wide)
+      store(b + 8, 0)
+      store(b + 12, swap_color(g.color))
+      ret 16
+    case "brush":
+      if c.a(2) == 0: ret 16
+      store(b, 1 if g.empty else 0 if g.style < 0 else 2)
+      store(b + 4, swap_color(g.color))
+      put64(b + 8, max(g.style, 0))
+      ret 16
+  end
+  ret 0
+end
+
+fn stock(i) Gdi = _stock[i]
+
+fn put_font(b ptr, g Gdi, wide_ bool)            # LOGFONT
+  clear_bytes(b, 92 if wide_ else 60)
+  store(b, g.high)
+  store(b + 16, g.heavy)
+  b[20] = 1 if g.slanted else 0
+  b[21] = 1 if g.under else 0
+  b[23] = 1
+  b[27] = 0x31 if g.font == MONO else 0x22
+  if wide_: put_wide(b + 28, g.face, 32)
+  else: put_text(b + 28, g.face, 32)
+end
+
+fn _is_mono(face str) bool
+  l = lower(face)
+  for w in ["consol", "courier", "mono", "fixed", "terminal", "code"]
+    if find(l, w) >= 0: ret true
+  end
+  ret false
+end
+
+fn new_font(p Win, high, heavy, slanted bool, under bool, pitch, face str) Gdi
+  g = new_gdi(p, "font")
+  g.high = high
+  g.heavy = heavy if heavy > 0 else 400
+  g.slanted = slanted
+  g.under = under
+  g.face = face if face != "" else "Segoe UI"
+  size = -high if high < 0 else high * 4 / 5 if high > 0 else 13
+  g.font = font_sized(min(max(size, 6), 200), g.heavy >= 600, pitch & 3 == 1 or _is_mono(face))
+  ret g
+end
+
+fn font_from(p Win, b ptr, wide_ bool) Gdi       # LOGFONT
+  ret new_font(p, load(b), load(b + 16), b[20] != 0, b[21] != 0, int(b[27]), from_wide(b + 28) if wide_ else text_at(b + 28))
+end
+
+fn _metrics(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  b = c.p(1)
+  f = d.font.font
+  high = text_high(f)
+  up = text_ascent(f)
+  em = up * 13 / 16
+  clear_bytes(b, 60 if c.wide else 56)
+  for i, v in [high, up, high - up, max(high - em, 0), 0, text_wide(f, "x"), text_wide(f, "W"), d.font.heavy, 0, 96, 96]: store(b + i * 4, v)
+  q = b + 44
+  mono = text_wide(f, "i") == text_wide(f, "W")
+  if c.wide
+    put16(q, 32)
+    put16(q + 2, 0xFFFD)
+    put16(q + 4, '?')
+    put16(q + 6, 32)
+    q[8] = 1 if d.font.slanted else 0
+    q[11] = 0x36 if mono else 0x27
+    q[12] = 1
+  else
+    q[0] = 32
+    q[1] = 255
+    q[2] = '?'
+    q[3] = 32
+    q[4] = 1 if d.font.slanted else 0
+    q[7] = 0x36 if mono else 0x27
+    q[8] = 1
+  end
+  ret 1
+end
+
+fn counted(c Call, at, n) str                    # the text at argument `at`, as long as argument `n` says; -1: up to its zero
+  k = c.i(n)
+  if c.a(at) == 0: ret ""
+  if k < 0: ret c.t(at)
+  ret from_wide_part(c.p(at), k) if c.wide else str_from(c.p(at), k)
+end
+
+fn _extent(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  t = counted(c, 1, 2)
+  store(c.p(3), text_wide(d.font.font, t) + d.extra * len(letters(t)))
+  store(c.p(3) + 4, text_high(d.font.font))
+  ret 1
+end
+
+fn _extents(c Call) i64                          # GetTextExtentExPoint(dc, text, count, most, fit, sizes, size)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  t = counted(c, 1, 2)
+  n = 0
+  at = 0
+  fit = 0
+  for l in letters(t)
+    at += len(l)
+    w = text_wide(d.font.font, t[:at])
+    steps = (2 if len(l) > 3 else 1) if c.wide else len(l)
+    for k in steps
+      if c.a(5) != 0 and (c.a(4) == 0 or w <= c.i(3)): store(c.p(5) + n * 4, w)
+      n += 1
+    end
+    if w <= c.i(3): fit = n
+  end
+  if c.a(4) != 0: store(c.p(4), fit)
+  if c.a(6) != 0
+    store(c.p(6), text_wide(d.font.font, t))
+    store(c.p(6) + 4, text_high(d.font.font))
+  end
+  ret 1
+end
+
+fn _char_widths(c Call, abc bool) i64            # GetCharWidth32(dc, first, last, to)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  for i in c.i(1)..c.i(2) + 1
+    w = text_wide(d.font.font, letter_text(i))
+    k = i - c.i(1)
+    if abc
+      store(c.p(3) + k * 12, 0)
+      store(c.p(3) + k * 12 + 4, w)
+      store(c.p(3) + k * 12 + 8, 0)
+    else: store(c.p(3) + k * 4, w)
+  end
+  ret 1
+end
+
+fn _text_out(c Call) i64                         # TextOut(dc, x, y, text, count)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  t = counted(c, 3, 4)
+  if d.align & 1 != 0
+    draw_text(d, px(d, d.x), py(d, d.y), t)
+    d.x += text_wide(d.font.font, t)
+  else: draw_text(d, px(d, c.i(1)), py(d, c.i(2)), t)
+  ret 1
+end
+
+fn _ext_text_out(c Call) i64                     # ExtTextOut(dc, x, y, how, rect, text, count, steps)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  let area i32[] = null
+  if c.a(4) != 0
+    r = c.p(4)
+    area = [px(d, load(r)), py(d, load(r + 4)), px(d, load(r + 8)), py(d, load(r + 12))]
+    if c.i(3) & 2 != 0
+      begin_drawing(d, area[1], area[3] - area[1])
+      for i in parts_of(d)
+        part_of(d, i)
+        d.s.fill(area[0], area[1], area[2] - area[0], area[3] - area[1], d.back)
+      end
+      end_drawing(d, area[0], area[1], area[2] - area[0], area[3] - area[1])
+    end
+    if c.i(3) & 4 == 0: area = null
+  end
+  if c.a(5) == 0 or c.i(6) == 0 or c.i(3) & 16 != 0: ret 1
+  before = d.solid_back
+  if c.i(3) & 2 != 0: d.solid_back = false
+  t = counted(c, 5, 6)
+  if c.a(7) != 0 and c.wide                      # every letter has its place
+    x = c.i(1)
+    n = 0
+    for l in letters(t)
+      draw_text(d, px(d, x), py(d, c.i(2)), l, area)
+      for k in 2 if len(l) > 3 else 1
+        x += load(c.p(7) + n * 4)
+        n += 1
+      end
+    end
+  else: draw_text(d, px(d, c.i(1)), py(d, c.i(2)), t, area)
+  d.solid_back = before
+  ret 1
+end
+
+fn draw_in(d Dc, t_ str, r i32[], how, area bool = true) i32           # DrawText; r: places as the program counts them; returns the height, 0x400 only measures into r
+  t = t_
+  f = d.font.font
+  high = text_high(f)
+  mark = -1
+  if how & 0x800 == 0 and find(t, "&") >= 0      # & marks the letter to press
+    b = new_text()
+    i = 0
+    while i < len(t)
+      if t[i] == '&' and i + 1 < len(t)
+        if t[i + 1] != '&': mark = b.size
+        i += 1
+      end
+      if i < len(t): b.add_byte(t[i])
+      i += 1
+    end
+    t = b.text_str()
+  end
+  if how & 0x40 != 0: t = replace(t, "\t", "        ")
+  parts = new str[0]
+  width = r[2] - r[0]
+  if how & 0x20 != 0: push(parts, replace(replace(t, "\r", " "), "\n", " "))
+  else
+    for line in split(replace(t, "\r", ""), "\n")
+      if how & 0x10 == 0
+        push(parts, line)
+        continue
+      end
+      rest = line
+      while true
+        n = text_fits(f, rest, max(width, 8))
+        if n < len(rest)
+          k = n
+          while k > 0 and rest[k] != ' ': k -= 1
+          if k > 0: n = k
+          else
+            while n < len(rest) and rest[n] != ' ': n += 1
+          end
+        end
+        push(parts, rest[:n])
+        if n >= len(rest): break
+        while n < len(rest) and rest[n] == ' ': n += 1
+        rest = rest[n:]
+      end
+    end
+  end
+  all_ = high * len(parts)
+  if how & 0x400 != 0
+    most = 0
+    for l in parts: most = max(most, text_wide(f, l))
+    if how & 2 != 0 and how & 0x20 != 0: r[0] = r[2] - most
+    elif how & 1 != 0 and how & 0x10 == 0 and false: r[0] += (width - most) / 2
+    r[2] = r[0] + most
+    r[3] = r[1] + all_
+    ret all_
+  end
+  y = r[1]
+  if how & 0x20 != 0
+    if how & 4 != 0: y = r[1] + (r[3] - r[1] - all_) / 2
+    elif how & 8 != 0: y = r[3] - all_
+  end
+  before = d.align
+  d.align = 0
+  box = [px(d, r[0]), py(d, r[1]), px(d, r[2]), py(d, r[3])] if area and how & 0x100 == 0 else null
+  for l in parts
+    s = l
+    if how & 0x4C000 != 0: s = text_cut(f, l, width)
+    w = text_wide(f, s)
+    x = r[0] + ((width - w) / 2 if how & 1 != 0 else width - w if how & 2 != 0 else 0)
+    draw_text(d, px(d, x), py(d, y), s, box)
+    if mark >= 0 and mark < len(s) and how & 0x100000 == 0
+      a = text_wide(f, s[:mark])
+      letter_from(s, mark)
+      b = text_wide(f, s[:mark + letter_long()])
+      begin_drawing(d, py(d, y), high)
+      for i in parts_of(d)
+        part_of(d, i)
+        d.s.fill(px(d, x) + a, py(d, y) + text_ascent(f) + 1, b - a, 1, d.ink)
+      end
+      end_drawing(d, px(d, x), py(d, y), w, high)
+    end
+    y += high
+  end
+  d.align = before
+  ret all_
+end
+
+fn _draw_text(c Call, how, at) i64               # DrawText(dc, text, count, rect, how), DrawTextEx has them one further
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  p = c.p(at)
+  r = [load(p), load(p + 4), load(p + 8), load(p + 12)]
+  h = draw_in(d, counted(c, 1, 2), r, how)
+  if how & 0x400 != 0
+    for i in 4: store(p + i * 4, r[i])
+  end
+  ret h
+end
+
+fn _line_to(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  x1 = px(d, d.x)
+  y1 = py(d, d.y)
+  x2 = px(d, c.i(1))
+  y2 = py(d, c.i(2))
+  d.x = c.i(1)
+  d.y = c.i(2)
+  if d.noting
+    if len(d.path) < 2 or d.path[len(d.path) - 1] == _CUT
+      push(d.path, x1 * 16)
+      push(d.path, y1 * 16)
+    end
+    push(d.path, x2 * 16)
+    push(d.path, y2 * 16)
+    ret 1
+  end
+  lines_on(d, [x1, y1, x2, y2])
+  ret 1
+end
+
+fn lines_on(d Dc, at i32[])                      # one after another, places on s
+  w = d.pen.wide + 1
+  k = _bounds_of([v * 16 for v in at], w)
+  begin_drawing(d, k[1], k[3])
+  for i in parts_of(d)
+    part_of(d, i)
+    for j in range(0, len(at) - 2, 2): draw_line(d, at[j], at[j + 1], at[j + 2], at[j + 3])
+  end
+  end_drawing(d, k[0], k[1], k[2], k[3])
+end
+
+fn _places(d Dc, p ptr, n) i32[]
+  out = new i32[0]
+  for i in n
+    push(out, px(d, load(p + i * 8)))
+    push(out, py(d, load(p + i * 8 + 4)))
+  end
+  ret out
+end
+
+fn _bezier(at i32[]) i32[]                       # through every third place
+  out = [at[0], at[1]]
+  for k in range(0, len(at) - 6, 6)
+    n = 16
+    for i in 1..n + 1
+      t = float(i) / float(n)
+      u = 1.0 - t
+      a = u * u * u
+      b = 3.0 * u * u * t
+      c = 3.0 * u * t * t
+      e = t * t * t
+      push(out, int(a * float(at[k]) + b * float(at[k + 2]) + c * float(at[k + 4]) + e * float(at[k + 6]) + 0.5))
+      push(out, int(a * float(at[k + 1]) + b * float(at[k + 3]) + c * float(at[k + 5]) + e * float(at[k + 7]) + 0.5))
+    end
+  end
+  ret out
+end
+
+fn _polygons(c Call) i64                         # PolyPolygon(dc, places, counts, count)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  at = 0
+  all_ = new i32[0]
+  first = new i32[0]
+  for i in c.i(3)
+    n = load(c.p(2) + i * 4)
+    q = [v * 16 + 8 for v in _places(d, c.p(1) + at * 8, n)]
+    at += n
+    for v in q: push(all_, v)
+    push(all_, q[0])
+    push(all_, q[1])
+    if i == 0: first = [q[0], q[1]]
+    else
+      push(all_, first[0])
+      push(all_, first[1])
+    end
+  end
+  draw_shape(d, all_, false)
+  at = 0
+  for i in c.i(3)
+    n = load(c.p(2) + i * 4)
+    q = _places(d, c.p(1) + at * 8, n)
+    lines_on(d, q + [q[0], q[1]])
+    at += n
+  end
+  ret 1
+end
+
+fn _arc(c Call, kind) i64                        # Arc, Pie, Chord (dc, x1, y1, x2, y2, from x, y, to x, y): against the clock
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  x1 = px(d, c.i(1))
+  y1 = py(d, c.i(2))
+  x2 = px(d, c.i(3))
+  y2 = py(d, c.i(4))
+  let mx = float(x1 + x2) / 2.0
+  let my = float(y1 + y2) / 2.0
+  let rx = max(float(abs(x2 - x1)) / 2.0, 0.5)
+  let ry = max(float(abs(y2 - y1)) / 2.0, 0.5)
+  a = atan2((float(py(d, c.i(6))) - my) / ry, (float(px(d, c.i(5))) - mx) / rx)
+  b = atan2((float(py(d, c.i(8))) - my) / ry, (float(px(d, c.i(7))) - mx) / rx)
+  turn = b - a
+  if turn >= 0.0: turn -= 6.283185307179586
+  at = arc_of(x1 * 16 + 8, y1 * 16 + 8, x2 * 16 - 8, y2 * 16 - 8, a, turn, true)
+  if kind == 1: at = [int(mx * 16.0), int(my * 16.0)] + at
+  if kind == 0
+    k = _bounds_of(at, d.pen.wide + 1)
+    begin_drawing(d, k[1], k[3])
+    for i in parts_of(d)
+      part_of(d, i)
+      if not d.pen.empty: edge_shape(d, at, false)
+    end
+    end_drawing(d, k[0], k[1], k[2], k[3])
+  else: draw_shape(d, at, true)
+  ret 1
+end
+
+fn _flood(c Call) i64                            # FloodFill(dc, x, y, border), ExtFloodFill(dc, x, y, color, how)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  x = px(d, c.i(1))
+  y = py(d, c.i(2))
+  color = swap_color(c.i(3))
+  same = c.name == "ExtFloodFill" and c.i(4) == 1
+  begin_drawing(d, 0, d.s.height)
+  for k in parts_of(d)
+    part_of(d, k)
+    s = d.s
+    if x < s.left or y < s.top or x >= s.right or y >= s.bottom: continue
+    to = brush_color(d, d.brush)
+    seen = new bool[s.width * s.height]
+    todo = [x, y]
+    while len(todo) > 0
+      v = pop(todo)
+      u = pop(todo)
+      if u < s.left or v < s.top or u >= s.right or v >= s.bottom: continue
+      i = v * s.width + u
+      if seen[i]: continue
+      if (s.points[i] & 0xFFFFFF == color) != same: continue
+      l = u
+      while l > s.left and not seen[v * s.width + l - 1] and (s.points[v * s.width + l - 1] & 0xFFFFFF == color) == same: l -= 1
+      while l < s.right and not seen[v * s.width + l] and (s.points[v * s.width + l] & 0xFFFFFF == color) == same
+        i = v * s.width + l
+        seen[i] = true
+        s.points[i] = to
+        push(todo, l)
+        push(todo, v - 1)
+        push(todo, l)
+        push(todo, v + 1)
+        l += 1
+      end
+    end
+  end
+  end_drawing(d, 0, 0, d.s.width, d.s.height)
+  ret 1
+end
+
+fn _pixel(c Call, put bool) i64
+  d = dc_of(c.a(0))
+  if d == null: ret -1
+  x = px(d, c.i(1))
+  y = py(d, c.i(2))
+  if x < 0 or y < 0 or x >= d.s.width or y >= d.s.height: ret 0xFFFFFFFF
+  if put
+    color = swap_color(c.i(3))
+    if d.bitmap != null: load_lines(d.bitmap, y, y + 1)
+    for i in parts_of(d)
+      part_of(d, i)
+      d.s.dot(x, y, color)
+    end
+    end_drawing(d, x, y, 1, 1)
+    ret c.a(3) & 0xFFFFFF
+  end
+  load_lines(d.bitmap, y, y + 1)
+  ret swap_color(d.s.points[y * d.s.width + x] & 0xFFFFFF)
+end
+
+# --- regions ---
+fn new_region(p Win, rects i32[]) Gdi
+  g = new_gdi(p, "region")
+  g.rects = rects
+  ret g
+end
+
+fn _shape_region(p Win, at i32[]) i64            # places in points; row by row
+  k = _bounds_of([v * 16 for v in at], 0)
+  if k[2] <= 0 or k[3] <= 0 or k[2] > 8000: ret new_region(p, new i32[0]).h
+  mask = new_picture(k[2], k[3], true)
+  mask.shape([(v - (k[0] if i & 1 == 0 else k[1])) * 16 for i, v in at], 0xFFFFFF)
+  out = new i32[0]
+  for y in k[3]
+    x = 0
+    while x < k[2]
+      while x < k[2] and mask.points[y * k[2] + x] >> 24 & 255 < 128: x += 1
+      from = x
+      while x < k[2] and mask.points[y * k[2] + x] >> 24 & 255 >= 128: x += 1
+      if x > from
+        for v in [k[0] + from, k[1] + y, k[0] + x, k[1] + y + 1]: push(out, v)
+      end
+    end
+  end
+  ret new_region(p, out).h
+end
+
+fn _combine(c Call) i64                          # CombineRgn(to, a, b, how): and, or, xor, a without b, copy
+  g = gdi_of(c.a(0))
+  a = gdi_of(c.a(1))
+  b = gdi_of(c.a(2))
+  if g == null or a == null: ret 0
+  switch c.i(3)
+    case 1: g.rects = rects_and(a.rects, b.rects)
+    case 2: g.rects = a.rects + rects_minus(b.rects, a.rects)
+    case 3: g.rects = rects_minus(a.rects, b.rects) + rects_minus(b.rects, a.rects)
+    case 4: g.rects = rects_minus(a.rects, b.rects)
+    else: g.rects = a.rects
+  end
+  ret region_kind(g.rects)
+end
+
+fn region_kind(r i32[]) i64 = 1 if len(r) == 0 else 2 if len(r) == 4 else 3
+
+fn _whole_clip(d Dc) i32[]                       # as the program counts it, before the first limit
+  ret d.region if d.region != null else [-32000, -32000, 32000, 32000]
+end
+
+fn _clip_box(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  r = rects_box(d.rects)
+  store(c.p(1), r[0] - d.x0 - d.vx + d.wx)
+  store(c.p(1) + 4, r[1] - d.y0 - d.vy + d.wy)
+  store(c.p(1) + 8, r[2] - d.x0 - d.vx + d.wx)
+  store(c.p(1) + 12, r[3] - d.y0 - d.vy + d.wy)
+  ret region_kind(d.rects)
+end
+
+fn _limit(c Call, out bool) i64                  # IntersectClipRect, ExcludeClipRect
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  r = [px(d, c.i(1)) - d.x0, py(d, c.i(2)) - d.y0, px(d, c.i(3)) - d.x0, py(d, c.i(4)) - d.y0]
+  d.region = rects_without(_whole_clip(d), r[0], r[1], r[2], r[3]) if out else rects_and(_whole_clip(d), r)
+  renew_clip(d)
+  ret region_kind(d.rects)
+end
+
+fn _clip_region(c Call, how) i64                 # SelectClipRgn, ExtSelectClipRgn
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  g = gdi_of(c.a(1))
+  if g == null: d.region = null
+  else
+    switch how
+      case 1: d.region = rects_and(_whole_clip(d), g.rects)
+      case 2: d.region = _whole_clip(d) + rects_minus(g.rects, _whole_clip(d))
+      case 4: d.region = rects_minus(_whole_clip(d), g.rects)
+      else: d.region = g.rects
+    end
+  end
+  renew_clip(d)
+  ret region_kind(d.rects)
+end
+
+fn _paint_region(c Call, b Gdi) i64
+  d = dc_of(c.a(0))
+  g = gdi_of(c.a(1))
+  if d == null or g == null or b == null: ret 0
+  for i in range(0, len(g.rects), 4)
+    x = px(d, g.rects[i])
+    y = py(d, g.rects[i + 1])
+    fill_box(d, b, x, y, g.rects[i + 2] - g.rects[i], g.rects[i + 3] - g.rects[i + 1])
+  end
+  ret 1
+end
+
+fn fill_box(d Dc, b Gdi, x, y, width, high)      # places on s
+  if width <= 0 or high <= 0: ret
+  begin_drawing(d, y, high)
+  for i in parts_of(d)
+    part_of(d, i)
+    fill_area(d, b, x, y, width, high)
+  end
+  end_drawing(d, x, y, width, high)
+end
+
+fn _fill_rect(c Call) i64                        # FillRect(dc, rect, brush): a small number is a color of the system, one more
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  r = c.p(1)
+  x = px(d, load(r))
+  y = py(d, load(r + 4))
+  fill_box(d, brush_at(c.a(2)), x, y, px(d, load(r + 8)) - x, py(d, load(r + 12)) - y)
+  ret 1
+end
+
+fn brush_at(h i64) Gdi
+  if h > 0 and h <= 32: ret system_brush(int(h) - 1)
+  g = gdi_of(h)
+  ret g if g != null else _stock[5]
+end
+
+global _system_brushes Gdi[]
+
+fn system_brush(i) Gdi
+  if i < 0 or i >= len(_system_brushes): ret _stock[0]
+  _system_brushes[i].color = system_color(i)
+  ret _system_brushes[i]
+end
+
+fn system_color(i) i32                           # as 0xRRGGBB
+  switch i
+    case 5, 24: ret look.field if i == 5 else look.card                # inside of windows; hints
+    case 8, 7, 9, 18, 23: ret look.text
+    case 13: ret look.accent
+    case 14: ret 0xFFFFFF
+    case 17: ret look.faint
+    case 26: ret 0x0066CC
+    case 15, 4, 30, 0, 22: ret look.back
+    case 16, 21, 6, 10, 11: ret look.line
+    case 20, 1: ret look.card
+    case 2, 27: ret look.title
+    case 3, 28, 19: ret look.back
+  end
+  ret look.back
+end
+
+# --- the rest ---
+fn _device_caps(c Call) i64
+  d = dc_of(c.a(0))
+  switch c.i(1)
+    case 2: ret 1
+    case 4: ret 508
+    case 6: ret 286
+    case 8, 118: ret desk_width
+    case 10, 117: ret desk_height
+    case 12: ret 32
+    case 14: ret 1
+    case 24: ret -1
+    case 38: ret 0x7E99
+    case 88, 90: ret 96
+    case 110: ret desk_width
+    case 111: ret desk_height
+    case 116: ret 60
+    case 26: ret 100
+    case 28, 30, 32, 34: ret 0xFF
+  end
+  ret 0
+end
+
+fn _save_dc(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  k = Dc(d.h, d.owner, d.s, d.x0, d.y0, d.wnd, d.base, d.region, d.rects, d.pen, d.brush, d.font, d.bitmap, d.ink, d.back, d.solid_back, d.align, d.x, d.y, d.rop, d.stretch, d.mode,
+         d.wx, d.wy, d.wex, d.wey, d.vx, d.vy, d.vex, d.vey, null, d.pen_color, d.brush_color, false, 0, 0, 0, 0, null, false, d.extra)
+  push(d.saved, k)
+  ret len(d.saved)
+end
+
+fn _restore_dc(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  n = c.i(1)
+  if n < 0: n = len(d.saved) + n + 1
+  if n < 1 or n > len(d.saved): ret 0
+  k = d.saved[n - 1]
+  d.saved = d.saved[:n - 1]
+  d.region = k.region
+  d.pen = k.pen
+  d.brush = k.brush
+  d.font = k.font
+  if d.wnd == null and k.bitmap != d.bitmap
+    d.bitmap = k.bitmap
+    d.s = k.s
+    d.base = k.base
+  end
+  d.ink = k.ink
+  d.back = k.back
+  d.solid_back = k.solid_back
+  d.align = k.align
+  d.x = k.x
+  d.y = k.y
+  d.rop = k.rop
+  d.stretch = k.stretch
+  d.mode = k.mode
+  d.wx = k.wx
+  d.wy = k.wy
+  d.wex = k.wex
+  d.wey = k.wey
+  d.vx = k.vx
+  d.vy = k.vy
+  d.vex = k.vex
+  d.vey = k.vey
+  d.extra = k.extra
+  d.pen_color = k.pen_color
+  d.brush_color = k.brush_color
+  renew_clip(d)
+  ret 1
+end
+
+fn _set_mode(c Call) i64                         # SetMapMode
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  old = d.mode
+  d.mode = c.i(1)
+  k = [1, 1]
+  switch d.mode
+    case 2: k = [254, 96]                        # tenths of a millimetre
+    case 3: k = [2540, 96]
+    case 4: k = [100, 96]
+    case 5: k = [1000, 96]
+    case 6: k = [1440, 96]
+    case 7, 8: ret old
+  end
+  d.wex = k[0]
+  d.wey = k[0]
+  d.vex = k[1]
+  d.vey = k[1] if d.mode == 1 else -k[1]
+  ret old
+end
+
+fn _set_pair(c Call, what) i64                   # 0 window origin, 1 window extent, 2 view origin, 3 view extent; +4: move the origin
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  x = c.i(1)
+  y = c.i(2)
+  a = 0
+  b = 0
+  switch what
+    case 0, 4:
+      a = d.wx
+      b = d.wy
+      d.wx = x if what == 0 else d.wx + x
+      d.wy = y if what == 0 else d.wy + y
+    case 2, 6:
+      a = d.vx
+      b = d.vy
+      d.vx = x if what == 2 else d.vx + x
+      d.vy = y if what == 2 else d.vy + y
+    case 1:
+      a = d.wex
+      b = d.wey
+      if d.mode >= 7 and x != 0 and y != 0
+        d.wex = x
+        d.wey = y
+      end
+    case 3:
+      a = d.vex
+      b = d.vey
+      if d.mode >= 7 and x != 0 and y != 0
+        d.vex = x
+        d.vey = y
+        if d.mode == 7                           # the same scale both ways
+          if abs(i64(d.vex) * d.wey) > abs(i64(d.vey) * d.wex): d.vex = int(i64(abs(d.vey)) * abs(d.wex) / max(abs(d.wey), 1)) * (1 if d.vex > 0 else -1)
+          else: d.vey = int(i64(abs(d.vex)) * abs(d.wey) / max(abs(d.wex), 1)) * (1 if d.vey > 0 else -1)
+        end
+      end
+  end
+  if c.a(3) != 0
+    store(c.p(3), a)
+    store(c.p(3) + 4, b)
+  end
+  ret 1
+end
+
+fn _get_pair(c Call, x, y) i64
+  store(c.p(1), x)
+  store(c.p(1) + 4, y)
+  ret 1
+end
+
+fn _swap_places(c Call, to_device bool) i64      # LPtoDP, DPtoLP
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  for i in c.i(2)
+    q = c.p(1) + i * 8
+    if to_device
+      store(q, px(d, load(q)) - d.x0)
+      store(q + 4, py(d, load(q + 4)) - d.y0)
+    else
+      store(q, (load(q) - d.vx) * d.wex / d.vex + d.wx)
+      store(q + 4, (load(q + 4) - d.vy) * d.wey / d.vey + d.wy)
+    end
+  end
+  ret 1
+end
+
+fn _memory_dc(c Call) i64
+  s = new_picture(1, 1)
+  d = new_dc(c.win, s, 0, 0, [0, 0, 1, 1], null)
+  d.bitmap = _stock[20]
+  d.s = _stock[20].s
+  ret d.h
+end
+
+fn _path_begin(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  d.path = new i32[0]
+  d.noting = true
+  ret 1
+end
+
+fn _path_end(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  d.noting = false
+  ret 1
+end
+
+fn _path_cut(c Call) i64                         # CloseFigure
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  if d.path == null: ret 0
+  n = len(d.path) - 2
+  while n > 0 and d.path[max(n - 2, 0)] != _CUT: n -= 2
+  if n >= 0 and len(d.path) >= 2
+    x = d.path[n]
+    y = d.path[n + 1]
+    push(d.path, x)
+    push(d.path, y)
+    push(d.path, _CUT)
+    push(d.path, _CUT)
+  end
+  ret 1
+end
+
+fn _path_draw(c Call, fill_ bool, edge bool) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  if d.path == null: ret 0
+  piece = new i32[0]
+  pieces = new i32[][0]
+  for i in range(0, len(d.path), 2)
+    if d.path[i] == _CUT
+      if len(piece) > 2: push(pieces, piece)
+      piece = new i32[0]
+    else
+      push(piece, d.path[i])
+      push(piece, d.path[i + 1])
+    end
+  end
+  if len(piece) > 2: push(pieces, piece)
+  d.path = null
+  if len(pieces) == 0: ret 1
+  if fill_
+    all_ = new i32[0]
+    for k, q in pieces
+      for v in q: push(all_, v)
+      push(all_, q[0])
+      push(all_, q[1])
+      if k > 0
+        push(all_, pieces[0][0])
+        push(all_, pieces[0][1])
+      end
+    end
+    draw_shape(d, all_, false)
+  end
+  if edge
+    for q in pieces: lines_on(d, [v >> 4 for v in q])
+  end
+  ret 1
+end
+
+fn _put_dc_value(c Call, k) i64                  # colors and modes: gives the old value
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  old = 0
+  v = c.i(1)
+  switch k
+    case 0:
+      old = swap_color(d.ink)
+      d.ink = swap_color(v)
+    case 1:
+      old = swap_color(d.back)
+      d.back = swap_color(v)
+    case 2:
+      old = 2 if d.solid_back else 1
+      d.solid_back = v == 2
+    case 3:
+      old = d.rop
+      d.rop = v
+    case 4:
+      old = d.align
+      d.align = v
+    case 5:
+      old = d.stretch
+      d.stretch = v
+    case 6:
+      old = swap_color(d.pen_color)
+      d.pen_color = swap_color(v)
+    case 7:
+      old = swap_color(d.brush_color)
+      d.brush_color = swap_color(v)
+    case 8:
+      old = d.extra
+      d.extra = v
+  end
+  ret i64(old) & 0xFFFFFFFF
+end
+
+fn _get_dc_value(c Call, k) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  ret i64([swap_color(d.ink), swap_color(d.back), 2 if d.solid_back else 1, d.rop, d.align, d.stretch, swap_color(d.pen_color), swap_color(d.brush_color), d.extra][k]) & 0xFFFFFFFF
+end
+
+fn _new_pen(c Call, style, wide_, color) i64
+  g = new_gdi(c.win, "pen")
+  g.color = swap_color(color & 0xFFFFFF)
+  g.style = style
+  g.empty = style & 15 == 5
+  g.wide = max(wide_, 1)
+  ret g.h
+end
+
+fn new_brush(p Win, color) Gdi
+  g = new_gdi(p, "brush")
+  g.color = color
+  g.style = -1
+  ret g
+end
+
+fn _brush_from(c Call) i64                       # CreateBrushIndirect
+  b = c.p(0)
+  g = new_brush(c.win, swap_color(load(b + 4) & 0xFFFFFF))
+  g.empty = load(b) == 1
+  if load(b) == 2: g.style = load(b + 8)
+  elif load(b) == 3
+    g.pattern = gdi_of(get64(b + 8))
+  end
+  ret g.h
+end
+
+fn _hatch(c Call) i64
+  g = new_brush(c.win, swap_color(c.i(1)))
+  g.style = c.i(0)
+  ret g.h
+end
+
+fn _pattern(c Call) i64
+  g = new_brush(c.win, 0)
+  from = gdi_of(c.a(0))
+  if from == null: ret 0
+  load_lines(from, 0, from.s.height)
+  g.pattern = new_gdi(null, "bitmap")
+  _gdi[int(g.pattern.h - 0x1000000) >> 2] = null
+  g.pattern.s = new_picture(from.s.width, from.s.height)
+  g.pattern.s.copy(from.s, 0, 0, from.s.width, from.s.height, 0, 0)
+  g.pattern.bpp = from.bpp if from.bits == 0 else 32
+  ret g.h
+end
+
+fn _delete(c Call) i64
+  g = gdi_of(c.a(0))
+  if g == null: ret 0
+  drop_gdi(g)
+  ret 1
+end
+
+fn _object_kind(c Call) i64
+  if dc_of(c.a(0)) != null: ret 3 if dc_of(c.a(0)).wnd != null else 10
+  g = gdi_of(c.a(0))
+  if g == null: ret 0
+  ret {"pen": 1, "brush": 2, "font": 6, "bitmap": 7, "region": 8}.get(g.kind, 0)
+end
+
+fn _current_object(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  switch c.i(1)
+    case 1: ret d.pen.h
+    case 2: ret d.brush.h
+    case 6: ret d.font.h
+    case 7: ret d.bitmap.h if d.bitmap != null else i64(0)
+  end
+  ret 0
+end
+
+fn _font_families(c Call, at, extended bool) i64 # EnumFontFamiliesEx(dc, font, function, parameter, 0)
+  room = give_memory(c.win, 1200, true)
+  metrics = room + 700
+  let r i64 = 1
+  for i, name in ["Segoe UI", "Arial", "Tahoma", "Times New Roman", "Consolas", "Courier New"]
+    g = new_font(null, -13, 400, false, false, 1 if i > 3 else 0, name)
+    _gdi[int(g.h - 0x1000000) >> 2] = null
+    put_font(pointer(room), g, c.wide)
+    q = pointer(room) + (92 if c.wide else 60)
+    if c.wide: put_wide(q, name, 64)
+    else: put_text(q, name, 64)
+    store(pointer(metrics), 16)
+    r = call_user(c.a(at), room, metrics, 4, c.a(at + 1))
+    if int(r) == 0: break
+  end
+  take_memory(c.win, room)
+  ret r
+end
+
+fn _set_place(c Call) i64                        # MoveToEx
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  if c.a(3) != 0
+    store(c.p(3), d.x)
+    store(c.p(3) + 4, d.y)
+  end
+  d.x = c.i(1)
+  d.y = c.i(2)
+  if d.noting and len(d.path) > 0 and d.path[len(d.path) - 1] != _CUT
+    push(d.path, _CUT)
+    push(d.path, _CUT)
+  end
+  ret 1
+end
+
+fn _box(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  x1 = px(d, c.i(1))
+  y1 = py(d, c.i(2))
+  x2 = px(d, c.i(3))
+  y2 = py(d, c.i(4))
+  a = min(x1, x2)
+  b = min(y1, y2)
+  e = max(x1, x2)
+  f = max(y1, y2)
+  if d.noting: draw_shape(d, [a * 16, b * 16, e * 16, b * 16, e * 16, f * 16, a * 16, f * 16, a * 16, b * 16], false)
+  elif c.name == "Ellipse": draw_oval(d, a, b, e, f)
+  else: draw_box(d, a, b, e, f)
+  ret 1
+end
+
+fn _round_box(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  h = 0 if d.pen.empty else 8
+  x1 = px(d, c.i(1)) * 16 + h
+  y1 = py(d, c.i(2)) * 16 + h
+  x2 = px(d, c.i(3)) * 16 - h
+  y2 = py(d, c.i(4)) * 16 - h
+  draw_shape(d, round_shape(x1, y1, x2, y2, min(plen(d, c.i(5)) * 8, (x2 - x1) / 2), min(phigh(d, c.i(6)) * 8, (y2 - y1) / 2)), true)
+  ret 1
+end
+
+fn _polygon(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  at = _places(d, c.p(1), c.i(2))
+  h = 0 if d.pen.empty else 8
+  draw_shape(d, [v * 16 + h for v in at], true)
+  ret 1
+end
+
+fn _polyline(c Call, to_ bool, curve bool) i64
+  d = dc_of(c.a(0))
+  if d == null or c.i(2) < 1: ret 0
+  at = _places(d, c.p(1), c.i(2))
+  if to_
+    at = [px(d, d.x), py(d, d.y)] + at
+    q = c.p(1) + (c.i(2) - 1) * 8
+    d.x = load(q)
+    d.y = load(q + 4)
+  end
+  if curve: at = [v + 8 >> 4 for v in _bezier([v * 16 for v in at])]
+  if d.noting
+    for v in at: push(d.path, v * 16)
+  else: lines_on(d, at)
+  ret 1
+end
+
+fn _polylines(c Call) i64                        # PolyPolyline(dc, places, counts, count)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  at = 0
+  for i in c.i(3)
+    n = load(c.p(2) + i * 4)
+    lines_on(d, _places(d, c.p(1) + at * 8, n))
+    at += n
+  end
+  ret 1
+end
+
+fn _paint_dib(c Call) i64 = _put_dib(c, true)
+
+fn _pattern_blit(c Call) i64                     # PatBlt(dc, x, y, w, h, rop)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  put_block(d, px(d, c.i(1)), py(d, c.i(2)), plen(d, c.i(3)), phigh(d, c.i(4)), null, 0, 0, 1, 1, c.i(5))
+  ret 1
+end
+
+fn _dib_colors(c Call, put bool) i64             # SetDIBColorTable(dc, first, count, colors)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  if d.bitmap == null: ret 0
+  if d.bitmap.colors == null: ret 0
+  for i in c.i(2)
+    if c.i(1) + i >= len(d.bitmap.colors): break
+    if put: d.bitmap.colors[c.i(1) + i] = load(c.p(3) + i * 4) & 0xFFFFFF
+    else: store(c.p(3) + i * 4, d.bitmap.colors[c.i(1) + i])
+  end
+  ret c.i(2)
+end
+
+fn _region_box(c Call) i64
+  g = gdi_of(c.a(0))
+  if g == null: ret 0
+  r = rects_box(g.rects)
+  for i in 4: store(c.p(1) + i * 4, r[i])
+  ret region_kind(g.rects)
+end
+
+fn _set_region(c Call) i64
+  g = gdi_of(c.a(0))
+  if g == null: ret 0
+  g.rects = [c.i(1), c.i(2), c.i(3), c.i(4)]
+  ret 1
+end
+
+fn _move_region(c Call) i64
+  g = gdi_of(c.a(0))
+  if g == null: ret 0
+  g.rects = moved_rects(g.rects, c.i(1), c.i(2))
+  ret region_kind(g.rects)
+end
+
+fn _in_region(c Call) i64
+  g = gdi_of(c.a(0))
+  if g == null: ret 0
+  ret yes(len(rects_and(g.rects, [c.i(1), c.i(2), c.i(1) + 1, c.i(2) + 1])) > 0)
+end
+
+fn _read_clip(c Call) i64                        # GetClipRgn
+  d = dc_of(c.a(0))
+  g = gdi_of(c.a(1))
+  if d == null or g == null: ret -1
+  if d.region == null: ret 0
+  g.rects = d.region
+  ret 1
+end
+
+fn _is_seen(c Call, one bool) i64                # PtVisible, RectVisible
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  r = [px(d, c.i(1)), py(d, c.i(2)), px(d, c.i(1)) + 1, py(d, c.i(2)) + 1] if one else [px(d, load(c.p(1))), py(d, load(c.p(1) + 4)), px(d, load(c.p(1) + 8)), py(d, load(c.p(1) + 12))]
+  ret yes(len(rects_and(d.rects, r)) > 0)
+end
+
+fn _drop_dc(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  drop_dc(d)
+  ret 1
+end
+
+fn start_wingdi()
+  _gdi = new Gdi[0]
+  _dcs = new Dc[0]
+  _stock = new Gdi[0]
+  for i in 21
+    g = new_gdi(null, "brush")
+    g.style = -1
+    switch i
+      case 0: g.color = 0xFFFFFF
+      case 1: g.color = 0xC0C0C0
+      case 2: g.color = 0x808080
+      case 3: g.color = 0x404040
+      case 4: g.color = 0
+      case 5: g.empty = true
+      case 6, 7, 8, 19:
+        g.kind = "pen"
+        g.style = 0
+        g.color = 0xFFFFFF if i == 6 else 0
+        g.empty = i == 8
+      case 10, 11, 12, 13, 14, 16, 17:
+        g.kind = "font"
+        g.face = "Consolas" if i == 10 or i == 11 or i == 16 else "Segoe UI"
+        g.high = -13
+        g.font = MONO if i == 10 or i == 11 or i == 16 else NORMAL
+      case 20:
+        g.kind = "bitmap"
+        g.s = new_picture(1, 1)
+        g.bpp = 1
+    end
+    push(_stock, g)
+  end
+  _system_brushes = new Gdi[0]
+  for i in 31
+    g = new_gdi(null, "brush")
+    g.style = -1
+    push(_system_brushes, g)
+  end
+
+  api("GetStockObject", c => _stock[c.i(0)].h if c.i(0) >= 0 and c.i(0) < 20 else i64(0))
+  api("SelectObject", _select)
+  api("DeleteObject", _delete)
+  both("GetObject", _object_facts)
+  api("GetObjectType", _object_kind)
+  api("GetCurrentObject", _current_object)
+  api("UnrealizeObject", c => i64(1))
+  apis_of("CreateCompatibleDC", _memory_dc)
+  both("CreateDC", _memory_dc)
+  both("CreateIC", _memory_dc)
+  api("DeleteDC", _drop_dc)
+  api("SaveDC", _save_dc)
+  api("RestoreDC", _restore_dc)
+  api("GetDeviceCaps", _device_caps)
+  api("GdiFlush", c => i64(1))
+  api("GdiSetBatchLimit", c => i64(1))
+  same_result("SetICMMode SetLayout GetLayout SelectPalette CreatePalette CreateHalftonePalette SetGraphicsMode_ AddFontMemResourceEx_ SetTextCharacterExtra_ GetFontLanguageInfo ChoosePixelFormat SetPixelFormat DescribePixelFormat StartDocA StartDocW", 0)
+  same_result("RealizePalette SetBrushOrgEx SetWorldTransform ModifyWorldTransform GetWorldTransform SetGraphicsMode SetArcDirection SetMiterLimit SetPolyFillMode GetPolyFillMode GetGraphicsMode AddFontResourceA AddFontResourceW AddFontResourceExA AddFontResourceExW AddFontMemResourceEx RemoveFontResourceA RemoveFontResourceW RemoveFontResourceExW RemoveFontMemResourceEx EndDoc StartPage EndPage GdiAlphaBlend_ SwapBuffers DeleteEnhMetaFile", 1)
+
+  # pens, brushes, fonts
+  api("CreatePen", c => _new_pen(c, c.i(0), c.i(1), c.i(2)))
+  api("CreatePenIndirect", c => _new_pen(c, load(c.p(0)), load(c.p(0) + 4), load(c.p(0) + 12)))
+  api("ExtCreatePen", c => _new_pen(c, c.i(0), c.i(1), load(c.p(2) + 4)))
+  api("CreateSolidBrush", c => new_brush(c.win, swap_color(c.i(0) & 0xFFFFFF)).h)
+  api("CreateBrushIndirect", _brush_from)
+  api("CreateHatchBrush", _hatch)
+  api("CreatePatternBrush", _pattern)
+  api("GetSysColorBrush", c => system_brush(c.i(0)).h)
+  api("GetSysColor", c => i64(swap_color(system_color(c.i(0)))))
+  both("CreateFont", c => new_font(c.win, c.i(0), c.i(4), c.i(5) & 255 != 0, c.i(6) & 255 != 0, c.i(12), c.t(13) if c.a(13) != 0 else "").h)
+  both("CreateFontIndirect", c => font_from(c.win, c.p(0), c.wide).h)
+  both("GetTextMetrics", _metrics)
+  both("GetTextFace", c => i64(c.out(2, dc_of(c.a(0)).font.face, c.i(1))) + 1)
+  both("EnumFontFamiliesEx", c => _font_families(c, 2, true))
+  both("EnumFontFamilies", c => _font_families(c, 2, false))
+  both("EnumFonts", c => _font_families(c, 2, false))
+  api("GetTextCharset", c => i64(1))
+  api("GetTextCharsetInfo", c => i64(1))
+  api("GetKerningPairsW", c => i64(0))
+  both("GetOutlineTextMetrics", c => i64(0))
+  both("GetGlyphOutline", c => i64(-1))
+  both("GetGlyphIndices", c => _glyphs(c))
+  api("GetFontData", c => i64(-1))
+  api("TranslateCharsetInfo", c => i64(0))
+
+  # colors and modes
+  for i, name in ["TextColor", "BkColor", "BkMode", "ROP2", "TextAlign", "StretchBltMode", "DCPenColor", "DCBrushColor", "TextCharacterExtra"]
+    apis.set("Set" + name, Api("Set" + name, c => _put_dc_value(c, int(c.value)), false, i))
+    apis.set("Get" + name, Api("Get" + name, c => _get_dc_value(c, int(c.value)), false, i))
+  end
+  api("SetMapMode", _set_mode)
+  api("GetMapMode", c => i64(dc_of(c.a(0)).mode))
+  api("SetWindowOrgEx", c => _set_pair(c, 0))
+  api("SetWindowExtEx", c => _set_pair(c, 1))
+  api("SetViewportOrgEx", c => _set_pair(c, 2))
+  api("SetViewportExtEx", c => _set_pair(c, 3))
+  api("OffsetWindowOrgEx", c => _set_pair(c, 4))
+  api("OffsetViewportOrgEx", c => _set_pair(c, 6))
+  api("GetWindowOrgEx", c => _get_pair(c, dc_of(c.a(0)).wx, dc_of(c.a(0)).wy))
+  api("GetViewportOrgEx", c => _get_pair(c, dc_of(c.a(0)).vx, dc_of(c.a(0)).vy))
+  api("GetWindowExtEx", c => _get_pair(c, dc_of(c.a(0)).wex, dc_of(c.a(0)).wey))
+  api("GetViewportExtEx", c => _get_pair(c, dc_of(c.a(0)).vex, dc_of(c.a(0)).vey))
+  api("GetCurrentPositionEx", c => _get_pair(c, dc_of(c.a(0)).x, dc_of(c.a(0)).y))
+  api("GetBrushOrgEx", c => _get_pair(c, 0, 0))
+  api("GetDCOrgEx", c => _get_pair(c, dc_of(c.a(0)).x0, dc_of(c.a(0)).y0))
+  api("LPtoDP", c => _swap_places(c, true))
+  api("DPtoLP", c => _swap_places(c, false))
+
+  # lines and shapes
+  api("MoveToEx", _set_place)
+  api("LineTo", _line_to)
+  api("Rectangle", _box)
+  api("Ellipse", _box)
+  api("RoundRect", _round_box)
+  api("Polygon", _polygon)
+  api("PolyPolygon", _polygons)
+  api("Polyline", c => _polyline(c, false, false))
+  api("PolylineTo", c => _polyline(c, true, false))
+  api("PolyBezier", c => _polyline(c, false, true))
+  api("PolyBezierTo", c => _polyline(c, true, true))
+  api("PolyPolyline", _polylines)
+  api("Arc", c => _arc(c, 0))
+  api("Pie", c => _arc(c, 1))
+  api("Chord", c => _arc(c, 2))
+  apis_of("ExtFloodFill FloodFill", _flood)
+  api("SetPixel", c => _pixel(c, true))
+  api("SetPixelV", c => _pixel(c, true))
+  api("GetPixel", c => _pixel(c, false))
+  api("BeginPath", _path_begin)
+  api("EndPath", _path_end)
+  api("AbortPath", _path_end)
+  api("CloseFigure", _path_cut)
+  api("FillPath", c => _path_draw(c, true, false))
+  api("StrokePath", c => _path_draw(c, false, true))
+  api("StrokeAndFillPath", c => _path_draw(c, true, true))
+
+  # text
+  both("TextOut", _text_out)
+  both("ExtTextOut", _ext_text_out)
+  both("GetTextExtentPoint32", _extent)
+  both("GetTextExtentPoint", _extent)
+  both("GetTextExtentExPoint", _extents)
+  both("GetCharWidth32", c => _char_widths(c, false))
+  both("GetCharWidth", c => _char_widths(c, false))
+  both("GetCharABCWidths", c => _char_widths(c, true))
+  both("DrawText", c => _draw_text(c, c.i(4), 3))
+  both("DrawTextEx", c => _draw_text(c, c.i(4), 3))
+
+  # pictures
+  api("BitBlt", c => _blit(c, false))
+  api("StretchBlt", c => _blit(c, true))
+  api("PatBlt", _pattern_blit)
+  apis_of("AlphaBlend GdiAlphaBlend", _blend)
+  apis_of("TransparentBlt GdiTransparentBlt", _transparent)
+  apis_of("GradientFill GdiGradientFill", _gradient)
+  api("CreateDIBSection", _dib_section)
+  api("CreateCompatibleBitmap", c => _compatible(c))
+  api("CreateBitmap", c => _make_bitmap(c, c.i(0), c.i(1), c.i(2) * c.i(3), c.p(4)))
+  api("CreateDiscardableBitmap", c => new_bitmap(c.win, new_picture(c.i(1), c.i(2))).h)
+  api("CreateBitmapIndirect", c => _make_bitmap(c, load(c.p(0) + 4), load(c.p(0) + 8), get16(c.p(0) + 18), pointer(get64(c.p(0) + 24))))
+  api("CreateDIBitmap", _dib_bitmap)
+  api("SetDIBitsToDevice", c => _put_dib(c, false))
+  api("StretchDIBits", c => _put_dib(c, true))
+  api("GetDIBits", _get_dib)
+  api("SetDIBits", _set_dib)
+  api("GetBitmapBits", c => _bitmap_bits(c, false))
+  api("SetBitmapBits", c => _bitmap_bits(c, true))
+  api("SetDIBColorTable", c => _dib_colors(c, true))
+  api("GetDIBColorTable", c => _dib_colors(c, false))
+  api("GetNearestColor", c => c.a(1))
+
+  # regions
+  api("CreateRectRgn", c => new_region(c.win, [c.i(0), c.i(1), c.i(2), c.i(3)] if c.i(2) > c.i(0) and c.i(3) > c.i(1) else new i32[0]).h)
+  api("CreateRectRgnIndirect", c => new_region(c.win, [load(c.p(0)), load(c.p(0) + 4), load(c.p(0) + 8), load(c.p(0) + 12)]).h)
+  api("CreateEllipticRgn", c => _shape_region(c.win, [v + 8 >> 4 for v in oval(c.i(0) * 16, c.i(1) * 16, c.i(2) * 16, c.i(3) * 16)]))
+  api("CreateRoundRectRgn", c => _shape_region(c.win, [v + 8 >> 4 for v in round_shape(c.i(0) * 16, c.i(1) * 16, c.i(2) * 16, c.i(3) * 16, c.i(4) * 8, c.i(5) * 8)]))
+  api("CreatePolygonRgn", c => _shape_region(c.win, [load(c.p(0) + i * 4) for i in c.i(1) * 2]))
+  api("CombineRgn", _combine)
+  api("SetRectRgn", _set_region)
+  api("OffsetRgn", _move_region)
+  api("GetRgnBox", _region_box)
+  api("PtInRegion", _in_region)
+  api("EqualRgn", c => yes(c.a(0) == c.a(1)))
+  api("SelectClipRgn", c => _clip_region(c, 5))
+  api("ExtSelectClipRgn", c => _clip_region(c, c.i(2)))
+  api("GetClipRgn", _read_clip)
+  api("GetClipBox", _clip_box)
+  api("IntersectClipRect", c => _limit(c, false))
+  api("ExcludeClipRect", c => _limit(c, true))
+  api("PtVisible", c => _is_seen(c, true))
+  api("RectVisible", c => _is_seen(c, false))
+  api("FillRgn", c => _paint_region(c, gdi_of(c.a(2))))
+  api("PaintRgn", c => _paint_region(c, dc_of(c.a(0)).brush))
+  api("FillRect", _fill_rect)
+end
+
+fn _compatible(c Call) i64
+  d = dc_of(c.a(0))
+  one = false
+  if d != null and d.wnd == null and d.bitmap != null: one = d.bitmap.bpp == 1 and d.bitmap.bits == 0
+  if c.i(1) < 0 or c.i(2) < 0 or c.i(1) > 20000 or c.i(2) > 20000: ret 0
+  ret new_bitmap(c.win, new_picture(c.i(1), c.i(2)), 1 if one else 32).h
+end
+
+fn _glyphs(c Call) i64                           # GetGlyphIndices: the number of the letter itself
+  for i in c.i(2): put16(c.p(3) + i * 2, get16(c.p(1) + i * 2) if c.wide else int(c.p(1)[i]))
+  ret c.i(2)
+end

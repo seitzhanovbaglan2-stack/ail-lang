@@ -1,0 +1,620 @@
+# Pictures in memory and drawing into them. Colors are 0xRRGGBB; a picture with `clear` = true keeps in its top 8 bits how solid each point is.
+#   s = new_picture(300, 200)        s.clip(x, y, width, height)  s.no_clip()
+#   s.fill(x, y, w, h, color)        s.tint(x, y, w, h, color, 0..255)       s.round(x, y, w, h, radius, color, solid)
+#   s.ring(x, y, w, h, radius, color, thick)   s.disc(x, y, diameter, color)   s.stroke(x1, y1, x2, y2, thick, color)
+#   s.shape([x1, y1, x2, y2, ...], color)       a filled polygon with smooth edges, in 1/16 points
+#   s.copy(from, sx, sy, w, h, x, y)  s.put(icon, x, y)  s.put_sized(icon, x, y, w, h)
+#   s.text(x, y, FONT, "text", color)  s.text_in(x, y, w, h, FONT, s, color, align)      text_wide(FONT, s)  text_high(FONT)
+#   mix(a, b, 0..255)
+use "cpu"
+
+struct Picture
+  points i32[]
+  width i32
+  height i32
+  left i32                                       # what may be drawn on
+  top i32
+  right i32
+  bottom i32
+  clear bool
+end
+
+const NORMAL = 0
+const BOLD = 1
+const SMALL = 2
+const LARGE = 3
+const TITLE = 4
+const HUGE = 5
+const CLOCK = 6
+const MONO = 7
+const MEDIUM = 8
+const MEDIUM_BOLD = 9
+
+global _font str
+global _letters i32[][]                          # per size: where the entry of a letter is
+global _heights i32[]
+global _ascents i32[]
+global _made i32[][]                             # fonts of other sizes: em, what it is made of, both sizes in 1/16
+global _glyphs ptr[]                             # their letters
+
+fn new_picture(width, height, clear = false) Picture
+  w = max(width, 1)
+  h = max(height, 1)
+  ret Picture(new i32[w * h], w, h, 0, 0, w, h, clear)
+end
+
+fn clip(s Picture, x, y, width, height)
+  s.left = max(x, 0)
+  s.top = max(y, 0)
+  s.right = min(x + width, s.width)
+  s.bottom = min(y + height, s.height)
+end
+
+fn clip_more(s Picture, x, y, width, height)
+  s.left = max(x, s.left)
+  s.top = max(y, s.top)
+  s.right = min(x + width, s.right)
+  s.bottom = min(y + height, s.bottom)
+end
+
+fn no_clip(s Picture): s.clip(0, 0, s.width, s.height)
+
+fn mix(a, b, part) i32                           # a, and `part` of 255 of b
+  p = part + (part >> 7)
+  rb = (a & 0xFF00FF) + (((b & 0xFF00FF) - (a & 0xFF00FF)) * p >> 8) & 0xFF00FF
+  g = (a & 0xFF00) + (((b & 0xFF00) - (a & 0xFF00)) * p >> 8) & 0xFF00
+  ret rb | g
+end
+
+fn _put_point(s Picture, at, color, solid)       # solid 1..255
+  xs = s.points
+  if s.clear
+    old = xs[at]
+    under = old >> 24 & 255
+    if under == 0: xs[at] = solid << 24 | color & 0xFFFFFF
+    else
+      all = solid + under * (255 - solid) / 255
+      xs[at] = all << 24 | mix(old & 0xFFFFFF, color & 0xFFFFFF, solid * 255 / all)
+    end
+  elif solid >= 255: xs[at] = color
+  else: xs[at] = mix(xs[at], color, solid)
+end
+
+fn dot(s Picture, x, y, color, solid = 255)
+  if x >= s.left and x < s.right and y >= s.top and y < s.bottom and solid > 0: _put_point(s, y * s.width + x, color, solid)
+end
+
+fn fill(s Picture, x, y, width, height, color)
+  left = max(x, s.left)
+  right = min(x + width, s.right)
+  if left >= right: ret
+  c = color | -16777216 if s.clear else color
+  let p ptr = s.points
+  for row in max(y, s.top)..min(y + height, s.bottom)
+    fill_points(p + (row * s.width + left) * 4, c, i64(right - left))
+  end
+end
+
+fn tint(s Picture, x, y, width, height, color, solid)
+  if solid >= 255
+    s.fill(x, y, width, height, color)
+    ret
+  end
+  if solid <= 0: ret
+  left = max(x, s.left)
+  right = min(x + width, s.right)
+  xs = s.points
+  for row in max(y, s.top)..min(y + height, s.bottom)
+    at = row * s.width
+    if s.clear
+      for i in at + left..at + right: _put_point(s, i, color, solid)
+    else
+      for i in at + left..at + right: xs[i] = mix(xs[i], color, solid)
+    end
+  end
+end
+
+# How much of a point lies inside a circle, 0..255: `far` and `r` in 1/16 points.
+fn _covered(dx, dy, r) i32
+  d = int(sqrt(float(dx * dx + dy * dy)) * 1.0)
+  ret min(max((r - d) * 16 + 128, 0), 255)
+end
+
+fn round(s Picture, x, y, width, height, radius, color, solid = 255)
+  r = min(radius, min(width, height) / 2)
+  if r <= 0
+    s.tint(x, y, width, height, color, solid)
+    ret
+  end
+  s.tint(x, y + r, width, height - 2 * r, color, solid)
+  s.tint(x + r, y, width - 2 * r, r, color, solid)
+  s.tint(x + r, y + height - r, width - 2 * r, r, color, solid)
+  for j in r
+    for i in r
+      c = _covered((r - i) * 16 - 8, (r - j) * 16 - 8, r * 16) * solid / 255
+      if c == 0: continue
+      s.dot(x + i, y + j, color, c)
+      s.dot(x + width - 1 - i, y + j, color, c)
+      s.dot(x + i, y + height - 1 - j, color, c)
+      s.dot(x + width - 1 - i, y + height - 1 - j, color, c)
+    end
+  end
+end
+
+fn ring(s Picture, x, y, width, height, radius, color, thick = 1, solid = 255)
+  r = min(radius, min(width, height) / 2)
+  s.tint(x + r, y, width - 2 * r, thick, color, solid)
+  s.tint(x + r, y + height - thick, width - 2 * r, thick, color, solid)
+  s.tint(x, y + r, thick, height - 2 * r, color, solid)
+  s.tint(x + width - thick, y + r, thick, height - 2 * r, color, solid)
+  for j in r
+    for i in r
+      dx = (r - i) * 16 - 8
+      dy = (r - j) * 16 - 8
+      c = (_covered(dx, dy, r * 16) - _covered(dx, dy, (r - thick) * 16)) * solid / 255
+      if c <= 0: continue
+      s.dot(x + i, y + j, color, c)
+      s.dot(x + width - 1 - i, y + j, color, c)
+      s.dot(x + i, y + height - 1 - j, color, c)
+      s.dot(x + width - 1 - i, y + height - 1 - j, color, c)
+    end
+  end
+end
+
+fn disc(s Picture, x, y, diameter, color, solid = 255)
+  for j in max(y, s.top)..min(y + diameter, s.bottom)
+    for i in max(x, s.left)..min(x + diameter, s.right)
+      c = _covered((i - x) * 16 + 8 - diameter * 8, (j - y) * 16 + 8 - diameter * 8, diameter * 8) * solid / 255
+      if c > 0: _put_point(s, j * s.width + i, color, c)
+    end
+  end
+end
+
+fn stroke(s Picture, x1, y1, x2, y2, thick, color, solid = 255)      # a line with round ends; places in 1/16 points
+  let dx = float(x2 - x1)
+  let dy = float(y2 - y1)
+  long2 = dx * dx + dy * dy
+  half = thick / 2
+  for j in max(min(y1, y2) - half >> 4, s.top)..min((max(y1, y2) + half >> 4) + 1, s.bottom)
+    for i in max(min(x1, x2) - half >> 4, s.left)..min((max(x1, x2) + half >> 4) + 1, s.right)
+      px = float(i * 16 + 8 - x1)
+      py = float(j * 16 + 8 - y1)
+      t = 0.0
+      if long2 > 0: t = min(max((px * dx + py * dy) / long2, 0.0), 1.0)
+      c = _covered(int(px - t * dx), int(py - t * dy), half) * solid / 255
+      if c > 0: _put_point(s, j * s.width + i, color, c)
+    end
+  end
+end
+
+fn shape(s Picture, at i32[], color, solid = 255)                    # 4 lines in every row, 16 steps across
+  n = len(at) / 2
+  low = 1000000
+  high = -1000000
+  for i in n
+    low = min(low, at[i * 2 + 1])
+    high = max(high, at[i * 2 + 1])
+  end
+  let cover i32[] = new i32[s.width + 2]
+  let cross i32[] = new i32[n + 1]
+  for row in max(low >> 4, s.top)..min((high >> 4) + 1, s.bottom)
+    for i in len(cover): cover[i] = 0
+    any_ = false
+    for part in 4
+      y = row * 16 + part * 4 + 2
+      k = 0
+      for i in n
+        j = (i + 1) % n
+        y1 = at[i * 2 + 1]
+        y2 = at[j * 2 + 1]
+        if (y1 <= y) != (y2 <= y)
+          v = at[i * 2] + int(i64(at[j * 2] - at[i * 2]) * (y - y1) / (y2 - y1))
+          m = k
+          while m > 0
+            if cross[m - 1] <= v: break
+            cross[m] = cross[m - 1]
+            m -= 1
+          end
+          cross[m] = v
+          k += 1
+        end
+      end
+      m = 0
+      while m + 1 < k
+        a = min(max(cross[m], s.left * 16), s.right * 16)
+        b = min(max(cross[m + 1], s.left * 16), s.right * 16)
+        if b > a
+          any_ = true
+          i = a >> 4
+          last = b >> 4
+          if i == last: cover[i] += (b - a) * 4
+          else
+            cover[i] += (16 - (a & 15)) * 4
+            for q in i + 1..last: cover[q] += 64
+            cover[last] += (b & 15) * 4
+          end
+        end
+        m += 2
+      end
+    end
+    if any_
+      for i in s.left..s.right
+        if cover[i] > 0: _put_point(s, row * s.width + i, color, min(cover[i], 255) * solid / 255)
+      end
+    end
+  end
+end
+
+fn slope(s Picture, x, y, width, height, top_, bottom_)              # from one color to another
+  for j in height: s.fill(x, y + j, width, 1, mix(top_, bottom_, j * 255 / max(height - 1, 1)))
+end
+
+# --- pictures onto pictures ---
+fn copy(s Picture, from Picture, sx, sy, width, height, x, y)
+  left = max(max(x, s.left), x - sx)
+  top = max(max(y, s.top), y - sy)
+  right = min(min(x + width, s.right), x - sx + from.width)
+  bottom = min(min(y + height, s.bottom), y - sy + from.height)
+  if left >= right: ret
+  let p ptr = s.points
+  let q ptr = from.points
+  for row in top..bottom
+    copy_points(p + (row * s.width + left) * 4, q + ((row - y + sy) * from.width + left - x + sx) * 4, i64(right - left))
+  end
+end
+
+fn put(s Picture, icon Picture, x, y, solid = 255)
+  xs = icon.points
+  for j in max(y, s.top)..min(y + icon.height, s.bottom)
+    from = (j - y) * icon.width - x
+    at = j * s.width
+    for i in max(x, s.left)..min(x + icon.width, s.right)
+      v = xs[from + i]
+      a = v >> 24 & 255
+      if a == 0: continue
+      if solid < 255: a = a * solid / 255
+      if a > 0: _put_point(s, at + i, v & 0xFFFFFF, a)
+    end
+  end
+end
+
+fn put_sized(s Picture, icon Picture, x, y, width, height)
+  if icon.width == width and icon.height == height and icon.clear
+    s.put(icon, x, y)
+    ret
+  end
+  xs = icon.points
+  for j in max(y, s.top)..min(y + height, s.bottom)
+    y1 = (j - y) * icon.height / height
+    y2 = max((j - y + 1) * icon.height / height, y1 + 1)
+    for i in max(x, s.left)..min(x + width, s.right)
+      x1 = (i - x) * icon.width / width
+      x2 = max((i - x + 1) * icon.width / width, x1 + 1)
+      a = 0
+      r = 0
+      g = 0
+      b = 0
+      n = 0
+      for v in y1..y2
+        for u in x1..x2
+          c = xs[v * icon.width + u]
+          k = c >> 24 & 255 if icon.clear else 255
+          a += k
+          r += (c >> 16 & 255) * k
+          g += (c >> 8 & 255) * k
+          b += (c & 255) * k
+          n += 1
+        end
+      end
+      if a >= n: _put_point(s, j * s.width + i, (r / a) << 16 | (g / a) << 8 | b / a, a / n)
+    end
+  end
+end
+
+fn sized(icon Picture, width, height) Picture
+  p = new_picture(width, height, true)
+  p.put_sized(icon, 0, 0, width, height)
+  ret p
+end
+
+# Everything becomes soft, as behind frosted glass.
+fn soften(s Picture, radius)
+  xs = s.points
+  out = new i32[max(s.width, s.height)]
+  for turn in 4
+    across = turn & 1 == 0
+    lines = s.height if across else s.width
+    long_ = s.width if across else s.height
+    step = 1 if across else s.width
+    for l in lines
+      from = l * s.width if across else l
+      r = 0
+      g = 0
+      b = 0
+      for k in -radius..radius + 1
+        c = xs[from + min(max(k, 0), long_ - 1) * step]
+        r += c >> 16 & 255
+        g += c >> 8 & 255
+        b += c & 255
+      end
+      n = radius * 2 + 1
+      for i in long_
+        out[i] = (r / n) << 16 | (g / n) << 8 | b / n
+        c = xs[from + min(i + radius + 1, long_ - 1) * step]
+        d = xs[from + max(i - radius, 0) * step]
+        r += (c >> 16 & 255) - (d >> 16 & 255)
+        g += (c >> 8 & 255) - (d >> 8 & 255)
+        b += (c & 255) - (d & 255)
+      end
+      for i in long_: xs[from + i * step] = out[i]
+    end
+  end
+end
+
+# --- text ---
+fn _start_fonts()
+  _font = embed("font.bin")
+  let p ptr = _font
+  _letters = new i32[][0]
+  _heights = new i32[0]
+  _ascents = new i32[0]
+  _made = new i32[][0]
+  _glyphs = [p]
+  _font_at = p
+  for i in load(p)
+    head = p + (4 + i * 16)
+    push(_heights, load(head))
+    push(_ascents, load(head + 4))
+    map_ = new i32[0x2720]
+    at = load(head + 12)
+    for k in load(head + 8)
+      c = get16(p + at)
+      if c < len(map_): map_[c] = at
+      at += 12
+    end
+    if map_[0xA0] == 0: map_[0xA0] = map_[0x20]
+    push(_letters, map_)
+  end
+end
+
+# The entry of a letter in the file of fonts, null if there is nothing to draw.
+fn _entry(font, c) ptr
+  map_ = _letters[font]
+  if c < len(map_) and c >= 0
+    if map_[c] != 0: ret _font_at + map_[c] if font < FONTS else _glyphs[map_[c]]
+  end
+  if font >= FONTS: ret _scaled(font, c)
+  near = '?'
+  if c == 0x2011 or c == 0x2212: near = '-'
+  elif c >= 0x2000 and c < 0x200B: near = ' '
+  elif c == 0x25CF or c == 0x25A0: near = 0x2022
+  elif c == 9: near = ' '
+  elif c < 32 or c >= 0x200B and c < 0x2010 or c >= 0xFE00 and c < 0xFE10: ret null
+  elif c >= 0xE000 and c < 0xF900: near = ' '    # little pictures of a font that is not here
+  if map_[near] == 0: ret null
+  ret _font_at + map_[near]
+end
+
+const FONTS = 13                                 # those in the file
+global _font_at ptr
+
+# A font of any size, `em` as in CSS: 16 is usual text.
+fn font_sized(em, bold = false, mono = false) i32
+  size = min(max(em, 6), 200)
+  if not mono
+    ready_ = [13, 11, 17, 30, 15] if not bold else [13, 20, 15]
+    which = [NORMAL, SMALL, LARGE, HUGE, MEDIUM] if not bold else [BOLD, TITLE, MEDIUM_BOLD]
+    for i, r in ready_
+      if r == size: ret which[i]
+    end
+  elif size == 14: ret MONO
+  base = 12 if mono else 11 if bold else 10
+  for i, m in _made
+    if m[0] == size and m[1] == base: ret FONTS + i
+  end
+  from = 40 if mono else 48
+  push(_made, [size, base, from])
+  push(_letters, new i32[0x2720])
+  push(_heights, (_heights[base] * size + from / 2) / from)
+  push(_ascents, (_ascents[base] * size + from / 2) / from)
+  ret len(_letters) - 1
+end
+
+fn text_ascent(font) i32 = _ascents[font]
+
+fn _scaled(font, c) ptr                          # made when it is needed for the first time
+  m = _made[font - FONTS]
+  e = _entry(m[1], c)
+  if e == null: ret null
+  left = e[2]
+  if left > 127: left -= 256
+  down = e[3]
+  if down > 127: down -= 256
+  w = int(e[4])
+  h = int(e[5])
+  k = float(m[0]) / m[2]
+  x1 = int(floor(left * k))
+  y1 = int(floor(down * k))
+  wide_ = 0 if w == 0 else min(int(ceil((left + w) * k)) - x1, 254)
+  high = 0 if h == 0 else min(int(ceil((down + h) * k)) - y1, 254)
+  step = wide_ + 1 >> 1
+  out = pixels(12 + step * high)
+  out[2] = x1
+  out[3] = y1
+  out[4] = wide_
+  out[5] = high
+  put16(out + 6, int(get16(e + 6) * k + 0.5))
+  store(out + 8, 0)
+  row = _font_at + load(e + 8)
+  from_step = w + 1 >> 1
+  for y in high
+    a = (y + y1) / k - down
+    b = (y + 1 + y1) / k - down
+    if b - a < 1.0
+      a = (a + b) / 2 - 0.5
+      b = a + 1.0
+    end
+    for x in wide_
+      l = (x + x1) / k - left
+      r = (x + 1 + x1) / k - left
+      if r - l < 1.0
+        l = (l + r) / 2 - 0.5
+        r = l + 1.0
+      end
+      sum = 0.0
+      for j in max(int(floor(a)), 0)..min(int(ceil(b)), h)
+        part = min(b, j + 1.0) - max(a, float(j))
+        for i in max(int(floor(l)), 0)..min(int(ceil(r)), w)
+          v = row[j * from_step + (i >> 1)]
+          v = v >> 4 if i & 1 == 0 else v & 15
+          if v != 0: sum += v * part * (min(r, i + 1.0) - max(l, float(i)))
+        end
+      end
+      v = min(int(sum / ((b - a) * (r - l)) * 1.06 + 0.5), 15)
+      if v > 0: out[12 + y * step + (x >> 1)] = out[12 + y * step + (x >> 1)] | (v << 4 if x & 1 == 0 else v)
+    end
+  end
+  push(_glyphs, out)
+  if c < 0x2720 and c >= 0: _letters[font][c] = len(_glyphs) - 1
+  ret out
+end
+
+# The letter at byte i of a text, and how many bytes it takes.
+global _long = 1
+
+fn letter_from(s str, i) i32
+  c = int(s[i])
+  n = len(s)
+  _long = 1
+  if c < 0xC0: ret c
+  if c < 0xE0
+    if i + 1 >= n: ret '?'
+    _long = 2
+    ret (c & 31) << 6 | s[i + 1] & 63
+  end
+  if c < 0xF0
+    if i + 2 >= n: ret '?'
+    _long = 3
+    ret (c & 15) << 12 | (s[i + 1] & 63) << 6 | s[i + 2] & 63
+  end
+  if i + 3 >= n: ret '?'
+  _long = 4
+  ret (c & 7) << 18 | (s[i + 1] & 63) << 12 | (s[i + 2] & 63) << 6 | s[i + 3] & 63
+end
+
+fn letter_long() i32 = _long
+
+fn text_high(font) i32 = _heights[font]
+
+fn text_wide(font, s str) i32
+  n = 0
+  i = 0
+  while i < len(s)
+    c = letter_from(s, i)
+    i += _long
+    at = _entry(font, c)
+    if at != null: n += get16(at + 6)
+  end
+  ret n + 8 >> 4
+end
+
+# How many bytes of the text fit into `width` points.
+fn text_fits(font, s str, width) i32
+  n = 0
+  i = 0
+  while i < len(s)
+    c = letter_from(s, i)
+    at = _entry(font, c)
+    if at != null: n += get16(at + 6)
+    if n > width * 16 + 8: ret i
+    i += _long
+  end
+  ret i
+end
+
+fn text(s Picture, x, y, font, t str, color, solid = 255) i32        # returns where it ends
+  pen = x * 16
+  i = 0
+  xs = s.points
+  while i < len(t)
+    c = letter_from(t, i)
+    i += _long
+    e = _entry(font, c)
+    if e == null: continue
+    left = e[2]
+    if left > 127: left -= 256
+    down = e[3]
+    if down > 127: down -= 256
+    wide_ = e[4]
+    gx = (pen + 8 >> 4) + left
+    gy = y + down
+    if gx < s.right and gx + wide_ > s.left
+      row = _font_at + load(e + 8) if load(e + 8) != 0 else e + 12
+      step = wide_ + 1 >> 1
+      for j in e[5]
+        if gy + j >= s.top and gy + j < s.bottom
+          line = (gy + j) * s.width
+          for k in wide_
+            v = row[k >> 1]
+            v = v >> 4 if k & 1 == 0 else v & 15
+            q = gx + k
+            if v != 0 and q >= s.left and q < s.right
+              v = v * 17
+              if solid < 255: v = v * solid / 255
+              if s.clear: _put_point(s, line + q, color, v)
+              else: xs[line + q] = mix(xs[line + q], color, v)
+            end
+          end
+        end
+        row = row + step
+      end
+    end
+    pen += get16(e + 6)
+  end
+  ret pen + 8 >> 4
+end
+
+# Shortened to fit, with dots at the end.
+fn text_cut(font, t str, width) str
+  if text_wide(font, t) <= width: ret t
+  ret t[:text_fits(font, t, width - text_wide(font, "…"))] + "…"
+end
+
+fn text_in(s Picture, x, y, width, height, font, t str, color, align = 0)      # align: 0 left, 1 middle, 2 right
+  part = text_cut(font, t, width)
+  at = x
+  if align > 0
+    room = width - text_wide(font, part)
+    at = x + (room / 2 if align == 1 else room)
+  end
+  s.text(at, y + (height - _heights[font]) / 2, font, part, color)
+end
+
+# A text in several lines; returns how high it is. color -1 only measures.
+fn text_wrap(s Picture, x, y, width, font, t str, color, align = 0) i32
+  high = _heights[font] + 3
+  at = 0
+  for line in split(t, "\n")
+    rest = line
+    while true
+      n = text_fits(font, rest, width)
+      if n < len(rest)
+        k = n
+        while k > 0 and rest[k] != ' ': k -= 1
+        if k > 0: n = k
+        if n == 0: n = 1
+      end
+      if color != -1
+        w = text_wide(font, rest[:n])
+        s.text(x + (0 if align == 0 else (width - w) / 2 if align == 1 else width - w), y + at, font, rest[:n], color)
+      end
+      at += high
+      if n >= len(rest): break
+      while n < len(rest) and rest[n] == ' ': n += 1
+      rest = rest[n:]
+    end
+  end
+  ret at
+end
+
+fn start_drawing(): _start_fonts()

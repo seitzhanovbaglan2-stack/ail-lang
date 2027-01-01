@@ -1,0 +1,2262 @@
+# Programs for Linux (ELF, 64-bit): their calls to the kernel are answered here. Files of Linux lie in C:\Linux, C:\ is /mnt/c for them.
+#   p = start_linux("C:\\Linux\\bin\\busybox", ["busybox", "ls"], console)       null and why_linux if it cannot start
+#   Links are lines "place target" in C:\Linux\.links, for the disk has none of its own.
+use "std/text" "std/map" "cpu" "gfx" "icons" "disk" "input" "desk" "ui" "console" "apps" "win"
+
+struct Pipe
+  room ptr
+  at i32
+  have i32
+  readers i32
+  writers i32
+end
+
+struct LFile                                     # what several numbers of several programs can stand for
+  kind str                                       # file folder tty null zero random pipe event text epoll
+  path str                                       # ours
+  name str                                       # theirs
+  stream Stream
+  at i64
+  flags i32
+  users i32
+  from Pipe
+  to Pipe
+  list Found[]
+  text str
+  value i64
+  watch Watch[]
+end
+
+struct Fd
+  file LFile
+  close_at_exec bool
+end
+
+struct Watch
+  fd i32
+  events i32
+  data i64
+end
+
+struct Linux
+  pid i32
+  parent Linux
+  group i32
+  name str
+  exe str                                        # theirs
+  arguments str[]
+  place str
+  space Space
+  files Fd[]
+  threads LThread[]
+  brk0 i64
+  brk i64
+  tty Tty
+  over bool
+  code i32                                       # as wait() tells it
+  gone bool                                      # the parent knows
+  acts i64[]                                     # per signal: handler, flags, way back, mask
+  pending i64
+  sleepers Sleeper[]
+  host Task
+  mask i32
+  start i64
+  base i64
+  low i64
+  high i64
+end
+
+struct LThread
+  task Task
+  tid i32
+  p Linux
+  frame ptr                                      # of the call that is answered now
+  room ptr                                       # registers to begin with
+  clear i64                                      # a number that becomes 0 at the end
+  mask i64
+  pending i64
+  other_stack i64
+  other_size i64
+  number_ i32                                    # of the call
+  all_ ptr                                       # all registers, around a handler of a signal
+  old_mask i64                                   # to come back to after sigsuspend
+  has_old bool
+end
+
+struct Sleeper                                   # futex
+  at i64
+  task Task
+  bits i32
+  woken bool
+end
+
+struct Tty
+  c Console
+  input i32
+  output i32
+  control i32
+  local i32
+  codes i32[]
+  text str                                       # typed, not yet read
+  group i32
+end
+
+global linux_programs Linux[]
+global why_linux = ""
+global _next_pid = 1
+global _links Map<str, str>
+global _dozing Task[]
+const LINUX_ROOT = "C:\\Linux"
+const _ZONE = 180000000000
+const _UNIX = 116444736000000000
+
+# --- places ---
+fn _start_links()
+  _links = new Map<str, str>
+  t = read_all(LINUX_ROOT + "\\.links")
+  if t == null: ret
+  for line in split(t, "\n")
+    at = find(line, " ")
+    if at > 0: _links.set(line[:at], line[at + 1:])
+  end
+end
+
+fn _save_links()
+  out = new_text()
+  for k, v in _links: out.add(k + " " + v + "\n")
+  write_all(LINUX_ROOT + "\\.links", out.text_str())
+end
+
+fn _tidy(path str) str                           # without . and .. and //
+  parts = new str[0]
+  for x in split(path, "/")
+    if x == "" or x == ".": continue
+    if x == ".."
+      if len(parts) > 0: pop(parts)
+    else: push(parts, x)
+  end
+  ret "/" + join(parts, "/")
+end
+
+fn _whole(place str, path str) str = _tidy(path if starts(path, "/") else place + "/" + path)
+
+fn _follow(path_ str, last bool) str             # through links; `last`: also the last part
+  path = path_
+  for round in 20
+    parts = split(path[1:], "/")
+    at = ""
+    again = false
+    for i, x in parts
+      up = at
+      at = at + "/" + x
+      if i + 1 == len(parts) and not last: break
+      to = _links.get(at, null)
+      if to == null: continue
+      rest = join(parts[i + 1:], "/")
+      path = _tidy((to if starts(to, "/") else up + "/" + to) + "/" + rest)
+      again = true
+      break
+    end
+    if not again: ret path
+  end
+  ret path
+end
+
+fn _ours(path str) str                           # /bin/ls -> C:\Linux\bin\ls   /mnt/c/a -> C:\a
+  if starts(path, "/mnt/") and len(path) >= 6
+    if len(path) == 6 or path[6] == '/': ret upper(path[5:6]) + ":\\" + replace(path[7:] if len(path) > 7 else "", "/", "\\")
+  end
+  ret LINUX_ROOT + ("" if path == "/" else replace(path, "/", "\\"))
+end
+
+fn linux_path(path str) str                      # C:\Linux\bin\ls -> /bin/ls
+  if lower(path) == lower(LINUX_ROOT): ret "/"
+  if starts(lower(path), lower(LINUX_ROOT) + "\\"): ret replace(path[len(LINUX_ROOT):], "\\", "/")
+  ret _tidy("/mnt/" + lower(path[:1]) + "/" + replace(path[3:], "\\", "/"))
+end
+
+fn _place_of(p Linux, dir i64, path str) str     # theirs, whole
+  if starts(path, "/") or int(dir) == -100: ret _whole(p.place, path)
+  f = _file(p, int(dir))
+  ret _whole(f.name if f != null else p.place, path)
+end
+
+fn _about_file(path str) Found                   # null if it is not there
+  at = _ours(path)
+  if len(at) <= 3 or path == "/" or path == "/dev" or path == "/proc" or path == "/mnt": ret Found("/", 0, true, "2026-01-01 00:00")
+  ret file_info(at)
+end
+
+# --- files that are made when they are read ---
+fn _made(p Linux, path str) str                  # null: nothing of this kind
+  if not starts(path, "/proc/") and not starts(path, "/sys/"): ret null
+  switch path
+    case "/proc/cpuinfo": ret "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Shanyraq\ncpu MHz\t\t: 2000.000\nflags\t\t: fpu tsc msr cx8 cmov mmx fxsr sse sse2 syscall nx lm\n\n"
+    case "/proc/meminfo": ret f"MemTotal:       {_memory() / 1024} kB\nMemFree:        {(_memory() - i64(pages_used) * 4096) / 1024} kB\nMemAvailable:   {(_memory() - i64(pages_used) * 4096) / 1024} kB\nBuffers:        0 kB\nCached:         0 kB\nSwapTotal:      0 kB\nSwapFree:       0 kB\nShmem:          0 kB\nSReclaimable:   0 kB\n"
+    case "/proc/version": ret "Linux version 6.6.0 (shanyraq) #1 SMP\n"
+    case "/proc/uptime": ret f"{clock_ms() / 1000}.{clock_ms() / 10 % 100:02} 0.00\n"
+    case "/proc/loadavg": ret f"0.00 0.00 0.00 1/{len(linux_programs)} {_next_pid}\n"
+    case "/proc/mounts", "/proc/self/mounts": ret "C: / vfat rw 0 0\nC: /mnt/c vfat rw 0 0\nproc /proc proc rw 0 0\n"
+    case "/proc/stat": ret f"cpu  {clock_ms() / 10} 0 0 0 0 0 0 0 0 0\ncpu0 {clock_ms() / 10} 0 0 0 0 0 0 0 0 0\nbtime {_unix() - clock_ms() / 1000}\nprocesses {_next_pid}\n"
+    case "/proc/filesystems": ret "\tvfat\n"
+    case "/proc/sys/kernel/ostype": ret "Linux\n"
+    case "/proc/sys/kernel/osrelease": ret "6.6.0\n"
+    case "/proc/sys/kernel/hostname": ret "shanyraq\n"
+    case "/proc/sys/kernel/pid_max": ret "32768\n"
+    case "/proc/sys/vm/overcommit_memory": ret "1\n"
+    case "/sys/devices/system/cpu/online", "/sys/devices/system/cpu/possible": ret "0\n"
+  end
+  parts = split(path[1:], "/")
+  if len(parts) != 3 or parts[0] != "proc": ret null
+  q = p if parts[1] == "self" else _program(int(parts[1]) if is_digits(parts[1]) else 0)
+  if q == null: ret null
+  ms = clock_ms() - q.start
+  switch parts[2]
+    case "cmdline": ret join(q.arguments, "\0") + "\0"
+    case "comm": ret q.name + "\n"
+    case "stat"
+      parent = q.parent.pid if q.parent != null else 0
+      state = "Z" if q.over else "R" if q == p else "S"
+      ret f"{q.pid} ({q.name}) {state} {parent} {q.group} {q.group} 1025 {q.group} 0 0 0 0 0 {_busy(q) / 10} 0 0 0 20 0 {len(q.threads)} 0 {q.start / 10} {_size_of(q)} {_size_of(q) / 4096} 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n"
+    case "status"
+      parent = q.parent.pid if q.parent != null else 0
+      ret f"Name:\t{q.name}\nState:\tS (sleeping)\nTgid:\t{q.pid}\nPid:\t{q.pid}\nPPid:\t{parent}\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nVmSize:\t{_size_of(q) / 1024} kB\nVmRSS:\t{_size_of(q) / 1024} kB\nThreads:\t{len(q.threads)}\n"
+    case "maps"
+      out = new_text()
+      if q.space != null
+        for r in q.space.regions: out.add(f"{_hex(r.from)}-{_hex(r.to)} rwxp 00000000 00:00 0 " + ("                          " + q.exe if r.from >= q.low and r.from < q.high else "") + "\n")
+      end
+      ret out.text_str()
+    case "statm": ret f"{_size_of(q) / 4096} {_size_of(q) / 4096} 0 0 0 0 0\n"
+    case "limits", "mountinfo", "environ", "cgroup", "auxv": ret ""
+  end
+  ret null
+end
+
+fn _hex(v i64) str = lower(pad_zeros(hex64(v), 8))
+fn _memory() i64 = max(i64(pages_taken), i64(131072)) * 4096
+fn _busy(q Linux) i64
+  let n i64 = 0
+  for t in q.threads
+    if t.task != null: n += t.task.busy / clock_cycles()
+  end
+  ret n
+end
+fn _size_of(q Linux) i64
+  let n i64 = 0
+  if q.space != null
+    for r in q.space.regions: n += min(r.to - r.from, i64(0x1000000))
+  end
+  ret n
+end
+
+fn _program(pid) Linux
+  for q in linux_programs
+    if q.pid == pid: ret q
+  end
+  ret null
+end
+
+# --- open files ---
+fn _new_file(kind str, name str) LFile = LFile(kind, "", name, null, 0, 0, 1, null, null, null, "", 0, null)
+
+fn _file(p Linux, fd) LFile
+  if fd < 0 or fd >= len(p.files): ret null
+  ret p.files[fd].file if p.files[fd] != null else null
+end
+
+fn _give_fd(p Linux, f LFile, close_at_exec bool, from = 0) i64
+  while len(p.files) < from: push(p.files, null)
+  for i in from..len(p.files)
+    if p.files[i] == null
+      p.files[i] = Fd(f, close_at_exec)
+      ret i
+    end
+  end
+  if len(p.files) >= 4096: ret -24
+  push(p.files, Fd(f, close_at_exec))
+  ret len(p.files) - 1
+end
+
+fn _drop_file(f LFile)
+  f.users -= 1
+  if f.users > 0: ret
+  if f.stream != null: close_stream(f.stream)
+  f.stream = null
+  if f.from != null: f.from.readers -= 1
+  if f.to != null: f.to.writers -= 1
+  _stir()
+end
+
+fn _close(p Linux, fd) i64
+  f = _file(p, fd)
+  if f == null: ret -9
+  p.files[fd] = null
+  _drop_file(f)
+  ret 0
+end
+
+fn _open_file(p Linux, path_ str, flags, mode) i64
+  path = _follow(path_, flags & 0x20000 == 0)
+  if flags & 0x20000 != 0 and _links.get(path, null) != null: ret -40
+  let f LFile = null
+  switch path
+    case "/dev/null": f = _new_file("null", path)
+    case "/dev/zero", "/dev/full": f = _new_file("zero", path)
+    case "/dev/urandom", "/dev/random": f = _new_file("random", path)
+    case "/dev/tty", "/dev/console", "/dev/stdin", "/dev/stdout", "/dev/stderr": f = _new_file("tty", "/dev/tty")
+    case "/proc", "/dev", "/proc/self", "/dev/pts", "/mnt"
+      f = _new_file("folder", path)
+      f.list = _made_folder(path)
+  end
+  if f == null and starts(path, "/proc/self/fd/")
+    old = _file(p, int(path[14:]))
+    if old == null: ret -2
+    old.users += 1
+    ret _give_fd(p, old, flags & 0x80000 != 0)
+  end
+  if f == null
+    t = _made(p, path)
+    if t != null
+      f = _new_file("text", path)
+      f.text = t
+    elif starts(path, "/proc/") and _about_file(path) == null
+      q = _program(int(path[6:]) if is_digits(path[6:]) else 0)
+      if q == null: ret -2
+      f = _new_file("folder", path)
+      f.list = _made_folder(path)
+    end
+  end
+  if f == null
+    at = _ours(path)
+    about = _about_file(path)
+    if about == null and flags & 0x40 == 0: ret -2
+    if about != null and flags & 0xC0 == 0xC0: ret -17
+    if about != null and about.folder
+      if flags & 3 != 0: ret -21
+      f = _new_file("folder", path)
+      f.path = at
+      f.list = null
+    else
+      if flags & 0x10000 != 0: ret -20
+      writes = flags & 3 != 0
+      s = open_stream(at, writes, about == null)
+      if s == null: ret -2 if about == null else -13
+      f = _new_file("file", path)
+      f.path = at
+      f.stream = s
+      if flags & 0x200 != 0 and writes and about != null: s.set_stream_size(0)
+    end
+  end
+  f.flags = flags & ~0x802C0
+  ret _give_fd(p, f, flags & 0x80000 != 0)
+end
+
+fn _made_folder(path str) Found[]
+  out = new Found[0]
+  if path == "/proc"
+    for n in ["self"]: push(out, Found(n, 0, true, "2026-01-01 00:00"))
+    for q in linux_programs
+      if not q.gone: push(out, Found(str(q.pid), 0, true, "2026-01-01 00:00"))
+    end
+    for n in ["cpuinfo", "meminfo", "version", "uptime", "loadavg", "mounts", "stat"]: push(out, Found(n, 0, false, "2026-01-01 00:00"))
+  elif path == "/dev"
+    for n in ["null", "zero", "random", "urandom", "tty", "console"]: push(out, Found(n, 0, false, "2026-01-01 00:00"))
+  elif path == "/mnt"
+    for d in drives(): push(out, Found(lower(d.letter[:1]), 0, true, "2026-01-01 00:00"))
+  elif starts(path, "/proc/")
+    for n in ["cmdline", "comm", "stat", "status", "maps", "statm"]: push(out, Found(n, 0, false, "2026-01-01 00:00"))
+  end
+  ret out
+end
+
+# --- waiting: whoever waits for a pipe, an end or a key sleeps in one list ---
+fn _doze(ms)
+  push(_dozing, current)
+  wait_awake(ms)
+  _dozing = [t for t in _dozing if t != current]
+end
+
+fn _stir()
+  for t in _dozing: awake(t)
+end
+
+fn _disturbed(t LThread) bool = (t.p.pending | t.pending) & ~t.mask != 0
+
+# --- reading and writing ---
+fn _pipe_read(t LThread, f LFile, to ptr, count i64) i64
+  q = f.from
+  while q.have == 0
+    if q.writers <= 0: ret 0
+    if f.flags & 0x800 != 0: ret -11
+    if _disturbed(t): ret -4
+    _doze(0)
+  end
+  n = int(min(count, i64(q.have)))
+  first = min(n, 65536 - q.at)
+  copy_bytes(to, q.room + q.at, i64(first))
+  copy_bytes(to + first, q.room, i64(n - first))
+  q.at = (q.at + n) % 65536
+  q.have -= n
+  _stir()
+  ret n
+end
+
+fn _pipe_write(t LThread, f LFile, from ptr, count i64) i64
+  q = f.to
+  let done i64 = 0
+  while done < count
+    if q.readers <= 0
+      _signal(t.p, 13)
+      ret -32
+    end
+    free = 65536 - q.have
+    if free == 0
+      if f.flags & 0x800 != 0: ret done if done > 0 else i64(-11)
+      if _disturbed(t): ret done if done > 0 else i64(-4)
+      _doze(0)
+      continue
+    end
+    n = int(min(count - done, i64(free)))
+    at = (q.at + q.have) % 65536
+    first = min(n, 65536 - at)
+    copy_bytes(q.room + at, from + int(done), i64(first))
+    copy_bytes(q.room, from + int(done) + first, i64(n - first))
+    q.have += n
+    done += n
+    _stir()
+  end
+  ret done
+end
+
+fn _tty_ready(y Tty) bool                        # moves what was typed into y.text
+  c = y.c
+  c.w.box.task = current
+  if y.text != "": ret true
+  take_console_events(c)
+  if y.local & 2 != 0
+    if len(c.waiting) > 0
+      line = c.waiting[0]
+      c.waiting = c.waiting[1:]
+      y.text = "\x04" if line == "\x04" else line + "\n"
+    end
+  else
+    for k in c.keys
+      t = _key_text(k, y)
+      y.text = y.text + t
+      if y.local & 8 != 0: c.put_out(t)
+    end
+    c.keys = new i32[0]
+  end
+  ret y.text != "" or c.closed
+end
+
+fn _key_text(k, y Tty) str
+  if k < 0x10000
+    if k == 13: ret "\n" if y.input & 0x100 != 0 else "\r"
+    if k == 8: ret "\x7f"
+    ret letter_text(k)
+  end
+  switch k - 0x10000
+    case 8: ret "\x7f"
+    case 27: ret "\x1b"
+    case 38: ret "\x1b[A"
+    case 40: ret "\x1b[B"
+    case 39: ret "\x1b[C"
+    case 37: ret "\x1b[D"
+    case 36: ret "\x1b[H"
+    case 35: ret "\x1b[F"
+    case 45: ret "\x1b[2~"
+    case 46: ret "\x1b[3~"
+    case 33: ret "\x1b[5~"
+    case 34: ret "\x1b[6~"
+    case 112: ret "\x1bOP"
+    case 113: ret "\x1bOQ"
+    case 114: ret "\x1bOR"
+    case 115: ret "\x1bOS"
+    case 116: ret "\x1b[15~"
+    case 117: ret "\x1b[17~"
+    case 118: ret "\x1b[18~"
+    case 119: ret "\x1b[19~"
+    case 120: ret "\x1b[20~"
+    case 121: ret "\x1b[21~"
+  end
+  ret ""
+end
+
+fn _tty_read(t LThread, f LFile, to ptr, count i64) i64
+  y = t.p.tty
+  if y == null: ret 0
+  if count <= 0: ret 0
+  quick = y.local & 2 == 0 and y.codes[6] == 0   # VMIN 0: do not wait, or only VTIME
+  until = clock_ms() + i64(y.codes[5]) * 100
+  while not _tty_ready(y)
+    if f.flags & 0x800 != 0: ret -11
+    if _disturbed(t): ret -4
+    if quick and clock_ms() >= until: ret 0
+    _doze(50)
+  end
+  if y.text == "": ret 0                         # its window is closed
+  if y.text == "\x04" and y.local & 2 != 0
+    y.text = ""
+    ret 0
+  end
+  n = min(int(min(count, i64(1000000))), len(y.text))
+  copy_bytes(to, y.text, i64(n))
+  y.text = y.text[n:]
+  ret n
+end
+
+fn _read(t LThread, f LFile, to ptr, count i64) i64
+  if f == null: ret -9
+  switch f.kind
+    case "file"
+      n = _read_from(f, to, count, f.at)
+      if n > 0: f.at += n
+      ret n
+    case "tty": ret _tty_read(t, f, to, count)
+    case "pipe": ret _pipe_read(t, f, to, count) if f.from != null else i64(-9)
+    case "null": ret 0
+    case "zero"
+      clear_bytes(to, count)
+      ret count
+    case "random"
+      _random_bytes(to, count)
+      ret count
+    case "text"
+      n = min(count, i64(len(f.text)) - f.at)
+      if n <= 0: ret 0
+      let q ptr = f.text
+      copy_bytes(to, q + int(f.at), n)
+      f.at += n
+      ret n
+    case "event"
+      while f.value == 0
+        if f.flags & 0x800 != 0: ret -11
+        if _disturbed(t): ret -4
+        _doze(0)
+      end
+      put64(to, f.value)
+      f.value = 0
+      ret 8
+    case "folder": ret -21
+  end
+  ret -22
+end
+
+fn _read_from(f LFile, to ptr, count i64, at i64) i64
+  if f.stream == null: ret -9
+  ret f.stream.read_at(at, to, count)
+end
+
+fn _random_bytes(to ptr, count i64)
+  for i in int(count): to[i] = random(256)
+end
+
+fn _write(t LThread, f LFile, from ptr, count i64) i64
+  if f == null: ret -9
+  if count <= 0: ret 0
+  switch f.kind
+    case "file"
+      if f.flags & 3 == 0: ret -9
+      if f.flags & 0x400 != 0: f.at = f.stream.stream_size()
+      n = f.stream.write_at(f.at, from, count)
+      f.at += n
+      ret n if n > 0 else i64(-28)
+    case "tty"
+      y = t.p.tty
+      if y != null and not y.c.closed: y.c.put_out(str_from(from, int(count)))
+      ret count
+    case "pipe": ret _pipe_write(t, f, from, count) if f.to != null else i64(-9)
+    case "null", "zero", "random", "text": ret count
+    case "event"
+      f.value += get64(from)
+      _stir()
+      ret 8
+  end
+  ret -22
+end
+
+fn _vector(t LThread, f LFile, list ptr, n, out bool, at i64) i64    # readv, writev, preadv, pwritev
+  let done i64 = 0
+  for i in n
+    p = pointer(get64(list + i * 16))
+    size = get64(list + i * 16 + 8)
+    if size == 0: continue
+    let r i64 = 0
+    if at >= 0: r = f.stream.write_at(at + done, p, size) if out else _read_from(f, p, size, at + done)
+    else: r = _write(t, f, p, size) if out else _read(t, f, p, size)
+    if r < 0: ret r if done == 0 else done
+    done += r
+    if r < size: break
+  end
+  ret done
+end
+
+fn _seek(f LFile, to i64, how) i64
+  if f == null: ret -9
+  if f.kind == "folder"
+    f.at = to
+    if to == 0 and f.path != "": f.list = null
+    ret to
+  end
+  if f.kind != "file" and f.kind != "text": ret -29 if f.kind == "tty" or f.kind == "pipe" else 0
+  size = f.stream.stream_size() if f.stream != null else i64(len(f.text))
+  at = to
+  if how == 1: at += f.at
+  elif how == 2: at += size
+  elif how == 3: at = to if to < size else i64(-6)
+  elif how == 4: at = size
+  if at < 0: ret -22 if how < 3 else -6
+  f.at = at
+  ret at
+end
+
+# --- facts about files ---
+fn _number_of(name str) i64
+  let h i64 = 5381
+  for b in lower(name): h = h * 33 + i64(b)
+  ret h & 0x7FFFFFFF | 1
+end
+
+fn _unix_of(f Found) i64 = (time_of_file(f) - _ZONE - _UNIX) / 10000000
+fn _unix() i64 = (now_time() - _ZONE - _UNIX) / 10000000
+
+fn _facts(q ptr, mode, size i64, when i64, number i64, device i64)
+  clear_bytes(q, 144)
+  put64(q, 1)
+  put64(q + 8, number)
+  put64(q + 16, 1)
+  store(q + 24, mode)
+  put64(q + 40, device)
+  put64(q + 48, size)
+  put64(q + 56, 4096)
+  put64(q + 64, (size + 511) / 512)
+  for i in [72, 88, 104]: put64(q + i, when)
+end
+
+fn _facts_of_file(f LFile, q ptr) i64
+  if f == null: ret -9
+  now = _unix()
+  switch f.kind
+    case "tty": _facts(q, 0x2190, 0, now, 3, 0x501)
+    case "null": _facts(q, 0x21B6, 0, now, 4, 0x103)
+    case "zero", "random": _facts(q, 0x21B6, 0, now, 5, 0x105)
+    case "pipe", "event", "epoll": _facts(q, 0x1180, 0, now, address(f) & 0x7FFFFFFF, 0)
+    case "text": _facts(q, 0x8124, 0, now, _number_of(f.name), 0)
+    case "folder": _facts(q, 0x41ED, 4096, now, _number_of(f.name), 0)
+    else
+      about = file_info(f.path)
+      _facts(q, 0x81ED, f.stream.stream_size(), _unix_of(about) if about != null else now, _number_of(f.name), 0)
+  end
+  ret 0
+end
+
+fn _facts_of_path(p Linux, path_ str, follow bool, q ptr) i64
+  path = _follow(path_, follow)
+  to = _links.get(path, null)
+  if to != null and not follow
+    _facts(q, 0xA1FF, len(to), _unix(), _number_of(path), 0)
+    ret 0
+  end
+  if starts(path, "/dev/") or starts(path, "/proc") or starts(path, "/sys/")
+    if path == "/proc/self/exe" and not follow
+      _facts(q, 0xA1FF, 0, _unix(), 9, 0)
+      ret 0
+    end
+    fd = _open_file(p, path if path != "/proc/self/exe" else p.exe, 0, 0)
+    if fd < 0: ret fd
+    r = _facts_of_file(_file(p, int(fd)), q)
+    _close(p, int(fd))
+    ret r
+  end
+  about = _about_file(path)
+  if about == null: ret -2
+  _facts(q, 0x41ED if about.folder else 0x81ED, 4096 if about.folder else about.size, _unix_of(about), _number_of(path), 0)
+  ret 0
+end
+
+fn _statx(p Linux, dir i64, path str, flags, q ptr) i64
+  let b bytes[144]
+  let r i64 = 0
+  if path == "" and flags & 0x1000 != 0: r = _facts_of_file(_file(p, int(dir)), b) if int(dir) != -100 else _facts_of_path(p, p.place, true, b)
+  else: r = _facts_of_path(p, _place_of(p, dir, path), flags & 0x100 == 0, b)
+  if r < 0: ret r
+  clear_bytes(q, 256)
+  store(q, 0x7FF)
+  store(q + 4, 4096)
+  store(q + 16, 1)
+  put16(q + 28, load(b + 24))
+  put64(q + 32, get64(b + 8))
+  put64(q + 40, get64(b + 48))
+  put64(q + 48, get64(b + 64))
+  for i in [64, 80, 96, 112]: put64(q + i, get64(b + 72))
+  store(q + 136, 1)
+  store(q + 140, 1)
+  ret 0
+end
+
+fn _entries(p Linux, f LFile, to ptr, room) i64  # getdents64
+  if f == null: ret -9
+  if f.kind != "folder": ret -20
+  if f.list == null
+    f.list = list_folder(f.path)
+    if f.list == null: f.list = new Found[0]
+    seen = f.name if f.name != "/" else ""
+    for k, v in _links
+      if find_last(k, "/") == len(seen) and starts(k, seen + "/"): push(f.list, Found(k[len(seen) + 1:], -1, false, ""))
+    end
+    if f.name == "/"
+      for n in ["proc", "dev", "mnt"]
+        have = false
+        for x in f.list
+          if x.name == n: have = true
+        end
+        if not have: push(f.list, Found(n, 0, true, ""))
+      end
+    end
+  end
+  at = 0
+  i = int(f.at)
+  while i < len(f.list) + 2
+    name = "." if i == 0 else ".." if i == 1 else f.list[i - 2].name
+    if name == ".links"
+      i += 1
+      continue
+    end
+    size = 19 + len(name) + 1 + 7 & ~7
+    if at + size > room: break
+    q = to + at
+    put64(q, _number_of(_whole(f.name, name)))
+    put64(q + 8, i + 1)
+    put16(q + 16, size)
+    q[18] = 4 if i < 2 or f.list[max(i - 2, 0)].folder else 10 if f.list[i - 2].size < 0 else 8
+    put_text(q + 19, name, len(name) + 1)
+    at += size
+    i += 1
+  end
+  if at == 0 and i < len(f.list) + 2: ret -22
+  f.at = i
+  ret at
+end
+
+# --- memory ---
+fn _map(p Linux, want i64, size_ i64, flags, f LFile, off i64) i64
+  size = size_ + 4095 & -4096
+  if size <= 0: ret -22
+  let at i64 = 0
+  if flags & 0x10 != 0 or flags & 0x100000 != 0
+    at = want
+    if at & 4095 != 0: ret -22
+    if flags & 0x100000 != 0 and not is_free(p.space, at, at + size): ret -17
+    if at < 0x8000000000 and is_free(p.space, at, at + size)
+      if at < 65536 or not own_low(at, size): ret -12
+    end
+    cut_region(p.space, at, at + size, true)
+  elif want >= 0x8000000000 and want < 0x7FFF00000000 and want & 4095 == 0 and not firmware_shows(want, want + size) and is_free(p.space, want, want + size): at = want
+  else: at = room_for(p.space, size)
+  add_region(p.space, at, size)
+  if f != null and flags & 0x20 == 0
+    if f.kind == "file": f.stream.read_at(off, pointer(at), size)
+    elif f.kind != "zero"
+      cut_region(p.space, at, at + size, true)
+      ret -19
+    end
+  end
+  ret at
+end
+
+fn _remap(p Linux, at i64, old_ i64, new_ i64, flags, to i64) i64
+  old = old_ + 4095 & -4096
+  size = new_ + 4095 & -4096
+  if size <= old and flags & 2 == 0
+    if size < old: cut_region(p.space, at + size, at + old, true)
+    ret at
+  end
+  if flags & 2 == 0 and is_free(p.space, at + old, at + size)
+    add_region(p.space, at + old, size - old)
+    ret at
+  end
+  if flags & 1 == 0: ret -12
+  let here i64 = to
+  if flags & 2 != 0: cut_region(p.space, to, to + size, true)
+  else: here = room_for(p.space, size)
+  add_region(p.space, here, size)
+  copy_bytes(pointer(here), pointer(at), min(old, size))
+  cut_region(p.space, at, at + old, true)
+  ret here
+end
+
+fn _break_to(p Linux, to i64) i64                # brk
+  if to < p.brk0 or to > p.brk0 + 0x40000000: ret p.brk
+  have = p.brk + 4095 & -4096
+  want = to + 4095 & -4096
+  if want > have: add_region(p.space, have, want - have)
+  elif want < have: cut_region(p.space, want, have, true)
+  p.brk = to
+  ret to
+end
+
+# --- loading ---
+fn _why_not(data str) str
+  if data == null: ret "Файл оқылмады."
+  if len(data) < 64 or data[0] != 127 or data[1] != 'E' or data[2] != 'L' or data[3] != 'F': ret "Бұл Linux бағдарламасы емес."
+  let d ptr = data
+  if d[4] != 2: ret "Бұл 32 биттік Linux бағдарламасы, ал жүйе тек 64 биттіктерді ашады."
+  if get16(d + 18) == 183: ret "Бұл бағдарлама ARM процессоры үшін жасалған."
+  if get16(d + 18) != 62: ret "Бұл бағдарлама басқа процессор үшін жасалған."
+  if get16(d + 16) != 2 and get16(d + 16) != 3: ret "Бұл файл бағдарлама емес, кітапхана не нысан."
+  ret ""
+end
+
+struct Image_
+  base i64
+  entry i64
+  heads i64
+  many i32
+  low i64
+  high i64
+  other str                                      # the program that loads the rest
+end
+
+fn _load_elf(p Linux, data str) Image_           # into the current space
+  let d ptr = data
+  many = get16(d + 56)
+  heads = d + int(get64(d + 32))
+  let low i64 = 0x7FFFFFFFFFFFFFFF
+  let high i64 = 0
+  other = ""
+  let table i64 = 0
+  for i in many
+    h = heads + i * 56
+    kind = load(h)
+    if kind == 1
+      low = min(low, get64(h + 16) & -4096)
+      high = max(high, get64(h + 16) + get64(h + 40))
+      off = get64(d + 32)
+      if off >= get64(h + 8) and off < get64(h + 8) + get64(h + 32): table = get64(h + 16) + off - get64(h + 8)
+    elif kind == 3: other = text_at(d + int(get64(h + 8)))
+    elif kind == 6: table = get64(h + 16)
+  end
+  if high <= low: ret null
+  size = high - low + 4095 & -4096
+  let base i64 = 0
+  if get16(d + 16) == 3: base = room_for(p.space, size) - low
+  elif low < 0x8000000000 and not own_low(low, size)
+    why_linux = "Бағдарлама тұруы керек жадты компьютердің өзі алып қойған."
+    ret null
+  end
+  add_region(p.space, base + low, size)
+  for i in many
+    h = heads + i * 56
+    if load(h) == 1: copy_bytes(pointer(base + get64(h + 16)), d + int(get64(h + 8)), min(get64(h + 32), i64(len(data)) - get64(h + 8)))
+  end
+  ret Image_(base, base + get64(d + 24), base + table, many, base + low, base + low + size, other)
+end
+
+fn _load_program(p Linux, t LThread, path str, arguments_ str[], environment str[]) i64       # 0, or an error; the space must be new and current
+  data = read_kept(_ours(path))
+  arguments = arguments_
+  if data != null and len(data) > 2 and data[0] == '#' and data[1] == '!'
+    line = trim(split(data[2:], "\n")[0])
+    parts = split_some(line, " ", 1)
+    more = [parts[0]] + ([trim(parts[1])] if len(parts) > 1 else new str[0]) + [path] + arguments[1:]
+    ret _load_program(p, t, _find_program(_follow(_tidy(parts[0]), true)), more, environment)
+  end
+  why_linux = _why_not(data)
+  if why_linux != "": ret -8
+  m = _load_elf(p, data)
+  if m == null: ret -8
+  entry = m.entry
+  let base i64 = 0
+  if m.other != ""
+    at = _follow(_tidy(m.other), true)
+    other = read_kept(_ours(at))
+    if other == null
+      why_linux = f"Бұл бағдарламаға {m.other} керек. Ол C:\\Linux бумасында жоқ."
+      ret -2
+    end
+    if _why_not(other) != "": ret -8
+    q = _load_elf(p, other)
+    if q == null: ret -8
+    entry = q.entry
+    base = q.base
+  end
+  p.exe = path
+  p.name = _last(path)[:15]
+  p.arguments = arguments
+  p.low = m.low
+  p.high = m.high
+  p.brk0 = room_for(p.space, 0x40000000)
+  p.brk = p.brk0
+
+  let size i64 = 0x800000
+  top_ = room_for(p.space, size) + size
+  add_region(p.space, top_ - size, size)
+  let at i64 = top_ - 64
+  places = new i64[0]
+  for x in arguments + environment + [path]
+    at -= len(x) + 1
+    put_text(pointer(at), x, len(x) + 1)
+    push(places, at)
+  end
+  at = (at & -16) - 16
+  _random_bytes(pointer(at), 16)
+  chance = at
+  at -= 16
+  put_text(pointer(at), "x86_64", 8)
+  facts = [i64(3), m.heads, 4, 56, 5, i64(m.many), 6, 4096, 7, base, 8, 0, 9, m.entry, 11, 0, 12, 0, 13, 0, 14, 0, 15, at, 16, 0x178BFBFF, 17, 100, 23, 0, 25, chance, 31, places[len(places) - 1], 0, 0]
+  n = 1 + len(arguments) + 1 + len(environment) + 1 + len(facts)
+  sp = (at - i64(n) * 8 & -16)
+  q = pointer(sp)
+  put64(q, len(arguments))
+  q = q + 8
+  for i in len(arguments)
+    put64(q, places[i])
+    q = q + 8
+  end
+  put64(q, 0)
+  q = q + 8
+  for i in len(environment)
+    put64(q, places[len(arguments) + i])
+    q = q + 8
+  end
+  put64(q, 0)
+  q = q + 8
+  for v in facts
+    put64(q, v)
+    q = q + 8
+  end
+  f = _registers(t)
+  clear_bytes(f, 224)
+  put64(f + 208, entry)
+  put64(f + 200, 0x202)
+  put64(f + 216, sp)
+  ret 0
+end
+
+fn _last(path str) str = path[find_last(path, "/") + 1:]
+
+fn _registers(t LThread) ptr                     # 16-aligned
+  if t.room == null: t.room = pixels(256)
+  ret pointer(address(t.room) + 15 & -16)
+end
+
+fn _find_program(path str) str                   # /bin/ls is busybox if nothing else is there
+  about = _about_file(path)
+  if about != null: ret path
+  if starts(path, "/bin/") or starts(path, "/sbin/") or starts(path, "/usr/bin/") or starts(path, "/usr/sbin/")
+    if _about_file("/bin/busybox") != null: ret "/bin/busybox"
+  end
+  ret path
+end
+
+# --- programs and threads ---
+fn _new_linux(parent Linux, tty Tty, place str) Linux
+  _next_pid += 1
+  p = Linux(_next_pid, parent, parent.group if parent != null else _next_pid, "", "", new str[0], place, null, new Fd[0], new LThread[0], 0, 0, tty, false, 0, false, new i64[260], 0,
+            new Sleeper[0], null, 18, clock_ms(), 0, 0, 0)
+  push(linux_programs, p)
+  ret p
+end
+
+fn _new_lthread(p Linux, tid) LThread
+  t = LThread(null, tid, p, null, null, 0, 0, 0, 0, 0, 0, null, 0, false)
+  task = new_task(p.name, _linux_main)
+  let data ptr = t
+  task.data = data
+  task.kind = "linux"
+  task.space = p.space
+  task.on_call = _linux_call
+  task.on_fault = _linux_fault
+  task.on_slice = _linux_slice
+  task.on_end = _thread_ends
+  t.task = task
+  push(p.threads, t)
+  ret t
+end
+
+fn _linux_main()
+  let t LThread = view(current.data)
+  let here i64[2]
+  sp = address(addr(here)) - 1024 & -16          # the stack for its calls
+  put64(program_state(), sp)
+  put64(pointer(get64(program_state() + 56)), sp)
+  resume_program(_registers(t))
+end
+
+fn _thread_ends(task Task)
+  let t LThread = view(task.data)
+  if t.clear != 0 and not t.p.over
+    store(pointer(t.clear), 0)
+    _wake_futex(t.p, t.clear, 1, -1)
+  end
+  t.p.threads = [x for x in t.p.threads if x != t]
+  _dozing = [x for x in _dozing if x != task]
+end
+
+fn start_linux(path str, arguments str[], c Console, place = "") Linux
+  why_linux = ""
+  tty = Tty(c, 0x500, 5, 0xBF, 0x8A3B, [3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0], "", 0)
+  p = _new_linux(null, tty, linux_path(place if place != "" else path_folder(path)))
+  tty.group = p.group
+  for i in 3
+    f = _new_file("tty", "/dev/tty")
+    f.flags = 2
+    _give_fd(p, f, false)
+  end
+  before = current.space
+  space = new_space()
+  p.space = space
+  current.space = space
+  switch_space()
+  t = _new_lthread(p, p.pid)
+  t.task.waiting = true
+  r = _load_program(p, t, linux_path(path), arguments, ["PATH=/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin:/mnt/c/Programs/Linux", "HOME=/root", "TERM=linux", "USER=root", "LOGNAME=root", "SHELL=/bin/sh",
+                                                        "LANG=C.UTF-8", "HOSTNAME=shanyraq", "TZ=<+05>-5", "PWD=" + p.place, "TMPDIR=/tmp"])
+  current.space = before
+  switch_space()
+  if r != 0
+    p.over = true
+    p.gone = true
+    stop_task(t.task)
+    linux_programs = [x for x in linux_programs if x != p]
+    ret null
+  end
+  t.task.name = p.name
+  t.task.waiting = false
+  ret p
+end
+
+fn end_linux(p Linux, code)                      # `code` as wait() tells it
+  if p.over: ret
+  p.over = true
+  p.code = code
+  for i in len(p.files)
+    if p.files[i] != null: _close(p, i)
+  end
+  mine = false
+  for t in [x for x in p.threads]
+    if t.task == current: mine = true
+    else: stop_task(t.task)
+  end
+  p.space = null
+  for q in linux_programs                        # its children have no parent now
+    if q.parent == p
+      q.parent = null
+      if q.over: q.gone = true
+    end
+  end
+  if p.parent == null: p.gone = true
+  else: _signal(p.parent, 17)
+  linux_programs = [q for q in linux_programs if not q.gone]
+  if p.host != null: awake(p.host)
+  _stir()
+  if mine: end_task()
+end
+
+fn _linux_fault(task Task, why str)
+  let t LThread = view(task.data)
+  number = 11 if find(why, "divi") < 0 else 8
+  if not fault_in_program() and t.frame != null and find(why, "no memory") >= 0      # a wrong address was given to the system
+    task.on_fault = _linux_fault
+    put64(t.frame + 192, -14)
+    resume_program(t.frame)
+  end
+  if fault_in_program() and t.p.acts[number * 4] > 1 and t.mask >> number - 1 & 1 == 0
+    task.on_fault = _linux_fault
+    all = _all_of(t)
+    copy_bytes(all, fault_state(), ALL_REGISTERS)
+    if _deliver(t, all, number, get64(program_state() + 136)): go_on_program(all)
+  end
+  log(f"{t.p.name}: {why}")
+  if t.p.tty != null: t.p.tty.c.put_out("Segmentation fault\n")
+  end_linux(t.p, 139)
+end
+
+fn _fork(t LThread, stack_ i64, flags i64, tls i64) i64
+  p = t.p
+  q = _new_linux(p, p.tty, p.place)
+  q.name = p.name
+  q.exe = p.exe
+  q.arguments = p.arguments
+  q.brk0 = p.brk0
+  q.brk = p.brk
+  q.low = p.low
+  q.high = p.high
+  q.mask = p.mask
+  q.acts = [x for x in p.acts]
+  for f in p.files
+    if f == null: push(q.files, null)
+    else
+      f.file.users += 1
+      push(q.files, Fd(f.file, f.close_at_exec))
+    end
+  end
+  q.space = copy_space(p.space)
+  if q.space == null: ret -12
+  n = _new_lthread(q, q.pid)
+  n.mask = t.mask
+  _child_frame(n, t, stack_)
+  n.task.fs = tls if flags & 0x80000 != 0 else current.fs
+  ret q.pid
+end
+
+fn _child_frame(n LThread, t LThread, stack_ i64)
+  f = _registers(n)
+  copy_bytes(f, t.frame, 224)
+  put64(f + 192, 0)
+  if stack_ != 0: put64(f + 216, stack_)
+end
+
+fn _clone(t LThread, flags i64, stack_ i64, parent_place i64, child_place i64, tls i64) i64
+  p = t.p
+  if flags & 0x100 == 0 or flags & 0x10000 == 0
+    pid = _fork(t, stack_, flags, tls)
+    if pid > 0 and flags & 0x100000 != 0: store(pointer(parent_place), int(pid))
+    if pid > 0 and flags & 0x1000000 != 0: _store_in(_program(int(pid)).space, child_place, int(pid))
+    ret pid
+  end
+  _next_pid += 1
+  tid = _next_pid
+  p.space.users += 1
+  n = _new_lthread(p, tid)
+  n.mask = t.mask
+  _child_frame(n, t, stack_)
+  n.task.fs = tls if flags & 0x80000 != 0 else current.fs
+  if flags & 0x100000 != 0: store(pointer(parent_place), tid)
+  if flags & 0x1000000 != 0: store(pointer(child_place), tid)
+  if flags & 0x200000 != 0: n.clear = child_place
+  ret tid
+end
+
+fn _store_in(s Space, at i64, v)
+  page = page_place(s, at)
+  if page != 0: store(pointer(page + (at & 4095)), v)
+end
+
+fn _texts_at(at i64) str[]
+  out = new str[0]
+  if at == 0: ret out
+  p = pointer(at)
+  while get64(p) != 0
+    push(out, text_at(pointer(get64(p))))
+    p = p + 8
+  end
+  ret out
+end
+
+fn _exec(t LThread, path_ str, arguments str[], environment str[]) i64
+  p = t.p
+  path = _find_program(_follow(path_, true)) if path_ != "/proc/self/exe" else p.exe
+  about = _about_file(path)
+  if about == null: ret -2
+  if about.folder: ret -13
+  start_ = read_start(_ours(path), 64)
+  if start_ == null or len(start_) < 2: ret -8
+  if not (start_[0] == '#' and start_[1] == '!') and _why_not(start_) != "": ret -8
+  for x in [x for x in p.threads]
+    if x != t: stop_task(x.task)
+  end
+  old = p.space
+  p.space = new_space()
+  current.space = p.space
+  switch_space()
+  end_space(old)
+  p.sleepers = new Sleeper[0]
+  r = _load_program(p, t, path, arguments, environment)
+  if r != 0
+    if p.tty != null: p.tty.c.put_out(why_linux + "\n")
+    end_linux(p, 127 << 8)
+  end
+  for i in len(p.files)
+    if p.files[i] != null and p.files[i].close_at_exec: _close(p, i)
+  end
+  for i in 65
+    if p.acts[i * 4] != 1: p.acts[i * 4] = 0
+  end
+  t.clear = 0
+  t.other_stack = 0
+  current.name = p.name
+  set_fs(0)
+  resume_program(_registers(t))
+  ret 0
+end
+
+fn _wait_for(t LThread, pid, status i64, options) i64
+  p = t.p
+  while true
+    any_ = false
+    for q in linux_programs
+      if q.parent != p or q.gone: continue
+      if pid > 0 and q.pid != pid or pid == 0 and q.group != p.group or pid < -1 and q.group != -pid: continue
+      any_ = true
+      if q.over
+        q.gone = true
+        linux_programs = [x for x in linux_programs if x != q]
+        if status != 0: store(pointer(status), q.code)
+        ret q.pid
+      end
+    end
+    if not any_: ret -10
+    if options & 1 != 0: ret 0
+    if _disturbed(t): ret -4
+    _doze(0)
+  end
+  ret 0
+end
+
+# --- signals ---
+fn _signal(p Linux, number)
+  if p.over or number <= 0 or number > 64: ret
+  act = p.acts[number * 4]
+  if act == 1: ret
+  if act == 0
+    if number == 17 or number == 18 or number == 23 or number == 28 or number >= 19 and number <= 22: ret
+    end_linux(p, number)
+    ret
+  end
+  p.pending = p.pending | i64(1) << number - 1
+  for t in p.threads: awake(t.task)
+end
+
+fn _signal_group(group, number)
+  for p in [x for x in linux_programs if x.group == group]: _signal(p, number)
+end
+
+const _FROM_CALL = [152, 144, 160, 200, 120, 112, 104, 96, 184, 176, 128, 136, 168, 192, 208, 216, 208, 200]     # r8..r15 rdi rsi rbp rbx rdx rax rcx rsp rip flags
+const _FROM_ALL = [568, 560, 552, 544, 536, 528, 520, 512, 584, 592, 576, 616, 600, 624, 608, 656, 632, 648]
+const _NEVER_AGAIN = [7, 23, 34, 35, 130, 202, 230, 232, 270, 271, 281]
+
+fn _all_of(t LThread) ptr                        # 16-aligned
+  if t.all_ == null: t.all_ = pixels(ALL_REGISTERS + 16)
+  ret pointer(address(t.all_) + 15 & -16)
+end
+
+# `all`: the registers of the program. Afterwards they are those at the start of its handler.
+fn _deliver(t LThread, all ptr, only = 0, place i64 = 0) bool
+  p = t.p
+  ready_ = (p.pending | t.pending) & ~t.mask
+  n = only
+  if n == 0
+    if ready_ == 0: ret false
+    n = 1
+    while ready_ >> n - 1 & 1 == 0: n += 1
+  end
+  bit = i64(1) << n - 1
+  own = t.pending & bit != 0
+  p.pending = p.pending & ~bit
+  t.pending = t.pending & ~bit
+  act = p.acts[n * 4]
+  flags = p.acts[n * 4 + 1]
+  if act <= 1: ret false
+  sp = get64(all + 656) - 128
+  if flags & 0x8000000 != 0 and t.other_stack != 0
+    if sp < t.other_stack or sp > t.other_stack + t.other_size: sp = t.other_stack + t.other_size
+  end
+  numbers = sp - 512 & -64
+  info = numbers - 128
+  u = info - 320
+  if not can_use(p.space, u - 8, sp - u + 8)
+    end_linux(p, 139)
+    end_task()
+  end
+  q = pointer(u)
+  clear_bytes(q, 320 + 128)
+  copy_bytes(pointer(numbers), all, 512)
+  put64(q + 16, t.other_stack)
+  put64(q + 32, t.other_size)
+  for i, at in _FROM_ALL: put64(q + 40 + i * 8, get64(all + at))
+  put64(q + 40 + 18 * 8, 0x33)
+  put64(q + 40 + 20 * 8, 14 if place != 0 else 0)
+  put64(q + 40 + 22 * 8, place)
+  put64(q + 224, numbers)
+  put64(q + 296, t.old_mask if t.has_old else t.mask)
+  t.has_old = false
+  store(pointer(info), n)
+  store(pointer(info) + 8, 1 if only != 0 else -6 if own else 0)
+  put64(pointer(info) + 16, place if only != 0 else i64(p.pid))
+  put64(pointer(u - 8), p.acts[n * 4 + 2])
+  t.mask = t.mask | p.acts[n * 4 + 3]
+  if flags & 0x40000000 == 0: t.mask = t.mask | bit
+  if flags & 0x80000000 != 0: p.acts[n * 4] = 0
+  put64(all + 584, n)
+  put64(all + 592, info)
+  put64(all + 600, u)
+  put64(all + 624, 0)
+  put64(all + 632, act)
+  put64(all + 656, u - 8)
+  ret true
+end
+
+fn _after_call(t LThread, frame ptr)             # a signal came while the system was working for the program
+  all = _all_of(t)
+  keep_numbers(all)
+  copy_bytes(all + 160, frame, 96)
+  for i, at in _FROM_ALL: put64(all + at, get64(frame + _FROM_CALL[i]))
+  if get64(frame + 192) == -4 and not (t.number_ in _NEVER_AGAIN)
+    ready_ = (t.p.pending | t.pending) & ~t.mask
+    n = 1
+    while ready_ >> n - 1 & 1 == 0: n += 1
+    if t.p.acts[n * 4 + 1] & 0x10000000 != 0     # SA_RESTART: the call once more
+      put64(all + 624, t.number_)
+      put64(all + 632, get64(all + 632) - 2)
+    end
+  end
+  if _deliver(t, all): go_on_program(all)
+end
+
+fn _linux_slice()                                # or while it was working on its own
+  let t LThread = view(current.data)
+  if t.p.over: end_task()
+  if _disturbed(t): _deliver(t, slice_state())
+end
+
+fn _back_from_handler(t LThread, frame ptr) i64
+  q = pointer(get64(frame + 216))
+  all = _all_of(t)
+  numbers = get64(q + 224)
+  if numbers != 0: copy_bytes(all, pointer(numbers), 512)
+  else: keep_numbers(all)
+  for i, at in _FROM_ALL: put64(all + at, get64(q + 40 + i * 8))
+  t.mask = get64(q + 296)
+  if _disturbed(t): _deliver(t, all)
+  go_on_program(all)
+  ret 0
+end
+
+# --- futex ---
+fn _futex(t LThread, at i64, how, value, time i64, other i64, value3) i64
+  p = t.p
+  switch how & 127
+    case 0, 9
+      if load(pointer(at)) != value: ret -11
+      s = Sleeper(at, current, value3 if how & 127 == 9 else -1, false)
+      push(p.sleepers, s)
+      let until i64 = 0
+      if time != 0
+        ms = get64(pointer(time)) * 1000 + (get64(pointer(time) + 8) + 999999) / 1000000
+        until = clock_ms() + ms if how & 127 == 0 else clock_ms() + ms - (_since_1970() if how & 256 != 0 else clock_ms())
+      end
+      let r i64 = 0
+      while not s.woken
+        left = until - clock_ms()
+        if until != 0 and left <= 0
+          r = -110
+          break
+        end
+        if _disturbed(t)
+          r = -4
+          break
+        end
+        wait_awake(int(min(left, i64(1000000))) if until != 0 else 0)
+      end
+      p.sleepers = [x for x in p.sleepers if x != s]
+      ret 0 if s.woken else r
+    case 1, 10: ret _wake_futex(p, at, value, value3 if how & 127 == 10 else -1)
+    case 3, 4                                    # some wake up, the others wait at another place
+      if how & 127 == 4 and load(pointer(at)) != value3: ret -11
+      n = _wake_futex(p, at, value, -1)
+      moved = 0
+      for s in p.sleepers
+        if s.at == at and not s.woken and moved < int(time)
+          s.at = other
+          moved += 1
+        end
+      end
+      ret n + moved
+    case 5
+      n = _wake_futex(p, at, value, -1)
+      old = load(pointer(other))
+      op = value3 >> 28 & 15
+      arg = value3 << 8 >> 20
+      new_ = arg if op == 0 else old + arg if op == 1 else old | arg if op == 2 else old & ~arg if op == 3 else old ^ arg
+      store(pointer(other), new_)
+      cmp = value3 << 20 >> 20
+      k = value3 >> 24 & 15
+      yes_ = old == cmp if k == 0 else old != cmp if k == 1 else old < cmp if k == 2 else old <= cmp if k == 3 else old > cmp if k == 4 else old >= cmp
+      if yes_: n += _wake_futex(p, other, int(time), -1)
+      ret n
+  end
+  ret -38
+end
+
+fn _wake_futex(p Linux, at i64, most, bits) i64
+  n = 0
+  for s in p.sleepers
+    if n >= most: break
+    if s.at == at and not s.woken and s.bits & bits != 0
+      s.woken = true
+      awake(s.task)
+      n += 1
+    end
+  end
+  ret n
+end
+
+fn _since_1970() i64 = (now_time() - _ZONE - _UNIX) / 10000
+
+# --- waiting for several files ---
+fn _state_of(t LThread, f LFile) i32             # 1 can be read, 4 can be written, 8 error, 16 the other side is gone
+  if f == null: ret 32
+  switch f.kind
+    case "tty": ret 4 | (1 if t.p.tty != null and _tty_ready(t.p.tty) else 0)
+    case "pipe"
+      r = 0
+      if f.from != null
+        if f.from.have > 0: r = r | 1
+        if f.from.writers <= 0: r = r | 16
+      end
+      if f.to != null
+        if f.to.have < 65536: r = r | 4
+        if f.to.readers <= 0: r = r | 8
+      end
+      ret r
+    case "event": ret 4 | (1 if f.value != 0 else 0)
+    case "epoll": ret 0
+  end
+  ret 5
+end
+
+fn _poll(t LThread, list ptr, n, ms i64) i64
+  until = clock_ms() + ms
+  while true
+    found = 0
+    for i in n
+      q = list + i * 8
+      fd = load(q)
+      r = 0
+      if fd >= 0: r = _state_of(t, _file(t.p, fd)) & (get16(q + 4) | 56)
+      put16(q + 6, r)
+      if r != 0: found += 1
+    end
+    if found > 0 or ms == 0: ret found
+    if _disturbed(t): ret -4
+    left = until - clock_ms()
+    if ms > 0 and left <= 0: ret 0
+    _doze(int(min(left, i64(50))) if ms > 0 else 50)
+  end
+  ret 0
+end
+
+fn _select(t LThread, n, sets ptr[], ms i64) i64
+  until = clock_ms() + ms
+  want = new i64[0]
+  for s in sets
+    for i in (n + 63) / 64: push(want, get64(s + i * 8) if s != null else i64(0))
+  end
+  words_ = (n + 63) / 64
+  while true
+    found = 0
+    got = new i64[len(want)]
+    for k in 3
+      for fd in n
+        if want[k * words_ + fd / 64] >> fd % 64 & 1 == 0: continue
+        r = _state_of(t, _file(t.p, fd))
+        if r == 32: ret -9
+        if r & [17, 12, 0][k] != 0
+          got[k * words_ + fd / 64] = got[k * words_ + fd / 64] | i64(1) << fd % 64
+          found += 1
+        end
+      end
+    end
+    left = until - clock_ms()
+    if found > 0 or ms == 0 or ms > 0 and left <= 0
+      for k in 3
+        if sets[k] != null
+          for i in words_: put64(sets[k] + i * 8, got[k * words_ + i])
+        end
+      end
+      ret found
+    end
+    if _disturbed(t): ret -4
+    _doze(int(min(left, i64(50))) if ms > 0 else 50)
+  end
+  ret 0
+end
+
+fn _epoll_change(p Linux, at, how, fd, event i64) i64
+  f = _file(p, at)
+  if f == null or f.kind != "epoll": ret -22
+  if _file(p, fd) == null: ret -9
+  old = -1
+  for i, w in f.watch
+    if w.fd == fd: old = i
+  end
+  if how == 1
+    if old >= 0: ret -17
+    push(f.watch, Watch(fd, load(pointer(event)), get64(pointer(event) + 4)))
+  elif old < 0: ret -2
+  elif how == 2: f.watch = f.watch[:old] + f.watch[old + 1:]
+  else: f.watch[old] = Watch(fd, load(pointer(event)), get64(pointer(event) + 4))
+  _stir()
+  ret 0
+end
+
+fn _epoll_wait(t LThread, at, out ptr, most, ms) i64
+  f = _file(t.p, at)
+  if f == null or f.kind != "epoll": ret -22
+  until = clock_ms() + ms
+  while true
+    n = 0
+    for w in f.watch
+      if n >= most: break
+      if _file(t.p, w.fd) == null: continue
+      r = _state_of(t, _file(t.p, w.fd)) & (w.events | 24)
+      if r == 0: continue
+      store(out + n * 12, r)
+      put64(out + n * 12 + 4, w.data)
+      if w.events & 0x40000000 != 0: w.events = 0
+      n += 1
+    end
+    if n > 0 or ms == 0: ret n
+    if _disturbed(t): ret -4
+    left = until - clock_ms()
+    if ms > 0 and left <= 0: ret 0
+    _doze(int(min(left, i64(50))) if ms > 0 else 0)
+  end
+  ret 0
+end
+
+# --- the terminal ---
+fn _control(p Linux, f LFile, what, at i64) i64  # ioctl
+  if f == null: ret -9
+  if what == 0x541B and f.kind == "pipe" and f.from != null
+    store(pointer(at), f.from.have)
+    ret 0
+  end
+  if what == 0x5421
+    f.flags = f.flags & ~0x800 | (0x800 if load(pointer(at)) != 0 else 0)
+    ret 0
+  end
+  if f.kind != "tty" or p.tty == null: ret -25
+  y = p.tty
+  q = pointer(at)
+  switch what
+    case 0x5401
+      store(q, y.input)
+      store(q + 4, y.output)
+      store(q + 8, y.control)
+      store(q + 12, y.local)
+      q[16] = 0
+      for i in 19: q[17 + i] = y.codes[i]
+      ret 0
+    case 0x5402, 0x5403, 0x5404
+      y.input = load(q)
+      y.output = load(q + 4)
+      y.control = load(q + 8)
+      y.local = load(q + 12)
+      for i in 19: y.codes[i] = q[17 + i]
+      _change_way(y.c, y.local & 2 == 0)
+      if what == 0x5404: y.text = ""
+      ret 0
+    case 0x5413
+      put16(q, y.c.rows)
+      put16(q + 2, y.c.columns)
+      put16(q + 4, y.c.columns * CELL_WIDE)
+      put16(q + 6, y.c.rows * CELL_HIGH)
+      ret 0
+    case 0x540F
+      store(q, y.group)
+      ret 0
+    case 0x5410
+      y.group = load(q)
+      ret 0
+    case 0x541B
+      store(q, len(y.text) if _tty_ready(y) else 0)
+      ret 0
+    case 0x540E, 0x5414, 0x540B, 0x5409, 0x5422, 0x540A: ret 0
+  end
+  ret -25
+end
+
+fn _change_way(c Console, raw bool)              # what was typed before is not lost
+  if raw == c.raw: ret
+  c.raw = raw
+  if raw
+    for line in c.waiting + [c.typed]
+      i = 0
+      while i < len(line)
+        k = letter_from(line, i)
+        i += len(letter_text(k))
+        push(c.keys, k)
+      end
+      if line != c.typed: push(c.keys, 13)
+    end
+    c.waiting = new str[0]
+    c.typed = ""
+    c.at = 0
+  else
+    line = ""
+    for k in c.keys
+      if k == 13 or k == 10
+        push(c.waiting, line)
+        line = ""
+      elif k < 0x10000: line = line + letter_text(k)
+    end
+    c.keys = new i32[0]
+  end
+end
+
+fn break_linux(c Console)                        # Ctrl+C, or its window was closed
+  for p in [x for x in linux_programs]
+    if p.over or p.tty == null: continue
+    if p.tty.c != c: continue
+    y = p.tty
+    if c.closed: end_linux(p, 1)
+    elif p.group == y.group and y.local & 1 != 0 and y.codes[0] == 3
+      _signal(p, 2)
+      if len(c.keys) == 0 and not c.raw: y.text = ""
+    end
+  end
+  c.interrupted = false
+end
+
+# --- calls ---
+fn _linux_call(frame ptr)
+  let t LThread = view(current.data)
+  t.frame = frame
+  if t.p.over: end_task()
+  n = int(get64(frame + 192))
+  t.number_ = n
+  put64(frame + 192, _call(t, n, get64(frame + 184), get64(frame + 176), get64(frame + 168), get64(frame + 160), get64(frame + 152), get64(frame + 144)))
+  if _disturbed(t): _after_call(t, frame)
+end
+
+fn _text(at i64) str = text_at(pointer(at)) if at != 0 else ""
+
+fn _call(t LThread, n, a i64, b i64, c i64, d i64, e i64, f i64) i64
+  p = t.p
+  switch n
+    case 0: ret _read(t, _file(p, int(a)), pointer(b), c)
+    case 1: ret _write(t, _file(p, int(a)), pointer(b), c)
+    case 2: ret _open_file(p, _whole(p.place, _text(a)), int(b), int(c))
+    case 257: ret _open_file(p, _place_of(p, a, _text(b)), int(c), int(d))
+    case 85: ret _open_file(p, _whole(p.place, _text(a)), 0x241, int(b))
+    case 3: ret _close(p, int(a))
+    case 436
+      for i in int(a)..min(int(min(b, i64(100000))) + 1, len(p.files)): _close(p, i)
+      ret 0
+    case 4: ret _facts_of_path(p, _whole(p.place, _text(a)), true, pointer(b))
+    case 6: ret _facts_of_path(p, _whole(p.place, _text(a)), false, pointer(b))
+    case 5: ret _facts_of_file(_file(p, int(a)), pointer(b))
+    case 262
+      path = _text(b)
+      if path == "" and d & 0x1000 != 0: ret _facts_of_file(_file(p, int(a)), pointer(c)) if int(a) != -100 else _facts_of_path(p, p.place, true, pointer(c))
+      ret _facts_of_path(p, _place_of(p, a, path), d & 0x100 == 0, pointer(c))
+    case 332: ret _statx(p, a, _text(b), int(c), pointer(e))
+    case 7: ret _poll(t, pointer(a), int(b), i64(int(c)))
+    case 271: ret _poll(t, pointer(a), int(b), _ms_of(c, 1000000))
+    case 8: ret _seek(_file(p, int(a)), b, int(c))
+    case 9: ret _map(p, a, b, int(d), _file(p, int(e)), f)
+    case 10, 26, 27, 28, 149, 150, 151, 152, 325: ret 0
+    case 11
+      cut_region(p.space, a, a + b + 4095 & -4096, true)
+      ret 0
+    case 12: ret _break_to(p, a)
+    case 25: ret _remap(p, a, b, c, int(d), e)
+    case 13: ret _act(p, int(a), b, c)
+    case 14
+      old = t.mask
+      if b != 0
+        v = get64(pointer(b)) & ~0x40100         # SIGKILL and SIGSTOP cannot be held back
+        t.mask = t.mask | v if a == 0 else t.mask & ~v if a == 1 else v
+      end
+      if c != 0: put64(pointer(c), old)
+      ret 0
+    case 15: ret _back_from_handler(t, t.frame)
+    case 127
+      put64(pointer(a), p.pending | t.pending)
+      ret 0
+    case 130
+      old = t.mask
+      t.mask = get64(pointer(a))
+      while not _disturbed(t): _doze(0)
+      t.old_mask = old
+      t.has_old = true
+      ret -4
+    case 34
+      while not _disturbed(t): _doze(0)
+      ret -4
+    case 131
+      if b != 0
+        q = pointer(b)
+        put64(q, t.other_stack)
+        store(q + 8, 2 if t.other_stack == 0 else 0)
+        put64(q + 16, t.other_size)
+      end
+      if a != 0
+        q = pointer(a)
+        t.other_stack = get64(q) if load(q + 8) & 2 == 0 else 0
+        t.other_size = get64(q + 16)
+      end
+      ret 0
+    case 16: ret _control(p, _file(p, int(a)), int(b), c)
+    case 17: ret _read_at(p, int(a), pointer(b), c, d)
+    case 18
+      q = _file(p, int(a))
+      if q == null: ret -9
+      ret q.stream.write_at(d, pointer(b), c) if q.stream != null else i64(-29)
+    case 19: ret _vector(t, _file(p, int(a)), pointer(b), int(c), false, -1)
+    case 20: ret _vector(t, _file(p, int(a)), pointer(b), int(c), true, -1)
+    case 295: ret _vector(t, _file(p, int(a)), pointer(b), int(c), false, d)
+    case 296: ret _vector(t, _file(p, int(a)), pointer(b), int(c), true, d)
+    case 21: ret _can(p, _whole(p.place, _text(a)))
+    case 269, 439: ret _can(p, _place_of(p, a, _text(b)))
+    case 22: ret _pipe(p, a, 0)
+    case 293: ret _pipe(p, a, int(b))
+    case 53
+      if a != 1: ret -97
+      ret _pair(p, d, int(b))
+    case 23: ret _select(t, int(a), [pointer(b), pointer(c), pointer(d)], _ms_of(e, 1000))
+    case 270: ret _select(t, int(a), [pointer(b), pointer(c), pointer(d)], _ms_of(e, 1000000))
+    case 24
+      pause()
+      ret 0
+    case 32
+      x = _file(p, int(a))
+      if x == null: ret -9
+      x.users += 1
+      ret _give_fd(p, x, false)
+    case 33, 292: ret _dup_to(p, int(a), int(b), n == 292 and c & 0x80000 != 0, n)
+    case 35: ret _sleep(t, _ms_of(a, 1000000), b)
+    case 230: ret _sleep(t, _ms_of(c, 1000000) if b & 1 == 0 else _ms_of(c, 1000000) - (_since_1970() if a == 0 else clock_ms()), d)
+    case 36, 37, 38, 222, 223, 224, 225, 226: ret 0
+    case 39: ret p.pid
+    case 186: ret t.tid
+    case 110: ret p.parent.pid if p.parent != null else 0
+    case 40, 326: ret _send(t, a, b, c, d) if n == 40 else i64(-38)
+    case 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 54, 55, 288, 299, 307: ret -97       # there is no network
+    case 56: ret _clone(t, a, b, c, d, e)
+    case 57, 58: ret _fork(t, 0, 0, 0)
+    case 59: ret _exec(t, _whole(p.place, _text(a)) if _text(a) != "/proc/self/exe" else "/proc/self/exe", _texts_at(b), _texts_at(c))
+    case 322: ret _exec(t, _place_of(p, a, _text(b)), _texts_at(c), _texts_at(d))
+    case 60
+      if len(p.threads) == 1: end_linux(p, int(a & 255) << 8)
+      end_task()
+      ret 0
+    case 231
+      end_linux(p, int(a & 255) << 8)
+      ret 0
+    case 61: ret _wait_for(t, int(a), b, int(c))
+    case 247: ret _wait_id(t, int(a), int(b), c, int(d))
+    case 62
+      if a > 0
+        q = _program(int(a))
+        if q == null: ret -3
+        _signal(q, int(b))
+      elif a == 0: _signal_group(p.group, int(b))
+      elif a == -1
+        for q in [x for x in linux_programs if x != p]: _signal(q, int(b))
+      else: _signal_group(int(-a), int(b))
+      ret 0
+    case 200, 234
+      number = int(b) if n == 200 else int(c)
+      tid = int(a) if n == 200 else int(b)
+      for q in linux_programs
+        for x in q.threads
+          if x.tid != tid: continue
+          if number == 0: ret 0
+          if q.acts[number * 4] <= 1: _signal(q, number)
+          else
+            x.pending = x.pending | i64(1) << number - 1
+            awake(x.task)
+          end
+          ret 0
+        end
+      end
+      ret -3
+    case 63
+      clear_bytes(pointer(a), 390)
+      for i, x in ["Linux", "shanyraq", "6.6.0", "#1 SMP Shanyraq", "x86_64", "(none)"]: put_text(pointer(a) + i * 65, x, 65)
+      ret 0
+    case 72: ret _fcntl(p, int(a), int(b), c)
+    case 73, 74, 75, 162, 306, 277, 285, 221: ret 0
+    case 76
+      s = open_stream(_ours(_follow(_whole(p.place, _text(a)), true)), true, false)
+      if s == null: ret -2
+      s.set_stream_size(b)
+      close_stream(s)
+      ret 0
+    case 77
+      q = _file(p, int(a))
+      if q == null: ret -9
+      if q.stream == null: ret -22
+      ret 0 if q.stream.set_stream_size(b) else i64(-28)
+    case 217: ret _entries(p, _file(p, int(a)), pointer(b), int(c))
+    case 79
+      if len(p.place) + 1 > b: ret -34
+      put_text(pointer(a), p.place, int(b))
+      ret len(p.place) + 1
+    case 80, 81
+      to = ""
+      if n == 80: to = _follow(_whole(p.place, _text(a)), true)
+      elif _file(p, int(a)) != null: to = _file(p, int(a)).name
+      about = _about_file(to)
+      if about == null and to != "/proc" and to != "/dev": ret -2
+      if about != null and not about.folder: ret -20
+      p.place = to
+      ret 0
+    case 82: ret _rename(p, _whole(p.place, _text(a)), _whole(p.place, _text(b)))
+    case 264, 316: ret _rename(p, _place_of(p, a, _text(b)), _place_of(p, c, _text(d)))
+    case 83: ret _make_folder(p, _whole(p.place, _text(a)))
+    case 258: ret _make_folder(p, _place_of(p, a, _text(b)))
+    case 84: ret _delete(p, _whole(p.place, _text(a)), true)
+    case 87: ret _delete(p, _whole(p.place, _text(a)), false)
+    case 263: ret _delete(p, _place_of(p, a, _text(b)), c & 0x200 != 0)
+    case 86: ret _copy_file(p, _whole(p.place, _text(a)), _whole(p.place, _text(b)))
+    case 265: ret _copy_file(p, _place_of(p, a, _text(b)), _place_of(p, c, _text(d)))
+    case 88: ret _make_link(p, _text(a), _whole(p.place, _text(b)))
+    case 266: ret _make_link(p, _text(a), _place_of(p, b, _text(c)))
+    case 89: ret _read_link(p, _whole(p.place, _text(a)), b, int(c))
+    case 267: ret _read_link(p, _place_of(p, a, _text(b)), c, int(d))
+    case 90, 91, 92, 93, 94, 260, 268, 132, 235, 261, 280, 452: ret 0
+    case 95
+      old = p.mask
+      p.mask = int(a) & 0x1FF
+      ret old
+    case 96
+      now = now_time() - _ZONE - _UNIX
+      if a != 0
+        put64(pointer(a), now / 10000000)
+        put64(pointer(a) + 8, now % 10000000 / 10)
+      end
+      if b != 0: put64(pointer(b), 0)
+      ret 0
+    case 201
+      if a != 0: put64(pointer(a), _unix())
+      ret _unix()
+    case 228
+      q = pointer(b)
+      if a == 0 or a == 5
+        now = now_time() - _ZONE - _UNIX
+        put64(q, now / 10000000)
+        put64(q + 8, now % 10000000 * 100)
+      elif a == 2 or a == 3
+        ms = _busy(p) + 1
+        put64(q, ms / 1000)
+        put64(q + 8, ms % 1000 * 1000000)
+      else
+        k = cycles()
+        ms = k / clock_cycles()
+        put64(q, ms / 1000)
+        put64(q + 8, ms % 1000 * 1000000 + k % clock_cycles() * 1000000 / clock_cycles())
+      end
+      ret 0
+    case 229
+      if b != 0
+        put64(pointer(b), 0)
+        put64(pointer(b) + 8, 1)
+      end
+      ret 0
+    case 97, 302
+      at = b if n == 97 else d
+      if at != 0
+        put64(pointer(at), 0x800000 if (a if n == 97 else b) == 3 else 1024 if (a if n == 97 else b) == 7 else i64(-1))
+        put64(pointer(at) + 8, 0x800000 if (a if n == 97 else b) == 3 else 4096 if (a if n == 97 else b) == 7 else i64(-1))
+      end
+      ret 0
+    case 160: ret 0
+    case 98
+      clear_bytes(pointer(b), 144)
+      put64(pointer(b), _busy(p) / 1000)
+      put64(pointer(b) + 8, _busy(p) % 1000 * 1000)
+      ret 0
+    case 99
+      q = pointer(a)
+      clear_bytes(q, 112)
+      put64(q, clock_ms() / 1000)
+      put64(q + 32, _memory())
+      put64(q + 40, _memory() - i64(pages_used) * 4096)
+      put16(q + 80, len(linux_programs))
+      store(q + 104, 1)
+      ret 0
+    case 100
+      if a != 0
+        clear_bytes(pointer(a), 32)
+        put64(pointer(a), _busy(p) / 10)
+      end
+      ret clock_ms() / 10
+    case 102, 104, 107, 108, 105, 106, 113, 114, 117, 119, 116, 122, 123: ret 0
+    case 115: ret 0
+    case 118, 120
+      for x in [a, b, c]: store(pointer(x), 0)
+      ret 0
+    case 109
+      q = p if a == 0 else _program(int(a))
+      if q == null: ret -3
+      q.group = int(b) if b != 0 else q.pid
+      ret 0
+    case 111: ret p.group
+    case 121
+      q = p if a == 0 else _program(int(a))
+      ret q.group if q != null else -3
+    case 112
+      p.group = p.pid
+      ret p.pid
+    case 124: ret p.group
+    case 137, 138
+      q = pointer(b)
+      clear_bytes(q, 120)
+      put64(q, 0x4D44)
+      put64(q + 8, 4096)
+      for x in drives()
+        if x.letter == "C:" or x.letter == "C"
+          put64(q + 16, x.size / 4096)
+          put64(q + 24, x.left / 4096)
+          put64(q + 32, x.left / 4096)
+        end
+      end
+      put64(q + 64, 255)
+      put64(q + 72, 4096)
+      ret 0
+    case 157
+      if a == 15: p.name = _text(b)[:15]
+      if a == 16: put_text(pointer(b), p.name, 16)
+      ret 0
+    case 158
+      if a == 0x1002: set_fs(b)
+      elif a == 0x1003: put64(pointer(b), current.fs)
+      else: ret -22
+      ret 0
+    case 202: ret _futex(t, a, int(b), int(c), d, e, int(f))
+    case 203: ret 0
+    case 204
+      clear_bytes(pointer(c), min(b, i64(128)))
+      put64(pointer(c), 1)
+      ret 8
+    case 140, 141, 142, 144, 145, 146, 147, 148: ret 0
+    case 143
+      store(pointer(b), 0)
+      ret 0
+    case 213, 291
+      x = _new_file("epoll", "anon_inode:[eventpoll]")
+      x.watch = new Watch[0]
+      ret _give_fd(p, x, n == 291 and a & 0x80000 != 0)
+    case 233: ret _epoll_change(p, int(a), int(b), int(c), d)
+    case 232, 281: ret _epoll_wait(t, int(a), pointer(b), int(c), int(d))
+    case 284, 290
+      x = _new_file("event", "anon_inode:[eventfd]")
+      x.value = a
+      x.flags = int(b) & 0x800 if n == 290 else 0
+      ret _give_fd(p, x, n == 290 and b & 0x80000 != 0)
+    case 218
+      t.clear = a
+      ret t.tid
+    case 273: ret 0
+    case 318
+      _random_bytes(pointer(a), b)
+      ret b
+    case 319
+      fd = _open_file(p, f"/tmp/.mem{_next_pid}{clock_ms()}", 0xC2, 0)
+      ret fd
+    case 324: ret 0
+    case 309
+      if a != 0: store(pointer(a), 0)
+      if b != 0: store(pointer(b), 0)
+      ret 0
+    case 170: ret 0
+    case 165, 166: ret -1
+    case 169
+      if b == 0x28121969: ret 0
+      ret -1
+    case 334, 435, 219, 425, 434, 424, 448: ret -38
+  end
+  log(f"{p.name}: Linux call {n} is not there")
+  ret -38
+end
+
+fn _ms_of(at i64, part i64) i64                  # a time in seconds and parts; without one -1
+  if at == 0: ret -1
+  ret get64(pointer(at)) * 1000 + (get64(pointer(at) + 8) * 1000 + part * 1000 - 1) / part / 1000 if part == 1000 else get64(pointer(at)) * 1000 + (get64(pointer(at) + 8) + part - 1) / part
+end
+
+fn _sleep(t LThread, ms i64, left i64) i64
+  until = clock_ms() + ms
+  while clock_ms() < until
+    if _disturbed(t)
+      if left != 0
+        rest = max(until - clock_ms(), i64(0))
+        put64(pointer(left), rest / 1000)
+        put64(pointer(left) + 8, rest % 1000 * 1000000)
+      end
+      ret -4
+    end
+    wait_awake(int(min(until - clock_ms(), i64(1000000))))
+  end
+  ret 0
+end
+
+fn _act(p Linux, n, new_ i64, old i64) i64       # rt_sigaction
+  if n < 1 or n > 64: ret -22
+  if old != 0
+    for i in 4: put64(pointer(old) + i * 8, p.acts[n * 4 + i])
+  end
+  if new_ != 0
+    if n == 9 or n == 19: ret -22
+    for i in 4: p.acts[n * 4 + i] = get64(pointer(new_) + i * 8)
+  end
+  ret 0
+end
+
+fn _read_at(p Linux, fd, to ptr, count i64, at i64) i64
+  f = _file(p, fd)
+  if f == null: ret -9
+  if f.kind == "text"
+    n = min(count, i64(len(f.text)) - at)
+    if n <= 0: ret 0
+    let q ptr = f.text
+    copy_bytes(to, q + int(at), n)
+    ret n
+  end
+  ret _read_from(f, to, count, at) if f.stream != null else i64(-29)
+end
+
+fn _can(p Linux, path str) i64
+  let b bytes[144]
+  ret _facts_of_path(p, path, true, b)
+end
+
+fn _new_pipe() Pipe = Pipe(pixels(65536), 0, 0, 1, 1)
+
+fn _pipe(p Linux, at i64, flags) i64
+  q = _new_pipe()
+  a = _new_file("pipe", "pipe:[1]")
+  a.from = q
+  a.flags = flags & 0x800
+  b = _new_file("pipe", "pipe:[1]")
+  b.to = q
+  b.flags = 1 | flags & 0x800
+  store(pointer(at), int(_give_fd(p, a, flags & 0x80000 != 0)))
+  store(pointer(at) + 4, int(_give_fd(p, b, flags & 0x80000 != 0)))
+  ret 0
+end
+
+fn _pair(p Linux, at i64, flags) i64             # socketpair: a pipe there and one back
+  one = _new_pipe()
+  two = _new_pipe()
+  a = _new_file("pipe", "socket:[1]")
+  a.from = one
+  a.to = two
+  b = _new_file("pipe", "socket:[1]")
+  b.from = two
+  b.to = one
+  for x in [a, b]: x.flags = 2 | flags & 0x800
+  store(pointer(at), int(_give_fd(p, a, flags & 0x80000 != 0)))
+  store(pointer(at) + 4, int(_give_fd(p, b, flags & 0x80000 != 0)))
+  ret 0
+end
+
+fn _dup_to(p Linux, a, b, close_at_exec bool, n) i64
+  x = _file(p, a)
+  if x == null or b < 0 or b > 4096: ret -9
+  if a == b: ret b if n == 33 else -22
+  while len(p.files) <= b: push(p.files, null)
+  if p.files[b] != null: _close(p, b)
+  x.users += 1
+  p.files[b] = Fd(x, close_at_exec)
+  ret b
+end
+
+fn _fcntl(p Linux, fd, what, v i64) i64
+  x = _file(p, fd)
+  if x == null: ret -9
+  switch what
+    case 0, 1030
+      x.users += 1
+      ret _give_fd(p, x, what == 1030, int(v))
+    case 1: ret 1 if p.files[fd].close_at_exec else 0
+    case 2
+      p.files[fd].close_at_exec = v & 1 != 0
+      ret 0
+    case 3: ret x.flags | 0x8000
+    case 4
+      x.flags = x.flags & 3 | int(v) & 0xC00
+      ret 0
+    case 5
+      put16(pointer(v), 2)
+      ret 0
+    case 6, 7, 8, 9: ret 0
+  end
+  ret 0
+end
+
+fn _send(t LThread, out i64, in_ i64, at i64, count i64) i64          # sendfile
+  a = _file(t.p, int(in_))
+  if a == null or a.stream == null: ret -22
+  room = pixels(65536)
+  let done i64 = 0
+  while done < count
+    from = get64(pointer(at)) if at != 0 else a.at
+    n = a.stream.read_at(from, room, min(count - done, i64(65536)))
+    if n <= 0: break
+    r = _write(t, _file(t.p, int(out)), room, n)
+    if r < 0: ret r if done == 0 else done
+    if at != 0: put64(pointer(at), from + r)
+    else: a.at += r
+    done += r
+  end
+  ret done
+end
+
+fn _wait_id(t LThread, kind, id, info i64, options) i64
+  let status i32[1]
+  r = _wait_for(t, id if kind == 1 else -1, address(addr(status)), 1 if options & 1 != 0 else 0)
+  if r < 0: ret r
+  if info != 0
+    q = pointer(info)
+    clear_bytes(q, 128)
+    if r > 0
+      store(q, 17)
+      store(q + 8, 1 if status[0] & 127 == 0 else 2)
+      store(q + 16, int(r))
+      store(q + 24, status[0] >> 8 & 255 if status[0] & 127 == 0 else status[0] & 127)
+    end
+  end
+  ret 0
+end
+
+fn _rename(p Linux, from_ str, to_ str) i64
+  from = _follow(from_, false)
+  to = _follow(to_, false)
+  link = _links.get(from, null)
+  if link != null
+    _links.remove(from)
+    _links.set(to, link)
+    _save_links()
+    ret 0
+  end
+  a = _about_file(from)
+  if a == null: ret -2
+  b = _about_file(to)
+  if from == to: ret 0
+  if b != null
+    if b.folder and len(list_folder(_ours(to))) > 0: ret -39
+    delete_path(_ours(to))
+  end
+  if path_folder(_ours(from)) == path_folder(_ours(to)): ret 0 if rename_path(_ours(from), _last(to)) else i64(-13)
+  if a.folder: ret -18
+  data = read_all(_ours(from))
+  if data == null or not write_all(_ours(to), data): ret -13
+  delete_path(_ours(from))
+  ret 0
+end
+
+fn _make_folder(p Linux, path_ str) i64
+  path = _follow(path_, true)
+  if _about_file(path) != null: ret -17
+  if _about_file(_tidy(path + "/..")) == null: ret -2
+  ret 0 if make_folder(_ours(path)) else i64(-13)
+end
+
+fn _delete(p Linux, path_ str, folder bool) i64
+  path = _follow(path_, false)
+  if _links.get(path, null) != null and not folder
+    _links.remove(path)
+    _save_links()
+    ret 0
+  end
+  a = _about_file(path)
+  if a == null: ret -2
+  if a.folder != folder: ret -20 if folder else -21
+  if folder and len(list_folder(_ours(path))) > 0: ret -39
+  ret 0 if delete_path(_ours(path)) else i64(-13)
+end
+
+fn _copy_file(p Linux, from str, to str) i64     # a second name for a file: the disk cannot, so a copy
+  data = read_all(_ours(_follow(from, true)))
+  if data == null: ret -2
+  if _about_file(to) != null: ret -17
+  ret 0 if write_all(_ours(_follow(to, false)), data) else i64(-13)
+end
+
+fn _make_link(p Linux, target str, path_ str) i64
+  path = _follow(path_, false)
+  if _about_file(path) != null or _links.get(path, null) != null: ret -17
+  if _about_file(_tidy(path + "/..")) == null: ret -2
+  _links.set(path, target)
+  _save_links()
+  ret 0
+end
+
+fn _read_link(p Linux, path_ str, to i64, room) i64
+  path = _follow(path_, false)
+  t = _links.get(path, null)
+  if path == "/proc/self/exe": t = p.exe
+  elif path == "/proc/self/cwd": t = p.place
+  elif path == "/proc/self": t = str(p.pid)
+  elif starts(path, "/proc/self/fd/")
+    x = _file(p, int(path[14:]))
+    if x == null: ret -2
+    t = x.name
+  elif starts(path, "/proc/") and ends(path, "/exe")
+    q = _program(int(path[6:len(path) - 4]) if is_digits(path[6:len(path) - 4]) else 0)
+    if q != null: t = q.exe
+  end
+  if t == null
+    ret -2 if _about_file(path) == null else -22
+  end
+  n = min(len(t), room)
+  copy_bytes(pointer(to), t, i64(n))
+  ret n
+end
+
+# --- from the desktop and the terminal ---
+fn watch_linux(p Linux, c Console)
+  p.host = current
+  c.stop = break_linux
+  while not p.over
+    take_console_events(c)
+    wait_awake(100)
+  end
+  c.stop = null
+  c.raw = false
+  c.hide = false
+end
+
+fn linux_in_console(path str, parts str[], c Console)
+  p = start_linux(path, [path_name(replace(parts[0], "/", "\\"))] + parts[1:], c, run_place)
+  if p == null
+    c.put_out(why_linux + "\n")
+    ret
+  end
+  c.w.program = "terminal" if c.w.program == "" else c.w.program
+  watch_linux(p, c)
+  c.color = c.first
+  if c.x > 0: c.put_out("\n")
+end
+
+fn open_linux(path str)
+  t = new_task(path_name(path), _own_window)
+  t.kind = path
+end
+
+fn _own_window()
+  path = current.kind
+  c = open_console(path_name(path), icon("linux", 48))
+  p = start_linux(path, [path_name(path)], c)
+  if p == null
+    close_window(c.w)
+    ask(path_name(path), why_linux, ["Жарайды"], "error")
+    ret
+  end
+  watch_linux(p, c)
+  if not c.closed: wait_closed(c, "Бағдарлама аяқталды. Enter басыңыз")
+end
+
+fn linux_command(name str) str                   # where a command of Linux lies; "" if there is none
+  if _links == null or find(name, "/") >= 0 or find(name, "\\") >= 0: ret ""
+  for folder in ["/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/", "/usr/local/bin/"]
+    path = _follow(folder + name, true)
+    about = _about_file(path)
+    if about != null and not about.folder: ret _ours(path)
+  end
+  ret ""
+end
+
+fn start_linux_layer()
+  more_commands = linux_command
+  linux_programs = new Linux[0]
+  _dozing = new Task[0]
+  _start_links()
+end

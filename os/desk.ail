@@ -1,0 +1,1262 @@
+# Windows on the desktop: frames, the bar below, the start menu, menus, messages.
+#   w = open_window("Title", icon("file", 48), 600, 400)        w.face is a Picture of the inside; draw there, then w.show()
+#   e = next_event(w.box)          waits; next_event(w.box, 500): null after half a second
+#   e.kind: DOWN UP MOVE WHEEL DOUBLE (e.x e.y e.button)  KEY (e.key)  CLOSE  SIZE  FOCUS  BLUR  COMMAND (e.a which line of the menu, e.b which menu)
+#   close_window(w)     w.resize(width, height)     w.rename("...")     open_menu(w, x, y, ["Open", "-", "Delete"], 1)
+#   n = ask("Title", "text", ["Yes", "No"], "question")          waits for a button; -1: closed
+#   toast("Title", "text")
+use "std/text" "cpu" "gfx" "icons" "input" "disk"
+
+const DOWN = 1
+const UP = 2
+const MOVE = 3
+const WHEEL = 4
+const DOUBLE = 5
+const KEY = 6
+const CLOSE = 7
+const SIZE = 8
+const FOCUS = 9
+const BLUR = 10
+const COMMAND = 11
+const SIGNAL = 12                                # sent by a program to itself: e.a, e.b, e.window null
+
+const TITLE_HIGH = 32
+const BAR_HIGH = 48
+const PLAIN = 0                                  # frames: none
+const FRAMED = 1
+const PHONE = 2                                  # with the hour above the inside
+const PHONE_BARE = 3                             # its program draws the hour itself
+
+struct Event
+  kind i32
+  window Window
+  x i32
+  y i32
+  button i32                                     # 1 left, 2 right, 4 middle; for WHEEL: lines, down is positive
+  key Key
+  a i64
+  b i64
+end
+
+struct Mailbox
+  events Event[]
+  task Task
+end
+
+struct Window
+  number i32
+  title str
+  icon Picture
+  x i32                                          # of the frame
+  y i32
+  width i32                                      # of the inside
+  height i32
+  face Picture
+  box Mailbox
+  frame i32
+  fixed bool                                     # its size stays
+  shown bool
+  small bool                                     # put away into the bar
+  full bool                                      # as big as the screen
+  old_x i32
+  old_y i32
+  old_width i32
+  old_height i32
+  least_width i32
+  least_height i32
+  above bool                                     # menus, messages: over the others, not in the bar
+  bare bool                                      # no icon in the bar, though it has a frame
+  closed bool
+  program str                                    # what started it, to put its windows together
+  dark_bars bool
+  data i64
+  on_event fn(Event)                             # for windows of the desktop itself, which have no mailbox
+  hand i32                                       # the pointer over it; -1: as set_hand said
+  front Window                                   # one that has to stay before it: a question of its program
+  quiet bool                                     # an `above` one that takes no keys and stays when something else is pressed
+  stays bool                                     # the keyboard on the screen: over everything, and a press on it closes no menu
+end
+
+struct Look
+  dark bool
+  accent i32
+  back i32                                       # of windows
+  card i32
+  text i32
+  faint i32
+  line i32
+  hover i32
+  press i32
+  title i32
+  field i32
+end
+
+global look Look
+global windows Window[]                          # from the lowest to the highest
+global focus Window
+global desk_width = 0
+global desk_height = 0
+global on_desk_mouse fn(i32, i32, i32, i32) bool             # kind, x, y, button: for the bar and the start menu, see shell.ail
+global on_desk_key fn(Key) bool
+global on_draw_bar fn(Picture)
+global on_draw_desk fn(Picture)
+global on_windows fn()                           # the list of windows changed
+global _screen Picture
+global _behind Picture                           # wallpaper and icons
+global _dirty = false
+global _x1 = 0
+global _y1 = 0
+global _x2 = 0
+global _y2 = 0
+global _numbers = 100
+global _output _Output
+global _pointer_x = -100
+global _pointer_y = 0
+global _pointer Picture
+global _hands Picture[]
+global _under Picture
+global desk_note = ""                            # a line above the bar
+global modes_text = ""                           # the sizes that the screen offers
+global _grab = 0                                 # 1 inside of a window, 2 its title, 3 its edges, 4 the desktop, 5 a button of its title
+global _grabbed Window
+global _grab_x = 0
+global _grab_y = 0
+global _edges = 0                                # 1 left, 2 right, 4 top, 8 bottom
+global _hot_button = -1
+global _hot_window Window
+global _last_click i64
+global _last_x = 0
+global _last_y = 0
+global _snap = 0
+global _buttons = 0
+global _toasts Toast[]
+global clipboard = ""
+global hand = 0                                  # the pointer: 0 arrow, 1 text, 2 left-right, 3 up-down, 4 and 5 across, 6 hand
+
+struct Toast
+  title str
+  text str
+  until i64
+  picture Picture
+end
+
+struct _Output
+  query fn(_Output, i32, ptr, ptr) i64
+  choose fn(_Output, i32) i64
+  copy fn(_Output, i32[], i32, i64, i64, i64, i64, i64, i64, i64) i64
+  mode ptr
+end
+
+fn set_look(dark bool, accent)
+  if dark: look = Look(true, accent, 0x202020, 0x2B2B2B, 0xF3F3F3, 0xA0A0A0, 0x3A3A3A, 0x363636, 0x404040, 0x1A1A1A, 0x2D2D2D)
+  else: look = Look(false, accent, 0xF3F3F3, 0xFFFFFF, 0x1B1B1B, 0x606060, 0xDADADA, 0xE8E8E8, 0xDCDCDC, 0xEEF2F8, 0xFFFFFF)
+end
+
+# --- the screen ---
+fn start_screen_of_desk()
+  _output = view(firmware_service(0x4A3823DC9042A9DE, 0x6A5180D0DE7AFB96))
+  _choose_size()
+  about = pointer(get64(_output.mode + 8))
+  desk_width = load(about + 4)
+  desk_height = load(about + 8)
+  _screen = new_picture(desk_width, desk_height)
+  windows = new Window[0]
+  _toasts = new Toast[0]
+  _under = new_picture(32, 32)
+  _start_hands()
+end
+
+fn _choose_size()                                # small screens of virtual machines get 1280 x 800
+  about = pointer(get64(_output.mode + 8))
+  if load(about + 4) >= 1280 and load(about + 8) >= 720: ret
+  best = -1
+  most = 0
+  for i in load(_output.mode)
+    let size i64[1]
+    let p i64[1]
+    if _output.query(_output, i, addr(size), addr(p)) != 0: continue
+    w = load(pointer(p[0]) + 4)
+    h = load(pointer(p[0]) + 8)
+    modes_text += f" {w}x{h}"
+    if w <= 1920 and h <= 1080 and w * h > most
+      most = w * h
+      best = i
+    end
+  end
+  if best >= 0: _output.choose(_output, best)
+end
+
+fn screen_picture() Picture = _screen
+
+fn set_behind_part(p Picture, x, y, width, height)                # only there something is different
+  _behind = p
+  touch(x, y, width, height)
+end
+
+fn set_behind(p Picture)
+  _behind = p
+  touch(0, 0, desk_width, desk_height)
+end
+
+fn touch(x, y, width, height)                    # this part has to be drawn again
+  if not _dirty
+    _x1 = x
+    _y1 = y
+    _x2 = x + width
+    _y2 = y + height
+    _dirty = true
+  else
+    _x1 = min(_x1, x)
+    _y1 = min(_y1, y)
+    _x2 = max(_x2, x + width)
+    _y2 = max(_y2, y + height)
+  end
+end
+
+fn set_note(t str)
+  touch(8, desk_height - BAR_HIGH - 30, max(text_wide(SMALL, t), text_wide(SMALL, desk_note)) + 20, 22)
+  desk_note = t
+end
+
+fn touch_bar(): touch(0, desk_height - BAR_HIGH, desk_width, BAR_HIGH)
+
+fn _outer(w Window) i32[]                        # x, y, width, height with frame
+  if w.frame == FRAMED: ret [w.x, w.y, w.width, w.height + TITLE_HIGH]
+  if w.frame >= PHONE: ret [w.x, w.y, w.width + 16, w.height + TITLE_HIGH + 10 + _strip(w)]
+  ret [w.x, w.y, w.width, w.height]
+end
+
+fn inside_x(w Window) i32 = w.x + (8 if w.frame >= PHONE else 0)
+fn inside_y(w Window) i32 = w.y + (0 if w.frame == PLAIN else TITLE_HIGH if w.frame == FRAMED else TITLE_HIGH + _strip(w))
+fn _strip(w Window) i32 = 24 if w.frame == PHONE else 0
+
+fn _touch_window(w Window)
+  if not w.shown or w.small: ret
+  o = _outer(w)
+  if w.full: touch(o[0], o[1], o[2], o[3])
+  else: touch(o[0] - 18, o[1] - 14, o[2] + 36, o[3] + 40)
+end
+
+# --- drawing ---
+fn _shadow(s Picture, x, y, width, height, r, strength)
+  size = 16
+  y1 = y + 6
+  for j in max(y1 - size, s.top)..min(y1 + height + size, s.bottom)
+    dy = max(max(y1 + r - j, j - (y1 + height - r - 1)), 0)
+    at = j * s.width
+    for side in 2
+      from = x - size if side == 0 else x + width - r
+      to = x + r if side == 0 else x + width + size
+      for i in max(from, s.left)..min(to, s.right)
+        if i >= x and i < x + width and j >= y + r and j < y + height - r: continue
+        dx = max(max(x + r - i, i - (x + width - r - 1)), 0)
+        d = int(sqrt(float(dx * dx + dy * dy))) - r
+        if d < size
+          k = (size - max(d, 0)) * 255 / size
+          k = k * k / 255 * strength / 255
+          s.points[at + i] = mix(s.points[at + i], 0, k)
+        end
+      end
+    end
+    if j < y or j >= y + height
+      d = dy - r
+      if d < size
+        k = (size - max(d, 0)) * 255 / size
+        k = k * k / 255 * strength / 255
+        for i in max(x + r, s.left)..min(x + width - r, s.right): s.points[at + i] = mix(s.points[at + i], 0, k)
+      end
+    end
+  end
+end
+
+global _corners i32[]                            # what was behind the round corners of a window
+
+fn _keep_corners(s Picture, x, y, width, height, r)
+  if _corners == null: _corners = new i32[4 * 24 * 24]
+  for k in 4
+    cx = x if k & 1 == 0 else x + width - r
+    cy = y if k < 2 else y + height - r
+    for j in r
+      for i in r
+        px = cx + i
+        py = cy + j
+        if px >= 0 and px < s.width and py >= 0 and py < s.height: _corners[k * 576 + j * 24 + i] = s.points[py * s.width + px]
+      end
+    end
+  end
+end
+
+fn _cut_corners(s Picture, x, y, width, height, r)
+  for k in 4
+    cx = x if k & 1 == 0 else x + width - r
+    cy = y if k < 2 else y + height - r
+    for j in r
+      for i in r
+        px = cx + i
+        py = cy + j
+        if px < s.left or px >= s.right or py < s.top or py >= s.bottom: continue
+        dx = (r - i) * 16 - 8 if k & 1 == 0 else (i + 1) * 16 - 8
+        dy = (r - j) * 16 - 8 if k < 2 else (j + 1) * 16 - 8
+        c = _covered(dx, dy, r * 16)
+        if c < 255: s.points[py * s.width + px] = mix(_corners[k * 576 + j * 24 + i], s.points[py * s.width + px], c)
+      end
+    end
+  end
+end
+
+fn _covered(dx, dy, r) i32
+  d = int(sqrt(float(dx * dx + dy * dy)))
+  ret min(max((r - d) * 16 + 128, 0), 255)
+end
+
+fn title_button(w Window, which) i32 = w.x + w.width - (3 - which) * 46       # 0 small, 1 full, 2 close: where it begins
+
+fn _draw_window(s Picture, w Window)
+  o = _outer(w)
+  x = o[0]
+  y = o[1]
+  width = o[2]
+  height = o[3]
+  if x - 18 >= s.right or x + width + 18 <= s.left or y - 14 >= s.bottom or y + height + 26 <= s.top: ret
+  r = 0 if w.full else 8 if w.frame == FRAMED else 22 if w.frame >= PHONE else 8 if w.above else 0
+  active = w == focus
+  if not w.full and (w.frame != PLAIN or w.above): _shadow(s, x, y, width, height, max(r, 4), 105 if active or w.above else 60)
+  if r > 0: _keep_corners(s, x, y, width, height, r)
+  if w.frame == FRAMED
+    s.fill(x, y, width, TITLE_HIGH, mix(look.title, look.accent, 18) if active else look.back)
+    s.put_sized(w.icon, x + 10, y + 8, 16, 16)
+    room = width - 36 - 138
+    color = look.text if active else look.faint
+    s.text(x + 34, y + 8, NORMAL, text_cut(NORMAL, w.title, room), color)
+    for i in 3
+      bx = title_button(w, i)
+      hot = _hot_window == w and _hot_button == i
+      c = color
+      if hot
+        s.fill(bx, y, 46, TITLE_HIGH, 0xC42B1C if i == 2 else look.press)
+        if i == 2: c = 0xFFFFFF
+      end
+      cx = bx + 23
+      cy = y + 16
+      if i == 0: s.fill(cx - 5, cy, 10, 1, c)
+      elif i == 1
+        if w.fixed: c = mix(look.back, c, 90)
+        if w.full
+          s.ring(cx - 5, cy - 3, 8, 8, 2, c)
+          s.fill(cx - 2, cy - 5, 7, 1, c)
+          s.fill(cx + 5, cy - 4, 1, 7, c)
+        else: s.ring(cx - 5, cy - 5, 10, 10, 2, c)
+      else
+        s.stroke((cx - 5) * 16 + 8, (cy - 5) * 16 + 8, (cx + 4) * 16 + 8, (cy + 4) * 16 + 8, 18, c)
+        s.stroke((cx + 4) * 16 + 8, (cy - 5) * 16 + 8, (cx - 5) * 16 + 8, (cy + 4) * 16 + 8, 18, c)
+      end
+    end
+    s.copy(w.face, 0, 0, w.width, w.height, x, y + TITLE_HIGH)
+  elif w.frame >= PHONE
+    s.fill(x, y, width, height, 0x15171C)
+    s.put_sized(w.icon, x + 16, y + 9, 16, 16)
+    s.text(x + 40, y + 9, NORMAL, text_cut(NORMAL, w.title, width - 116), 0xE8E8E8 if active else 0x9A9A9A)
+    for i in 2                                   # put away, close
+      cx = x + width - 48 + i * 26
+      cy = y + 17
+      if _hot_window == w and _hot_button == i * 2: s.disc(cx - 10, cy - 10, 20, 0xC42B1C if i == 1 else 0x3A3F4A)
+      if i == 0: s.fill(cx - 4, cy, 9, 1, 0xE0E0E0)
+      else
+        s.stroke((cx - 3) * 16, (cy - 3) * 16, (cx + 4) * 16, (cy + 4) * 16, 20, 0xE0E0E0)
+        s.stroke((cx + 4) * 16, (cy - 3) * 16, (cx - 3) * 16, (cy + 4) * 16, 20, 0xE0E0E0)
+      end
+    end
+    ix = x + 8
+    iy = y + TITLE_HIGH
+    if w.frame == PHONE
+      bar = 0x202124 if w.dark_bars else 0xF4F4F6
+      pen = 0xFFFFFF if w.dark_bars else 0x202124
+      s.fill(ix, iy, w.width, 24, bar)
+      s.text(ix + 14, iy + 5, SMALL, time_now(), pen)
+      s.ring(ix + w.width - 34, iy + 7, 20, 10, 3, pen)
+      s.fill(ix + w.width - 32, iy + 9, 13, 6, pen)
+      for i in 4: s.fill(ix + w.width - 56 + i * 4, iy + 15 - i * 2, 3, 2 + i * 2, pen)
+    end
+    s.copy(w.face, 0, 0, w.width, w.height, ix, iy + _strip(w))
+    s.round(x + width / 2 - 45, y + height - 7, 90, 3, 1, 0x8A8F98)
+  elif w.face.clear: s.put(w.face, x, y)
+  else: s.copy(w.face, 0, 0, w.width, w.height, x, y)
+  if r > 0
+    if w.frame < PHONE: s.ring(x, y, width, height, r, 0x000000 if not look.dark else 0x5A5A5A, 1, 60 if active else 40)
+    _cut_corners(s, x, y, width, height, r)
+  end
+end
+
+fn _covers(w Window) bool                        # is all that has to be drawn inside of this window?
+  if not w.shown or w.small: ret false
+  r = 0 if w.full or w.frame == PLAIN and not w.above else 8
+  if w.face.clear: ret false
+  ix = inside_x(w)
+  iy = inside_y(w)
+  ret _x1 >= ix and _y1 >= iy and _x2 <= ix + w.width and _y2 <= iy + w.height - r
+end
+
+fn _compose()
+  _x1 = max(_x1, 0)
+  _y1 = max(_y1, 0)
+  _x2 = min(_x2, desk_width)
+  _y2 = min(_y2, desk_height)
+  _dirty = false
+  if _x1 >= _x2 or _y1 >= _y2: ret
+  s = _screen
+  s.clip(_x1, _y1, _x2 - _x1, _y2 - _y1)
+  first = -1
+  for i, w in windows
+    if _covers(w): first = i
+  end
+  if first < 0
+    s.copy(_behind, _x1, _y1, _x2 - _x1, _y2 - _y1, _x1, _y1)
+    first = 0
+  end
+  for i in first..len(windows)
+    w = windows[i]
+    if w.shown and not w.small and not w.above: _draw_window(s, w)
+  end
+  if _snap != 0 and _grab == 2
+    a = _snap_place(_snap)
+    s.tint(a[0] + 6, a[1] + 6, a[2] - 12, a[3] - 12, look.accent, 70)
+    s.ring(a[0] + 6, a[1] + 6, a[2] - 12, a[3] - 12, 8, look.accent, 2)
+  end
+  if _y2 > desk_height - BAR_HIGH and on_draw_bar != null: on_draw_bar(s)
+  for i in first..len(windows)
+    w = windows[i]
+    if w.shown and not w.small and w.above: _draw_window(s, w)
+  end
+  if desk_note != "" and _y2 > desk_height - BAR_HIGH - 34
+    wide_ = text_wide(SMALL, desk_note) + 20
+    s.round(8, desk_height - BAR_HIGH - 30, wide_, 22, 5, 0x000000, 150)
+    s.text(18, desk_height - BAR_HIGH - 26, SMALL, desk_note, 0xFFFFFF)
+  end
+  for i, t in _toasts
+    x = desk_width - 372
+    y = desk_height - BAR_HIGH - 12 - (i + 1) * 92
+    if _x2 > x - 18 and _y2 > y - 14 and _y1 < y + 100
+      _shadow(s, x, y, 360, 82, 8, 90)
+      s.round(x, y, 360, 82, 8, look.card)
+      s.ring(x, y, 360, 82, 8, look.line)
+      s.put_sized(t.picture, x + 16, y + 16, 24, 24)
+      s.text(x + 52, y + 12, BOLD, text_cut(BOLD, t.title, 292), look.text)
+      s.clip_more(x, y, 352, 78)
+      text_wrap(s, x + 52, y + 33, 294, NORMAL, t.text, look.faint)
+      s.clip(_x1, _y1, _x2 - _x1, _y2 - _y1)
+    end
+  end
+  s.no_clip()
+  _present(_x1, _y1, _x2 - _x1, _y2 - _y1)
+end
+
+fn _present(x, y, width, height)
+  hit = _pointer_x < x + width and _pointer_x + 32 > x and _pointer_y < y + height and _pointer_y + 32 > y
+  if hit: _show_pointer(true)
+  _output.copy(_output, _screen.points, 2, i64(x), i64(y), i64(x), i64(y), i64(width), i64(height), i64(desk_width * 4))
+  if hit: _show_pointer(false)
+end
+
+# --- the pointer ---
+fn _start_hands()
+  _hands = new Picture[0]
+  for kind in 10
+    p = new_picture(32, 32, true)
+    if kind >= 7                                 # none, a cross, a ring for waiting
+      if kind == 8
+        for i in 2
+          c = 0xFFFFFF if i == 0 else 0x101010
+          p.fill(11 + i, 3 + i, 3 - i * 2, 19 - i * 2, c)
+          p.fill(3 + i, 11 + i, 19 - i * 2, 3 - i * 2, c)
+        end
+      elif kind == 9
+        p.disc(3, 3, 19, 0xFFFFFF)
+        p.ring(3, 3, 19, 19, 9, 0x2F80ED, 4)
+      end
+      push(_hands, p)
+      continue
+    end
+    if kind == 0
+      at = [0, 0, 0, 17, 4, 13, 7, 20, 10, 19, 7, 12, 13, 12]
+      p.shape([v * 16 + 16 for v in at], 0xFFFFFF)
+      q = new_picture(32, 32, true)
+      for d in [[0, 1], [2, 1], [1, 0], [1, 2], [0, 0], [2, 2], [0, 2], [2, 0]]: q.shape([at[i] * 16 + d[i % 2] * 16 for i in len(at)], 0x101010)
+      q.put(p, 0, 0)
+      p = q
+    elif kind == 1
+      for i in 2
+        c = 0xFFFFFF if i == 0 else 0x101010
+        p.fill(11 + i, 4, 3 - i * 2, 18, c)
+        p.fill(8 + i, 3 + i, 9 - i * 2, 3 - i * 2, c)
+        p.fill(8 + i, 20 + i, 9 - i * 2, 3 - i * 2, c)
+      end
+    elif kind == 6
+      at = [6, 1, 8, 1, 8, 9, 15, 10, 16, 12, 15, 19, 13, 21, 7, 21, 1, 13, 3, 12, 6, 14]
+      for d in [[0, 1], [2, 1], [1, 0], [1, 2]]: p.shape([at[i] * 16 + d[i % 2] * 16 for i in len(at)], 0x101010)
+      p.shape([v * 16 + 16 for v in at], 0xFFFFFF)
+    else
+      dx = [1, 0, 1, 1][kind - 2]
+      dy = [0, 1, 1, -1][kind - 2]
+      for i in 2
+        c = 0xFFFFFF if i == 0 else 0x101010
+        k = 7
+        p.stroke((12 - dx * k) * 16, (12 - dy * k) * 16, (12 + dx * k) * 16, (12 + dy * k) * 16, 56 - i * 34, c)
+        for side in [-1, 1]
+          ex = (12 + side * dx * k) * 16
+          ey = (12 + side * dy * k) * 16
+          for turn in [-1, 1]
+            p.stroke(ex, ey, ex - side * (dx * 56 + turn * dy * 56) * (3 if dx * dy == 0 else 2) / 3, ey - side * (dy * 56 - turn * dx * 56) * (3 if dx * dy == 0 else 2) / 3, 56 - i * 34, c)
+          end
+        end
+      end
+    end
+    push(_hands, p)
+  end
+  _pointer = _hands[0]
+end
+
+fn _hot_spot() i32 = 0 if hand == 0 else 7 if hand == 6 else 12
+
+fn _show_pointer(into bool)                      # into the picture just before it is shown, and out again
+  s = _screen
+  if into
+    _under.copy(s, _pointer_x, _pointer_y, 32, 32, 0, 0)
+    s.put(_pointer, _pointer_x, _pointer_y)
+  else: s.copy(_under, 0, 0, 32, 32, _pointer_x, _pointer_y)
+end
+
+fn _move_pointer(x, y)
+  k = _hot_spot()
+  old_x = _pointer_x
+  old_y = _pointer_y
+  _pointer_x = x - (k if hand != 6 else 7)
+  _pointer_y = y - (k if hand != 6 else 1)
+  _pointer = _hands[hand]
+  if old_x == _pointer_x and old_y == _pointer_y: ret
+  if _dirty: touch(old_x, old_y, 32, 32)
+  else
+    left = max(min(old_x, _pointer_x), 0)
+    top = max(min(old_y, _pointer_y), 0)
+    right = min(max(old_x, _pointer_x) + 32, desk_width)
+    bottom = min(max(old_y, _pointer_y) + 32, desk_height)
+    if (right - left) * (bottom - top) < 30000: _present(left, top, right - left, bottom - top)
+    else
+      _present(max(old_x, 0), max(old_y, 0), min(32, desk_width - max(old_x, 0)), min(32, desk_height - max(old_y, 0)))
+      _present(max(_pointer_x, 0), max(_pointer_y, 0), min(32, desk_width - max(_pointer_x, 0)), min(32, desk_height - max(_pointer_y, 0)))
+    end
+  end
+end
+
+fn set_hand(kind)
+  if kind == hand: ret
+  hand = kind
+  x = _pointer_x
+  y = _pointer_y
+  touch(x, y, 32, 32)
+  _pointer_x = -100
+  _move_pointer(mouse_x, mouse_y)
+end
+
+# --- windows ---
+fn new_mailbox() Mailbox = Mailbox(new Event[0], current)
+
+fn new_window(title str, picture Picture, width, height, frame, box Mailbox) Window
+  _numbers += 4
+  w = Window(_numbers, title, picture, 0, 0, width, height, new_picture(width, height), box, frame, false, false, false, false, 0, 0, 0, 0, 200, 120, false, false, false, "", false, 0, null, -1, null, false, false)
+  w.face.fill(0, 0, width, height, look.back)
+  ret w
+end
+
+global _next_place = 0
+
+fn place_window(w Window)                        # in the middle, each a little further than the last
+  o = _outer(w)
+  w.x = max((desk_width - o[2]) / 2 + (_next_place % 5 - 2) * 34, 4)
+  w.y = max((desk_height - BAR_HIGH - o[3]) / 2 + (_next_place % 5 - 2) * 26, 4)
+  _next_place += 1
+end
+
+fn open_window(title str, picture Picture, width, height, frame = FRAMED) Window
+  w = new_window(title, picture, width, min(height, desk_height - BAR_HIGH - TITLE_HIGH - 8), frame, new_mailbox())
+  if frame >= PHONE: w.fixed = true
+  place_window(w)
+  show_window(w)
+  ret w
+end
+
+fn show_window(w Window)
+  if w.shown: ret
+  w.shown = true
+  n = len(windows)
+  while n > 0 and not w.stays and windows[n - 1].stays: n -= 1
+  windows = windows[:n] + [w] + windows[n:]
+  if not w.above: focus_on(w)
+  _touch_window(w)
+  _windows_changed()
+end
+
+fn hide_window(w Window)
+  if not w.shown: ret
+  _touch_window(w)
+  w.shown = false
+  windows = [x for x in windows if x != w]
+  if _grabbed == w: _grab = 0
+  if _hot_window == w: _hot_window = null
+  if focus == w
+    focus = null
+    _focus_top()
+  end
+  _windows_changed()
+end
+
+fn close_window(w Window)
+  hide_window(w)
+  w.closed = true
+end
+
+fn _windows_changed()
+  if on_windows != null: on_windows()
+  touch_bar()
+end
+
+fn _focus_top()
+  for i in range(len(windows) - 1, -1, -1)
+    w = windows[i]
+    if not w.small and not w.above
+      focus_on(w)
+      ret
+    end
+  end
+  if focus != null: send(focus, Event(BLUR, focus, 0, 0, 0, null, 0, 0))
+  focus = null
+end
+
+fn focus_on(w Window)
+  if w.small
+    w.small = false
+    _touch_window(w)
+  end
+  if windows[len(windows) - 1] != w
+    windows = [x for x in windows if x != w and not x.above] + [w] + [x for x in windows if x.above]
+    _touch_window(w)
+  end
+  if w.front != null
+    if w.front.shown and not w.front.closed
+      focus_on(w.front)
+      ret
+    end
+  end
+  if focus == w: ret
+  old = focus
+  focus = w
+  if old != null
+    _touch_window(old)
+    send(old, Event(BLUR, old, 0, 0, 0, null, 0, 0))
+  end
+  _touch_window(w)
+  send(w, Event(FOCUS, w, 0, 0, 0, null, 0, 0))
+  touch_bar()
+end
+
+fn put_away(w Window)
+  _touch_window(w)
+  w.small = true
+  if focus == w
+    focus = null
+    _focus_top()
+  end
+  touch_bar()
+end
+
+fn show(w Window): w.show_part(0, 0, w.width, w.height)
+
+fn show_part(w Window, x, y, width, height)
+  if w.shown and not w.small: touch(inside_x(w) + max(x, 0), inside_y(w) + max(y, 0), min(width, w.width - max(x, 0)), min(height, w.height - max(y, 0)))
+end
+
+fn rename(w Window, title str)
+  if w.title == title: ret
+  w.title = title
+  if w.shown and not w.small: touch(w.x, w.y, w.width, TITLE_HIGH)
+end
+
+fn _set_place(w Window, x, y, width, height)     # of the inside; tells the program about a new size
+  _touch_window(w)
+  w.x = x
+  w.y = y
+  if width != w.width or height != w.height
+    old = w.face
+    w.width = max(width, 1)
+    w.height = max(height, 1)
+    w.face = new_picture(w.width, w.height)
+    w.face.fill(0, 0, w.width, w.height, look.back)
+    w.face.copy(old, 0, 0, old.width, old.height, 0, 0)
+    send(w, Event(SIZE, w, w.width, w.height, 0, null, 0, 0))
+  end
+  _touch_window(w)
+end
+
+fn resize(w Window, width, height): _set_place(w, w.x, w.y, width, height)
+
+fn move_window(w Window, x, y): _set_place(w, x, y, w.width, w.height)
+
+fn set_full(w Window, on bool)
+  if w.fixed or w.full == on: ret
+  _touch_window(w)
+  if on
+    w.old_x = w.x
+    w.old_y = w.y
+    w.old_width = w.width
+    w.old_height = w.height
+    w.full = true
+    _set_place(w, 0, 0, desk_width, desk_height - BAR_HIGH - TITLE_HIGH)
+  else
+    w.full = false
+    _set_place(w, w.old_x, w.old_y, w.old_width, w.old_height)
+  end
+end
+
+fn _snap_place(kind) i32[]
+  high = desk_height - BAR_HIGH
+  if kind == 1: ret [0, 0, desk_width / 2, high]
+  if kind == 2: ret [desk_width / 2, 0, desk_width - desk_width / 2, high]
+  ret [0, 0, desk_width, high]
+end
+
+fn snap(w Window, kind)                          # 1 left half, 2 right half, 3 everything
+  if w.fixed: ret
+  if kind == 3
+    set_full(w, true)
+    ret
+  end
+  if not w.full and w.old_width == 0
+    w.old_width = w.width
+    w.old_height = w.height
+  end
+  w.full = false
+  a = _snap_place(kind)
+  _set_place(w, a[0], a[1], a[2], a[3] - TITLE_HIGH)
+end
+
+# --- events ---
+fn send(w Window, e Event)
+  if w.box == null
+    f = w.on_event
+    if f != null: f(e)
+    ret
+  end
+  list = w.box.events
+  if e.kind == MOVE and len(list) > 0            # only the last place counts
+    last = list[len(list) - 1]
+    if last.kind == MOVE and last.window == e.window
+      list[len(list) - 1] = e
+      ret
+    end
+  end
+  if len(list) < 2000: push(list, e)
+  if w.box.task != null: awake(w.box.task)
+end
+
+fn send_signal(b Mailbox, a i64, c i64)
+  push(b.events, Event(SIGNAL, null, 0, 0, 0, null, a, c))
+  awake(b.task)
+end
+
+fn take_event(b Mailbox) Event                   # null if there is none
+  if len(b.events) == 0: ret null
+  e = b.events[0]
+  b.events = b.events[1:]
+  ret e
+end
+
+fn next_event(b Mailbox, ms = 0) Event
+  if len(b.events) == 0
+    until = clock_ms() + ms
+    while len(b.events) == 0
+      left = 0
+      if ms > 0
+        left = int(until - clock_ms())
+        if left <= 0: ret null
+      end
+      wait_awake(left)
+    end
+  end
+  ret take_event(b)
+end
+
+fn window_at(x, y) Window
+  for i in range(len(windows) - 1, -1, -1)
+    w = windows[i]
+    if not w.shown or w.small: continue
+    o = _outer(w)
+    k = 0 if w.fixed or w.full or w.frame != FRAMED else 4
+    if x >= o[0] - k and x < o[0] + o[2] + k and y >= o[1] - k and y < o[1] + o[3] + k
+      if w.above or y < desk_height - BAR_HIGH: ret w
+    end
+  end
+  ret null
+end
+
+fn _edges_at(w Window, x, y) i32
+  if w.frame != FRAMED or w.fixed or w.full: ret 0
+  e = 0
+  if x < w.x + 3: e = 1
+  elif x >= w.x + w.width - 3: e = 2
+  if y < w.y + 3: e = e | 4
+  elif y >= w.y + w.height + TITLE_HIGH - 3: e = e | 8
+  if e & 12 != 0
+    if x < w.x + 12: e = e | 1
+    elif x >= w.x + w.width - 12: e = e | 2
+  end
+  ret e
+end
+
+fn _button_at(w Window, x, y) i32                # of the title: 0 small, 1 full, 2 close, -1 none
+  if y < w.y or y >= w.y + TITLE_HIGH: ret -1
+  if w.frame >= PHONE
+    at = x - (w.x + w.width + 16 - 60)
+    if at >= 0 and at < 26: ret 0
+    if at >= 26 and at < 54: ret 2
+    ret -1
+  end
+  if w.frame != FRAMED or x < title_button(w, 0) or x >= w.x + w.width: ret -1
+  ret (x - title_button(w, 0)) / 46
+end
+
+fn _mouse(x, y, buttons, wheel)
+  down = buttons & ~_buttons
+  up = _buttons & ~buttons
+  _buttons = buttons
+  _move_pointer(x, y)
+  if wheel != 0
+    w = window_at(x, y)
+    if w != null: send(w, Event(WHEEL, w, x - inside_x(w), y - inside_y(w), wheel, null, 0, 0))
+  end
+  if _grab == 0 or down != 0 and _grab == 1: _hover(x, y)
+  if _grab == 1 and down == 0 and up == 0
+    if _grabbed.shown: send(_grabbed, Event(MOVE, _grabbed, x - inside_x(_grabbed), y - inside_y(_grabbed), buttons, null, 0, 0))
+  elif _grab == 2: _drag(x, y)
+  elif _grab == 3: _stretch(x, y)
+  elif _grab == 4 and on_desk_mouse != null: on_desk_mouse(MOVE, x, y, buttons)
+  for b in [1, 2, 4]
+    if down & b != 0: _pressed(x, y, b)
+    if up & b != 0: _released(x, y, b)
+  end
+end
+
+fn _hover(x, y)
+  w = window_at(x, y)
+  b = -1
+  kind = 0
+  if w != null
+    b = _button_at(w, x, y)
+    e = _edges_at(w, x, y)
+    if e == 1 or e == 2: kind = 2
+    elif e == 4 or e == 8: kind = 3
+    elif e == 5 or e == 10: kind = 4
+    elif e != 0: kind = 5
+    if e != 0: b = -1
+    elif b < 0
+      ix = x - inside_x(w)
+      iy = y - inside_y(w)
+      if ix >= 0 and iy >= 0 and ix < w.width and iy < w.height
+        kind = w.hand if w.hand >= 0 else hand if hand == 1 or hand == 6 else 0
+        send(w, Event(MOVE, w, ix, iy, _buttons, null, 0, 0))
+      end
+    end
+  end
+  if _hot_window != w or _hot_button != b
+    if _hot_window != null and _hot_window != w: send(_hot_window, Event(MOVE, _hot_window, -1, -1, 0, null, 0, 0))
+    if _hot_window != null and _hot_button >= 0: touch(_hot_window.x, _hot_window.y, _hot_window.width + 16, TITLE_HIGH)
+    _hot_window = w
+    _hot_button = b
+    if w != null and b >= 0: touch(w.x, w.y, w.width + 16, TITLE_HIGH)
+  end
+  set_hand(kind)
+  if on_desk_mouse != null: on_desk_mouse(MOVE, x if w == null else -1, y, _buttons)
+end
+
+fn _pressed(x, y, button)
+  w = window_at(x, y)
+  on_board = w != null and w.stays
+  for m in windows                               # a click elsewhere closes menus
+    if on_board: break
+    if m.above and m != w and m.number != 0 and not m.quiet: send(m, Event(BLUR, m, 0, 0, 0, null, 0, 0))
+  end
+  if _over_toast(x, y): ret
+  now = clock_ms()
+  twice = button == 1 and now - _last_click < 450 and abs(x - _last_x) < 5 and abs(y - _last_y) < 5
+  _last_click = 0 if twice else now
+  _last_x = x
+  _last_y = y
+  if w == null
+    _grab = 4
+    if on_desk_mouse != null: on_desk_mouse(DOUBLE if twice else DOWN, x, y, button)
+    ret
+  end
+  if not w.above: focus_on(w)
+  _grabbed = w
+  _grab_x = x - w.x
+  _grab_y = y - w.y
+  b = _button_at(w, x, y)
+  e = _edges_at(w, x, y)
+  if e != 0 and button == 1
+    _grab = 3
+    _edges = e
+    w.old_x = w.x
+    w.old_y = w.y
+    w.old_width = w.width
+    w.old_height = w.height
+  elif b >= 0: _grab = 5
+  elif w.frame != PLAIN and y < w.y + TITLE_HIGH
+    if twice and button == 1
+      set_full(w, not w.full)
+      _grab = 0
+    elif button == 1: _grab = 2
+    else: _title_menu(w, x, y)
+  else
+    _grab = 1
+    send(w, Event(DOUBLE if twice else DOWN, w, x - inside_x(w), y - inside_y(w), button, null, 0, 0))
+  end
+end
+
+fn _title_menu(w Window, x, y)
+  menu_of(x, y, ["Кішірейту", "Қалпына келтіру" if w.full else "Толық экран", "-", "Жабу"], n => _title_chosen(n))
+  _menu_window = w
+end
+
+global _menu_window Window
+
+fn _title_chosen(n)
+  w = _menu_window
+  if n == 0: put_away(w)
+  elif n == 1: set_full(w, not w.full)
+  elif n == 3: send(w, Event(CLOSE, w, 0, 0, 0, null, 0, 0))
+end
+
+fn _released(x, y, button)
+  w = _grabbed
+  if _grab == 1 and w.shown
+    send(w, Event(UP, w, x - inside_x(w), y - inside_y(w), button, null, 0, 0))
+    if _buttons != 0: ret
+  elif _grab == 2 and _snap != 0
+    kind = _snap
+    _snap = 0
+    snap(w, kind)
+    touch(0, 0, desk_width, desk_height)
+  elif _grab == 5
+    b = _button_at(w, x, y)
+    if b == 2: send(w, Event(CLOSE, w, 0, 0, 0, null, 0, 0))
+    elif b == 1: set_full(w, not w.full)
+    elif b == 0: put_away(w)
+  elif _grab == 4 and on_desk_mouse != null: on_desk_mouse(UP, x, y, button)
+  _grab = 0
+  _hover(x, y)
+end
+
+fn _drag(x, y)
+  w = _grabbed
+  if w.full
+    if abs(x - w.x - _grab_x) + abs(y - w.y - _grab_y) < 6: ret
+    part = _grab_x * 100 / w.width
+    set_full(w, false)
+    _grab_x = w.width * part / 100
+    w.x = x - _grab_x
+  end
+  _touch_window(w)
+  w.x = x - _grab_x
+  w.y = min(max(y - _grab_y, 0), desk_height - BAR_HIGH - 10)
+  _touch_window(w)
+  s = 0
+  if not w.fixed
+    if y <= 2: s = 3
+    elif x <= 2: s = 1
+    elif x >= desk_width - 3: s = 2
+  end
+  if s != _snap
+    _snap = s
+    touch(0, 0, desk_width, desk_height)
+  end
+end
+
+fn take_window(w Window)                         # the mouse moves it from now on, as if its title were held
+  if _buttons & 1 == 0 or not w.shown: ret
+  _grabbed = w
+  _grab = 2
+  _grab_x = mouse_x - w.x
+  _grab_y = mouse_y - w.y
+end
+
+fn _stretch(x, y)
+  w = _grabbed
+  dx = x - _grab_x - w.old_x
+  dy = y - _grab_y - w.old_y
+  left = w.old_x
+  top = w.old_y
+  width = w.old_width
+  height = w.old_height
+  if _edges & 1 != 0
+    width = max(width - dx, w.least_width)
+    left = w.old_x + w.old_width - width
+  elif _edges & 2 != 0: width = max(width + dx, w.least_width)
+  if _edges & 4 != 0
+    height = max(height - dy, w.least_height)
+    top = w.old_y + w.old_height - height
+  elif _edges & 8 != 0: height = max(height + dy, w.least_height)
+  _set_place(w, left, top, width, height)
+end
+
+fn press_key(k Key): _key(k)                     # as if it had come from the keyboard
+
+fn _key(k Key)
+  if on_desk_key != null
+    if on_desk_key(k): ret
+  end
+  for i in range(len(windows) - 1, -1, -1)       # an open menu gets the keys
+    if windows[i].above and not windows[i].quiet
+      send(windows[i], Event(KEY, windows[i], 0, 0, 0, k, 0, 0))
+      ret
+    end
+  end
+  if focus == null: ret
+  if k.alt and k.code == 115
+    if k.down: send(focus, Event(CLOSE, focus, 0, 0, 0, null, 0, 0))
+    ret
+  end
+  send(focus, Event(KEY, focus, 0, 0, 0, k, 0, 0))
+end
+
+# --- time ---
+global _clock_text = ""
+global _clock_at i64
+
+fn time_now() str
+  if clock_ms() - _clock_at > 1000 or _clock_text == ""
+    c = clock()
+    _clock_text = f"{pad_zeros(str(c.hour), 2)}:{pad_zeros(str(c.minute), 2)}"
+    _clock_at = clock_ms()
+  end
+  ret _clock_text
+end
+
+# --- messages in the corner ---
+fn toast(title str, text str, picture Picture = null)
+  push(_toasts, Toast(title, text, clock_ms() + 6000, icon("about", 24) if picture == null else picture))
+  if len(_toasts) > 4: _toasts = _toasts[1:]
+  _touch_toasts()
+end
+
+fn _touch_toasts(): touch(desk_width - 392, desk_height - BAR_HIGH - 480, 392, 480)
+
+fn _over_toast(x, y) bool
+  for i in len(_toasts)
+    top = desk_height - BAR_HIGH - 12 - (i + 1) * 92
+    if x >= desk_width - 372 and x < desk_width - 12 and y >= top and y < top + 82
+      _touch_toasts()
+      _toasts = _toasts[:i] + _toasts[i + 1:]
+      ret true
+    end
+  end
+  ret false
+end
+
+# --- menus: a list over everything; the work is done where the click is, by the desktop ---
+struct Menu
+  window Window
+  lines str[]
+  hot i32
+  chosen fn(i32)
+  owner Window
+  number i64
+end
+
+global _menu Menu
+
+fn menu_of(x, y, lines str[], chosen fn(i32)): _open_menu(x, y, lines, chosen, null, 0)
+
+fn open_menu(w Window, x, y, lines str[], number = 0)
+  _open_menu(inside_x(w) + x, inside_y(w) + y, lines, null, w, number)
+end
+
+fn _open_menu(x, y, lines str[], chosen fn(i32), owner Window, number i64)
+  close_menu()
+  width = 160
+  height = 10
+  for l in lines
+    width = max(width, text_wide(NORMAL, replace(l, "\t", "     ")) + 48)
+    height += 9 if l == "-" else 28
+  end
+  w = new_window("", null, width, height, PLAIN, null)
+  w.above = true
+  w.on_event = _menu_event
+  w.x = min(x, desk_width - width - 4)
+  w.y = y if y + height < desk_height - 4 else max(y - height, 4)
+  _menu = Menu(w, lines, -1, chosen, owner, number)
+  _draw_menu()
+  show_window(w)
+end
+
+fn _draw_menu()
+  s = _menu.window.face
+  s.fill(0, 0, s.width, s.height, look.card)
+  y = 5
+  for i, l in _menu.lines
+    if l == "-"
+      s.fill(0, y + 4, s.width, 1, look.line)
+      y += 9
+      continue
+    end
+    off = l[0] == '~'
+    if i == _menu.hot and not off: s.round(4, y + 1, s.width - 8, 26, 4, look.hover)
+    parts = split(l[1:] if off else l, "\t")
+    s.text(16, y + 6, NORMAL, parts[0], look.faint if off else look.text)
+    if len(parts) > 1: s.text_in(0, y, s.width - 14, 28, NORMAL, parts[1], look.faint, 2)
+    y += 28
+  end
+end
+
+fn _menu_line(y) i32
+  at = 5
+  for i, l in _menu.lines
+    high = 9 if l == "-" else 28
+    if y >= at and y < at + high: ret -1 if l == "-" or l[0] == '~' else i
+    at += high
+  end
+  ret -1
+end
+
+fn close_menu()
+  if _menu == null: ret
+  w = _menu.window
+  _menu = null
+  close_window(w)
+end
+
+fn _choose(i)
+  m = _menu
+  close_menu()
+  if m.chosen != null: m.chosen(i)
+  if m.owner != null: send(m.owner, Event(COMMAND, m.owner, 0, 0, 0, null, i, m.number))
+end
+
+fn _menu_event(e Event)
+  if _menu == null: ret
+  if e.kind == MOVE
+    i = _menu_line(e.y) if e.x >= 0 and e.x < _menu.window.width else -1
+    if i != _menu.hot
+      _menu.hot = i
+      _draw_menu()
+      _menu.window.show()
+    end
+  elif e.kind == UP or e.kind == DOWN and _menu.hot < 0
+    i = _menu_line(e.y)
+    if e.kind == UP and i >= 0: _choose(i)
+  elif e.kind == BLUR: close_menu()
+  elif e.kind == KEY and e.key.down
+    if e.key.code == 27: close_menu()
+    elif e.key.code == 13 and _menu.hot >= 0: _choose(_menu.hot)
+    elif e.key.code == 38 or e.key.code == 40
+      i = _menu.hot
+      for k in len(_menu.lines)
+        i = (i + (1 if e.key.code == 40 else len(_menu.lines) - 1)) % len(_menu.lines) if i >= 0 else 0
+        if _menu.lines[i] != "-" and _menu.lines[i][0] != '~': break
+      end
+      _menu.hot = i
+      _draw_menu()
+      _menu.window.show()
+    end
+  end
+end
+
+# --- questions ---
+fn ask(title str, text str, buttons str[], picture = "about") i32
+  probe = new_picture(1, 1)
+  width = max(340, min(text_wide(NORMAL, text) + 120, 520))
+  for line in split(text, "\n"): width = max(width, min(text_wide(NORMAL, line) + 120, 520))
+  height = max(text_wrap(probe, 0, 0, width - 100, NORMAL, text, -1), 36) + 96
+  w = open_window(title, icon(picture, 16), width, height)
+  w.fixed = true
+  hot = -1
+  answer = -1
+  key_at = 0
+  while true
+    s = w.face
+    s.fill(0, 0, width, height, look.card)
+    s.put(icon(picture, 32), 24, 24)
+    text_wrap(s, 74, 24, width - 98, NORMAL, text, look.text)
+    s.fill(0, height - 52, width, 52, look.back)
+    x = width - 16
+    places = new i32[len(buttons)]
+    for i in range(len(buttons) - 1, -1, -1)
+      wide_ = max(text_wide(NORMAL, buttons[i]) + 28, 84)
+      x -= wide_
+      places[i] = x
+      main_ = i == key_at
+      c = look.accent if main_ else look.card
+      if i == hot: c = mix(c, look.text, 22)
+      s.round(x, height - 41, wide_, 30, 5, c)
+      if not main_: s.ring(x, height - 41, wide_, 30, 5, look.line)
+      s.text_in(x, height - 41, wide_, 30, NORMAL, buttons[i], 0xFFFFFF if main_ else look.text, 1)
+      x -= 8
+    end
+    w.show()
+    e = next_event(w.box)
+    if e.kind == CLOSE: break
+    if e.kind == MOVE or e.kind == UP
+      hot = -1
+      for i in len(buttons)
+        end_ = places[i + 1] - 8 if i + 1 < len(buttons) else width - 16
+        if e.x >= places[i] and e.x < end_ and e.y >= height - 41 and e.y < height - 11: hot = i
+      end
+      if e.kind == UP and hot >= 0
+        answer = hot
+        break
+      end
+    elif e.kind == KEY and e.key.down
+      if e.key.code == 13 or e.key.code == 32
+        answer = key_at
+        break
+      end
+      if e.key.code == 27: break
+      if e.key.code == 9 or e.key.code == 39: key_at = (key_at + 1) % len(buttons)
+      if e.key.code == 37: key_at = (key_at + len(buttons) - 1) % len(buttons)
+    end
+  end
+  close_window(w)
+  ret answer
+end
+
+# --- the work of the desktop ---
+global on_tick fn()
+global _last_second i64
+
+fn desk_round()                                  # one round: input, drawing, the others
+  began = cycles()
+  poll_input(_mouse, _key)
+  now = clock_ms()
+  if now - _last_second > 1000
+    _last_second = now
+    if on_tick != null: on_tick()
+    if len(_toasts) > 0
+      if _toasts[0].until < now
+        _touch_toasts()
+        _toasts = _toasts[1:]
+      end
+    end
+  end
+  from = cycles()
+  if _dirty
+    _compose()
+    took(3, from)
+  end
+  took(0, began)
+  from = cycles()
+  if others_ready()
+    pause()
+    took(5, from)
+  else
+    rest()
+    took(4, from)
+    current.busy -= cycles() - from              # nobody worked
+  end
+end

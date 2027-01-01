@@ -1,0 +1,4209 @@
+# Windows of Windows programs: user32.dll. Each top window is a window of the desktop; its children are drawn into the same picture.
+# Drawing is in wingdi.ail, buttons, lists and the other controls are in winctl.ail.
+use "std/text" "std/map" "cpu" "gfx" "icons" "input" "disk" "desk" "image" "apps" "win" "wingdi" "winctl" "winplus"
+
+struct WndClass
+  name str
+  owner Win                                      # null: one of ours
+  proc i64
+  style i32
+  wide bool
+  picture Picture
+  pointer i64                                    # its cursor
+  brush i64
+  menu i64
+  extra i32
+  instance i64
+  atom i32
+  kind str
+end
+
+struct Wnd
+  h i64
+  cls WndClass
+  p Win
+  t Thread
+  proc i64                                       # 0: one of ours, see winctl.ail
+  dlg_proc i64
+  wide bool
+  title str
+  style i32
+  ex i32
+  id i64
+  parent Wnd
+  owner Wnd
+  children Wnd[]                                 # the first one lies on top
+  x i32                                          # with its frame: on the screen, or inside of its parent
+  y i32
+  width i32
+  height i32
+  win Window                                     # of a top window
+  user i64
+  extra i64
+  shown bool
+  off bool
+  dirty bool
+  frame_dirty bool
+  erase bool
+  l i32                                          # what has to be painted, inside
+  top i32
+  r i32
+  b i32
+  menu UMenu
+  menu_hot i32
+  gone bool
+  kind str
+  edit Edit
+  items str[]
+  data i64[]
+  marks bool[]
+  sel i32
+  first i32
+  state i32
+  low i32
+  high i32
+  pos i32
+  step i32
+  pressed bool
+  hot bool
+  font Gdi
+  picture Picture
+  numbers i32[]
+  columns str[]
+  cells str[][]
+  bar_low i32[]                                  # scroll bars: 0 across, 1 down
+  bar_high i32[]
+  bar_page i32[]
+  bar_pos i32[]
+  bar_track i32
+  props Map<str, i64>
+  ended bool
+  result i64
+  modal bool
+  kept_focus Wnd
+  buddy Wnd
+  dc Dc
+  first_shown bool
+  corner i32
+  leaves Leaf[]                                  # of a tree
+  leaf Leaf
+end
+
+struct UMenu
+  h i64
+  owner Win
+  items MItem[]
+  popup bool
+end
+
+struct MItem
+  id i64
+  text str
+  flags i32                                      # 1 grey, 2 off, 8 checked, 0x10 opens another, 0x100 drawn by the program, 0x800 a line
+  sub UMenu
+  data i64
+end
+
+struct Tick
+  wnd Wnd
+  id i64
+  proc i64
+  every i64
+  due i64
+  t Thread
+end
+
+struct Gui                                       # of one program
+  p Win
+  classes WndClass[]
+  wnds Wnd[]
+  focus Wnd
+  capture Wnd
+  active Wnd
+  over Wnd
+  track Wnd
+  ticks Tick[]
+  letter i32
+  x i32                                          # of the last message
+  y i32
+  time i64
+  pointer i64
+  room i64                                       # a ring of memory for structures given to the program
+  room_at i32
+  cbt i64
+  next_id i64
+  pointer_shown i32
+  tables Table[]
+  in_menu bool
+end
+
+struct Table                                     # of accelerators
+  h i64
+  keys i32[]                                     # flags, key, command
+end
+
+struct Popup
+  win Window
+  menu UMenu
+  hot i32
+end
+
+const MENU_HIGH = 26
+const BAR = 14                                   # how thick scroll bars are
+
+global _guis Gui[]
+global _wnds Wnd[]
+global _menus UMenu[]
+global _own_classes WndClass[]
+global _atoms str[]                              # RegisterWindowMessage, GlobalAddAtom
+global _formats Map<str, str>
+
+# --- finding things ---
+fn gui_of(p Win) Gui
+  for g in _guis
+    if g.p == p: ret g
+  end
+  g = Gui(p, new WndClass[0], new Wnd[0], null, null, null, null, null, new Tick[0], 0, 0, 0, 0, 32512, new_memory(p.space, 65536), 0, 0, 1, 0, new Table[0], false)
+  push(_guis, g)
+  ret g
+end
+
+fn wnd_of(h i64) Wnd
+  i = int(h - 0x100000) >> 2
+  if h < 0x100000 or h >= 0x1000000 or i >= len(_wnds): ret null
+  ret _wnds[i]
+end
+
+fn _w(c Call) Wnd = wnd_of(c.a(0))
+
+fn handle_of(w Wnd) i64
+  if w == null: ret 0
+  ret w.h
+end
+
+fn top_of(w Wnd) Wnd                             # the window of the desktop it is in
+  x = w
+  while x.parent != null: x = x.parent
+  ret x
+end
+
+fn window_of(w Wnd) Window = top_of(w).win
+
+fn scratch(p Win, size) i64                      # for a moment: a structure the program is given
+  g = gui_of(p)
+  n = size + 15 & -16
+  if g.room_at + n > 65536: g.room_at = 0
+  at = g.room + g.room_at
+  g.room_at += n
+  clear_bytes(pointer(at), i64(n))
+  ret at
+end
+
+fn put_rect(p ptr, l, t, r, b)
+  store(p, l)
+  store(p + 4, t)
+  store(p + 8, r)
+  store(p + 12, b)
+end
+
+fn get_rect(p ptr) i32[] = [load(p), load(p + 4), load(p + 8), load(p + 12)]
+
+# --- places ---
+fn has_title(w Wnd) bool = w.style & 0xC00000 == 0xC00000 and w.parent == null
+fn border_of(w Wnd) i32 = 1 if w.parent != null and w.kind != "button" and (w.style & 0x800000 != 0 or w.ex & 0x200 != 0) or w.parent == null and not has_title(w) and w.style & 0x800000 != 0 else 0
+
+fn inside_of(w Wnd) i32[]                        # left, top, width, height of the inside, from the corner below the title
+  b = border_of(w)
+  l = b
+  t = b
+  width = w.width - b * 2
+  high = w.height - b * 2 - (TITLE_HIGH if has_title(w) else 0)
+  if w.menu != null and w.parent == null
+    t += MENU_HIGH
+    high -= MENU_HIGH
+  end
+  if w.style & 0x200000 != 0 and not own_bars(w): width -= BAR
+  if w.style & 0x100000 != 0 and not own_bars(w): high -= BAR
+  ret [l, t, max(width, 0), max(high, 0)]
+end
+
+fn own_bars(w Wnd) bool = w.kind == "edit" or w.kind == "listbox" or w.kind == "combobox" or w.kind == "listview" or w.kind == "scrollbar"
+
+fn place_of(w Wnd) i32[]                         # where its inside begins in the picture of its top window
+  k = inside_of(w)
+  if w.parent == null: ret [k[0], k[1]]
+  q = place_of(w.parent)
+  ret [q[0] + w.x + k[0], q[1] + w.y + k[1]]
+end
+
+fn screen_of(w Wnd) i32[]                        # where its inside begins on the screen
+  q = place_of(w)
+  t = top_of(w)
+  if t.win == null: ret [t.x + q[0], t.y + q[1] + (TITLE_HIGH if has_title(t) else 0)]
+  ret [inside_x(t.win) + q[0], inside_y(t.win) + q[1]]
+end
+
+fn is_seen(w Wnd) bool
+  x = w
+  while x != null
+    if not x.shown: ret false
+    if x.parent == null: ret x.win != null
+    x = x.parent
+  end
+  ret false
+end
+
+fn see_through(w Wnd) bool = w.kind == "button" and w.style & 15 == 7 or w.ex & 0x20 != 0
+
+fn view_of_wnd(w Wnd, whole bool) i32[]          # the parts of the picture where it can be seen
+  q = place_of(w)
+  k = inside_of(w)
+  if whole: r = [q[0] - k[0], q[1] - k[1], q[0] - k[0] + w.width, q[1] - k[1] + w.height - (TITLE_HIGH if has_title(w) else 0)]
+  else: r = [q[0], q[1], q[0] + k[2], q[1] + k[3]]
+  if not see_through(w)
+    for c in w.children
+      if c.shown and not see_through(c): r = rects_without(r, q[0] + c.x, q[1] + c.y, q[0] + c.x + c.width, q[1] + c.y + c.height)
+    end
+  end
+  x = w
+  while x.parent != null
+    q = place_of(x.parent)
+    k = inside_of(x.parent)
+    r = rects_and(r, [q[0], q[1], q[0] + k[2], q[1] + k[3]])
+    for c in x.parent.children                   # those that lie over it
+      if c == x: break
+      if c.shown and not see_through(c) and not see_through(x) and x.style & 0x4000000 != 0
+        r = rects_without(r, q[0] + c.x, q[1] + c.y, q[0] + c.x + c.width, q[1] + c.y + c.height)
+      end
+    end
+    x = x.parent
+  end
+  ret r
+end
+
+fn wnd_dc(w Wnd, whole = false) Dc               # to draw into its inside, or into all of it
+  t = window_of(w)
+  if t == null: ret new_dc(w.p, new_picture(1, 1), 0, 0, new i32[0], null)
+  q = place_of(w)
+  k = inside_of(w)
+  d = new_dc(w.p, t.face, q[0] - (k[0] if whole else 0), q[1] - (k[1] if whole else 0), view_of_wnd(w, whole) if is_seen(w) else new i32[0], w)
+  if w.cls.brush == 0 and false: d.solid_back = true
+  ret d
+end
+
+fn child_at(w Wnd, x, y) Wnd                     # the deepest one at this place of the picture
+  q = place_of(w)
+  k = inside_of(w)
+  if x >= q[0] and y >= q[1] and x < q[0] + k[2] and y < q[1] + k[3]
+    let frame Wnd = null
+    for c in w.children
+      if not c.shown: continue
+      if x >= q[0] + c.x and y >= q[1] + c.y and x < q[0] + c.x + c.width and y < q[1] + c.y + c.height
+        if see_through(c)
+          if frame == null and c.kind != "button": frame = c
+          continue
+        end
+        if c.kind == "static" and c.style & 0x100 == 0: ret w           # it lets the mouse through
+        ret child_at(c, x, y)
+      end
+    end
+    if frame != null: ret child_at(frame, x, y)
+  end
+  ret w
+end
+
+# --- messages to window functions ---
+fn send_to(w Wnd, what, a i64, b i64, wide_ = true) i64
+  if w == null: ret 0
+  if w.gone and what != 0x82: ret 0
+  if w.proc == 0: ret own_proc(w, what, a, b, wide_)
+  if what == 0x0C and wide_ != w.wide and b != 0                       # a text in the letters it expects
+    at = keep_wide(w.p, text_at(pointer(b))) if w.wide else keep_text(w.p, from_wide(pointer(b)))
+    r = call_user(w.proc, w.h, what, a, at)
+    take_memory(w.p, at)
+    ret r
+  end
+  if what == 0x0D and wide_ != w.wide and a > 0
+    at = give_memory(w.p, a * 4 + 8, true)
+    r = call_user(w.proc, w.h, what, a * 2, at)
+    if wide_: r = put_wide(pointer(b), text_at(pointer(at)), int(a))
+    else: r = put_text(pointer(b), from_wide(pointer(at)), int(a))
+    take_memory(w.p, at)
+    ret r
+  end
+  ret call_user(w.proc, w.h, i64(what) & 0xFFFFFFFF, a, b)
+end
+
+fn own_proc(w Wnd, what, a i64, b i64, wide_ bool) i64
+  if w.kind == "dialog": ret _dialog_proc(w, what, a, b, wide_)
+  if w.kind == "": ret default_of(w, what, a, b, wide_)
+  ret control(w, what, a, b, wide_)
+end
+
+fn post_to(w Wnd, what, a i64, b i64)
+  if w == null: ret
+  t = w.t
+  if t == null: ret
+  push(t.queue, Message(w.h, what, a, b, mouse_x, mouse_y, 0))
+  awake(t.task)
+end
+
+fn tell_parent(w Wnd, code)                      # WM_COMMAND
+  if w.parent != null: send_to(w.parent, 0x111, (w.id & 0xFFFF) | i64(code) << 16, w.h)
+end
+
+fn notify_parent(w Wnd, code, size, at i64) i64  # WM_NOTIFY with an NMHDR that lies at the beginning of `at`
+  if w.parent == null: ret 0
+  q = pointer(at)
+  put64(q, w.h)
+  put64(q + 8, w.id)
+  store(q + 16, code)
+  ret send_to(w.parent, 0x4E, w.id, at)
+end
+
+# --- painting ---
+fn paint_again(w Wnd, r i32[] = null, erase bool = true)               # r: inside of it
+  k = inside_of(w)
+  box = [0, 0, k[2], k[3]] if r == null else [max(r[0], 0), max(r[1], 0), min(r[2], k[2]), min(r[3], k[3])]
+  if box[0] >= box[2] or box[1] >= box[3]: ret
+  if w.dirty
+    w.l = min(w.l, box[0])
+    w.top = min(w.top, box[1])
+    w.r = max(w.r, box[2])
+    w.b = max(w.b, box[3])
+  else
+    w.dirty = true
+    w.l = box[0]
+    w.top = box[1]
+    w.r = box[2]
+    w.b = box[3]
+  end
+  if erase: w.erase = true
+  for c in w.children                            # frames around others show what is behind them
+    if c.shown and see_through(c): paint_again(c, null, false)
+  end
+  if w.t != null: awake(w.t.task)
+end
+
+fn paint_all_again(w Wnd)
+  w.frame_dirty = true
+  paint_again(w)
+  for c in w.children: paint_all_again(c)
+end
+
+fn no_paint(w Wnd)
+  w.dirty = false
+  w.erase = false
+end
+
+fn begin_paint(w Wnd, at ptr) i64                # a PAINTSTRUCT
+  l = w.l
+  t = w.top
+  r = w.r
+  b = w.b
+  if not w.dirty
+    l = 0
+    t = 0
+    r = 0
+    b = 0
+  end
+  erase = w.erase
+  no_paint(w)
+  d = wnd_dc(w)
+  d.base = rects_and(d.base, [d.x0 + l, d.y0 + t, d.x0 + r, d.y0 + b])
+  d.rects = d.base
+  d.holds = true
+  left = false
+  if erase: left = send_to(w, 0x14, d.h, 0) == 0
+  clear_bytes(at, 72)
+  put64(at, d.h)
+  store(at + 8, 1 if left else 0)
+  put_rect(at + 12, l, t, r, b)
+  ret d.h
+end
+
+fn end_paint(at ptr)
+  drop_dc(dc_of(get64(at)))
+  put64(at, 0)
+end
+
+fn draw_frame(w Wnd)                             # border, menu and scroll bars
+  w.frame_dirty = false
+  if not is_seen(w): ret
+  t = window_of(w)
+  q = place_of(w)
+  k = inside_of(w)
+  b = border_of(w)
+  bars = not own_bars(w) and w.style & 0x300000 != 0
+  if b == 0 and w.menu == null and not bars: ret
+  s = t.face
+  x = q[0] - k[0]
+  y = q[1] - k[1]
+  high = w.height - (TITLE_HIGH if has_title(w) else 0)
+  view_ = rects_and(view_of_wnd(w, true), [x, y, x + w.width, y + high])
+  for i in range(0, len(view_), 4)
+    s.clip(view_[i], view_[i + 1], view_[i + 2] - view_[i], view_[i + 3] - view_[i + 1])
+    if b > 0: s.ring(x, y, w.width, high, 0, look.line)
+    if w.menu != null and w.parent == null: _draw_menu_bar(w, s, x + b, y + b)
+    if bars
+      if w.style & 0x200000 != 0: draw_bar(w, s, 1, q[0] + k[2], q[1], BAR, k[3])
+      if w.style & 0x100000 != 0: draw_bar(w, s, 0, q[0], q[1] + k[3], k[2], BAR)
+      if w.style & 0x300000 == 0x300000: s.fill(q[0] + k[2], q[1] + k[3], BAR, BAR, look.back)
+    end
+  end
+  s.no_clip()
+  t.show_part(x, y, w.width, high)
+end
+
+fn thumb_of(w Wnd, n, size) i32[]                # where it begins and how long it is; empty length: nothing to scroll
+  all_ = w.bar_high[n] - w.bar_low[n] + 1
+  page = w.bar_page[n]
+  if all_ <= max(page, 1) or size < 20: ret [0, 0]
+  long_ = min(max(int(i64(size) * page / all_), 24), size) if page > 0 else 24
+  room = all_ - max(page, 1)
+  ret [int(i64(size - long_) * (w.bar_pos[n] - w.bar_low[n]) / max(room, 1)), long_]
+end
+
+fn draw_bar(w Wnd, s Picture, n, x, y, width, high)
+  s.fill(x, y, width, high, look.back)
+  k = thumb_of(w, n, high if n == 1 else width)
+  if k[1] == 0: ret
+  on = w.bar_track == n + 1
+  thick = 8 if on else 6
+  if n == 1: s.round(x + (width - thick) / 2, y + k[0] + 1, thick, k[1] - 2, thick / 2, look.faint)
+  else: s.round(x + k[0] + 1, y + (high - thick) / 2, k[1] - 2, thick, thick / 2, look.faint)
+end
+
+fn paint_now(w Wnd)                              # it and all inside of it
+  if not is_seen(w): ret
+  if w.frame_dirty: draw_frame(w)
+  if w.dirty: send_to(w, 0x0F, 0, 0)
+end
+
+fn paint_tree(w Wnd)
+  if not w.shown: ret
+  paint_now(w)
+  for i in range(len(w.children) - 1, -1, -1)
+    if i < len(w.children): paint_tree(w.children[i])
+  end
+end
+
+fn _to_paint(g Gui, t Thread) Wnd
+  for w in g.wnds
+    if w.t != t or w.gone or not w.dirty and not w.frame_dirty: continue
+    if not is_seen(w): continue
+    if w.frame_dirty: draw_frame(w)
+    if w.dirty: ret w
+  end
+  ret null
+end
+
+# --- the queue ---
+fn _fits_filter(m Message, h i64, low, high) bool
+  if h == -1 and m.h != 0: ret false
+  if h > 0 and m.h != h
+    w = wnd_of(m.h)
+    if w == null: ret false
+    while w != null and w.h != h: w = w.parent
+    if w == null: ret false
+  end
+  if low != 0 or high != 0
+    if m.what < low or m.what > high: ret false
+  end
+  ret true
+end
+
+fn next_message(t Thread, h i64, low, high, take bool) Message         # null: nothing now
+  g = gui_of(t.p)
+  while true
+    for i, m in t.queue
+      if not _fits_filter(m, h, low, high): continue
+      if take: t.queue = t.queue[:i] + t.queue[i + 1:]
+      ret m
+    end
+    if t.p.over: end_task()
+    if len(t.box.events) > 0
+      handle_event(g, t, take_event(t.box))
+      continue
+    end
+    if t.quit
+      if take: t.quit = false
+      ret Message(0, 0x12, t.quit_code, 0, mouse_x, mouse_y, 0)
+    end
+    if low == 0 and high == 0 or low <= 0x0F and high >= 0x0F
+      w = _to_paint(g, t)
+      if w != null: ret Message(w.h, 0x0F, 0, 0, mouse_x, mouse_y, 0)
+    end
+    if low == 0 and high == 0 or low <= 0x113 and high >= 0x113
+      now = clock_ms()
+      for k in g.ticks
+        if k.t == t and k.due <= now
+          if take: k.due = max(k.due + k.every, now + 1)
+          ret Message(handle_of(k.wnd), 0x113, k.id, k.proc, mouse_x, mouse_y, 0)
+        end
+      end
+    end
+    ret null
+  end
+  ret null
+end
+
+fn wait_message(t Thread, ms i64 = 0)            # until something happens to this thread
+  g = gui_of(t.p)
+  left = ms
+  now = clock_ms()
+  for k in g.ticks
+    if k.t == t
+      d = max(k.due - now, 1)
+      if left == 0 or d < left: left = d
+    end
+  end
+  wait_awake(int(left))
+end
+
+fn _put_message(g Gui, m Message, p ptr)
+  g.x = m.x
+  g.y = m.y
+  g.time = clock_ms()
+  if m.what == 0x100 or m.what == 0x104: g.letter = m.letter
+  put64(p, m.h)
+  put64(p + 8, i64(m.what) & 0xFFFFFFFF)
+  put64(p + 16, m.w)
+  put64(p + 24, m.l)
+  store(p + 32, int(clock_ms()))
+  store(p + 36, m.x)
+  store(p + 40, m.y)
+end
+
+fn _get_message(c Call) i64                      # GetMessage(msg, h, low, high)
+  while true
+    m = next_message(c.me, c.a(1), c.i(2), c.i(3), true)
+    if m != null
+      _put_message(gui_of(c.win), m, c.p(0))
+      ret yes(m.what != 0x12)
+    end
+    wait_message(c.me)
+  end
+  ret 0
+end
+
+fn _peek_message(c Call) i64
+  m = next_message(c.me, c.a(1), c.i(2), c.i(3), c.i(4) & 1 != 0)
+  if m == null
+    if others_ready(): pause()                   # programs that ask all the time leave room for the others
+    ret 0
+  end
+  _put_message(gui_of(c.win), m, c.p(0))
+  ret 1
+end
+
+fn _dispatch(c Call) i64
+  p = c.p(0)
+  ret dispatch(c.win, get64(p), load(p + 8), get64(p + 16), get64(p + 24))
+end
+
+fn dispatch(p Win, h i64, what, a i64, b i64) i64
+  if what == 0x113 and b != 0: ret call_user(b, h, what, a, clock_ms())
+  w = wnd_of(h)
+  if w == null: ret 0
+  ret send_to(w, what, a, b, w.wide)
+end
+
+fn _translate(c Call) i64
+  p = c.p(0)
+  ret yes(translate(gui_of(c.win), get64(p), load(p + 8), get64(p + 16), get64(p + 24)))
+end
+
+fn translate(g Gui, h i64, what, a i64, b i64) bool
+  if what != 0x100 and what != 0x104: ret false
+  v = g.letter
+  code = int(a)
+  control_ = key_is_down(17)
+  if code == 8 or code == 9 or code == 13 or code == 27: v = code
+  elif control_ and not key_is_down(18) and code >= 'A' and code <= 'Z': v = code - 64
+  if v == 0: ret what == 0x104
+  w = wnd_of(h)
+  if w == null: ret false
+  g.letter = 0
+  kind = 0x102 if what == 0x100 else 0x106
+  parts = new i64[0]
+  if v < 128: push(parts, i64(v))
+  elif w.wide or w.proc == 0
+    s = wide(letter_text(v))
+    for i in wide_size(s): push(parts, i64(get16(s + i * 2)))
+  else
+    s = letter_text(v)
+    for i in len(s): push(parts, i64(s[i]))
+  end
+  for i in range(len(parts) - 1, -1, -1): w.t.queue = [Message(h, kind, parts[i], b, mouse_x, mouse_y, 0)] + w.t.queue
+  ret true
+end
+
+# --- what the desktop tells ---
+fn _keys_state() i64
+  n = 0
+  if mouse_buttons & 1 != 0: n = n | 1
+  if mouse_buttons & 2 != 0: n = n | 2
+  if key_is_down(16): n = n | 4
+  if key_is_down(17): n = n | 8
+  if mouse_buttons & 4 != 0: n = n | 16
+  ret n
+end
+
+fn pair(x, y) i64 = i64((x & 0xFFFF) | y << 16) & 0xFFFFFFFF
+
+fn handle_event(g Gui, t Thread, e Event)
+  if e.window == null: ret
+  w = wnd_of(e.window.data)
+  if w == null: ret
+  if w.gone: ret
+  switch e.kind
+    case DOWN, UP, MOVE, WHEEL, DOUBLE: _mouse_event(g, t, w, e)
+    case KEY: _key_event(g, w, e.key)
+    case CLOSE: if not w.off: push(t.queue, Message(w.h, 0x112, 0xF060, 0, mouse_x, mouse_y, 0))
+    case SIZE: _new_size(w)
+    case FOCUS: _activated(g, w)
+    case BLUR: _left(g, w)
+  end
+end
+
+fn _new_size(w Wnd)
+  if w.win == null: ret
+  width = w.win.width
+  high = w.win.height + (TITLE_HIGH if has_title(w) else 0)
+  moved = w.x != w.win.x or w.y != w.win.y
+  if width == w.width and high == w.height and not moved: ret
+  same = width == w.width and high == w.height
+  w.x = w.win.x
+  w.y = w.win.y
+  w.width = width
+  w.height = high
+  if not same: paint_all_again(w)
+  told_place(w, same, not moved)
+end
+
+fn told_place(w Wnd, same_size bool, same_place bool)                  # WM_WINDOWPOSCHANGED, from which WM_SIZE and WM_MOVE come
+  at = scratch(w.p, 40)
+  q = pointer(at)
+  put64(q, w.h)
+  store(q + 16, w.x)
+  store(q + 20, w.y)
+  store(q + 24, w.width)
+  store(q + 28, w.height)
+  store(q + 32, (1 if same_size else 0) | (2 if same_place else 0) | 0x14)
+  send_to(w, 0x47, 0, at)
+end
+
+fn _activated(g Gui, w Wnd)
+  if w.off                                       # its question is in front
+    ret
+  end
+  before = g.active
+  g.active = w
+  if before == w: ret
+  send_to(w, 0x86, 1, 0)
+  send_to(w, 0x06, 1, handle_of(before))
+end
+
+fn _left(g Gui, w Wnd)
+  if g.active == w: g.active = null
+  send_to(w, 0x86, 0, 0)
+  send_to(w, 0x06, 0, 0)
+  if g.focus != null
+    if top_of(g.focus) == w
+      w.kept_focus = g.focus
+      set_focus(g, null)
+    end
+  end
+  if g.capture != null: _lose_capture(g, null)
+end
+
+fn set_focus(g Gui, w Wnd) Wnd
+  old = g.focus
+  if old == w: ret old
+  g.focus = w
+  if old != null and not old.gone: send_to(old, 0x08, handle_of(w), 0)
+  if w != null and g.focus == w: send_to(w, 0x07, handle_of(old), 0)
+  ret old
+end
+
+fn _lose_capture(g Gui, next_ Wnd)
+  old = g.capture
+  g.capture = next_
+  if old != null and old != next_ and not old.gone: send_to(old, 0x215, 0, handle_of(next_))
+end
+
+fn _leave(g Gui, w Wnd)                          # the mouse left it
+  if w == null: ret
+  if w.gone: ret
+  if w.proc == 0 or w.kind != "": control_left(w)
+  if g.track == w
+    g.track = null
+    post_to(w, 0x2A3, 0, 0)
+  end
+end
+
+fn _mouse_event(g Gui, t Thread, top_ Wnd, e Event)
+  if e.kind == MOVE and e.x < 0 and e.y < 0 and g.capture == null and mouse_buttons == 0
+    _leave(g, g.over)
+    g.over = null
+    ret
+  end
+  w = g.capture
+  if w == null
+    if top_.menu != null and e.y >= 0 and e.y < MENU_HIGH
+      if e.kind == DOWN or e.kind == DOUBLE
+        i = _menu_bar_at(top_, e.x)
+        if i >= 0 and not top_.off: menu_bar_loop(g, t, top_, i)
+      elif e.kind == MOVE: _heat_menu(top_, _menu_bar_at(top_, e.x))
+      ret
+    elif top_.menu_hot >= 0: _heat_menu(top_, -1)
+    w = child_at(top_, e.x, e.y)
+    if top_.off: ret
+    x = w
+    while x != null                              # a disabled one, or in a disabled one: its parent gets it
+      if x.off
+        w = x.parent
+        if w == null: ret
+      end
+      x = x.parent
+    end
+    if e.kind == DOWN or e.kind == DOUBLE
+      if _in_bars(g, t, w, e): ret
+    end
+  end
+  q = place_of(top_)
+  sx = inside_x(top_.win) + e.x
+  sy = inside_y(top_.win) + e.y
+  if g.over != w
+    _leave(g, g.over)
+    g.over = w
+  end
+  s = screen_of(w)
+  x = sx - s[0]
+  y = sy - s[1]
+  if e.kind == WHEEL
+    push(t.queue, Message(w.h, 0x20A, (_keys_state() & 0xFFFF) | i64(-e.button * 120) << 16 & 0xFFFF0000, pair(sx, sy), sx, sy, 0))
+    ret
+  end
+  if g.capture == null
+    zone = 1
+    if w.proc != 0 and (not has_title(top_) or w != top_) or w.kind == "": zone = int(send_to(w, 0x84, 0, pair(sx, sy)))
+    if zone == 2 and e.kind != MOVE
+      if e.kind == DOWN and e.button == 1: send_to(w, 0xA1, 2, pair(sx, sy))
+      ret
+    end
+    if e.kind == MOVE: send_to(w, 0x20, w.h, i64(0x200 << 16 | zone & 0xFFFF))
+  end
+  what = 0x200
+  if e.kind != MOVE
+    what = 0x201 if e.button == 1 else 0x204 if e.button == 2 else 0x207
+    if e.kind == UP: what += 1
+    elif e.kind == DOUBLE and w.cls.style & 8 != 0: what += 2
+  end
+  if what == 0x200                               # only the last place counts
+    n = len(t.queue)
+    if n > 0
+      m = t.queue[n - 1]
+      if m.what == 0x200 and m.h == w.h
+        m.w = _keys_state()
+        m.l = pair(x, y)
+        m.x = sx
+        m.y = sy
+        ret
+      end
+    end
+  end
+  push(t.queue, Message(w.h, what, _keys_state(), pair(x, y), sx, sy, 0))
+end
+
+fn _key_event(g Gui, top_ Wnd, k Key)
+  w = g.focus
+  if w == null: w = top_
+  elif top_of(w) != top_: w = top_
+  if top_.off: ret
+  what = 0x100 if k.down else 0x101
+  if k.alt and not k.control or k.code == 121: what += 4
+  bits = i64(1) | i64(_scan_of(k.code)) << 16
+  if k.code >= 33 and k.code <= 46 or k.code == 91 or k.code == 92: bits = bits | 0x1000000
+  if not k.down: bits = bits | 0xC0000000
+  if k.alt: bits = bits | 0x20000000
+  push(w.t.queue, Message(w.h, what, k.code, bits, mouse_x, mouse_y, k.letter if k.down else 0))
+end
+
+fn _scan_of(code) i32
+  if code >= '1' and code <= '9': ret code - '1' + 2
+  if code >= 112 and code <= 121: ret code - 112 + 59
+  ret {48: 11, 13: 28, 27: 1, 8: 14, 9: 15, 32: 57, 37: 75, 38: 72, 39: 77, 40: 80, 16: 42, 17: 29, 18: 56, 46: 83, 45: 82, 36: 71, 35: 79, 33: 73, 34: 81, 122: 87, 123: 88,
+       'Q': 16, 'W': 17, 'E': 18, 'R': 19, 'T': 20, 'Y': 21, 'U': 22, 'I': 23, 'O': 24, 'P': 25, 'A': 30, 'S': 31, 'D': 32, 'F': 33, 'G': 34, 'H': 35, 'J': 36, 'K': 37, 'L': 38,
+       'Z': 44, 'X': 45, 'C': 46, 'V': 47, 'B': 48, 'N': 49, 'M': 50, 187: 13, 189: 12, 188: 51, 190: 52, 191: 53, 186: 39, 222: 40, 219: 26, 221: 27, 220: 43, 192: 41}.get(code, 0)
+end
+
+# --- scroll bars at the edges ---
+fn _in_bars(g Gui, t Thread, w Wnd, e Event) bool
+  if own_bars(w) or w.style & 0x300000 == 0: ret false
+  q = place_of(w)
+  k = inside_of(w)
+  n = -1
+  if w.style & 0x200000 != 0 and e.x >= q[0] + k[2] and e.y >= q[1] and e.y < q[1] + k[3]: n = 1
+  elif w.style & 0x100000 != 0 and e.y >= q[1] + k[3] and e.x >= q[0] and e.x < q[0] + k[2]: n = 0
+  if n < 0: ret e.x >= q[0] + k[2] or e.y >= q[1] + k[3]
+  size = k[3] if n == 1 else k[2]
+  at = e.y - q[1] if n == 1 else e.x - q[0]
+  drag_bar(g, t, w, n, size, at, top_of(w).win, q[1] if n == 1 else q[0], w)
+  ret true
+end
+
+fn drag_bar(g Gui, t Thread, w Wnd, n, size, at_, win Window, from, to Wnd)                       # until the button is up
+  what = 0x115 if n == 1 else 0x114
+  k = thumb_of(w, n, size)
+  if k[1] == 0: ret
+  who = w.h if to != w else i64(0)
+  if at_ < k[0] or at_ >= k[0] + k[1]
+    send_to(to, what, 2 if at_ < k[0] else 3, who)
+    send_to(to, what, 8, who)
+    w.frame_dirty = true
+    ret
+  end
+  grab = at_ - k[0]
+  w.bar_track = n + 1
+  while mouse_buttons & 1 != 0 and not w.gone
+    e = next_event(t.box, 30)
+    if e != null
+      if e.kind == UP: break
+      if e.kind == MOVE and e.window == win
+        at = (e.y if n == 1 else e.x) - from - grab
+        room = w.bar_high[n] - w.bar_low[n] + 1 - max(w.bar_page[n], 1)
+        v = w.bar_low[n] + int(i64(min(max(at, 0), size - k[1])) * room / max(size - k[1], 1))
+        w.bar_pos[n] = v
+        w.step = v
+        send_to(to, what, 5 | i64(v & 0xFFFF) << 16, who)
+        draw_frame(w)
+        if to != w: paint_again(w)
+        paint_tree(top_of(w))
+      elif e.kind != MOVE: handle_event(g, t, e)
+    end
+  end
+  w.bar_track = 0
+  send_to(to, what, 4 | i64(w.bar_pos[n] & 0xFFFF) << 16, who)
+  send_to(to, what, 8, who)
+  w.frame_dirty = true
+  if to != w: paint_again(w)
+end
+
+fn _bar_of(w Wnd, i) i32 = w.style & 1 if i == 2 else i & 1
+
+fn set_bar(w Wnd, n, redraw bool)
+  page = max(w.bar_page[n], 1)
+  w.bar_pos[n] = max(min(w.bar_pos[n], w.bar_high[n] - page + 1), w.bar_low[n])
+  if redraw and w.kind != "scrollbar": w.frame_dirty = true
+  elif redraw: paint_again(w)
+end
+
+fn _scroll_info(c Call, put bool) i64            # SetScrollInfo(h, bar, info, redraw)
+  w = _w(c)
+  if w == null: ret 0
+  n = _bar_of(w, c.i(1))
+  p = c.p(2)
+  mask = load(p + 4)
+  if put
+    if mask & 1 != 0
+      w.bar_low[n] = load(p + 8)
+      w.bar_high[n] = load(p + 12)
+    end
+    if mask & 2 != 0: w.bar_page[n] = load(p + 16)
+    if mask & 4 != 0: w.bar_pos[n] = load(p + 20)
+    if c.i(1) != 2                               # it appears when there is something to scroll
+      bit = 0x200000 if n == 1 else 0x100000
+      need = w.bar_high[n] - w.bar_low[n] + 1 > max(w.bar_page[n], 1)
+      if mask & 3 != 0 and not own_bars(w): show_bar(w, bit, need or mask & 8 != 0)
+    end
+    set_bar(w, n, c.i(3) != 0)
+    ret w.bar_pos[n]
+  end
+  if mask & 1 != 0
+    store(p + 8, w.bar_low[n])
+    store(p + 12, w.bar_high[n])
+  end
+  if mask & 2 != 0: store(p + 16, w.bar_page[n])
+  if mask & 4 != 0: store(p + 20, w.bar_pos[n])
+  if mask & 16 != 0: store(p + 24, w.step if w.bar_track == n + 1 else w.bar_pos[n])
+  ret 1
+end
+
+fn show_bar(w Wnd, bit, on bool)
+  if (w.style & bit != 0) == on: ret
+  w.style = w.style ^ bit
+  w.frame_dirty = true
+  paint_again(w)
+  told_place(w, false, true)
+end
+
+# --- making windows ---
+fn _class_named(g Gui, name i64, wide_ bool) WndClass
+  if name > 0 and name < 65536
+    for k in g.classes
+      if k.atom == name: ret k
+    end
+    if name == 32770: ret own_class("#32770")
+    ret own_class({128: "button", 129: "edit", 130: "static", 131: "listbox", 132: "scrollbar", 133: "combobox"}.get(int(name), ""))
+  end
+  t = lower(from_wide(pointer(name)) if wide_ else text_at(pointer(name)))
+  for k in g.classes
+    if lower(k.name) == t: ret k
+  end
+  ret own_class(t)
+end
+
+fn own_class(name str) WndClass
+  for k in _own_classes
+    if k.name == name: ret k
+  end
+  ret null
+end
+
+fn _register(c Call, ex bool) i64                # WNDCLASS: style, function, extra, extra, instance, icon, cursor, brush, menu, name
+  g = gui_of(c.win)
+  p = c.p(0) + (8 if ex else 0)
+  s = p + -4 if ex else p
+  name = get64(c.p(0) + 64)
+  t = from_wide(pointer(name)) if c.wide and name >= 65536 else text_at(pointer(name)) if name >= 65536 else "#" + str(name)
+  for k in g.classes
+    if lower(k.name) == lower(t): ret c.error(1410)
+  end
+  g.next_id += 1
+  q = c.p(0)
+  k = WndClass(t, c.win, get64(q + 8), load(q + 4) if ex else load(q), c.wide, icon_at(get64(q + 32)), get64(q + 40), get64(q + 48), get64(q + 56), load(q + 20), get64(q + 24), 0xC000 + int(g.next_id), "")
+  push(g.classes, k)
+  ret k.atom
+end
+
+fn _class_facts(c Call, ex bool) i64             # GetClassInfo(instance, name, to)
+  k = _class_named(gui_of(c.win), c.a(1), c.wide)
+  if k == null: ret c.error(1411)
+  q = c.p(2)
+  if ex: store(q + 4, k.style)
+  else: store(q, k.style)
+  put64(q + 8, k.proc if k.proc != 0 else stub_of(c.win, "OwnProcW" if c.wide else "OwnProcA"))
+  store(q + 16, 0)
+  store(q + 20, k.extra)
+  put64(q + 24, k.instance)
+  put64(q + 32, 0)
+  put64(q + 40, k.pointer)
+  put64(q + 48, k.brush)
+  put64(q + 56, k.menu)
+  put64(q + 64, c.a(1))
+  if ex: put64(q + 72, 0)
+  ret k.atom if k.atom != 0 else 1
+end
+
+fn new_wnd(p Win, t Thread, k WndClass) Wnd
+  w = Wnd(0, k, p, t, k.proc, 0, k.wide, "", 0, 0, 0, null, null, new Wnd[0], 0, 0, 0, 0, null, 0, 0, false, false, false, false, false, 0, 0, 0, 0, null, -1, false, k.kind, null, new str[0],
+          new i64[0], new bool[0], -1, 0, 0, 0, 100, 0, 10, false, false, null, null, null, null, null, [0, 0], [100, 100], [0, 0], [0, 0], 0, new Map<str, i64>, false, 0, false, null, null, null,
+          false, 0, null, null)
+  if k.extra > 0 or k.kind == "dialog": w.extra = give_memory(p, i64(k.extra) + 48, true)
+  for i, x in _wnds
+    if x == null
+      w.h = 0x100000 + i64(i) * 4
+      _wnds[i] = w
+      ret w
+    end
+  end
+  w.h = 0x100000 + i64(len(_wnds)) * 4
+  push(_wnds, w)
+  ret w
+end
+
+fn _create(c Call) i64                           # CreateWindowEx(ex, class, title, style, x, y, w, h, parent, menu, instance, parameter)
+  g = gui_of(c.win)
+  k = _class_named(g, c.a(1), c.wide)
+  if k == null: ret c.error(1407)
+  title = ""
+  if c.a(2) > 65535: title = c.t(2)
+  elif c.a(2) > 0: title = "#" + str(c.i(2))
+  w = make_wnd(c.win, c.me, k, title, c.i(3), c.i(0), c.i(4), c.i(5), c.i(6), c.i(7), wnd_of(c.a(8)), c.a(9), c.a(10), c.a(11), c.a(1), c.a(2), c.wide, c.a(8) == -3)
+  ret handle_of(w)
+end
+
+fn make_wnd(p Win, t Thread, k WndClass, title str, style_, ex, x_, y_, width_, high_, parent Wnd, menu i64, instance i64, parameter i64, name_at i64, title_at i64, wide_ bool, hidden bool) Wnd
+  g = gui_of(p)
+  w = new_wnd(p, t, k)
+  style = style_
+  w.wide = k.wide if k.owner != null else wide_
+  w.title = title
+  w.ex = ex
+  x = x_
+  y = y_
+  width = width_
+  high = high_
+  child = style & 0x40000000 != 0 and parent != null
+  if not child and style & 0x80000000 == 0: style = style | 0xC00000                             # overlapped ones always have a title
+  w.style = style & ~0x10000000
+  unset = 0x80000000
+  if child
+    if x == unset: x = 0
+    if y == unset: y = 0
+    if width == unset: width = 0
+    if high == unset: high = 0
+    w.parent = parent
+    w.id = menu
+    push(parent.children, w)
+  else
+    if parent != null: w.owner = top_of(parent)
+    if width == unset or width == 0 and x == unset
+      width = min(desk_width * 6 / 10, 1100)
+      high = min(desk_height * 6 / 10, 800)
+    end
+    m = menu_of_handle(menu)
+    if m == null and k.menu != 0
+      r = resource_at(module_at(p, k.instance), 4, k.menu, k.wide)
+      if r != null: m = _menu_from(p, r.at)
+    end
+    w.menu = m
+  end
+  w.x = x
+  w.y = y
+  w.width = max(width, 0)
+  w.height = max(high, 0)
+  if not child and not hidden
+    framed = has_title(w)
+    q = new_window(title, k.picture if k.picture != null else p.picture, max(w.width, 1), max(w.height - (TITLE_HIGH if framed else 0), 1), FRAMED if framed else PLAIN, t.box)
+    q.data = w.h
+    q.program = p.name
+    q.fixed = style & 0x40000 == 0
+    q.bare = w.owner != null or ex & 0x80 != 0 or not framed
+    q.hand = 0
+    if not framed and (ex & 0x08000000 != 0 or ex & 0x88 == 0x88 or k.style & 0x20000 != 0 and style & 0x80000 == 0)            # hints and lists that must not take the focus
+      q.above = true
+      q.quiet = true
+    end
+    w.win = q
+    if x == unset
+      place_window(q)
+      w.x = q.x
+      w.y = q.y
+    else
+      q.x = x
+      q.y = y
+    end
+    if w.owner != null and w.owner.win != null and style & 0x80000000 == 0 and x == unset
+      q.x = w.owner.win.x + (w.owner.win.width - q.width) / 2
+      q.y = w.owner.win.y + (w.owner.win.height - q.height) / 3
+      w.x = q.x
+      w.y = q.y
+    end
+  end
+  push(g.wnds, w)
+  if w.kind == "dialog" and k.owner == null: w.proc = 0
+  at = scratch(p, 96)
+  q = pointer(at)
+  put64(q, parameter)
+  put64(q + 8, instance)
+  put64(q + 16, menu)
+  put64(q + 24, handle_of(parent))
+  store(q + 32, w.height)
+  store(q + 36, w.width)
+  store(q + 40, w.y)
+  store(q + 44, w.x)
+  store(q + 48, style)
+  put64(q + 56, title_at)
+  put64(q + 64, name_at)
+  store(q + 72, ex)
+  if g.cbt != 0
+    e = scratch(p, 16)
+    put64(pointer(e), at)
+    call_user(g.cbt, 3, w.h, e, 0)
+  end
+  if not child and w.win != null
+    least = scratch(p, 40)
+    _fill_limits(pointer(least))
+    if w.proc != 0
+      send_to(w, 0x24, 0, least)
+      w.win.least_width = max(load(pointer(least) + 24), 100)
+      w.win.least_height = max(load(pointer(least) + 28) - TITLE_HIGH, 20)
+    end
+  end
+  if send_to(w, 0x81, 0, at, wide_) == 0
+    forget_wnd(g, w)
+    ret null
+  end
+  send_to(w, 0x83, 0, scratch(p, 96))
+  if send_to(w, 0x01, 0, at, wide_) == -1
+    destroy(g, w)
+    ret null
+  end
+  if w.gone: ret null
+  if child
+    send_to(w, 0x05, 0, pair(inside_of(w)[2], inside_of(w)[3]))
+    send_to(w, 0x03, 0, pair(w.x, w.y))
+    if parent.ex & 0x4 == 0 and ex & 4 == 0: send_to(parent, 0x210, 1 | (menu & 0xFFFF) << 16, w.h)
+  end
+  if style & 0x10000000 != 0: show_wnd(g, w, 3 if style & 0x1000000 != 0 else 5)
+  ret w
+end
+
+fn _fill_limits(q ptr)                           # MINMAXINFO
+  store(q + 8, desk_width)
+  store(q + 12, desk_height - BAR_HIGH)
+  store(q + 24, 136)
+  store(q + 28, 39)
+  store(q + 32, desk_width)
+  store(q + 36, desk_height)
+end
+
+fn show_wnd(g Gui, w Wnd, how) bool              # returns what it was before
+  before = w.shown
+  if w.parent != null
+    on = how != 0
+    if on == w.shown: ret before
+    send_to(w, 0x18, yes(on), 0)
+    w.shown = on
+    if on: w.style = w.style | 0x10000000
+    else: w.style = w.style & ~0x10000000
+    if on: paint_all_again(w)
+    else
+      paint_again(w.parent, [w.x, w.y, w.x + w.width, w.y + w.height])
+      for c in w.parent.children
+        if c != w: paint_part(c, w.x, w.y, w.width, w.height)
+      end
+      if g.focus == w: set_focus(g, w.parent)
+    end
+    ret before
+  end
+  if w.win == null: ret before
+  if how == 0
+    if not before: ret before
+    send_to(w, 0x18, 0, 0)
+    w.shown = false
+    w.style = w.style & ~0x10000000
+    hide_window(w.win)
+    if g.active == w: _left(g, w)
+    ret before
+  end
+  if how == 6 or how == 2 or how == 7 or how == 11
+    if not before: _bring_up(g, w)
+    put_away(w.win)
+    send_to(w, 0x05, 1, 0)
+    ret before
+  end
+  if not before: _bring_up(g, w)
+  if how == 3 and not w.win.full: set_full(w.win, true)
+  elif (how == 9 or how == 1) and w.win.full: set_full(w.win, false)
+  if w.win.small: focus_on(w.win)
+  _new_size(w)
+  ret before
+end
+
+fn _bring_up(g Gui, w Wnd)
+  send_to(w, 0x18, 1, 0)
+  w.shown = true
+  w.style = w.style | 0x10000000
+  paint_all_again(w)
+  show_window(w.win)
+  if not w.win.above
+    _activated(g, w)
+  end
+  if not w.first_shown
+    w.first_shown = true
+    told_place(w, false, false)
+  end
+  if w.style & 0x1000000 != 0 and not w.win.full: set_full(w.win, true)
+end
+
+fn paint_part(w Wnd, x, y, width, high)          # places inside of its parent
+  if not w.shown: ret
+  k = inside_of(w)
+  if x >= w.x + w.width or y >= w.y + w.height or x + width <= w.x or y + high <= w.y: ret
+  w.frame_dirty = true
+  paint_again(w, [x - w.x - k[0], y - w.y - k[1], x - w.x - k[0] + width, y - w.y - k[1] + high])
+  for c in w.children: paint_part(c, x - w.x - k[0], y - w.y - k[1], width, high)
+end
+
+fn put_wnd(w Wnd, x, y, width_, high_)           # with its frame
+  width = max(width_, 0)
+  high = max(high_, 0)
+  same_size = width == w.width and high == w.height
+  same_place = x == w.x and y == w.y
+  if same_size and same_place: ret
+  if w.parent == null
+    w.x = x
+    w.y = y
+    w.width = width
+    w.height = high
+    if w.win != null
+      if not same_place: move_window(w.win, x, y)
+      if not same_size: resize(w.win, max(width, 1), max(high - (TITLE_HIGH if has_title(w) else 0), 1))
+    end
+    if not same_size: paint_all_again(w)
+  else
+    if w.shown
+      paint_again(w.parent, [w.x, w.y, w.x + w.width, w.y + w.height])
+      for c in w.parent.children
+        if c != w: paint_part(c, w.x, w.y, w.width, w.height)
+      end
+    end
+    w.x = x
+    w.y = y
+    w.width = width
+    w.height = high
+    if w.kind == "combobox": combo_high(w)
+    if w.shown: paint_all_again(w)
+  end
+  told_place(w, same_size, same_place)
+end
+
+fn _set_window_pos(c Call) i64                   # SetWindowPos(h, after, x, y, w, h, flags)
+  w = _w(c)
+  if w == null: ret c.error(1400)
+  how = c.i(6)
+  put_wnd(w, w.x if how & 2 != 0 else c.i(2), w.y if how & 2 != 0 else c.i(3), w.width if how & 1 != 0 else c.i(4), w.height if how & 1 != 0 else c.i(5))
+  g = gui_of(c.win)
+  if how & 4 == 0 and w.parent != null
+    rest = [x for x in w.parent.children if x != w]
+    after = wnd_of(c.a(1))
+    if c.a(1) == 1: w.parent.children = rest + [w]
+    elif after != null and after.parent == w.parent
+      out = new Wnd[0]
+      for x in rest
+        push(out, x)
+        if x == after: push(out, w)
+      end
+      w.parent.children = out
+    elif c.a(1) == 0: w.parent.children = [w] + rest
+    if w.shown: paint_all_again(w)
+  elif how & 0x14 == 0 and w.win != null and w.shown and c.a(1) == 0: focus_on(w.win)
+  if how & 0x40 != 0: show_wnd(g, w, 5)
+  if how & 0x80 != 0: show_wnd(g, w, 0)
+  if how & 0x20 != 0: paint_all_again(w)
+  ret 1
+end
+
+fn _defer_pos(c Call) i64                        # DeferWindowPos(list, h, after, x, y, w, h, flags): done at once
+  w = wnd_of(c.a(1))
+  if w == null: ret 0
+  how = c.i(7)
+  put_wnd(w, w.x if how & 2 != 0 else c.i(3), w.y if how & 2 != 0 else c.i(4), w.width if how & 1 != 0 else c.i(5), w.height if how & 1 != 0 else c.i(6))
+  if how & 0x40 != 0: show_wnd(gui_of(c.win), w, 5)
+  if how & 0x80 != 0: show_wnd(gui_of(c.win), w, 0)
+  ret c.a(0)
+end
+
+fn destroy(g Gui, w Wnd)
+  if w == null: ret
+  if w.gone: ret
+  if w.parent == null and w.shown: show_wnd(g, w, 0)
+  elif w.parent != null and w.shown: show_wnd(g, w, 0)
+  for x in [k for k in g.wnds]                   # what belongs to it goes with it
+    if x.owner == w and not x.gone: destroy(g, x)
+  end
+  send_to(w, 0x02, 0, 0)
+  while len(w.children) > 0
+    c = w.children[0]
+    destroy(g, c)
+    w.children = [x for x in w.children if x != c]
+  end
+  send_to(w, 0x82, 0, 0)
+  if w.parent != null and w.ex & 4 == 0 and not w.parent.gone: send_to(w.parent, 0x210, 2 | (w.id & 0xFFFF) << 16, w.h)
+  forget_wnd(g, w)
+end
+
+fn forget_wnd(g Gui, w Wnd)
+  w.gone = true
+  if w.win != null: close_window(w.win)
+  if w.parent != null: w.parent.children = [x for x in w.parent.children if x != w]
+  g.wnds = [x for x in g.wnds if x != w]
+  if g.focus == w: g.focus = null
+  if g.capture == w: g.capture = null
+  if g.active == w: g.active = null
+  if g.over == w: g.over = null
+  if g.track == w: g.track = null
+  g.ticks = [x for x in g.ticks if x.wnd != w]
+  if w.owner != null
+    if w.owner.win != null and w.owner.win.front == w.win: w.owner.win.front = null
+  end
+  _wnds[int(w.h - 0x100000) >> 2] = null
+end
+
+fn forget_windows(p Win)                         # the program is over
+  for g in _guis
+    if g.p != p: continue
+    for w in [x for x in g.wnds]
+      w.gone = true
+      if w.win != null: close_window(w.win)
+      _wnds[int(w.h - 0x100000) >> 2] = null
+    end
+  end
+  _guis = [g for g in _guis if g.p != p]
+  for i, m in _menus
+    if m != null and m.owner == p: _menus[i] = null
+  end
+  forget_drawing(p)
+end
+
+# --- what windows do by themselves ---
+fn default_of(w Wnd, what, a i64, b i64, wide_ bool) i64
+  g = gui_of(w.p)
+  switch what
+    case 0x81:
+      if b != 0 and w.title == ""
+        at = get64(pointer(b) + 56)
+        if at > 65535: w.title = from_wide(pointer(at)) if wide_ else text_at(pointer(at))
+      end
+      ret 1
+    case 0x0C:
+      w.title = "" if b == 0 else from_wide(pointer(b)) if wide_ else text_at(pointer(b))
+      if w.win != null: rename(w.win, w.title)
+      ret 1
+    case 0x0D:
+      if a <= 0: ret 0
+      ret put_wide(pointer(b), w.title, int(a)) if wide_ else put_text(pointer(b), w.title, int(a))
+    case 0x0E: ret wide_size(wide(w.title)) if wide_ else len(w.title)
+    case 0x10:
+      destroy(g, w)
+      ret 0
+    case 0x0F:
+      at = scratch(w.p, 72)
+      begin_paint(w, pointer(at))
+      end_paint(pointer(at))
+      ret 0
+    case 0x14:
+      d = dc_of(a)
+      if d == null or w.cls.brush == 0: ret 0
+      k = inside_of(w)
+      fill_box(d, brush_at(w.cls.brush), d.x0, d.y0, k[2], k[3])
+      ret 1
+    case 0x20:
+      if w.parent != null
+        if send_to(w.parent, 0x20, a, b) != 0: ret 1
+      end
+      if int(b) & 0xFFFF == 1 and wnd_of(a) == w
+        if w.cls.pointer != 0: set_pointer(g, w, w.cls.pointer)
+      end
+      ret 0
+    case 0x84: ret 1
+    case 0x83, 0x85, 0x88: ret 0
+    case 0x86, 0x21: ret 1
+    case 0x06:
+      if a & 0xFFFF != 0
+        k = w.kept_focus
+        if k != null
+          if k.gone or not is_seen(k): k = null
+        end
+        set_focus(g, k if k != null else w)
+      end
+      ret 0
+    case 0x47:
+      q = pointer(b)
+      how = load(q + 32)
+      k = inside_of(w)
+      if how & 2 == 0: send_to(w, 0x03, 0, pair(screen_of(w)[0], screen_of(w)[1]) if w.parent == null else pair(w.x + k[0], w.y + k[1]))
+      if how & 1 == 0: send_to(w, 0x05, 2 if w.win != null and w.win.full else 0, pair(k[2], k[3]))
+      ret 0
+    case 0x112:
+      switch int(a) & 0xFFF0
+        case 0xF060: send_to(w, 0x10, 0, 0)
+        case 0xF020: show_wnd(g, w, 6)
+        case 0xF030: show_wnd(g, w, 3)
+        case 0xF120: show_wnd(g, w, 9)
+        case 0xF010: if w.win != null: take_window(w.win)
+      end
+      ret 0
+    case 0xA1:
+      if a == 2 and window_of(w) != null
+        take_window(window_of(w))
+      elif a == 20: send_to(w, 0x112, 0xF060, 0)
+      ret 0
+    case 0x205:
+      s = screen_of(w)
+      send_to(w, 0x7B, w.h, pair(s[0] + (int(b) << 16 >> 16), s[1] + (int(b) >> 16)))
+      ret 0
+    case 0x7B, 0x20A:
+      if w.parent != null: ret send_to(w.parent, what, a, b)
+      ret 0
+    case 0x133, 0x134: ret system_brush(5).h
+    case 0x135, 0x136, 0x137, 0x138:
+      d = dc_of(a)
+      if d != null: d.back = system_color(15)
+      ret system_brush(15).h
+    case 0x80:
+      s = icon_at(b)
+      if s != null and w.win != null
+        w.win.icon = s
+        touch_bar()
+        w.win.show()
+        touch(w.win.x, w.win.y, w.win.width, TITLE_HIGH)
+      end
+      ret 0
+    case 0x30:
+      w.font = gdi_of(a)
+      ret 0
+    case 0x31: ret w.font.h if w.font != null else i64(0)
+    case 0x104:
+      if a == 121 and w.menu != null: ret 0
+      ret 0
+    case 0x105:
+      ret 0
+    case 0x53: ret 1
+    case 0x215: ret 0
+  end
+  ret 0
+end
+
+fn _def_proc(c Call) i64                         # DefWindowProc(h, what, a, b)
+  w = _w(c)
+  if w == null: ret 0
+  ret default_of(w, c.i(1), c.a(2), c.a(3), c.wide)
+end
+
+fn _own_proc_call(c Call) i64                    # the function of one of our controls, called by the program
+  w = _w(c)
+  if w == null: ret 0
+  ret own_proc(w, c.i(1), c.a(2), c.a(3), c.wide)
+end
+
+fn set_pointer(g Gui, w Wnd, h i64)
+  g.pointer = h
+  k = pointer_kind(h) if g.pointer_shown >= 0 else 7
+  t = window_of(w)
+  if t != null: t.hand = k
+  set_hand(k)
+end
+
+fn pointer_kind(h i64) i32
+  switch int(h) & 0xFFFF if h < 65536 else 0
+    case 0: if h == 0: ret 7
+    case 32513: ret 1
+    case 32514, 32650: ret 9
+    case 32515: ret 8
+    case 32642: ret 4
+    case 32643: ret 5
+    case 32644: ret 2
+    case 32645: ret 3
+    case 32646: ret 8
+    case 32649: ret 6
+  end
+  ret 0
+end
+
+fn _set_cursor(c Call) i64
+  g = gui_of(c.win)
+  old = g.pointer
+  w = g.over if g.over != null else g.capture if g.capture != null else g.active
+  if w != null: set_pointer(g, w, c.a(0))
+  else: g.pointer = c.a(0)
+  ret old
+end
+
+# --- menus ---
+fn menu_of_handle(h i64) UMenu
+  i = int(h - 0x3000000) >> 2
+  if h < 0x3000000 or h >= 0x4000000 or i >= len(_menus): ret null
+  ret _menus[i]
+end
+
+fn new_menu(p Win, popup bool) UMenu
+  m = UMenu(0, p, new MItem[0], popup)
+  m.h = 0x3000000 + i64(len(_menus)) * 4
+  push(_menus, m)
+  ret m
+end
+
+fn _menu_from(p Win, at ptr) UMenu               # a resource
+  m = new_menu(p, false)
+  if get16(at) == 1: _read_menu_ex(p, m, at + 4 + get16(at + 2), at)
+  else: _read_menu(p, m, at + 4 + get16(at + 2))
+  ret m
+end
+
+fn _read_menu(p Win, m UMenu, at_ ptr) ptr
+  at = at_
+  while true
+    flags = get16(at)
+    at = at + 2
+    id = 0
+    if flags & 0x10 == 0
+      id = get16(at)
+      at = at + 2
+    end
+    n = wide_size(at)
+    t = from_wide_part(at, n)
+    at = at + n * 2 + 2
+    let sub UMenu = null
+    if flags & 0x10 != 0
+      sub = new_menu(p, true)
+      at = _read_menu(p, sub, at)
+    end
+    kind = flags & ~0x80
+    if t == "" and id == 0 and sub == null: kind = kind | 0x800
+    push(m.items, MItem(id, t, kind, sub, 0))
+    if flags & 0x80 != 0: ret at
+  end
+  ret at
+end
+
+fn _read_menu_ex(p Win, m UMenu, at_ ptr, base ptr) ptr
+  at = at_
+  while true
+    at = pointer(address(base) + ((address(at) - address(base) + 3) & -4))
+    kind = load(at)
+    state = load(at + 4)
+    id = load(at + 8)
+    more = get16(at + 12)
+    n = wide_size(at + 14)
+    t = from_wide_part(at + 14, n)
+    at = at + 14 + n * 2 + 2
+    let sub UMenu = null
+    if more & 1 != 0
+      at = pointer(address(base) + ((address(at) - address(base) + 3) & -4)) + 4
+      sub = new_menu(p, true)
+      at = _read_menu_ex(p, sub, at, base)
+    end
+    if t == "" and sub == null: kind = kind | 0x800       # Windows takes a name that is empty for a line
+    push(m.items, MItem(id, t, kind & 0x900 | state & 0xB | (0x10 if sub != null else 0), sub, 0))
+    if more & 0x80 != 0: ret at
+  end
+  ret at
+end
+
+fn plain_name(t str) str = replace(replace(replace(t, "&&", "\x01"), "&", ""), "\x01", "&")
+
+fn _menu_places(w Wnd) i32[]                     # where each begins, and the end
+  out = [6]
+  for m in w.menu.items: push(out, out[len(out) - 1] + text_wide(NORMAL, plain_name(m.text)) + 20)
+  ret out
+end
+
+fn _draw_menu_bar(w Wnd, s Picture, x, y)
+  s.fill(x, y, w.width, MENU_HIGH, look.card)
+  at = _menu_places(w)
+  for i, m in w.menu.items
+    if i == w.menu_hot: s.round(x + at[i], y + 2, at[i + 1] - at[i], MENU_HIGH - 4, 4, look.hover)
+    s.text(x + at[i] + 10, y + (MENU_HIGH - text_high(NORMAL)) / 2, NORMAL, plain_name(m.text), look.faint if m.flags & 3 != 0 else look.text)
+  end
+end
+
+fn _menu_bar_at(w Wnd, x) i32
+  at = _menu_places(w)
+  for i in len(w.menu.items)
+    if x >= at[i] and x < at[i + 1]: ret i
+  end
+  ret -1
+end
+
+fn _heat_menu(w Wnd, i)
+  if w.menu_hot == i: ret
+  w.menu_hot = i
+  draw_frame(w)
+end
+
+fn _line_high(m MItem) i32 = 9 if m.flags & 0x800 != 0 else 28
+
+fn _open_popup(t Thread, m UMenu, x, y, from_x) Popup                  # from_x: where to go instead if there is no room on the right
+  width = 170
+  high = 10
+  for k in m.items
+    width = max(width, text_wide(NORMAL, replace(plain_name(k.text), "\t", "       ")) + 76)
+    high += _line_high(k)
+  end
+  w = new_window("", null, width, min(high, desk_height - 8), PLAIN, t.box)
+  w.above = true
+  w.data = 2
+  w.x = x if x + width < desk_width - 4 else max(from_x - width, 4)
+  w.y = max(min(y, desk_height - high - 4), 4)
+  k = Popup(w, m, -1)
+  _draw_popup(k)
+  show_window(w)
+  ret k
+end
+
+fn _draw_popup(k Popup)
+  s = k.win.face
+  s.fill(0, 0, s.width, s.height, look.card)
+  y = 5
+  for i, m in k.menu.items
+    if m.flags & 0x800 != 0
+      s.fill(0, y + 4, s.width, 1, look.line)
+      y += 9
+      continue
+    end
+    off = m.flags & 3 != 0
+    if i == k.hot and not off: s.round(4, y + 1, s.width - 8, 26, 4, look.hover)
+    c = look.faint if off else look.text
+    if m.flags & 8 != 0
+      s.stroke(14 * 16, (y + 14) * 16, 17 * 16, (y + 17) * 16, 26, c)
+      s.stroke(17 * 16, (y + 17) * 16, 23 * 16, (y + 10) * 16, 26, c)
+    end
+    parts = split(plain_name(m.text), "\t")
+    s.text(32, y + 6, NORMAL, parts[0], c)
+    if len(parts) > 1: s.text_in(0, y, s.width - 26, 28, NORMAL, parts[1], look.faint, 2)
+    if m.sub != null
+      s.stroke((s.width - 16) * 16, (y + 10) * 16, (s.width - 12) * 16, (y + 14) * 16, 22, c)
+      s.stroke((s.width - 12) * 16, (y + 14) * 16, (s.width - 16) * 16, (y + 18) * 16, 22, c)
+    end
+    y += 28
+  end
+end
+
+fn _popup_line(k Popup, y) i32[]                 # which one, and where it begins
+  at = 5
+  for i, m in k.menu.items
+    if y >= at and y < at + _line_high(m): ret [i, at]
+    at += _line_high(m)
+  end
+  ret [-1, 0]
+end
+
+fn _init_popup(w Wnd, m UMenu, i)
+  if w != null: send_to(w, 0x117, m.h, i)
+end
+
+fn run_menu(g Gui, t Thread, w Wnd, m UMenu, x, y, bar bool) i64      # what was chosen; -1: nothing, -2 - i: go to entry i of the bar
+  _init_popup(w, m, w.menu_hot if bar else 0)
+  x0 = mouse_x
+  y0 = mouse_y
+  stack_ = [_open_popup(t, m, x, y, x)]
+  let answer i64 = -1
+  pressed = mouse_buttons & 1 != 0
+  g.in_menu = true
+  while len(stack_) > 0
+    e = next_event(t.box, 40)
+    if t.p.over: end_task()
+    if e == null
+      _idle_work(g, t)
+      if not w_alive(w): break
+      continue
+    end
+    if e.kind == MOVE or e.kind == DOWN or e.kind == UP or e.kind == DOUBLE
+      sx = inside_x(e.window) + e.x
+      sy = inside_y(e.window) + e.y
+      if e.kind == MOVE and e.x == -1 and e.y == -1: continue
+      over = -1
+      for i, k in stack_
+        if sx >= k.win.x and sx < k.win.x + k.win.width and sy >= k.win.y and sy < k.win.y + k.win.height: over = i
+      end
+      if over < 0
+        if bar and w.win != null
+          bx = sx - inside_x(w.win)
+          by = sy - inside_y(w.win)
+          if by >= 0 and by < MENU_HIGH
+            i = _menu_bar_at(w, bx)
+            if i >= 0 and i != w.menu_hot and e.kind != UP
+              answer = -2 - i
+              break
+            end
+            if e.kind == DOWN: break
+            if i == w.menu_hot: continue
+          end
+        end
+        if e.kind == DOWN or e.kind == DOUBLE: break
+        if e.kind == UP: pressed = false
+        continue
+      end
+      k = stack_[over]
+      n = _popup_line(k, sy - k.win.y)
+      i = n[0]
+      if i != k.hot
+        k.hot = i
+        while len(stack_) > over + 1: close_window(pop(stack_).win)
+        _draw_popup(k)
+        k.win.show()
+        if i >= 0
+          q = k.menu.items[i]
+          if q.sub != null and q.flags & 3 == 0
+            _init_popup(w, q.sub, i)
+            push(stack_, _open_popup(t, q.sub, k.win.x + k.win.width - 4, k.win.y + n[1] - 5, k.win.x + 4))
+          end
+        end
+      end
+      if e.kind == UP and i >= 0 and not (pressed and abs(mouse_x - x0) < 5 and abs(mouse_y - y0) < 5)    # else it opened under the mouse
+        q = k.menu.items[i]
+        if q.sub == null and q.flags & 0x803 == 0
+          answer = q.id
+          break
+        end
+      end
+      if e.kind == UP: pressed = false
+      continue
+    end
+    if e.kind == KEY
+      if not e.key.down: continue
+      k = stack_[len(stack_) - 1]
+      n = len(k.menu.items)
+      code = e.key.code
+      if code == 27
+        close_window(pop(stack_).win)
+        continue
+      end
+      if (code == 37 or code == 39) and bar and len(stack_) == 1
+        i = k.hot
+        opens = false
+        if i >= 0: opens = k.menu.items[i].sub != null
+        if code == 37 or not opens
+          many = len(w.menu.items)
+          answer = i64(-2 - (w.menu_hot + (1 if code == 39 else many - 1)) % many)
+          break
+        end
+      end
+      if code == 37 and len(stack_) > 1: close_window(pop(stack_).win)
+      if (code == 38 or code == 40) and n > 0
+        i = k.hot
+        for z in n
+          i = (i + (1 if code == 40 else n - 1)) % n if i >= 0 else 0 if code == 40 else n - 1
+          if k.menu.items[i].flags & 0x800 == 0: break
+        end
+        k.hot = i
+        _draw_popup(k)
+        k.win.show()
+      end
+      chosen_ = -1
+      if code == 13 or code == 39: chosen_ = k.hot
+      elif e.key.letter > 32
+        for i, q in k.menu.items
+          at = find(q.text, "&")
+          if at >= 0 and at + 1 < len(q.text)
+            if letter_case(letter_from(q.text, at + 1), false) == letter_case(e.key.letter, false): chosen_ = i
+          end
+        end
+      end
+      if chosen_ >= 0
+        q = k.menu.items[chosen_]
+        if q.sub != null
+          y1 = 0
+          for i in chosen_: y1 += _line_high(k.menu.items[i])
+          _init_popup(w, q.sub, chosen_)
+          push(stack_, _open_popup(t, q.sub, k.win.x + k.win.width - 4, k.win.y + y1, k.win.x + 4))
+        elif q.flags & 0x803 == 0 and code != 39
+          answer = q.id
+          break
+        end
+      end
+      continue
+    end
+    if e.window.data == 2
+      if e.kind == BLUR                          # a click somewhere; inside of another one of these it does not matter
+        inside = false
+        for k in stack_
+          if mouse_x >= k.win.x and mouse_x < k.win.x + k.win.width and mouse_y >= k.win.y and mouse_y < k.win.y + k.win.height: inside = true
+        end
+        if bar and w.win != null
+          if mouse_y >= inside_y(w.win) and mouse_y < inside_y(w.win) + MENU_HIGH: inside = true
+        end
+        if not inside: break
+      end
+      continue
+    end
+    handle_event(g, t, e)
+    if e.kind == BLUR: break
+  end
+  g.in_menu = false
+  for k in stack_: close_window(k.win)
+  ret answer
+end
+
+fn w_alive(w Wnd) bool
+  if w == null: ret true
+  ret not w.gone
+end
+
+fn _idle_work(g Gui, t Thread)                   # painting and timers go on while a menu is open
+  w = _to_paint(g, t)
+  if w != null: send_to(w, 0x0F, 0, 0)
+  now = clock_ms()
+  for k in g.ticks
+    if k.t == t and k.due <= now
+      k.due = now + k.every
+      dispatch(g.p, handle_of(k.wnd), 0x113, k.id, k.proc)
+      break
+    end
+  end
+end
+
+fn menu_bar_loop(g Gui, t Thread, w Wnd, first)
+  i = first
+  send_to(w, 0x211, 0, 0)
+  send_to(w, 0x116, w.menu.h, 0)
+  while i >= 0
+    _heat_menu(w, i)
+    m = w.menu.items[i]
+    if m.flags & 3 != 0: break
+    if m.sub == null
+      post_to(w, 0x111, m.id, 0)
+      break
+    end
+    r = run_menu(g, t, w, m.sub, inside_x(w.win) + _menu_places(w)[i], inside_y(w.win) + MENU_HIGH, true)
+    if w.gone: ret
+    if r <= -2
+      i = int(-2 - r)
+      continue
+    end
+    if r >= 0: post_to(w, 0x111, r & 0xFFFF, 0)
+    break
+  end
+  _heat_menu(w, -1)
+  send_to(w, 0x212, 0, 0)
+end
+
+fn _track_popup(c Call, ex bool) i64             # TrackPopupMenu(menu, flags, x, y, 0, window, rect), ...Ex(menu, flags, x, y, window, facts)
+  m = menu_of_handle(c.a(0))
+  w = wnd_of(c.a(4) if ex else c.a(5))
+  if m == null: ret 0
+  how = c.i(1)
+  x = c.i(2)
+  y = c.i(3)
+  r = run_menu(gui_of(c.win), c.me, w, m, x, y, false)
+  if how & 0x100 != 0: ret max(r, 0)
+  if r >= 0 and how & 0x80 == 0: post_to(w, 0x111, r & 0xFFFF, 0)
+  ret 1
+end
+
+fn _item_at(m UMenu, id, by_place bool) MItem    # also in the menus inside of it
+  if m == null: ret null
+  if by_place: ret m.items[id] if id >= 0 and id < len(m.items) else null
+  for k in m.items
+    if k.id == id and k.sub == null: ret k
+  end
+  for k in m.items
+    if k.sub != null
+      x = _item_at(k.sub, id, false)
+      if x != null: ret x
+    end
+  end
+  for k in m.items
+    if k.id == id: ret k
+  end
+  ret null
+end
+
+fn _menu_changed(m UMenu)
+  for w in _wnds
+    if w != null and w.menu == m: w.frame_dirty = true
+  end
+end
+
+fn _put_item(c Call, m UMenu, place, flags, id i64, text_at_ i64)      # AppendMenu, InsertMenu
+  t = ""
+  if flags & 0x904 == 0 and text_at_ > 65535: t = from_wide(pointer(text_at_)) if c.wide else text_at(pointer(text_at_))
+  k = MItem(id, t, flags & 0x91B & ~0x400, null, text_at_ if flags & 0x100 != 0 else 0)
+  if flags & 0x10 != 0
+    k.sub = menu_of_handle(id)
+    if k.sub != null: k.sub.popup = true
+  end
+  if place < 0 or place >= len(m.items): push(m.items, k)
+  else: m.items = m.items[:place] + [k] + m.items[place:]
+  _menu_changed(m)
+end
+
+fn _place_in(m UMenu, id, by_place bool) i32
+  if by_place: ret id
+  for i, k in m.items
+    if k.id == id: ret i
+  end
+  ret -1
+end
+
+fn _append_menu(c Call) i64                      # (menu, flags, id, text)
+  m = menu_of_handle(c.a(0))
+  if m == null: ret 0
+  _put_item(c, m, -1, c.i(1), c.a(2), c.a(3))
+  ret 1
+end
+
+fn _insert_menu(c Call) i64                      # (menu, place, flags, id, text)
+  m = menu_of_handle(c.a(0))
+  if m == null: ret 0
+  _put_item(c, m, _place_in(m, c.i(1), c.i(2) & 0x400 != 0), c.i(2), c.a(3), c.a(4))
+  ret 1
+end
+
+fn _modify_menu(c Call) i64
+  m = menu_of_handle(c.a(0))
+  k = _item_at(m, c.i(1), c.i(2) & 0x400 != 0)
+  if k == null: ret 0
+  k.id = c.a(3)
+  k.flags = c.i(2) & 0x91B
+  if c.i(2) & 0x904 == 0 and c.a(4) > 65535: k.text = c.t(4)
+  _menu_changed(m)
+  ret 1
+end
+
+fn _drop_item(c Call) i64                        # DeleteMenu, RemoveMenu (menu, id, flags)
+  m = menu_of_handle(c.a(0))
+  if m == null: ret 0
+  i = _place_in(m, c.i(1), c.i(2) & 0x400 != 0)
+  if i < 0 or i >= len(m.items): ret 0
+  m.items = m.items[:i] + m.items[i + 1:]
+  _menu_changed(m)
+  ret 1
+end
+
+fn _mark_item(c Call, bits) i64                  # CheckMenuItem, EnableMenuItem (menu, id, flags)
+  k = _item_at(menu_of_handle(c.a(0)), c.i(1), c.i(2) & 0x400 != 0)
+  if k == null: ret -1
+  old = k.flags & bits
+  k.flags = k.flags & ~bits | c.i(2) & bits
+  _menu_changed(menu_of_handle(c.a(0)))
+  ret old
+end
+
+fn _check_one(c Call) i64                        # CheckMenuRadioItem(menu, first, last, chosen, flags)
+  m = menu_of_handle(c.a(0))
+  for i in c.i(1)..c.i(2) + 1
+    k = _item_at(m, i, c.i(4) & 0x400 != 0)
+    if k != null: k.flags = k.flags & ~8 | (8 if i == c.i(3) else 0)
+  end
+  ret 1
+end
+
+fn _item_info(c Call, put bool, insert bool) i64 # SetMenuItemInfo(menu, id, by place, MENUITEMINFO), GetMenuItemInfo, InsertMenuItem
+  m = menu_of_handle(c.a(0))
+  if m == null: ret 0
+  p = c.p(3)
+  mask = load(p + 4)
+  let k MItem = null
+  if insert
+    k = MItem(0, "", 0, null, 0)
+    place = _place_in(m, c.i(1), c.i(2) != 0)
+    if place < 0 or place >= len(m.items): push(m.items, k)
+    else: m.items = m.items[:place] + [k] + m.items[place:]
+  else: k = _item_at(m, c.i(1), c.i(2) != 0)
+  if k == null: ret 0
+  if put
+    if mask & 0x100 != 0 or mask & 0x10 != 0: k.flags = k.flags & 0x1B | load(p + 8) & 0x900
+    if mask & 1 != 0: k.flags = k.flags & ~0xB | load(p + 12) & 0xB
+    if mask & 2 != 0: k.id = i64(load(p + 16))
+    if mask & 4 != 0
+      k.sub = menu_of_handle(get64(p + 24))
+      if k.sub != null: k.flags = k.flags | 0x10
+    end
+    if mask & 0x20 != 0: k.data = get64(p + 48)
+    if (mask & 0x40 != 0 or mask & 0x10 != 0 and load(p + 8) & 0x904 == 0) and get64(p + 56) > 65535: k.text = from_wide(pointer(get64(p + 56))) if c.wide else text_at(pointer(get64(p + 56)))
+    _menu_changed(m)
+    ret 1
+  end
+  store(p + 8, k.flags & 0x900)
+  store(p + 12, k.flags & 0xB)
+  store(p + 16, int(k.id))
+  put64(p + 24, k.sub.h if k.sub != null else i64(0))
+  put64(p + 48, k.data)
+  if mask & 0x50 != 0
+    room = load(p + 64)
+    if get64(p + 56) != 0 and room > 0
+      if c.wide: put_wide(pointer(get64(p + 56)), k.text, room)
+      else: put_text(pointer(get64(p + 56)), k.text, room)
+    end
+    store(p + 64, wide_size(wide(k.text)))
+  end
+  ret 1
+end
+
+fn _set_menu(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  had = w.menu != null
+  w.menu = menu_of_handle(c.a(1))
+  w.frame_dirty = true
+  if had != (w.menu != null)
+    paint_all_again(w)
+    if w.first_shown: told_place(w, false, true)
+  end
+  ret 1
+end
+
+fn _load_menu(c Call) i64
+  r = resource_at(module_at(c.win, c.a(0)), 4, c.a(1), c.wide)
+  if r == null: ret 0
+  ret _menu_from(c.win, r.at).h
+end
+
+fn _menu_text(c Call) i64                        # GetMenuString(menu, id, to, room, flags)
+  k = _item_at(menu_of_handle(c.a(0)), c.i(1), c.i(4) & 0x400 != 0)
+  if k == null: ret 0
+  if c.a(2) == 0: ret c.long(k.text)
+  ret c.out(2, k.text, c.i(3))
+end
+
+fn _drop_menu(c Call) i64
+  m = menu_of_handle(c.a(0))
+  if m == null: ret 0
+  _menus[int(m.h - 0x3000000) >> 2] = null
+  ret 1
+end
+
+# --- keys that are commands ---
+fn _new_table(c Call, keys i32[]) i64
+  g = gui_of(c.win)
+  h = 0x4000000 + i64(len(g.tables)) * 4
+  push(g.tables, Table(h, keys))
+  ret h
+end
+
+fn _load_table(c Call) i64
+  r = resource_at(module_at(c.win, c.a(0)), 9, c.a(1), c.wide)
+  if r == null: ret 0
+  keys = new i32[0]
+  for i in r.size / 8
+    e = r.at + i * 8
+    push(keys, get16(e) & 0x7F)
+    push(keys, get16(e + 2))
+    push(keys, get16(e + 4))
+    if get16(e) & 0x80 != 0: break
+  end
+  ret _new_table(c, keys)
+end
+
+fn _make_table(c Call) i64
+  keys = new i32[0]
+  for i in c.i(1)
+    e = c.p(0) + i * 6
+    push(keys, int(e[0]))
+    push(keys, get16(e + 2))
+    push(keys, get16(e + 4))
+  end
+  ret _new_table(c, keys)
+end
+
+fn _use_table(c Call) i64                        # TranslateAccelerator(h, table, msg)
+  w = _w(c)
+  p = c.p(2)
+  what = load(p + 8)
+  if w == null or what != 0x100 and what != 0x104: ret 0
+  code = int(get64(p + 16))
+  g = gui_of(c.win)
+  for t in g.tables
+    if t.h != c.a(1): continue
+    for i in range(0, len(t.keys), 3)
+      f = t.keys[i]
+      if f & 1 != 0
+        if t.keys[i + 1] != code or (f & 4 != 0) != key_is_down(16) or (f & 8 != 0) != key_is_down(17) or (f & 16 != 0) != key_is_down(18): continue
+      elif t.keys[i + 1] != g.letter and not (t.keys[i + 1] < 27 and key_is_down(17) and code - 64 == t.keys[i + 1]): continue
+      m = _item_at(w.menu, t.keys[i + 2], false)
+      if m != null
+        _init_popup(w, w.menu, 0)
+        if m.flags & 3 != 0: ret 1
+      end
+      send_to(w, 0x111, i64(t.keys[i + 2]) | 0x10000, 0)
+      ret 1
+    end
+  end
+  ret 0
+end
+
+# --- dialogs ---
+fn _dialog_proc(w Wnd, what, a i64, b i64, wide_ bool) i64             # DefDlgProc: the function of the program first
+  g = gui_of(w.p)
+  if w.dlg_proc != 0
+    if w.extra != 0: put64(pointer(w.extra), 0)
+    r = call_user(w.dlg_proc, w.h, i64(what) & 0xFFFFFFFF, a, b)
+    if w.gone: ret r
+    if int(r) != 0
+      if what == 0x110 or what >= 0x132 and what <= 0x138 or what == 0x2E or what == 0x2F or what == 0x39: ret r
+      ret get64(pointer(w.extra)) if w.extra != 0 else r
+    end
+  end
+  switch what
+    case 0x14:
+      d = dc_of(a)
+      if d == null: ret 0
+      k = inside_of(w)
+      fill_box(d, gdi_of(send_to(w, 0x136, a, w.h)) if w.dlg_proc != 0 else system_brush(15), d.x0, d.y0, k[2], k[3])
+      ret 1
+    case 0x10:
+      k = dlg_item(w, 2)
+      if k != null
+        if k.off: ret 0
+      end
+      post_to(w, 0x111, 2, handle_of(k))
+      ret 0
+    case 0x110: ret 1
+    case 0x400: ret i64(w.state) | 0x534B0000 if w.state != 0 else i64(0)
+    case 0x401:
+      w.state = int(a)
+      ret 1
+    case 0x28:
+      if b != 0: focus_in(g, wnd_of(a))
+      else: focus_in(g, next_tab(w, g.focus, a != 0))
+      ret 0
+    case 0x06:
+      if a & 0xFFFF == 0: ret 0
+      k = w.kept_focus
+      if k != null
+        if k.gone or not is_seen(k) or k.off: k = null
+      end
+      if k == null: k = next_tab(w, null, false)
+      set_focus(g, k if k != null else w)
+      ret 0
+  end
+  ret default_of(w, what, a, b, wide_)
+end
+
+fn focus_in(g Gui, w Wnd)
+  if w == null: ret
+  set_focus(g, w)
+  if w.kind == "edit": send_to(w, 0xB1, 0, -1)
+end
+
+fn dlg_item(w Wnd, id i64) Wnd
+  if w == null: ret null
+  for c in w.children
+    if c.id & 0xFFFFFFFF == id & 0xFFFFFFFF: ret c
+  end
+  ret null
+end
+
+fn _stops(w Wnd, out Wnd[])                      # all that Tab goes to, in order
+  for c in w.children
+    if not c.shown or c.off: continue
+    if c.ex & 0x10000 != 0: _stops(c, out)
+    elif c.style & 0x10000 != 0: push(out, c)
+  end
+end
+
+fn next_tab(w Wnd, from Wnd, back bool) Wnd
+  list = new Wnd[0]
+  _stops(w, list)
+  if len(list) == 0: ret null
+  at = -1
+  for i, c in list
+    if c == from: at = i
+  end
+  if at < 0: ret list[len(list) - 1 if back else 0]
+  ret list[(at + (len(list) - 1 if back else 1)) % len(list)]
+end
+
+fn _next_in_group(w Wnd, from Wnd, back bool) Wnd                      # arrows go through a group
+  list = w.children
+  at = -1
+  for i, c in list
+    if c == from: at = i
+  end
+  if at < 0: ret from
+  first = at
+  while first > 0 and list[first].style & 0x20000 == 0: first -= 1
+  last = at + 1
+  while last < len(list) and list[min(last, len(list) - 1)].style & 0x20000 == 0: last += 1
+  n = last - first
+  i = at - first
+  for k in n
+    i = (i + (n - 1 if back else 1)) % n
+    c = list[first + i]
+    if c.shown and not c.off and c.kind == "button": ret c
+  end
+  ret from
+end
+
+fn is_dialog_message(g Gui, w Wnd, h i64, what, a i64, b i64) bool
+  f = wnd_of(h)
+  if w == null or f == null: ret false
+  if f != w
+    x = f
+    while x != null and x != w: x = x.parent
+    if x == null: ret false
+  end
+  if what == 0x100
+    asks = int(send_to(f, 0x87, a, 0))
+    switch int(a)
+      case 9:
+        if asks & 2 != 0: ret false
+        focus_in(g, next_tab(w, g.focus, key_is_down(16)))
+        ret true
+      case 27:
+        if asks & 4 != 0 and asks & 0x8 == 0: ret false
+        post_to(w, 0x111, 2, handle_of(dlg_item(w, 2)))
+        ret true
+      case 13:
+        if asks & 4 != 0: ret false
+        id = 1
+        if f.kind == "button" and f.style & 15 <= 1: id = int(f.id) & 0xFFFF
+        else
+          r = int(send_to(w, 0x400, 0, 0))
+          if r != 0: id = r & 0xFFFF
+        end
+        k = dlg_item(w, id)
+        if k != null
+          if k.off: ret true
+        end
+        post_to(w, 0x111, id, handle_of(k))
+        ret true
+      case 37, 38, 39, 40:
+        if asks & 1 != 0: ret false
+        k = _next_in_group(w, f, a < 39)
+        if k != f
+          set_focus(g, k)
+          if k.style & 15 == 9 or k.style & 15 == 4: send_to(k, 0xF5, 0, 0)
+        end
+        ret true
+    end
+  end
+  if what == 0x104 or what == 0x106 or what == 0x102 and f.kind != "edit" and f.kind != "combobox"         # Alt and a letter
+    letter = g.letter if what == 0x104 else int(a)
+    if letter > 32
+      for i, c in w.children
+        at = find(c.title, "&")
+        if at < 0 or at + 1 >= len(c.title) or not c.shown or c.off: continue
+        if letter_case(letter_from(c.title, at + 1), false) != letter_case(letter, false): continue
+        if c.kind == "button"
+          set_focus(g, c)
+          send_to(c, 0xF5, 0, 0)
+          ret true
+        elif c.kind == "static" and i + 1 < len(w.children)
+          focus_in(g, w.children[i + 1])
+          ret true
+        end
+      end
+    end
+  end
+  translate(g, h, what, a, b)
+  dispatch(g.p, h, what, a, b)
+  ret true
+end
+
+struct Unit                                      # what the measures of a dialog are in points
+  x i32
+  y i32
+end
+
+fn _units(g Gdi) Unit
+  f = g.font
+  ret Unit(max((text_wide(f, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") + 26) / 52, 6), max(text_high(f), 13))
+end
+
+fn _word_or_text(at ptr) str                     # in a template: nothing, a number or a text
+  if get16(at) == 0: ret ""
+  if get16(at) == 0xFFFF: ret "#" + str(get16(at + 2))
+  ret from_wide(at)
+end
+
+fn _after_word(at ptr) ptr
+  if get16(at) == 0: ret at + 2
+  if get16(at) == 0xFFFF: ret at + 4
+  ret at + wide_size(at) * 2 + 2
+end
+
+fn _even4(at ptr, base ptr) ptr = pointer(address(at) + 3 & -4)
+
+fn make_dialog(p Win, t Thread, instance i64, template ptr, owner Wnd, proc i64, parameter i64, wide_ bool) Wnd
+  g = gui_of(p)
+  ex_form = get16(template) == 1 and get16(template + 2) == 0xFFFF
+  at = template
+  if ex_form
+    ex = load(at + 8)
+    style = load(at + 12)
+    many = get16(at + 16)
+    at = at + 18
+  else
+    style = load(at)
+    ex = load(at + 4)
+    many = get16(at + 8)
+    at = at + 10
+  end
+  box = [get16(at), get16(at + 2), get16(at + 4), get16(at + 6)]
+  at = at + 8
+  menu = _word_or_text(at)
+  at = _after_word(at)
+  cls = _word_or_text(at)
+  at = _after_word(at)
+  title = _word_or_text(at) if get16(at) != 0xFFFF else ""
+  at = _after_word(at)
+  font = gdi_of(_stock_font())
+  if style & 0x40 != 0
+    size = get16(at)
+    at = at + 2
+    heavy = 400
+    if ex_form
+      heavy = get16(at)
+      at = at + 4
+    end
+    face = from_wide(at)
+    at = at + wide_size(at) * 2 + 2
+    font = new_font(p, -max(size * 96 / 72, 12), heavy, false, false, 0, face)
+  end
+  u = _units(font)
+  width = box[2] * u.x / 4
+  high = box[3] * u.y / 8
+  k = own_class("#32770")
+  if cls != ""
+    own = null
+    for x in g.classes
+      if lower(x.name) == lower(cls): own = x
+    end
+    if own != null: k = own
+  end
+  let m UMenu = null
+  if menu != ""
+    r = resource_of(module_at(p, instance), 4, null if menu[0] == '#' else menu, i64(int(menu[1:])) if menu[0] == '#' else i64(0), null if menu[0] == '#' else menu)
+    if r != null: m = _menu_from(p, r.at)
+  end
+  framed = style & 0xC00000 == 0xC00000
+  child = style & 0x40000000 != 0
+  x = (box[0] << 16 >> 16) * u.x / 4
+  y = (box[1] << 16 >> 16) * u.y / 8
+  outer_high = high + (TITLE_HIGH if framed and not child else 0) + (MENU_HIGH if m != null else 0)
+  if not child
+    if owner != null and top_of(owner).win != null
+      o = top_of(owner).win
+      s = screen_of(owner)
+      if style & 0x800 != 0: x = (desk_width - width) / 2
+      else
+        x = o.x + max((o.width - width) / 2, 10)
+        y = o.y + max((o.height - high) / 3, 10)
+      end
+    else
+      x = (desk_width - width) / 2
+      y = (desk_height - BAR_HIGH - high) / 2
+    end
+    x = max(min(x, desk_width - width - 8), 4)
+    y = max(min(y, desk_height - BAR_HIGH - outer_high - 4), 4)
+  end
+  w = make_wnd(p, t, k, title, style & ~0x10000000, ex | 0x10000, x, y, width, outer_high, owner, m.h if m != null else i64(0), instance, 0, 32770, 0, wide_, false)
+  if w == null: ret null
+  if w.extra == 0: w.extra = give_memory(p, 64, true)
+  w.kind = "dialog"
+  w.dlg_proc = proc
+  w.font = font
+  for i in many
+    at = _even4(at, template)
+    if ex_form
+      cex = load(at + 4)
+      cst = load(at + 8)
+      at = at + 12
+    else
+      cst = load(at)
+      cex = load(at + 4)
+      at = at + 8
+    end
+    cb = [get16(at) << 16 >> 16, get16(at + 2) << 16 >> 16, get16(at + 4) << 16 >> 16, get16(at + 6) << 16 >> 16]
+    at = at + 8
+    let id i64 = 0
+    if ex_form
+      id = i64(load(at))
+      at = at + 4
+    else
+      id = i64(get16(at))
+      at = at + 2
+    end
+    name = _word_or_text(at)
+    name_at = address(at)
+    if get16(at) == 0xFFFF: name_at = i64(get16(at + 2))
+    at = _after_word(at)
+    text_ = _word_or_text(at)
+    text_from = address(at) if get16(at) != 0xFFFF else i64(0)
+    at = _after_word(at)
+    more = get16(at)
+    data_at = address(at) if more > 0 else i64(0)
+    at = at + 2 + more
+    ck = _class_named(g, name_at, true)
+    if ck == null
+      log("no class for a control: " + name)
+      continue
+    end
+    q = make_wnd(p, t, ck, text_, cst | 0x40000000, cex | 4, cb[0] * u.x / 4, cb[1] * u.y / 8, cb[2] * u.x / 4, cb[3] * u.y / 8, w, id, instance, data_at, name_at, text_from, true, false)
+    if q == null: continue
+    send_to(q, 0x30, font.h, 0)
+    if q.kind == "button" and q.style & 15 == 1: w.state = int(id)
+  end
+  first = next_tab(w, null, false)
+  if int(send_to(w, 0x110, handle_of(first), parameter)) != 0 and first != null and not w.gone and not w.ended: focus_in(g, first)
+  if w.gone: ret null
+  if style & 0x10000000 != 0 and not w.shown and not w.ended: show_wnd(g, w, 5)
+  ret w
+end
+
+fn _stock_font() i64 = stock(17).h
+
+fn _dialog_box(c Call, template ptr) i64         # DialogBoxParam(instance, template, owner, function, parameter)
+  if template == null: ret -1
+  g = gui_of(c.win)
+  owner = wnd_of(c.a(2))
+  before = false
+  if owner != null
+    owner = top_of(owner)
+    before = owner.off
+    owner.off = true
+  end
+  old_focus = g.focus
+  w = make_dialog(c.win, c.me, c.a(0), template, owner, c.a(3), c.a(4), c.wide)
+  if w == null
+    if owner != null: owner.off = before
+    ret -1
+  end
+  w.modal = true
+  if not w.ended
+    if not w.shown: show_wnd(g, w, 5)
+    if owner != null and owner.win != null: owner.win.front = w.win
+    while not w.ended and not w.gone
+      m = next_message(c.me, 0, 0, 0, true)
+      if m == null
+        wait_message(c.me)
+        continue
+      end
+      if m.what == 0x12
+        c.me.quit = true
+        c.me.quit_code = int(m.w)
+        break
+      end
+      g.x = m.x
+      g.y = m.y
+      if m.what == 0x100 or m.what == 0x104: g.letter = m.letter
+      if not is_dialog_message(g, w, m.h, m.what, m.w, m.l)
+        translate(g, m.h, m.what, m.w, m.l)
+        dispatch(c.win, m.h, m.what, m.w, m.l)
+      end
+    end
+  end
+  r = w.result
+  if owner != null
+    owner.off = before
+    if owner.win != null: owner.win.front = null
+  end
+  destroy(g, w)
+  if owner != null and owner.win != null and owner.shown and not owner.gone
+    focus_on(owner.win)
+    _activated(g, owner)
+    if old_focus != null and not old_focus.gone: set_focus(g, old_focus)
+  end
+  ret r
+end
+
+fn _end_dialog(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  w.ended = true
+  w.result = c.a(1)
+  if w.modal and w.shown: show_wnd(gui_of(c.win), w, 0)
+  awake(w.t.task)
+  ret 1
+end
+
+fn _template(c Call) ptr
+  r = resource_at(module_at(c.win, c.a(0)), 5, c.a(1), c.wide)
+  ret r.at if r != null else null
+end
+
+fn _create_dialog(c Call, template ptr) i64
+  if template == null: ret 0
+  ret handle_of(make_dialog(c.win, c.me, c.a(0), template, wnd_of(c.a(2)), c.a(3), c.a(4), c.wide))
+end
+
+fn _message_box(c Call) i64                      # MessageBox(h, text, title, how)
+  how = c.i(3)
+  kind = how & 15
+  buttons = [["Жарайды"], ["Жарайды", "Болдырмау"], ["Тоқтату", "Қайталау", "Өткізу"], ["Иә", "Жоқ", "Болдырмау"], ["Иә", "Жоқ"], ["Қайталау", "Болдырмау"], ["Болдырмау", "Қайталау", "Жалғастыру"]][min(kind, 6)]
+  codes = [[1], [1, 2], [3, 4, 5], [6, 7, 2], [6, 7], [4, 2], [2, 10, 11]][min(kind, 6)]
+  t = c.t(1) if c.a(1) != 0 else ""
+  title = c.t(2) if c.a(2) != 0 else "Қате"
+  g = gui_of(c.win)
+  if g.capture != null: _lose_capture(g, null)
+  i = ask(title, t, buttons, "error" if how & 0xF0 == 0x10 else "question" if how & 0xF0 == 0x20 else "warning" if how & 0xF0 == 0x30 else "about")
+  if i < 0: ret 1 if kind == 0 else 7 if kind == 4 else 2
+  ret codes[i]
+end
+
+# --- icons and pictures ---
+fn icon_at(h i64) Picture
+  g = gdi_of(h)
+  if g == null: ret null
+  ret g.s if g.kind == "icon" else null
+end
+
+fn new_icon(p Win, s Picture) i64
+  if s == null: ret 0
+  g = new_gdi(p, "icon")
+  g.s = s
+  ret g.h
+end
+
+fn _load_icon(c Call, size) i64
+  if c.a(0) == 0
+    name = {32512: "windows", 32513: "error", 32514: "question", 32515: "warning", 32516: "about", 32517: "windows", 32518: "about"}.get(c.i(1), "")
+    if name != "": ret new_icon(c.win, icon(name, size))
+  end
+  s = icon_resource(module_at(c.win, c.a(0)), c.a(1), c.wide, size)
+  if s == null: ret c.error(1814)
+  ret new_icon(c.win, s)
+end
+
+fn _load_image(c Call) i64                       # LoadImage(instance, name, kind, w, h, how)
+  kind = c.i(2)
+  how = c.i(5)
+  if kind == 2
+    if c.a(0) == 0 and c.a(1) < 65536: ret c.a(1)
+    ret 32512
+  end
+  if how & 0x10 != 0
+    data = read_all(whole_path(c.win, c.t(1)))
+    if data == null: ret c.error(2)
+    let d ptr = data
+    if kind == 1
+      best = d + 6
+      for i in get16(d + 4)
+        e = d + 6 + i * 16
+        if abs(int(e[0]) - 32) < abs(int(best[0]) - 32): best = e
+      end
+      ret new_icon(c.win, read_bitmap(d + load(best + 12), 0, load(best + 8), true))
+    end
+    if len(data) < 60: ret 0
+    s = picture_from(head_of(d + 14), d + load(d + 10))
+    ret _bitmap_made(c, s, how)
+  end
+  if kind == 1
+    if c.a(1) < 65536 and c.a(0) == 0: ret _load_icon(c, 32)
+    s = icon_resource(module_at(c.win, c.a(0)), c.a(1), c.wide, c.i(3) if c.i(3) > 0 else 32)
+    ret new_icon(c.win, s)
+  end
+  ret _load_bitmap(c)
+end
+
+fn _bitmap_made(c Call, s_ Picture, how) i64
+  s = s_
+  if c.i(3) > 0 and c.i(4) > 0 and (s.width != c.i(3) or s.height != c.i(4))
+    q = new_picture(c.i(3), c.i(4))
+    q.put_sized(s, 0, 0, q.width, q.height)
+    s = q
+  end
+  ret new_bitmap(c.win, s).h
+end
+
+fn _load_bitmap(c Call) i64
+  r = resource_at(module_at(c.win, c.a(0)), 2, c.a(1), c.wide)
+  if r == null: ret c.error(1814)
+  h = head_of(r.at)
+  ret new_bitmap(c.win, picture_from(h, r.at + h.size)).h
+end
+
+fn _icon_from_data(c Call) i64                   # CreateIconFromResourceEx(data, size, icon, version, w, h, how)
+  p = c.p(0)
+  if p[0] == 0x89: ret new_icon(c.win, read_picture(str_from(p, c.i(1))))
+  ret new_icon(c.win, read_bitmap(p, 0, c.i(1), true))
+end
+
+fn _icon_from_parts(c Call) i64                  # CreateIconIndirect(ICONINFO): icon, x, y, mask, color
+  p = c.p(0)
+  m = gdi_of(get64(p + 16))
+  k = gdi_of(get64(p + 24))
+  if k == null and m == null: ret 0
+  if k == null: ret new_icon(c.win, new_picture(m.s.width, m.s.height / 2, true))
+  load_lines(k, 0, k.s.height)
+  s = new_picture(k.s.width, k.s.height, true)
+  solid = false
+  for v in k.s.points
+    if v >> 24 & 255 != 0: solid = true
+  end
+  for i in len(s.points)
+    if solid: s.points[i] = k.s.points[i]
+    else
+      through = false
+      if m != null and i < len(m.s.points): through = m.s.points[i] & 0xFFFFFF != 0
+      s.points[i] = 0 if through else k.s.points[i] | -0x1000000
+    end
+  end
+  ret new_icon(c.win, s)
+end
+
+fn _icon_facts(c Call) i64                       # GetIconInfo(icon, to)
+  s = icon_at(c.a(0))
+  p = c.p(1)
+  clear_bytes(p, 32)
+  if s == null: s = new_picture(32, 32, true)
+  store(p, 1)
+  store(p + 4, s.width / 2)
+  store(p + 8, s.height / 2)
+  mask = new_picture(s.width, s.height)
+  color = new_picture(s.width, s.height)
+  for i, v in s.points
+    mask.points[i] = 0xFFFFFF if v >> 24 & 255 < 128 else 0
+    color.points[i] = v
+  end
+  put64(p + 16, new_bitmap(c.win, mask, 1).h)
+  put64(p + 24, new_bitmap(c.win, color).h)
+  ret 1
+end
+
+fn _draw_icon(c Call, ex bool) i64               # DrawIcon(dc, x, y, icon), DrawIconEx(dc, x, y, icon, w, h, step, brush, how)
+  d = dc_of(c.a(0))
+  s = icon_at(c.a(3))
+  if d == null or s == null: ret 0
+  w = 32
+  h = 32
+  if ex
+    w = c.i(4) if c.i(4) > 0 else 32 if c.i(8) & 8 != 0 else s.width
+    h = c.i(5) if c.i(5) > 0 else 32 if c.i(8) & 8 != 0 else s.height
+  end
+  put_picture(d, s, px(d, c.i(1)), py(d, c.i(2)), w, h)
+  ret 1
+end
+
+fn put_picture(d Dc, s Picture, x, y, w, h)      # one that knows how solid it is; places on s
+  begin_drawing(d, y, h)
+  for i in parts_of(d)
+    part_of(d, i)
+    d.s.put_sized(s, x, y, w, h)
+  end
+  end_drawing(d, x, y, w, h)
+end
+
+# --- drawing helpers of user32 ---
+fn _frame_rect(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  r = get_rect(c.p(1))
+  b = brush_at(c.a(2))
+  x = px(d, r[0])
+  y = py(d, r[1])
+  w = r[2] - r[0]
+  h = r[3] - r[1]
+  fill_box(d, b, x, y, w, 1)
+  fill_box(d, b, x, y + h - 1, w, 1)
+  fill_box(d, b, x, y, 1, h)
+  fill_box(d, b, x + w - 1, y, 1, h)
+  ret 1
+end
+
+fn _invert_rect(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  r = get_rect(c.p(1))
+  put_block(d, px(d, r[0]), py(d, r[1]), r[2] - r[0], r[3] - r[1], null, 0, 0, 1, 1, 0x550009)
+  ret 1
+end
+
+fn _draw_edge(c Call) i64                        # DrawEdge(dc, rect, edge, flags)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  r = get_rect(c.p(1))
+  how = c.i(3)
+  b = system_brush(16)
+  x = px(d, r[0])
+  y = py(d, r[1])
+  w = r[2] - r[0]
+  h = r[3] - r[1]
+  if how & 0x800 != 0: fill_box(d, system_brush(15), x, y, w, h)
+  if how & 2 != 0: fill_box(d, b, x, y, w, 1)
+  if how & 8 != 0: fill_box(d, b, x, y + h - 1, w, 1)
+  if how & 1 != 0: fill_box(d, b, x, y, 1, h)
+  if how & 4 != 0: fill_box(d, b, x + w - 1, y, 1, h)
+  if how & 0x2000 != 0: put_rect(c.p(1), r[0] + (2 if how & 1 != 0 else 0), r[1] + (2 if how & 2 != 0 else 0), r[2] - (2 if how & 4 != 0 else 0), r[3] - (2 if how & 8 != 0 else 0))
+  ret 1
+end
+
+fn _frame_control(c Call) i64                    # DrawFrameControl(dc, rect, kind, state)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  r = get_rect(c.p(1))
+  w = r[2] - r[0]
+  h = r[3] - r[1]
+  s = new_picture(w, h, true)
+  state = c.i(3)
+  if c.i(2) == 4 and state & 0x10 == 0           # boxes to check, round ones to choose from
+    size = min(w, h)
+    draw_check(s, 0, 0, size, state & 0x400 != 0, state & 4 != 0, false, state & 0x100 != 0)
+  else
+    s.round(0, 0, w, h, 4, look.press if state & 0x200 != 0 else look.card)
+    s.ring(0, 0, w, h, 4, look.line)
+  end
+  put_picture(d, s, px(d, r[0]), py(d, r[1]), w, h)
+  ret 1
+end
+
+fn _scroll_window(c Call, ex bool) i64           # ScrollWindow(h, dx, dy, rect, clip), Ex(..., region, updated, flags)
+  w = _w(c)
+  if w == null: ret 0
+  dx = c.i(1)
+  dy = c.i(2)
+  k = inside_of(w)
+  r = get_rect(c.p(3)) if c.a(3) != 0 else [0, 0, k[2], k[3]]
+  d = wnd_dc(w)
+  put_block(d, d.x0 + r[0] + dx, d.y0 + r[1] + dy, r[2] - r[0], r[3] - r[1], d, d.x0 + r[0], d.y0 + r[1], r[2] - r[0], r[3] - r[1], 0xCC0020)
+  drop_dc(d)
+  if dy > 0: paint_again(w, [r[0], r[1], r[2], r[1] + dy])
+  elif dy < 0: paint_again(w, [r[0], r[3] + dy, r[2], r[3]])
+  if dx > 0: paint_again(w, [r[0], r[1], r[0] + dx, r[3]])
+  elif dx < 0: paint_again(w, [r[2] + dx, r[1], r[2], r[3]])
+  if c.a(3) == 0 or ex and c.i(7) & 1 != 0
+    for q in w.children: put_wnd(q, q.x + dx, q.y + dy, q.width, q.height)
+  end
+  ret 1
+end
+
+# --- facts and settings ---
+fn _metric(i) i32
+  switch i
+    case 0, 78: ret desk_width
+    case 1, 79: ret desk_height
+    case 2, 3, 20, 21, 9, 10: ret BAR
+    case 4, 51: ret TITLE_HIGH
+    case 5, 6, 45, 46: ret 1
+    case 7, 8, 32, 33, 92: ret 0
+    case 11, 12, 13, 14, 49, 50, 38, 39:
+      if i == 49 or i == 50: ret 16
+      ret 32
+    case 15: ret MENU_HIGH
+    case 16: ret desk_width
+    case 17: ret desk_height - BAR_HIGH - TITLE_HIGH
+    case 19, 43, 75: ret 3 if i == 43 else 1
+    case 28, 34: ret 136
+    case 29, 35: ret 39
+    case 30, 31: ret 46
+    case 36, 37: ret 4
+    case 52, 53, 54, 55: ret MENU_HIGH
+    case 59, 61: ret desk_width
+    case 60, 62: ret desk_height - BAR_HIGH
+    case 68, 69: ret 4
+    case 71, 72: ret 15
+    case 80: ret 1
+    case 81: ret 1
+  end
+  ret 0
+end
+
+fn _adjust(c Call, style, menu bool, ex) i64     # AdjustWindowRect
+  p = c.p(0)
+  if style & 0xC00000 == 0xC00000 and style & 0x40000000 == 0 or style & -0x40000000 == 0: store(p + 4, load(p + 4) - TITLE_HIGH)
+  elif style & 0x800000 != 0 or ex & 0x200 != 0: put_rect(p, load(p) - 1, load(p + 4) - 1, load(p + 8) + 1, load(p + 12) + 1)
+  if menu: store(p + 4, load(p + 4) - MENU_HIGH)
+  ret 1
+end
+
+fn _setting(c Call) i64                          # SystemParametersInfo(what, number, to, how)
+  p = c.p(2)
+  switch c.i(0)
+    case 48: put_rect(p, 0, 0, desk_width, desk_height - BAR_HIGH)
+    case 41:                                     # NONCLIENTMETRICS
+      n = 92 if c.wide else 60
+      for i, v in [0, 1, BAR, BAR, 36, TITLE_HIGH]
+        if i > 0: store(p + i * 4, v)
+      end
+      put_font(p + 24, stock(17), c.wide)
+      store(p + 24 + n, 24)
+      store(p + 28 + n, 24)
+      put_font(p + 32 + n, stock(17), c.wide)
+      store(p + 32 + n * 2, MENU_HIGH)
+      store(p + 36 + n * 2, MENU_HIGH)
+      for i in 3: put_font(p + 40 + n * (2 + i), stock(17), c.wide)
+    case 31: put_font(p, stock(17), c.wide)
+    case 104: store(p, 3)
+    case 0x68: store(p, 3)
+    case 38, 74, 0x1022, 0x1024, 0x1042, 4130: store(p, 1)
+    case 66: if p != null: store(p + 4, 0)
+    else
+      if p != null and c.i(0) & 1 == 0 and c.i(0) < 0x3000: store(p, 0)
+  end
+  ret 1
+end
+
+fn _monitor(c Call) i64                          # GetMonitorInfo(monitor, to)
+  p = c.p(1)
+  put_rect(p + 4, 0, 0, desk_width, desk_height)
+  put_rect(p + 20, 0, 0, desk_width, desk_height - BAR_HIGH)
+  store(p + 36, 1)
+  if load(p) > 40
+    if c.wide: put_wide(p + 40, "\\\\.\\DISPLAY1", 32)
+    else: put_text(p + 40, "\\\\.\\DISPLAY1", 32)
+  end
+  ret 1
+end
+
+fn _each_monitor(c Call) i64                     # EnumDisplayMonitors(dc, rect, function, parameter)
+  at = scratch(c.win, 16)
+  put_rect(pointer(at), 0, 0, desk_width, desk_height)
+  call_user(c.a(2), 1, 0, at, c.a(3))
+  ret 1
+end
+
+fn _display_mode(c Call) i64                     # EnumDisplaySettings(device, number, DEVMODE)
+  if c.i(1) > 0: ret 0
+  p = c.p(2)
+  k = 64 if c.wide else 32
+  store(p + k + 104 if c.wide else p + 104, 32)
+  at = p + (168 if c.wide else 104)
+  store(at, 32)
+  store(at + 4, desk_width)
+  store(at + 8, desk_height)
+  store(at + 16, 60)
+  ret 1
+end
+
+fn _get_long(c Call, long_ bool) i64             # GetWindowLong(h, which)
+  w = _w(c)
+  if w == null: ret c.error(1400)
+  let v i64 = 0
+  switch c.i(1)
+    case -4: v = w.proc if w.proc != 0 else stub_of(c.win, "OwnProcW" if c.wide else "OwnProcA")
+    case -6: v = w.cls.instance
+    case -8: v = handle_of(w.parent if w.parent != null else w.owner)
+    case -12: v = w.id
+    case -16: v = i64(w.style)
+    case -20: v = i64(w.ex)
+    case -21: v = w.user
+    else
+      if c.i(1) == 8 and w.kind == "dialog": v = w.dlg_proc
+      elif c.i(1) >= 0 and w.extra != 0: v = get64(pointer(w.extra) + c.i(1)) if long_ else i64(load(pointer(w.extra) + c.i(1)))
+  end
+  ret v if long_ else i64(int(v))
+end
+
+fn _set_long(c Call, long_ bool) i64             # SetWindowLong(h, which, value)
+  w = _w(c)
+  if w == null: ret c.error(1400)
+  old = _get_long(c, long_)
+  v = c.a(2) if long_ else i64(c.i(2))
+  switch c.i(1)
+    case -4:
+      w.proc = 0 if v == c.win.stubs.get("OwnProcW", -1) or v == c.win.stubs.get("OwnProcA", -1) else v
+      w.wide = c.wide
+    case -8: w.owner = wnd_of(v)
+    case -12: w.id = v
+    case -16: _set_style(w, int(v))
+    case -20: w.ex = int(v)
+    case -21: w.user = v
+    else
+      if c.i(1) == 8 and w.kind == "dialog": w.dlg_proc = v
+      elif c.i(1) >= 0 and w.extra != 0
+        if long_: put64(pointer(w.extra) + c.i(1), v)
+        else: store(pointer(w.extra) + c.i(1), int(v))
+      end
+  end
+  ret old
+end
+
+fn _set_style(w Wnd, style)
+  framed = has_title(w)
+  seen = w.style & 0x10000000
+  w.style = style & ~0x10000000 | seen
+  if w.win == null
+    paint_again(w)
+    ret
+  end
+  w.win.fixed = style & 0x40000 == 0
+  if has_title(w) != framed                      # with and without a title: games that fill the screen
+    w.win.frame = FRAMED if has_title(w) else PLAIN
+    w.win.bare = false
+    touch(0, 0, desk_width, desk_height)
+    resize(w.win, max(w.width, 1), max(w.height - (TITLE_HIGH if has_title(w) else 0), 1))
+    paint_all_again(w)
+  end
+end
+
+fn _get_class_long(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  switch c.i(1)
+    case -10: ret w.cls.brush
+    case -12: ret w.cls.pointer
+    case -14, -34: ret 0
+    case -16: ret w.cls.instance
+    case -24: ret w.cls.proc
+    case -26: ret w.cls.style
+  end
+  ret 0
+end
+
+fn _set_class_long(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  old = _get_class_long(c)
+  switch c.i(1)
+    case -10: w.cls.brush = c.a(2)
+    case -12: w.cls.pointer = c.a(2)
+    case -14: if w.win != null and icon_at(c.a(2)) != null: w.win.icon = icon_at(c.a(2))
+    case -26: w.cls.style = c.i(2)
+  end
+  ret old
+end
+
+fn _window_rect(c Call) i64
+  w = _w(c)
+  if w == null: ret c.error(1400)
+  if w.parent == null: put_rect(c.p(1), w.x, w.y, w.x + w.width, w.y + w.height)
+  else
+    s = screen_of(w.parent)
+    put_rect(c.p(1), s[0] + w.x, s[1] + w.y, s[0] + w.x + w.width, s[1] + w.y + w.height)
+  end
+  ret 1
+end
+
+fn _client_rect(c Call) i64
+  w = _w(c)
+  if w == null
+    if c.a(0) != 0x10: ret c.error(1400)
+    put_rect(c.p(1), 0, 0, desk_width, desk_height)
+    ret 1
+  end
+  k = inside_of(w)
+  put_rect(c.p(1), 0, 0, k[2], k[3])
+  ret 1
+end
+
+fn _map_point(c Call, w Wnd, to_screen bool, p ptr) i64
+  if w == null: ret 0
+  s = screen_of(w)
+  k = 1 if to_screen else -1
+  store(p, load(p) + s[0] * k)
+  store(p + 4, load(p + 4) + s[1] * k)
+  ret 1
+end
+
+fn _map_points(c Call) i64                       # MapWindowPoints(from, to, places, count)
+  a = [0, 0] if wnd_of(c.a(0)) == null else screen_of(wnd_of(c.a(0)))
+  b = [0, 0] if wnd_of(c.a(1)) == null else screen_of(wnd_of(c.a(1)))
+  for i in c.i(3)
+    q = c.p(2) + i * 8
+    store(q, load(q) + a[0] - b[0])
+    store(q + 4, load(q + 4) + a[1] - b[1])
+  end
+  ret pair(a[0] - b[0], a[1] - b[1])
+end
+
+fn _get_dc(c Call, whole bool) i64
+  w = _w(c)
+  if w == null                                   # of the screen: a picture of it, to read from or to measure with
+    d = new_dc(c.win, screen_picture(), 0, 0, new i32[0], null)
+    ret d.h
+  end
+  ret wnd_dc(w, whole).h
+end
+
+fn _cursor_pos(c Call) i64
+  store(c.p(0), mouse_x)
+  store(c.p(0) + 4, mouse_y)
+  ret 1
+end
+
+fn _get_text(c Call) i64                         # GetWindowText(h, to, room)
+  w = _w(c)
+  if w == null: ret c.error(1400)
+  if c.i(2) <= 0: ret 0
+  if c.wide: put16(c.p(1), 0)
+  else
+    q = c.p(1)
+    q[0] = 0
+  end
+  if w.p != c.win: ret c.out(1, w.title, c.i(2))
+  ret send_to(w, 0x0D, c.a(2) & 0xFFFFFFFF, c.a(1), c.wide)
+end
+
+fn _state_of_key(c Call) i64
+  if key_is_down(c.i(0)) or c.i(0) >= 160 and c.i(0) <= 165 and key_is_down([16, 16, 17, 17, 18, 18][c.i(0) - 160]): ret -32768 | 1
+  ret 0
+end
+
+fn _all_keys(c Call) i64                         # GetKeyboardState
+  for i in 256
+    q = c.p(0)
+    q[i] = 0x80 if key_is_down(i) else 0
+  end
+  ret 1
+end
+
+fn _set_timer(c Call) i64                        # SetTimer(h, id, ms, function)
+  g = gui_of(c.win)
+  w = _w(c)
+  id = c.a(1)
+  ms = max(c.a(2) & 0xFFFFFFFF, 10)
+  if w == null
+    known_ = false
+    for k in g.ticks
+      if k.wnd == null and k.id == id and id != 0: known_ = true
+    end
+    if not known_
+      g.next_id += 1
+      id = g.next_id + 0x7000
+    end
+  end
+  g.ticks = [k for k in g.ticks if k.wnd != w or k.id != id]
+  push(g.ticks, Tick(w, id, c.a(3), ms, clock_ms() + ms, w.t if w != null else c.me))
+  if w != null: awake(w.t.task)
+  ret id if id != 0 else 1
+end
+
+fn _kill_timer(c Call) i64
+  g = gui_of(c.win)
+  w = _w(c)
+  n = len(g.ticks)
+  g.ticks = [k for k in g.ticks if k.wnd != w or k.id != c.a(1)]
+  if w != null: w.t.queue = [m for m in w.t.queue if m.what != 0x113 or m.h != w.h or m.w != c.a(1)]
+  ret yes(len(g.ticks) < n)
+end
+
+fn _invalidate(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  paint_again(w, get_rect(c.p(1)) if c.a(1) != 0 else null, c.i(2) != 0)
+  ret 1
+end
+
+fn _redraw(c Call) i64                           # RedrawWindow(h, rect, region, how)
+  w = _w(c)
+  if w == null: ret 0
+  how = c.i(3)
+  r = get_rect(c.p(1)) if c.a(1) != 0 else null
+  if how & 1 != 0
+    paint_again(w, r, how & 4 != 0)
+    if how & 0x400 != 0: w.frame_dirty = true
+    if how & 0x80 != 0
+      for k in w.children: paint_all_again(k)
+    end
+  elif how & 8 != 0: no_paint(w)
+  if how & 0x100 != 0: paint_tree(w)
+  ret 1
+end
+
+fn _enable(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  before = w.off
+  w.off = c.i(1) == 0
+  if w.off: w.style = w.style | 0x8000000
+  else: w.style = w.style & ~0x8000000
+  if before != w.off
+    g = gui_of(c.win)
+    if w.off and g.focus == w: set_focus(g, null)
+    send_to(w, 0x0A, yes(not w.off), 0)
+    if w.kind != "": paint_again(w)
+  end
+  ret yes(before)
+end
+
+fn _set_focus_call(c Call) i64
+  g = gui_of(c.win)
+  w = _w(c)
+  if w != null
+    t = top_of(w)
+    if t.win != null and t.shown and focus != t.win and not t.win.above and g.active != t
+      focus_on(t.win)
+      _activated(g, t)
+    end
+  end
+  ret handle_of(set_focus(g, w))
+end
+
+fn _set_parent(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  old = w.parent
+  to = wnd_of(c.a(1))
+  if old != null: old.children = [x for x in old.children if x != w]
+  if to != null and w.win == null
+    w.parent = to
+    w.children = w.children
+    to.children = [w] + to.children
+    if w.shown: paint_all_again(w)
+  end
+  ret handle_of(old)
+end
+
+fn _related(c Call) i64                          # GetWindow(h, how): first, last, next, before, owner, child
+  w = _w(c)
+  if w == null: ret 0
+  list = w.parent.children if w.parent != null else [x for x in gui_of(c.win).wnds if x.parent == null]
+  switch c.i(1)
+    case 0: ret list[0].h
+    case 1: ret list[len(list) - 1].h
+    case 2, 3:
+      for i, x in list
+        if x == w
+          k = i + (1 if c.i(1) == 2 else -1)
+          ret list[k].h if k >= 0 and k < len(list) else i64(0)
+        end
+      end
+    case 4: ret handle_of(w.owner)
+    case 5: ret w.children[0].h if len(w.children) > 0 else i64(0)
+  end
+  ret 0
+end
+
+fn _each_child(c Call) i64                       # EnumChildWindows(h, function, parameter)
+  w = _w(c)
+  list = new Wnd[0]
+  if w == null: list = [x for x in gui_of(c.win).wnds if x.parent == null]
+  else: _all_children(w, list)
+  for x in list
+    if x.gone: continue
+    if int(call_user(c.a(1), x.h, c.a(2), 0, 0)) == 0: ret 0
+  end
+  ret 1
+end
+
+fn _all_children(w Wnd, out Wnd[])
+  for x in w.children
+    push(out, x)
+    _all_children(x, out)
+  end
+end
+
+fn _each_window(c Call, by_thread bool) i64      # EnumWindows(function, parameter), EnumThreadWindows(id, function, parameter)
+  k = 1 if by_thread else 0
+  for x in [x for x in gui_of(c.win).wnds if x.parent == null]
+    if x.gone: continue
+    if int(call_user(c.a(k), x.h, c.a(k + 1), 0, 0)) == 0: ret 0
+  end
+  ret 1
+end
+
+fn _find_window(c Call, at) i64                  # FindWindow(class, title), FindWindowEx(parent, after, class, title)
+  for w in _wnds
+    if w == null: continue
+    if at == 2 and w.parent != wnd_of(c.a(0)) or at == 0 and w.parent != null: continue
+    if c.a(at) > 65535 and lower(w.cls.name) != lower(c.t(at)): continue
+    if c.a(at + 1) != 0 and w.title != c.t(at + 1): continue
+    ret w.h
+  end
+  ret 0
+end
+
+fn _class_name(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  name = w.cls.name
+  if w.cls.owner == null and name != "" and name[0] >= 'a' and name[0] <= 'z': name = chr(name[0] - 32) + name[1:]
+  ret c.out(1, {"Listbox": "ListBox", "Combobox": "ComboBox", "Scrollbar": "ScrollBar"}.get(name, name), c.i(2))
+end
+
+fn _placement(c Call, put bool) i64
+  w = _w(c)
+  if w == null: ret 0
+  p = c.p(1)
+  if put
+    r = get_rect(p + 28)
+    put_wnd(w, r[0], r[1], r[2] - r[0], r[3] - r[1])
+    show_wnd(gui_of(c.win), w, load(p + 8))
+    ret 1
+  end
+  store(p + 4, 0)
+  full = false
+  small = false
+  if w.win != null
+    full = w.win.full
+    small = w.win.small
+  end
+  store(p + 8, 2 if small else 3 if full else 1)
+  if full: put_rect(p + 28, w.win.old_x, w.win.old_y, w.win.old_x + w.win.old_width, w.win.old_y + w.win.old_height + TITLE_HIGH)
+  else: put_rect(p + 28, w.x, w.y, w.x + w.width, w.y + w.height)
+  ret 1
+end
+
+fn _track_mouse(c Call) i64                      # TrackMouseEvent: size, how, h
+  p = c.p(0)
+  w = wnd_of(get64(p + 8))
+  if load(p + 4) & 2 != 0: gui_of(c.win).track = w if load(p + 4) & 0x80000000 == 0 else null
+  ret 1
+end
+
+fn _layered(c Call) i64                          # UpdateLayeredWindow(h, screen dc, place, size, dc, from, key, blend, how)
+  w = _w(c)
+  if w == null: ret 0
+  if w.win == null: ret 0
+  if c.a(2) != 0 and c.a(3) != 0: put_wnd(w, load(c.p(2)), load(c.p(2) + 4), load(c.p(3)), load(c.p(3) + 4))
+  elif c.a(2) != 0: put_wnd(w, load(c.p(2)), load(c.p(2) + 4), w.width, w.height)
+  elif c.a(3) != 0: put_wnd(w, w.x, w.y, load(c.p(3)), load(c.p(3) + 4))
+  d = dc_of(c.a(4))
+  if d == null: ret 1
+  load_lines(d.bitmap, 0, d.s.height)
+  s = new_picture(w.win.width, w.win.height, true)
+  fx = load(c.p(5)) if c.a(5) != 0 else 0
+  fy = load(c.p(5) + 4) if c.a(5) != 0 else 0
+  whole = 255
+  if c.a(7) != 0
+    q = c.p(7)
+    whole = int(q[2])
+  end
+  for y in s.height
+    if y + fy >= d.s.height: break
+    for x in s.width
+      if x + fx >= d.s.width: break
+      v = d.s.points[(y + fy) * d.s.width + x + fx]
+      a = v >> 24 & 255
+      if a == 0: continue
+      if c.i(8) & 2 == 0: a = 255
+      r = min((v >> 16 & 255) * 255 / a, 255)
+      g = min((v >> 8 & 255) * 255 / a, 255)
+      b = min((v & 255) * 255 / a, 255)
+      s.points[y * s.width + x] = a * whole / 255 << 24 | r << 16 | g << 8 | b
+    end
+  end
+  w.win.face = s
+  touch(w.win.x, w.win.y, w.win.width, w.win.height)
+  no_paint(w)
+  ret 1
+end
+
+# --- what is copied ---
+fn _set_clipboard(c Call) i64                    # SetClipboardData(kind, memory)
+  if c.a(1) == 0: ret 0
+  switch c.i(0)
+    case 13: clipboard = replace(from_wide(c.p(1)), "\r\n", "\n")
+    case 1, 7: clipboard = replace(text_at(c.p(1)), "\r\n", "\n")
+    case 8:
+      if _formats == null: _formats = new Map<str, str>
+      _formats.set("8", str_from(c.p(1), int(memory_size(c.a(1)))))
+    else
+      if _formats == null: _formats = new Map<str, str>
+      n = memory_size(c.a(1))
+      if n > 0 and n < 0x4000000: _formats.set(str(c.i(0)), str_from(c.p(1), int(n)))
+  end
+  ret c.a(1)
+end
+
+fn _get_clipboard(c Call) i64
+  if c.i(0) == 13 or c.i(0) == 1
+    if clipboard == "": ret 0
+    t = replace(clipboard, "\n", "\r\n")
+    ret keep_wide(c.win, t) if c.i(0) == 13 else keep_text(c.win, t)
+  end
+  if _formats == null: ret 0
+  t = _formats.get(str(c.i(0)), null)
+  if t == null: ret 0
+  at = give_memory(c.win, i64(len(t)))
+  copy_bytes(pointer(at), t, i64(len(t)))
+  ret at
+end
+
+fn _has_clipboard(c Call) i64
+  if c.i(0) == 13 or c.i(0) == 1: ret yes(clipboard != "")
+  if _formats == null: ret 0
+  ret yes(str(c.i(0)) in _formats)
+end
+
+fn _empty_clipboard(c Call) i64
+  clipboard = ""
+  _formats = new Map<str, str>
+  ret 1
+end
+
+fn _atom(c Call, name str) i64                   # one number for every name
+  if _atoms == null: _atoms = new str[0]
+  for i, x in _atoms
+    if x == name: ret 0xC100 + i
+  end
+  push(_atoms, name)
+  ret 0xC100 + len(_atoms) - 1
+end
+
+fn _wait_messages(c Call, many i64, list i64, all_ bool, ms i64) i64   # MsgWaitForMultipleObjects
+  things = new Thing[0]
+  for i in int(many): push(things, thing_of(c.win, get64(pointer(list) + i * 8)))
+  until = clock_ms() + ms
+  while true
+    if len(things) > 0
+      r = wait_things(things, all_, 0)
+      if r >= 0: ret r
+    end
+    if next_message(c.me, 0, 0, 0, false) != null: ret many
+    left = i64(0)
+    if ms != 0xFFFFFFFF
+      left = until - clock_ms()
+      if left <= 0: ret 258
+    end
+    if len(things) > 0 and (left == 0 or left > 10): left = 10
+    wait_message(c.me, left)
+  end
+  ret 0
+end
+
+fn _set_hook(c Call) i64
+  if c.i(0) == 5: gui_of(c.win).cbt = c.a(1)
+  ret 0x5000000 + i64(c.i(0)) + 2
+end
+
+fn _drop_hook(c Call) i64
+  if c.a(0) == 0x5000007: gui_of(c.win).cbt = 0
+  ret 1
+end
+
+fn _file_dialog(c Call, saving bool) i64         # OPENFILENAME
+  p = c.p(0)
+  title_at = get64(p + 88)
+  title = ("Сақтау" if saving else "Файлды ашу") if title_at == 0 else from_wide(pointer(title_at)) if c.wide else text_at(pointer(title_at))
+  name_at = pointer(get64(p + 48))
+  room = load(p + 56)
+  name = from_wide(name_at) if c.wide else text_at(name_at)
+  path = choose_file(title, saving, path_name(name))
+  if path == "": ret 0
+  end_at = get64(p + 104)
+  if saving and find(path_name(path), ".") < 0 and end_at != 0: path = path + "." + (from_wide(pointer(end_at)) if c.wide else text_at(pointer(end_at)))
+  if c.wide: put_wide(name_at, path, room)
+  else: put_text(name_at, path, room)
+  short = path_name(path)
+  if get64(p + 64) != 0
+    if c.wide: put_wide(pointer(get64(p + 64)), short, load(p + 72))
+    else: put_text(pointer(get64(p + 64)), short, load(p + 72))
+  end
+  at = c.long(path) - c.long(short)
+  put16(p + 100, at)
+  dot_ = find_last(short, ".")
+  put16(p + 102, at + dot_ + 1 if dot_ >= 0 else 0)
+  if load(p + 44) == 0: store(p + 44, 1)
+  ret 1
+end
+
+fn _color_dialog(c Call) i64                     # CHOOSECOLOR: 8 x 6 colors
+  p = c.p(0)
+  w = open_window("Түс таңдау", icon("paint", 16), 296, 270)
+  w.fixed = true
+  w.bare = true
+  s = w.face
+  s.fill(0, 0, w.width, w.height, look.back)
+  tones = [0xFF8080, 0xFFFF80, 0x80FF80, 0x00FF80, 0x80FFFF, 0x0080FF, 0xFF80C0, 0xFF80FF, 0xFF0000, 0xFFFF00, 0x80FF00, 0x00FF40, 0x00FFFF, 0x0080C0, 0x8080C0, 0xFF00FF, 0x804040, 0xFF8040, 0x00FF00,
+           0x008080, 0x004080, 0x8080FF, 0x800040, 0xFF0080, 0x800000, 0xFF8000, 0x008000, 0x008040, 0x0000FF, 0x0000A0, 0x800080, 0x8000FF, 0x400000, 0x804000, 0x004000, 0x004040, 0x000080, 0x000040,
+           0x400040, 0x400080, 0x000000, 0x808000, 0x808040, 0x808080, 0x408080, 0xC0C0C0, 0x400040, 0xFFFFFF]
+  for i, v in tones
+    s.round(12 + i % 8 * 34, 12 + i / 8 * 42, 30, 36, 4, v)
+    s.ring(12 + i % 8 * 34, 12 + i / 8 * 42, 30, 36, 4, look.line)
+  end
+  w.show()
+  while true
+    e = next_event(w.box)
+    if e.kind == CLOSE or e.kind == KEY and e.key.down and e.key.code == 27: break
+    if e.kind == UP
+      i = (e.x - 12) / 34 + (e.y - 12) / 42 * 8
+      if e.x >= 12 and e.y >= 12 and e.x < 284 and i >= 0 and i < 48
+        store(p + 24, swap_color(tones[i]))
+        close_window(w)
+        ret 1
+      end
+    end
+  end
+  close_window(w)
+  ret 0
+end
+
+fn _bounds(c Call, k) i64                        # SetRect, OffsetRect, InflateRect ... on a RECT
+  p = c.p(0)
+  switch k
+    case 0: put_rect(p, c.i(1), c.i(2), c.i(3), c.i(4))
+    case 1: put_rect(p, 0, 0, 0, 0)
+    case 2: put_rect(p, load(p) + c.i(1), load(p + 4) + c.i(2), load(p + 8) + c.i(1), load(p + 12) + c.i(2))
+    case 3: put_rect(p, load(p) - c.i(1), load(p + 4) - c.i(2), load(p + 8) + c.i(1), load(p + 12) + c.i(2))
+    case 4:
+      r = get_rect(c.p(1))
+      put_rect(p, r[0], r[1], r[2], r[3])
+  end
+  ret 1
+end
+
+fn _bounds_two(c Call, k) i64                    # IntersectRect, UnionRect, SubtractRect
+  a = get_rect(c.p(1))
+  b = get_rect(c.p(2))
+  if k == 0
+    r = rects_and(a, b)
+    if len(r) == 0
+      put_rect(c.p(0), 0, 0, 0, 0)
+      ret 0
+    end
+    put_rect(c.p(0), r[0], r[1], r[2], r[3])
+    ret 1
+  end
+  if a[0] >= a[2]: a = b
+  elif b[0] < b[2]: a = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+  put_rect(c.p(0), a[0], a[1], a[2], a[3])
+  ret yes(a[0] < a[2])
+end
+
+fn _same_bounds(c Call) i64
+  a = get_rect(c.p(0))
+  b = get_rect(c.p(1))
+  ret yes(a[0] == b[0] and a[1] == b[1] and a[2] == b[2] and a[3] == b[3])
+end
+
+fn _in_bounds(c Call) i64                        # PtInRect(rect, POINT): the point comes in one register
+  r = get_rect(c.p(0))
+  x = int(c.a(1))
+  y = int(c.a(1) >> 32)
+  ret yes(x >= r[0] and x < r[2] and y >= r[1] and y < r[3])
+end
+
+fn _drop_window(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  destroy(gui_of(c.win), w)
+  ret 1
+end
+
+fn _capture(c Call) i64
+  g = gui_of(c.win)
+  old = handle_of(g.capture)
+  _lose_capture(g, _w(c))
+  ret old
+end
+
+fn _release(c Call) i64
+  _lose_capture(gui_of(c.win), null)
+  ret 1
+end
+
+fn _quit(c Call) i64
+  c.me.quit = true
+  c.me.quit_code = c.i(0)
+  ret 0
+end
+
+fn _post(c Call) i64
+  if c.a(0) == 0
+    push(c.me.queue, Message(0, c.i(1), c.a(2), c.a(3), mouse_x, mouse_y, 0))
+    ret 1
+  end
+  w = _w(c)
+  if w == null: ret c.error(1400)
+  post_to(w, c.i(1), c.a(2), c.a(3))
+  ret 1
+end
+
+fn _post_thread(c Call) i64
+  for t in c.win.threads
+    if t.id == c.i(0)
+      push(t.queue, Message(0, c.i(1), c.a(2), c.a(3), mouse_x, mouse_y, 0))
+      awake(t.task)
+      ret 1
+    end
+  end
+  ret c.error(1444)
+end
+
+fn _send(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  if w.p != c.win: ret 0
+  ret send_to(w, c.i(1), c.a(2), c.a(3), c.wide)
+end
+
+fn _send_timed(c Call) i64                       # SendMessageTimeout(h, what, a, b, how, ms, result)
+  r = _send(c)
+  if c.a(6) != 0: put64(c.p(6), r)
+  ret 1
+end
+
+fn _call_proc(c Call) i64                        # CallWindowProc(function, h, what, a, b)
+  w = wnd_of(c.a(1))
+  if c.a(0) == c.win.stubs.get("OwnProcW", -1): ret own_proc(w, c.i(2), c.a(3), c.a(4), true) if w != null else 0
+  if c.a(0) == c.win.stubs.get("OwnProcA", -1): ret own_proc(w, c.i(2), c.a(3), c.a(4), false) if w != null else 0
+  ret call_user(c.a(0), c.a(1), c.a(2), c.a(3), c.a(4))
+end
+
+fn _set_text(c Call) i64
+  w = _w(c)
+  if w == null: ret c.error(1400)
+  if w.p != c.win: ret 0
+  ret send_to(w, 0x0C, 0, c.a(1), c.wide)
+end
+
+fn _dlg_text(c Call, put bool) i64               # SetDlgItemText(h, id, text), GetDlgItemText(h, id, to, room)
+  w = dlg_item(_w(c), i64(c.i(1)))
+  if w == null: ret 0
+  if put: ret send_to(w, 0x0C, 0, c.a(2), c.wide)
+  ret send_to(w, 0x0D, c.a(3), c.a(2), c.wide)
+end
+
+fn wnd_text(w Wnd) str                           # as the program would get it
+  if w.proc == 0 and w.edit != null: ret w.edit.value()
+  ret w.title
+end
+
+fn _dlg_number(c Call, put bool) i64             # SetDlgItemInt(h, id, value, signed), GetDlgItemInt(h, id, good, signed)
+  w = dlg_item(_w(c), i64(c.i(1)))
+  if w == null: ret 0
+  if put
+    t = str(c.i(2)) if c.i(3) != 0 else str(c.a(2) & 0xFFFFFFFF)
+    at = keep_wide(c.win, t)
+    send_to(w, 0x0C, 0, at, true)
+    take_memory(c.win, at)
+    ret 1
+  end
+  t = trim(wnd_text(w))
+  good = t != ""
+  for i in len(t)
+    if t[i] < '0' or t[i] > '9'
+      if i > 0 or t[i] != '-' or len(t) == 1: good = false
+    end
+  end
+  if c.a(2) != 0: store(c.p(2), 1 if good else 0)
+  ret i64(int(t)) & 0xFFFFFFFF if good else i64(0)
+end
+
+fn _dlg_check(c Call, k) i64                     # CheckDlgButton(h, id, state), IsDlgButtonChecked(h, id), CheckRadioButton(h, first, last, id)
+  w = _w(c)
+  if w == null: ret 0
+  if k == 2
+    for i in c.i(1)..c.i(2) + 1
+      x = dlg_item(w, i)
+      if x != null: send_to(x, 0xF1, 1 if i == c.i(3) else 0, 0)
+    end
+    ret 1
+  end
+  x = dlg_item(w, i64(c.i(1)))
+  if x == null: ret 0
+  if k == 0: ret send_to(x, 0xF1, c.a(2), 0) * 0 + 1
+  ret send_to(x, 0xF0, 0, 0)
+end
+
+fn _map_dialog(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  u = _units(w.font if w.font != null else stock(17))
+  r = get_rect(c.p(1))
+  put_rect(c.p(1), r[0] * u.x / 4, r[1] * u.y / 8, r[2] * u.x / 4, r[3] * u.y / 8)
+  ret 1
+end
+
+fn _is_dialog_message(c Call) i64
+  p = c.p(1)
+  ret yes(is_dialog_message(gui_of(c.win), _w(c), get64(p), load(p + 8), get64(p + 16), get64(p + 24)))
+end
+
+fn _load_string(c Call) i64                      # LoadString(instance, id, to, room)
+  t = text_resource(module_at(c.win, c.a(0)), c.i(1))
+  if t == null: ret 0
+  if c.i(3) == 0
+    put64(c.p(2), keep_wide(c.win, t))
+    ret c.long(t)
+  end
+  ret c.out(2, t, c.i(3))
+end
+
+fn _message_name(c Call) i64 = _atom(c, "message " + c.t(0))
+
+fn _set_prop(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  w.props.set(c.t(1) if c.a(1) > 65535 else str(c.a(1)), c.a(2))
+  ret 1
+end
+
+fn _get_prop(c Call, drop bool) i64
+  w = _w(c)
+  if w == null: ret 0
+  k = c.t(1) if c.a(1) > 65535 else str(c.a(1))
+  v = w.props.get(k, 0)
+  if drop: w.props.set(k, 0)
+  ret v
+end
+
+fn _show_cursor(c Call) i64
+  g = gui_of(c.win)
+  g.pointer_shown += 1 if c.i(0) != 0 else -1
+  if g.over != null: set_pointer(g, g.over, g.pointer)
+  ret g.pointer_shown
+end
+
+fn _set_bar_range(c Call) i64                    # SetScrollRange(h, bar, low, high, redraw)
+  w = _w(c)
+  if w == null: ret 0
+  n = _bar_of(w, c.i(1))
+  w.bar_low[n] = c.i(2)
+  w.bar_high[n] = c.i(3)
+  if c.i(1) != 2 and not own_bars(w): show_bar(w, 0x200000 if n == 1 else 0x100000, c.i(2) != c.i(3))
+  set_bar(w, n, c.i(4) != 0)
+  ret 1
+end
+
+fn _set_bar_pos(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  n = _bar_of(w, c.i(1))
+  old = w.bar_pos[n]
+  w.bar_pos[n] = c.i(2)
+  set_bar(w, n, c.i(3) != 0)
+  ret old
+end
+
+fn _show_bars(c Call) i64                        # ShowScrollBar(h, bar, on)
+  w = _w(c)
+  if w == null: ret 0
+  if c.i(1) == 2: ret yes(show_wnd(gui_of(c.win), w, 5 if c.i(2) != 0 else 0))
+  if c.i(1) == 0 or c.i(1) == 3: show_bar(w, 0x100000, c.i(2) != 0)
+  if c.i(1) == 1 or c.i(1) == 3: show_bar(w, 0x200000, c.i(2) != 0)
+  ret 1
+end
+
+fn _to_front(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  t = top_of(w)
+  if t.win == null: ret 0
+  if t.shown
+    focus_on(t.win)
+    if t.p == c.win: _activated(gui_of(c.win), t)
+  end
+  ret 1
+end
+
+fn _front_window(c Call) i64
+  if focus == null: ret 0
+  ret focus.data if focus.data > 2 else 0x20
+end
+
+fn _window_at(c Call) i64                        # WindowFromPoint(POINT)
+  x = int(c.a(0))
+  y = int(c.a(0) >> 32)
+  q = window_at(x, y)
+  if q == null: ret 0
+  w = wnd_of(q.data)
+  if w == null: ret 0
+  ret child_at(w, x - inside_x(q), y - inside_y(q)).h
+end
+
+fn _child_from(c Call, at) i64                   # ChildWindowFromPoint(h, POINT)
+  w = _w(c)
+  if w == null: ret 0
+  x = int(c.a(1))
+  y = int(c.a(1) >> 32)
+  for k in w.children
+    if x >= k.x and y >= k.y and x < k.x + k.width and y < k.y + k.height: ret k.h
+  end
+  ret w.h
+end
+
+fn _key_letters(c Call) i64                      # ToUnicode(code, scan, keys, to, room, how)
+  code = c.i(0)
+  v = gui_of(c.win).letter
+  if v == 0 and (code >= '0' and code <= '9' or code == 32): v = code
+  if v == 0: ret 0
+  put_wide(c.p(3), letter_text(v), c.i(4))
+  ret 1
+end
+
+fn _map_key(c Call) i64
+  if c.i(1) == 0 or c.i(1) == 4: ret _scan_of(c.i(0))
+  if c.i(1) == 2: ret c.a(0) if c.i(0) >= 32 and c.i(0) < 91 else i64(0)
+  for i in 256
+    if _scan_of(i) == c.i(0) & 255: ret i
+  end
+  ret 0
+end
+
+fn _key_name_text(c Call) i64                    # GetKeyNameText(bits, to, room)
+  scan = c.i(0) >> 16 & 255
+  for i in 256
+    if _scan_of(i) == scan
+      name = {13: "Enter", 27: "Esc", 32: "Space", 8: "Backspace", 9: "Tab", 16: "Shift", 17: "Ctrl", 18: "Alt", 37: "Left", 38: "Up", 39: "Right", 40: "Down"}.get(i, chr(i) if i >= 48 and i < 91 else "F" + str(i - 111) if i >= 112 and i < 124 else "")
+      ret c.out(1, name, c.i(2))
+    end
+  end
+  ret 0
+end
+
+fn _put_owner(c Call) i64                        # GetWindowThreadProcessId(h, to)
+  w = _w(c)
+  if w == null: ret 0
+  if c.a(1) != 0: store(c.p(1), 1000)
+  ret w.t.id
+end
+
+fn _drag_points(c Call) i64
+  ret 0
+end
+
+fn _update(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  paint_now(w)
+  ret 1
+end
+
+fn _begin_paint(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  if w.frame_dirty: draw_frame(w)
+  ret begin_paint(w, c.p(1))
+end
+
+fn _update_rect(c Call) i64                      # GetUpdateRect(h, to, erase)
+  w = _w(c)
+  if w == null: ret 0
+  if c.a(1) != 0: put_rect(c.p(1), w.l if w.dirty else 0, w.top if w.dirty else 0, w.r if w.dirty else 0, w.b if w.dirty else 0)
+  ret yes(w.dirty)
+end
+
+fn _is_wnd(c Call, k) i64
+  w = _w(c)
+  if w == null: ret 0
+  switch k
+    case 0: ret 1
+    case 1: ret yes(is_seen(w))
+    case 2: ret yes(not w.off)
+    case 3: ret yes(w.win != null and w.win.small)
+    case 4: ret yes(w.win != null and w.win.full)
+    case 5: ret yes(w.wide)
+  end
+  ret 0
+end
+
+fn _is_child(c Call) i64
+  x = wnd_of(c.a(1))
+  if x == null: ret 0
+  x = x.parent
+  while x != null
+    if x.h == c.a(0): ret 1
+    x = x.parent
+  end
+  ret 0
+end
+
+fn _flash(c Call) i64 = 0
+
+fn _show_call(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  ret yes(show_wnd(gui_of(c.win), w, c.i(1)))
+end
+
+fn _move_call(c Call) i64                        # MoveWindow(h, x, y, w, h, repaint)
+  w = _w(c)
+  if w == null: ret 0
+  put_wnd(w, c.i(1), c.i(2), c.i(3), c.i(4))
+  ret 1
+end
+
+fn _ancestor(c Call) i64                         # GetAncestor(h, how)
+  w = _w(c)
+  if w == null: ret 0
+  if c.i(1) == 1: ret handle_of(w.parent) if w.parent != null else 0x10
+  ret top_of(w).h
+end
+
+fn _parent(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  ret handle_of(w.parent if w.parent != null else w.owner)
+end
+
+fn _caret(c Call) i64 = 1
+
+fn _broadcast_windows(p Win)
+  forget_windows(p)
+  forget_plus(p)
+end
+
+fn start_winui()
+  _guis = new Gui[0]
+  _wnds = new Wnd[0]
+  _menus = new UMenu[0]
+  _own_classes = new WndClass[0]
+  _atoms = new str[0]
+  for name, kind in {"#32770": "dialog", "button": "button", "edit": "edit", "static": "static", "listbox": "listbox", "combobox": "combobox", "scrollbar": "scrollbar", "msctls_progress32": "progress",
+                     "msctls_trackbar32": "trackbar", "msctls_statusbar32": "status", "systabcontrol32": "tabs", "msctls_updown32": "updown", "syslistview32": "listview", "richedit20w": "edit", "richedit20a": "edit",
+                     "richedit50w": "edit", "riched20": "edit", "combolbox": "listbox", "tooltips_class32": "none", "toolbarwindow32": "tools", "rebarwindow32": "rebar", "systreeview32": "tree", "sysheader32": "none",
+                     "sysdatetimepick32": "edit", "sysanimate32": "none", "syslink": "static", "comboboxex32": "combobox", "message": "", "mdiclient": "none", "sysmonthcal32": "none", "sysipaddress32": "edit"}
+    push(_own_classes, WndClass(name, null, 0, 8, true, null, 32513 if kind == "edit" else 32512, 16 if kind == "dialog" else 0, 0, 40 if kind == "dialog" else 0, 0, 0, kind))
+  end
+  on_program_end = _broadcast_windows
+  start_wingdi()
+
+  # classes and windows
+  both("RegisterClass", c => _register(c, false))
+  both("RegisterClassEx", c => _register(c, true))
+  both("UnregisterClass", c => i64(1))
+  both("GetClassInfo", c => _class_facts(c, false))
+  both("GetClassInfoEx", c => _class_facts(c, true))
+  both("CreateWindowEx", _create)
+  api("DestroyWindow", _drop_window)
+  api("ShowWindow", _show_call)
+  api("ShowWindowAsync", _show_call)
+  api("AnimateWindow", c => yes(show_wnd(gui_of(c.win), _w(c), 0 if c.i(2) & 0x10000 != 0 else 5)))
+  api("OpenIcon", c => yes(show_wnd(gui_of(c.win), _w(c), 9)))
+  api("CloseWindow", c => yes(show_wnd(gui_of(c.win), _w(c), 6)))
+  api("MoveWindow", _move_call)
+  api("SetWindowPos", _set_window_pos)
+  api("BeginDeferWindowPos", c => i64(1))
+  api("DeferWindowPos", _defer_pos)
+  api("EndDeferWindowPos", c => i64(1))
+  api("GetWindowRect", _window_rect)
+  api("GetClientRect", _client_rect)
+  api("AdjustWindowRect", c => _adjust(c, c.i(1), c.i(2) != 0, 0))
+  api("AdjustWindowRectEx", c => _adjust(c, c.i(1), c.i(2) != 0, c.i(3)))
+  api("AdjustWindowRectExForDpi", c => _adjust(c, c.i(1), c.i(2) != 0, c.i(3)))
+  api("ClientToScreen", c => _map_point(c, _w(c), true, c.p(1)))
+  api("ScreenToClient", c => _map_point(c, _w(c), false, c.p(1)))
+  api("MapWindowPoints", _map_points)
+  both("SetWindowText", _set_text)
+  both("GetWindowText", _get_text)
+  both("GetWindowTextLength", c => send_to(_w(c), 0x0E, 0, 0, c.wide))
+  both("InternalGetWindowText", _get_text)
+  both("GetWindowLong", c => _get_long(c, false))
+  both("SetWindowLong", c => _set_long(c, false))
+  both("GetWindowLongPtr", c => _get_long(c, true))
+  both("SetWindowLongPtr", c => _set_long(c, true))
+  both("GetClassLong", _get_class_long)
+  both("GetClassLongPtr", _get_class_long)
+  both("SetClassLong", _set_class_long)
+  both("SetClassLongPtr", _set_class_long)
+  api("GetWindowWord", c => i64(0))
+  both("GetClassName", _class_name)
+  both("RealGetWindowClass", _class_name)
+  api("IsWindow", c => _is_wnd(c, 0))
+  api("IsWindowVisible", c => _is_wnd(c, 1))
+  api("IsWindowEnabled", c => _is_wnd(c, 2))
+  api("IsIconic", c => _is_wnd(c, 3))
+  api("IsZoomed", c => _is_wnd(c, 4))
+  api("IsWindowUnicode", c => _is_wnd(c, 5))
+  api("IsChild", _is_child)
+  api("EnableWindow", _enable)
+  api("GetParent", _parent)
+  api("SetParent", _set_parent)
+  api("GetAncestor", _ancestor)
+  api("GetWindow", _related)
+  api("GetTopWindow", c => _w(c).children[0].h if _w(c) != null and len(_w(c).children) > 0 else i64(0))
+  api("GetDesktopWindow", c => i64(0x10))
+  api("GetShellWindow", c => i64(0))
+  api("GetLastActivePopup", c => c.a(0))
+  api("EnumChildWindows", _each_child)
+  api("EnumWindows", c => _each_window(c, false))
+  api("EnumThreadWindows", c => _each_window(c, true))
+  both("FindWindow", c => _find_window(c, 0))
+  both("FindWindowEx", c => _find_window(c, 2))
+  api("WindowFromPoint", _window_at)
+  apis_of("ChildWindowFromPoint ChildWindowFromPointEx RealChildWindowFromPoint", c => _child_from(c, 1))
+  api("GetWindowThreadProcessId", _put_owner)
+  api("GetWindowPlacement", c => _placement(c, false))
+  api("SetWindowPlacement", c => _placement(c, true))
+  both("SetProp", _set_prop)
+  both("GetProp", c => _get_prop(c, false))
+  both("RemoveProp", c => _get_prop(c, true))
+  api("SetForegroundWindow", _to_front)
+  api("BringWindowToTop", _to_front)
+  api("SwitchToThisWindow", _to_front)
+  api("GetForegroundWindow", _front_window)
+  api("GetActiveWindow", c => handle_of(gui_of(c.win).active))
+  api("SetActiveWindow", _to_front)
+  api("UpdateLayeredWindow", _layered)
+
+  # messages
+  both("GetMessage", _get_message)
+  both("PeekMessage", _peek_message)
+  both("DispatchMessage", _dispatch)
+  api("TranslateMessage", _translate)
+  both("SendMessage", _send)
+  both("SendNotifyMessage", _send)
+  both("SendMessageTimeout", _send_timed)
+  both("PostMessage", _post)
+  both("PostThreadMessage", _post_thread)
+  api("PostQuitMessage", _quit)
+  both("DefWindowProc", _def_proc)
+  both("DefDlgProc", c => _dialog_proc(_w(c), c.i(1), c.a(2), c.a(3), c.wide) if _w(c) != null else i64(0))
+  both("DefMDIChildProc", _def_proc)
+  both("OwnProc", _own_proc_call)
+  both("CallWindowProc", _call_proc)
+  both("RegisterWindowMessage", _message_name)
+  api("WaitMessage", c => _wait_messages(c, 0, 0, false, 0xFFFFFFFF) + 1)
+  api("MsgWaitForMultipleObjects", c => _wait_messages(c, c.a(0) & 0xFFFFFFFF, c.a(1), c.i(2) != 0, c.a(3) & 0xFFFFFFFF))
+  api("MsgWaitForMultipleObjectsEx", c => _wait_messages(c, c.a(0) & 0xFFFFFFFF, c.a(1), c.i(4) & 1 != 0, c.a(2) & 0xFFFFFFFF))
+  api("GetMessagePos", c => pair(gui_of(c.win).x, gui_of(c.win).y))
+  api("GetMessageTime", c => i64(int(gui_of(c.win).time)))
+  api("GetQueueStatus", c => yes(len(c.me.queue) + len(c.me.box.events) > 0) * 0xFF00FF)
+  api("GetInputState", c => yes(len(c.me.box.events) > 0))
+  same_result("InSendMessage InSendMessageEx ReplyMessage GetMessageExtraInfo SetMessageExtraInfo", 0)
+  api("SetTimer", _set_timer)
+  api("KillTimer", _kill_timer)
+  both("SetWindowsHookEx", _set_hook)
+  both("SetWindowsHook", _set_hook)
+  api("UnhookWindowsHookEx", _drop_hook)
+  same_result("CallNextHookEx SetWinEventHook UnhookWinEvent AttachThreadInput RegisterHotKey UnregisterHotKey RegisterDeviceNotificationA RegisterDeviceNotificationW RegisterRawInputDevices GetRawInputData NotifyWinEvent", 0)
+
+  # painting
+  api("BeginPaint", _begin_paint)
+  api("EndPaint", c => _end_paint(c))
+  api("InvalidateRect", _invalidate)
+  api("InvalidateRgn", _invalidate_region)
+  api("ValidateRect", c => _validate(c))
+  api("ValidateRgn", c => _validate(c))
+  api("UpdateWindow", _update)
+  api("RedrawWindow", _redraw)
+  api("GetUpdateRect", _update_rect)
+  api("GetUpdateRgn", c => i64(1))
+  api("GetDC", c => _get_dc(c, false))
+  api("GetDCEx", c => _get_dc(c, c.i(2) & 1 != 0))
+  api("GetWindowDC", c => _get_dc(c, true))
+  api("ReleaseDC", c => _release_dc(c))
+  api("WindowFromDC", c => handle_of(dc_of(c.a(0)).wnd) if dc_of(c.a(0)) != null else i64(0))
+  api("ScrollWindow", c => _scroll_window(c, false))
+  api("ScrollWindowEx", c => _scroll_window(c, true))
+  api("ScrollDC", c => i64(0))
+  api("LockWindowUpdate", c => i64(1))
+  api("FrameRect", _frame_rect)
+  api("InvertRect", _invert_rect)
+  api("DrawFocusRect", c => i64(1))
+  api("DrawEdge", _draw_edge)
+  api("DrawFrameControl", _frame_control)
+  api("DrawIcon", c => _draw_icon(c, false))
+  api("DrawIconEx", c => _draw_icon(c, true))
+  both("DrawState", c => i64(0))
+  both("GrayString", c => i64(0))
+  both("TabbedTextOut", c => _tabbed(c))
+  both("GetTabbedTextExtent", c => _tabbed_size(c))
+  api("PaintDesktop", c => i64(1))
+  api("SetWindowRgn", c => i64(1))
+  api("GetWindowRgn", c => i64(0))
+  api("SetLayeredWindowAttributes", c => i64(1))
+  api("PrintWindow", c => i64(0))
+  api("GetSystemMetrics", c => i64(_metric(c.i(0))))
+  api("GetSystemMetricsForDpi", c => i64(_metric(c.i(0))))
+  both("SystemParametersInfo", _setting)
+  api("SystemParametersInfoForDpi", c => _setting(c))
+  api("SetSysColors", c => i64(1))
+
+  # mouse and keys
+  api("SetCapture", _capture)
+  api("ReleaseCapture", _release)
+  api("GetCapture", c => handle_of(gui_of(c.win).capture))
+  api("SetFocus", _set_focus_call)
+  api("GetFocus", c => handle_of(gui_of(c.win).focus))
+  api("GetCursorPos", _cursor_pos)
+  api("GetPhysicalCursorPos", _cursor_pos)
+  api("SetCursorPos", c => i64(1))
+  api("ClipCursor", c => i64(1))
+  api("GetClipCursor", c => _bounds_screen(c))
+  api("SetCursor", _set_cursor)
+  api("GetCursor", c => gui_of(c.win).pointer)
+  api("ShowCursor", _show_cursor)
+  both("LoadCursor", c => c.a(1) if c.a(0) == 0 else i64(32512))
+  both("LoadCursorFromFile", c => i64(32512))
+  api("CreateCursor", c => i64(32512))
+  api("DestroyCursor", c => i64(1))
+  api("CopyIcon", c => c.a(0))
+  api("GetCursorInfo", c => _cursor_facts(c))
+  apis_of("TrackMouseEvent _TrackMouseEvent", _track_mouse)
+  api("GetKeyState", _state_of_key)
+  api("GetAsyncKeyState", _state_of_key)
+  api("GetKeyboardState", _all_keys)
+  api("SetKeyboardState", c => i64(1))
+  api("GetDoubleClickTime", c => i64(450))
+  api("SetDoubleClickTime", c => i64(1))
+  api("GetCaretBlinkTime", c => i64(500))
+  api("SwapMouseButton", c => i64(0))
+  api("DragDetect", c => i64(0))
+  both("MapVirtualKey", _map_key)
+  both("MapVirtualKeyEx", _map_key)
+  both("VkKeyScan", c => i64(letter_case(c.i(0) & 0xFFFF, true)))
+  both("VkKeyScanEx", c => i64(letter_case(c.i(0) & 0xFFFF, true)))
+  api("ToUnicode", _key_letters)
+  api("ToUnicodeEx", _key_letters)
+  api("ToAscii", c => i64(0))
+  both("GetKeyNameText", _key_name_text)
+  both("LoadKeyboardLayout", c => i64(0x4090409))
+  same_result("GetKeyboardLayout ActivateKeyboardLayout", 0x4090409)
+  both("GetKeyboardLayoutName", c => i64(c.out(0, "00000409", 9)) * 0 + 1)
+  api("GetKeyboardLayoutList", c => i64(1))
+  api("GetKeyboardType", c => i64(4))
+  same_result("CreateCaret DestroyCaret ShowCaret HideCaret SetCaretPos GetCaretPos SetCaretBlinkTime BlockInput", 1)
+  same_result("SendInput keybd_event mouse_event RegisterTouchWindow UnregisterTouchWindow GetTouchInputInfo CloseTouchInputHandle", 0)
+  api("GetLastInputInfo", c => _last_input(c))
+  api("GetGUIThreadInfo", c => i64(0))
+
+  # scroll bars
+  api("SetScrollInfo", c => _scroll_info(c, true))
+  api("GetScrollInfo", c => _scroll_info(c, false))
+  api("SetScrollRange", _set_bar_range)
+  api("SetScrollPos", _set_bar_pos)
+  api("GetScrollPos", c => i64(_w(c).bar_pos[_bar_of(_w(c), c.i(1))]) if _w(c) != null else i64(0))
+  api("GetScrollRange", c => _get_bar_range(c))
+  api("ShowScrollBar", _show_bars)
+  api("EnableScrollBar", c => i64(1))
+  api("GetScrollBarInfo", c => i64(0))
+
+  # menus
+  api("CreateMenu", c => new_menu(c.win, false).h)
+  api("CreatePopupMenu", c => new_menu(c.win, true).h)
+  api("DestroyMenu", _drop_menu)
+  both("AppendMenu", _append_menu)
+  both("InsertMenu", _insert_menu)
+  both("ModifyMenu", _modify_menu)
+  apis_of("DeleteMenu RemoveMenu", _drop_item)
+  both("InsertMenuItem", c => _item_info(c, true, true))
+  both("SetMenuItemInfo", c => _item_info(c, true, false))
+  both("GetMenuItemInfo", c => _item_info(c, false, false))
+  api("CheckMenuItem", c => _mark_item(c, 8))
+  api("EnableMenuItem", c => _mark_item(c, 3))
+  api("CheckMenuRadioItem", _check_one)
+  api("SetMenu", _set_menu)
+  api("GetMenu", c => _w(c).menu.h if _w(c) != null and _w(c).menu != null else i64(0))
+  api("GetSubMenu", c => _sub_menu(c))
+  api("GetMenuItemCount", c => i64(len(menu_of_handle(c.a(0)).items)) if menu_of_handle(c.a(0)) != null else i64(-1))
+  api("GetMenuItemID", c => _id_at(c))
+  api("GetMenuState", c => _item_state(c))
+  both("GetMenuString", _menu_text)
+  api("DrawMenuBar", c => _redraw_menu(c))
+  api("TrackPopupMenu", c => _track_popup(c, false))
+  api("TrackPopupMenuEx", c => _track_popup(c, true))
+  api("EndMenu", c => i64(1))
+  api("IsMenu", c => yes(menu_of_handle(c.a(0)) != null))
+  both("LoadMenu", _load_menu)
+  both("LoadMenuIndirect", c => _menu_from(c.win, c.p(0)).h)
+  api("GetSystemMenu", c => i64(0))
+  same_result("SetMenuInfo GetMenuInfo SetMenuItemBitmaps SetMenuDefaultItem HiliteMenuItem GetMenuDefaultItem GetMenuCheckMarkDimensions GetMenuBarInfo GetMenuItemRect MenuItemFromPoint SetMenuContextHelpId", 0)
+  both("LoadAccelerators", _load_table)
+  both("CreateAcceleratorTable", _make_table)
+  api("DestroyAcceleratorTable", c => i64(1))
+  both("TranslateAccelerator", _use_table)
+  api("TranslateMDISysAccel", c => i64(0))
+
+  # dialogs
+  both("DialogBoxParam", c => _dialog_box(c, _template(c)))
+  both("DialogBoxIndirectParam", c => _dialog_box(c, c.p(1)))
+  both("CreateDialogParam", c => _create_dialog(c, _template(c)))
+  both("CreateDialogIndirectParam", c => _create_dialog(c, c.p(1)))
+  api("EndDialog", _end_dialog)
+  both("IsDialogMessage", _is_dialog_message)
+  api("GetDlgItem", c => handle_of(dlg_item(_w(c), i64(c.i(1)))))
+  api("GetDlgCtrlID", c => i64(int(_w(c).id)) if _w(c) != null else i64(0))
+  both("SetDlgItemText", c => _dlg_text(c, true))
+  both("GetDlgItemText", c => _dlg_text(c, false))
+  api("SetDlgItemInt", c => _dlg_number(c, true))
+  api("GetDlgItemInt", c => _dlg_number(c, false))
+  both("SendDlgItemMessage", c => send_to(dlg_item(_w(c), i64(c.i(1))), c.i(2), c.a(3), c.a(4), c.wide))
+  api("CheckDlgButton", c => _dlg_check(c, 0))
+  api("IsDlgButtonChecked", c => _dlg_check(c, 1))
+  api("CheckRadioButton", c => _dlg_check(c, 2))
+  api("MapDialogRect", _map_dialog)
+  api("GetDialogBaseUnits", c => i64(_units(stock(17)).x | _units(stock(17)).y << 16))
+  api("GetNextDlgTabItem", c => handle_of(next_tab(_w(c), wnd_of(c.a(1)), c.i(2) != 0)))
+  api("GetNextDlgGroupItem", c => handle_of(_next_in_group(_w(c), wnd_of(c.a(1)), c.i(2) != 0)))
+  both("MessageBox", _message_box)
+  both("MessageBoxEx", _message_box)
+  both("MessageBoxIndirect", c => i64(1))
+  api("MessageBeep", c => i64(1))
+  both("GetOpenFileName", c => _file_dialog(c, false))
+  both("GetSaveFileName", c => _file_dialog(c, true))
+  both("ChooseColor", _color_dialog)
+  same_result("ChooseFontA ChooseFontW PrintDlgA PrintDlgW PageSetupDlgA PageSetupDlgW CommDlgExtendedError FindTextA FindTextW ReplaceTextA ReplaceTextW", 0)
+
+  # icons and pictures
+  both("LoadIcon", c => _load_icon(c, 32))
+  both("LoadImage", _load_image)
+  both("LoadBitmap", _load_bitmap)
+  api("CreateIconFromResourceEx", _icon_from_data)
+  api("CreateIconFromResource", _icon_from_data)
+  api("CreateIconIndirect", _icon_from_parts)
+  api("GetIconInfo", _icon_facts)
+  api("DestroyIcon", c => i64(1))
+  api("CopyImage", c => c.a(0))
+  both("LoadString", _load_string)
+
+  # the rest
+  api("OpenClipboard", c => i64(1))
+  api("CloseClipboard", c => i64(1))
+  api("EmptyClipboard", _empty_clipboard)
+  api("SetClipboardData", _set_clipboard)
+  api("GetClipboardData", _get_clipboard)
+  api("IsClipboardFormatAvailable", _has_clipboard)
+  api("CountClipboardFormats", c => yes(clipboard != ""))
+  api("EnumClipboardFormats", c => i64(13) if c.i(0) == 0 and clipboard != "" else i64(0))
+  both("RegisterClipboardFormat", c => _atom(c, "format " + c.t(0)))
+  same_result("GetClipboardOwner SetClipboardViewer ChangeClipboardChain GetClipboardSequenceNumber GetOpenClipboardWindow GetPriorityClipboardFormat AddClipboardFormatListener", 0)
+  both("GetClipboardFormatName", c => i64(0))
+  both("GlobalAddAtom", c => _atom(c, "atom " + c.t(0)))
+  both("AddAtom", c => _atom(c, "atom " + c.t(0)))
+  both("GlobalFindAtom", c => i64(0))
+  api("GlobalDeleteAtom", c => i64(0))
+  api("DeleteAtom", c => i64(0))
+  same_result("MonitorFromWindow MonitorFromPoint MonitorFromRect", 1)
+  both("GetMonitorInfo", _monitor)
+  api("EnumDisplayMonitors", _each_monitor)
+  both("EnumDisplaySettings", _display_mode)
+  both("EnumDisplaySettingsEx", _display_mode)
+  both("EnumDisplayDevices", c => i64(0))
+  both("ChangeDisplaySettings", c => i64(0))
+  both("ChangeDisplaySettingsEx", c => i64(0))
+  same_result("SetProcessDPIAware SetProcessDpiAwareness SetProcessDpiAwarenessContext SetThreadDpiAwarenessContext IsProcessDPIAware EnableNonClientDpiScaling AllowSetForegroundWindow FlashWindow FlashWindowEx ExitWindowsEx ChangeWindowMessageFilter ChangeWindowMessageFilterEx SetWindowDisplayAffinity SetProcessDefaultLayout ShutdownBlockReasonCreate ShutdownBlockReasonDestroy WinHelpA WinHelpW SetWindowContextHelpId", 1)
+  same_result("GetDpiForWindow GetDpiForSystem", 96)
+  both("GetUserObjectInformation", c => i64(0))
+  same_result("GetProcessWindowStation GetThreadDesktop OpenInputDesktop", 0x30)
+  same_result("CloseDesktop CloseWindowStation SetThreadDesktop", 1)
+  same_result("GetGuiResources", 100)
+  for i, name in ["SetRect", "SetRectEmpty", "OffsetRect", "InflateRect", "CopyRect"]: apis.set(name, Api(name, c => _bounds(c, int(c.value)), false, i))
+  api("IntersectRect", c => _bounds_two(c, 0))
+  api("UnionRect", c => _bounds_two(c, 1))
+  api("SubtractRect", c => _bounds_two(c, 1))
+  api("EqualRect", _same_bounds)
+  api("PtInRect", _in_bounds)
+  api("IsRectEmpty", c => yes(load(c.p(0)) >= load(c.p(0) + 8) or load(c.p(0) + 4) >= load(c.p(0) + 12)))
+end
+
+fn _end_paint(c Call) i64
+  end_paint(c.p(1))
+  ret 1
+end
+
+fn _invalidate_region(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  g = gdi_of(c.a(1))
+  paint_again(w, rects_box(g.rects) if g != null else null, c.i(2) != 0)
+  ret 1
+end
+
+fn _validate(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  no_paint(w)
+  ret 1
+end
+
+fn _release_dc(c Call) i64
+  drop_dc(dc_of(c.a(1)))
+  ret 1
+end
+
+fn _tabbed(c Call) i64                           # TabbedTextOut(dc, x, y, text, count, ...)
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  t = replace(counted(c, 3, 4), "\t", "        ")
+  draw_text(d, px(d, c.i(1)), py(d, c.i(2)), t)
+  ret pair(text_wide(d.font.font, t), text_high(d.font.font))
+end
+
+fn _tabbed_size(c Call) i64
+  d = dc_of(c.a(0))
+  if d == null: ret 0
+  ret pair(text_wide(d.font.font, replace(counted(c, 1, 2), "\t", "        ")), text_high(d.font.font))
+end
+
+fn _bounds_screen(c Call) i64
+  put_rect(c.p(0), 0, 0, desk_width, desk_height)
+  ret 1
+end
+
+fn _cursor_facts(c Call) i64
+  store(c.p(0) + 4, 1)
+  put64(c.p(0) + 8, 32512)
+  store(c.p(0) + 16, mouse_x)
+  store(c.p(0) + 20, mouse_y)
+  ret 1
+end
+
+fn _last_input(c Call) i64
+  store(c.p(0) + 4, int(clock_ms()))
+  ret 1
+end
+
+fn _get_bar_range(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  n = _bar_of(w, c.i(1))
+  store(c.p(2), w.bar_low[n])
+  store(c.p(3), w.bar_high[n])
+  ret 1
+end
+
+fn _sub_menu(c Call) i64
+  k = _item_at(menu_of_handle(c.a(0)), c.i(1), true)
+  if k == null: ret 0
+  ret k.sub.h if k.sub != null else i64(0)
+end
+
+fn _id_at(c Call) i64
+  k = _item_at(menu_of_handle(c.a(0)), c.i(1), true)
+  if k == null: ret -1
+  ret k.id if k.sub == null else -1
+end
+
+fn _item_state(c Call) i64
+  k = _item_at(menu_of_handle(c.a(0)), c.i(1), c.i(2) & 0x400 != 0)
+  if k == null: ret -1
+  ret k.flags
+end
+
+fn _redraw_menu(c Call) i64
+  w = _w(c)
+  if w == null: ret 0
+  w.frame_dirty = true
+  awake(w.t.task)
+  ret 1
+end

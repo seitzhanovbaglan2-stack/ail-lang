@@ -1,0 +1,1745 @@
+# The machine of Android programs: classes.dex files and the instructions in them, objects, exceptions, threads.
+#   m = new_machine()   m.open_dex(data)   c = m.find_class("Lkz/a/Main;")   call_named(t, o, "onCreate", "(Landroid/os/Bundle;)V", [arg])
+# Classes that the program expects from the system are natives: java.ail and droid.ail tell with java_class(...) what they are and give
+# one function for all the methods of a class, which looks at t.name.
+use "std/text" "std/map" "cpu" "gfx"
+
+struct JObj                                      # any object
+  cls JClass
+  f ptr                                          # fields, 8 bytes each; or the items of an array
+  n i32                                          # how many items; of a text: letters as Java counts them, -1 not counted yet
+  s str                                          # of a text
+  x ptr                                          # what the system keeps for it
+  owner JThread                                  # synchronized
+  depth i32
+  wake i32                                       # notify() counts here
+end
+
+struct JClass
+  name str                                       # Landroid/view/View;
+  parent JClass
+  faces JClass[]
+  dex Dex
+  at ptr                                         # class_def_item
+  flags i32
+  statics ptr
+  fields Map<str, i32>
+  static_at Map<str, i32>
+  kinds Map<str, str>                            # types of its own fields, in the order they are written
+  places Map<str, ptr>                           # statics of natives
+  count i32                                      # fields of an object, with those of its parents
+  methods Map<str, JMethod>
+  table Map<str, JMethod>                        # found for objects of this class
+  state i32                                      # 0 loaded, 1 its <clinit> was started
+  item JClass                                    # of an array
+  letter i32                                     # what the items are: I J Z B C S F D L; of int.class and so on: the same
+  run fn(JThread, ptr) i64
+  mirror JObj
+  m Machine
+end
+
+struct JMethod
+  owner JClass
+  name str
+  sig str
+  short str                                      # one letter for every argument
+  gives i32
+  flags i32
+  code ptr
+  room i32                                       # registers
+  ins i32
+  run fn(JThread, ptr) i64
+end
+
+struct JRef                                      # a method as an instruction names it
+  key str                                        # name and signature
+  name str
+  sig str
+  short str
+  gives i32
+  owner JClass
+  own JMethod                                    # static, direct
+  seen JClass                                    # the last class of an object, and what was found for it
+  found JMethod
+end
+
+struct Dex
+  m Machine
+  data str
+  d ptr
+  strings ptr
+  types ptr
+  protos ptr
+  fields ptr
+  methods ptr
+  texts JObj[]
+  names str[]
+  known JClass[]                                 # by type
+  refs JRef[]
+  slots i32[]                                    # by field, plus 1
+  places i64[]
+end
+
+struct JFrame
+  m JMethod
+  r ptr
+  pc ptr
+  outside bool                                   # called by the system
+end
+
+struct JThread
+  vm Machine
+  name str                                       # of the native method that is called
+  m JMethod
+  r ptr
+  pc ptr
+  top ptr                                        # free registers begin
+  room ptr
+  frames JFrame[]
+  depth i32
+  result i64
+  thrown JObj
+  caught JObj
+  missed bool
+  me JObj                                        # java.lang.Thread
+  task Task
+  steps i32
+  stopped bool
+end
+
+struct Machine
+  classes Map<str, JClass>
+  defs Map<str, i32>                             # number of the file * 65536 + number of the class
+  files Dex[]
+  threads JThread[]
+  main JThread
+  text JClass
+  object JClass
+  shared Map<str, JObj>                          # texts written in the program
+  data ptr                                       # the App of droid.ail
+  over bool
+  told Map<str, i32>                             # what was missing
+end
+
+struct Slot
+  v i64
+end
+struct SlotF
+  v f64
+end
+struct SlotS
+  v f32
+end
+
+struct JNative                                   # what java.ail and droid.ail say about a class
+  parent str
+  faces str[]
+  fields str[]
+  run fn(JThread, ptr) i64
+end
+
+global natives Map<str, JNative>
+global _ops (fn(JThread))[]
+global on_static fn(JThread, JClass, str, str) i64             # the value of a static field of a native
+const _ROOM = 0x80000
+
+# --- numbers in memory ---
+fn slot(p ptr, i) i64
+  let s Slot = view(p + i * 8)
+  ret s.v
+end
+fn put_slot(p ptr, i, v i64)
+  let s Slot = view(p + i * 8)
+  s.v = v
+end
+fn double_at(p ptr, i) f64
+  let s SlotF = view(p + i * 8)
+  ret s.v
+end
+fn float_at(p ptr, i) f64
+  let s SlotS = view(p + i * 8)
+  ret s.v
+end
+fn double_bits(x f64) i64
+  let b i64[1]
+  let s SlotF = view(addr(b))
+  s.v = x
+  ret b[0]
+end
+fn float_bits(x f64) i64
+  let b i64[1]
+  let s SlotS = view(addr(b))
+  s.v = x
+  ret int(b[0])
+end
+fn bits_double(v i64) f64
+  let b i64[1]
+  b[0] = v
+  let s SlotF = view(addr(b))
+  ret s.v
+end
+fn bits_float(v i64) f64
+  let b i64[1]
+  b[0] = v
+  let s SlotS = view(addr(b))
+  ret s.v
+end
+fn ref(o JObj) i64 = address(o) if o != null else 0
+fn obj_at(p ptr, i) JObj = view(pointer(slot(p, i)))
+fn obj_of(v i64) JObj = view(pointer(v))
+fn int_at(p ptr, i) i32 = load(p + i * 8)
+fn _s16(p ptr) i32 = (p[0] | p[1] << 8) << 16 >> 16
+
+fn to_int(x f64) i64                             # as Java makes whole numbers
+  if x != x: ret 0
+  if x >= 2147483647.0: ret 2147483647
+  if x <= -2147483648.0: ret -2147483648
+  ret int(x)
+end
+fn to_long(x f64) i64
+  if x != x: ret 0
+  if x >= 9223372036854775807.0: ret 0x7FFFFFFFFFFFFFFF
+  if x <= -9223372036854775807.0: ret -0x7FFFFFFFFFFFFFFF - 1
+  ret i64(x)
+end
+
+# --- texts ---
+fn new_string(vm Machine, s str) JObj = JObj(vm.text, null, -1, s if s != null else "", null, null, 0, 0)
+
+fn long_of(o JObj) i32                           # how many letters Java counts
+  if o.n >= 0: ret o.n
+  n = 0
+  for b in o.s
+    if b & 0xC0 != 0x80: n += 1
+    if b >= 0xF0: n += 1
+  end
+  o.n = n
+  ret n
+end
+
+fn units_of(o JObj) ptr                          # its letters in 2 bytes each
+  if o.f != null: ret o.f
+  n = long_of(o)
+  o.f = pixels(n * 2 + 2)
+  i = 0
+  k = 0
+  while i < len(o.s)
+    c = letter_from(o.s, i)
+    i += letter_long()
+    if c >= 0x10000
+      put16(o.f + k * 2, 0xD800 + (c - 0x10000 >> 10))
+      put16(o.f + k * 2 + 2, 0xDC00 + (c - 0x10000 & 1023))
+      k += 2
+    else
+      put16(o.f + k * 2, c)
+      k += 1
+    end
+    if k >= n: break
+  end
+  ret o.f
+end
+
+fn unit_at(o JObj, i) i32
+  if long_of(o) == len(o.s): ret o.s[i]
+  ret get16(units_of(o) + i * 2)
+end
+
+fn units_text(p ptr, n) str
+  plain = true
+  for i in n
+    if p[i * 2 + 1] != 0 or p[i * 2] >= 128
+      plain = false
+      break
+    end
+  end
+  if plain
+    b = pixels(n + 1)
+    for i in n: b[i] = p[i * 2]
+    ret str_from(b, n)
+  end
+  out = new_text()
+  i = 0
+  while i < n
+    c = get16(p + i * 2)
+    i += 1
+    if c >= 0xD800 and c < 0xDC00 and i < n
+      c = 0x10000 + (c - 0xD800 << 10) + (get16(p + i * 2) - 0xDC00)
+      i += 1
+    end
+    out.add(letter_text(c))
+  end
+  ret out.text_str()
+end
+
+fn part_of(o JObj, from, to) str                 # substring
+  if long_of(o) == len(o.s): ret o.s[from:to]
+  ret units_text(units_of(o) + from * 2, to - from)
+end
+
+fn text_of(o JObj) str = o.s if o != null else null
+
+# --- the file ---
+global _p ptr
+
+fn _uleb() i32
+  v = 0
+  move = 0
+  while true
+    b = _p[0]
+    _p = _p + 1
+    v = v | (b & 127) << move
+    move += 7
+    if b < 128 or move > 28
+      if b >= 128
+        v = v | (_p[0] & 15) << 28
+        _p = _p + 1
+      end
+      ret v
+    end
+  end
+  ret v
+end
+
+fn _sleb() i32
+  v = 0
+  move = 0
+  while true
+    b = _p[0]
+    _p = _p + 1
+    v = v | (b & 127) << move
+    move += 7
+    if b < 128
+      if move < 32 and b & 64 != 0: v = v | -1 << move
+      ret v
+    end
+    if move >= 35: ret v
+  end
+  ret v
+end
+
+fn dex_text(x Dex, i) str
+  p = x.d + load(x.strings + i * 4)
+  _p = p
+  _uleb()
+  p = _p
+  n = 0
+  odd = false
+  while p[n] != 0
+    if p[n] == 0xED or p[n] == 0xC0: odd = true
+    n += 1
+  end
+  if not odd: ret str_from(p, n)
+  room = pixels(n * 2 + 2)                       # letters over 0xFFFF are written as two
+  k = 0
+  j = 0
+  while j < n
+    b = p[j]
+    c = b
+    if b >= 0xE0
+      c = (b & 15) << 12 | (p[j + 1] & 63) << 6 | p[j + 2] & 63
+      j += 3
+    elif b >= 0xC0
+      c = (b & 31) << 6 | p[j + 1] & 63
+      j += 2
+    else: j += 1
+    put16(room + k * 2, c)
+    k += 1
+  end
+  ret units_text(room, k)
+end
+
+fn dex_type(x Dex, i) str
+  if x.names[i] == null: x.names[i] = dex_text(x, load(x.types + i * 4))
+  ret x.names[i]
+end
+
+fn _class_at(x Dex, i) JClass
+  c = x.known[i]
+  if c == null
+    c = find_class(x.m, dex_type(x, i))
+    x.known[i] = c
+  end
+  ret c
+end
+
+fn _shorty(sig str) str                          # "(ILa/B;[J)V" -> "ILL"
+  out = ""
+  i = 1
+  while i < len(sig) and sig[i] != ')'
+    if sig[i] == '['
+      while sig[i] == '[': i += 1
+      if sig[i] == 'L'
+        while sig[i] != ';': i += 1
+      end
+      out = out + "L"
+    elif sig[i] == 'L'
+      while sig[i] != ';': i += 1
+      out = out + "L"
+    else: out = out + sig[i:i + 1]
+    i += 1
+  end
+  ret out
+end
+
+fn _gives(sig str) i32
+  c = sig[find(sig, ")") + 1]
+  ret 'L' if c == '[' else c
+end
+
+fn _ref_at(x Dex, i) JRef
+  r = x.refs[i]
+  if r != null: ret r
+  p = x.methods + i * 8
+  q = x.protos + get16(p + 2) * 12
+  sig = "("
+  list = load(q + 8)
+  if list != 0
+    for k in load(x.d + list): sig = sig + dex_type(x, get16(x.d + list + 4 + k * 2))
+  end
+  sig = sig + ")" + dex_type(x, load(q + 4))
+  name = dex_text(x, load(p + 4))
+  r = JRef(name + sig, name, sig, _shorty(sig), _gives(sig), _class_at(x, get16(p)), null, null, null)
+  x.refs[i] = r
+  ret r
+end
+
+fn new_machine() Machine
+  if _ops == null: _fill_ops()
+  vm = Machine(new Map<str, JClass>, new Map<str, i32>, new Dex[0], new JThread[0], null, null, null, new Map<str, JObj>, null, false, new Map<str, i32>)
+  vm.object = find_class(vm, "Ljava/lang/Object;")
+  vm.text = find_class(vm, "Ljava/lang/String;")
+  vm.main = new_thread(vm)
+  ret vm
+end
+
+fn open_dex(vm Machine, data str) bool
+  if data == null or len(data) < 112 or data[:4] != "dex\n": ret false
+  let d ptr = data
+  x = Dex(vm, data, d, d + load(d + 60), d + load(d + 68), d + load(d + 76), d + load(d + 84), d + load(d + 92), new JObj[load(d + 56)], new str[load(d + 64)],
+          new JClass[load(d + 64)], new JRef[load(d + 88)], new i32[load(d + 80)], new i64[load(d + 80)])
+  number = len(vm.files)
+  push(vm.files, x)
+  for i in load(d + 96)
+    name = dex_type(x, load(d + load(d + 100) + i * 32))
+    if vm.defs.get(name, -1) < 0: vm.defs.set(name, number << 16 | i)
+  end
+  ret true
+end
+
+# --- classes ---
+fn _empty(vm Machine, name str) JClass = JClass(name, null, new JClass[0], null, null, 1, null, new Map<str, i32>, new Map<str, i32>, new Map<str, str>, new Map<str, ptr>, 0,
+                                                new Map<str, JMethod>, new Map<str, JMethod>, 0, null, 0, null, null, vm)
+
+fn find_class(vm Machine, name str) JClass
+  c = vm.classes.get(name, null)
+  if c != null: ret c
+  c = _empty(vm, name)
+  vm.classes.set(name, c)
+  if name[0] == '['
+    c.parent = vm.object
+    c.item = find_class(vm, name[1:])
+    c.letter = name[1] if name[1] != '[' else 'L'
+    c.state = 1
+    ret c
+  end
+  if len(name) == 1
+    c.letter = name[0]
+    c.state = 1
+    ret c
+  end
+  at = vm.defs.get(name, -1)
+  if at >= 0
+    _load_class(vm, c, vm.files[at >> 16], at & 0xFFFF)
+    ret c
+  end
+  c.state = 1
+  n = natives.get(name[1:len(name) - 1], null)
+  if n == null
+    if name != "Ljava/lang/Object;": c.parent = find_class(vm, "Ljava/lang/Exception;" if ends(name, "Exception;") else "Ljava/lang/Object;")
+    c.count = c.parent.count
+    ret c
+  end
+  if n.parent != ""
+    c.parent = find_class(vm, "L" + n.parent + ";")
+    c.count = c.parent.count
+  end
+  for x in n.faces: push(c.faces, find_class(vm, "L" + x + ";"))
+  for x in n.fields
+    c.fields.set(x, c.count)
+    c.count += 1
+  end
+  c.run = n.run
+  ret c
+end
+
+fn _load_class(vm Machine, c JClass, x Dex, i)
+  d = x.d
+  at = d + load(d + 100) + i * 32
+  c.dex = x
+  c.at = at
+  c.flags = load(at + 4)
+  up = load(at + 8)
+  c.parent = _class_at(x, up) if up != -1 else vm.object
+  c.count = c.parent.count
+  list = load(at + 12)
+  if list != 0
+    for k in load(d + list): push(c.faces, _class_at(x, get16(d + list + 4 + k * 2)))
+  end
+  data = load(at + 24)
+  if data == 0: ret
+  _p = d + data
+  statics = _uleb()
+  own = _uleb()
+  direct = _uleb()
+  virtual_ = _uleb()
+  c.statics = alloc(statics * 8 + 8)
+  k = 0
+  for n in statics
+    k += _uleb()
+    _uleb()
+    keep = _p
+    c.static_at.set(_field_name(x, k), n)
+    c.kinds.set(_field_name(x, k), dex_type(x, get16(x.fields + k * 8 + 2)))
+    _p = keep
+  end
+  k = 0
+  for n in own
+    k += _uleb()
+    _uleb()
+    keep = _p
+    c.fields.set(_field_name(x, k), c.count)
+    c.kinds.set(_field_name(x, k), dex_type(x, get16(x.fields + k * 8 + 2)))
+    c.count += 1
+    _p = keep
+  end
+  for part in 2
+    k = 0
+    for n in (direct if part == 0 else virtual_)
+      k += _uleb()
+      flags = _uleb()
+      code = _uleb()
+      keep = _p
+      p = x.methods + k * 8
+      q = x.protos + get16(p + 2) * 12
+      sig = "("
+      args = load(q + 8)
+      if args != 0
+        for j in load(d + args): sig = sig + dex_type(x, get16(d + args + 4 + j * 2))
+      end
+      sig = sig + ")" + dex_type(x, load(q + 4))
+      name = dex_text(x, load(p + 4))
+      m = JMethod(c, name, sig, _shorty(sig), _gives(sig), flags, null, 0, 0, null)
+      if code != 0
+        m.code = d + code
+        m.room = get16(m.code)
+        m.ins = get16(m.code + 2)
+      end
+      c.methods.set(name + sig, m)
+      _p = keep
+    end
+  end
+end
+
+fn _field_name(x Dex, i) str = dex_text(x, load(x.fields + i * 8 + 4))
+
+fn is_a(c_ JClass, to JClass) bool
+  if to == c_.m.object: ret true
+  let c JClass = c_
+  while c != null
+    if c == to: ret true
+    for f in c.faces
+      if is_a(f, to): ret true
+    end
+    if c.item != null and to.item != null and c.letter == 'L' and to.letter == 'L': ret is_a(c.item, to.item)
+    c = c.parent
+  end
+  ret false
+end
+
+fn is_named(o JObj, name str) bool = o != null and is_a(o.cls, find_class(o.cls.m, "L" + name + ";"))
+
+fn ready(t JThread, c JClass) bool               # its <clinit> has run; false: it threw something
+  if c.state == 1: ret true
+  c.state = 1
+  if c.parent != null and not ready(t, c.parent): ret false
+  _first_values(t, c)
+  m = c.methods.get("<clinit>()V", null)
+  if m == null: ret true
+  call(t, m, null)
+  ret t.thrown == null
+end
+
+fn _first_values(t JThread, c JClass)
+  at = load(c.at + 28)
+  if at == 0: ret
+  _p = c.dex.d + at
+  for i in _uleb()
+    head = _p[0]
+    _p = _p + 1
+    n = (head >> 5) + 1
+    kind = head & 31
+    let v i64 = 0
+    if kind == 0x1F: v = head >> 5
+    elif kind != 0x1E and kind != 0x1C
+      for k in n: v = v | i64(_p[k]) << k * 8
+      if kind <= 4 or kind == 6
+        if kind != 3 and n < 8 and _p[n - 1] >= 128: v = v | i64(-1) << n * 8
+      elif kind == 0x10: v = int(v << 32 - n * 8)
+      elif kind == 0x11: v = v << 64 - n * 8
+      _p = _p + n
+    end
+    keep = _p
+    if kind == 0x17: v = ref(_text_at(c.dex, int(v)))
+    elif kind == 0x18: v = ref(mirror_of(_class_at(c.dex, int(v))))
+    _p = keep
+    put_slot(c.statics, i, v)
+  end
+end
+
+fn _text_at(x Dex, i) JObj
+  o = x.texts[i]
+  if o == null
+    s = dex_text(x, i)
+    o = x.m.shared.get(s, null)
+    if o == null
+      o = new_string(x.m, s)
+      x.m.shared.set(s, o)
+    end
+    x.texts[i] = o
+  end
+  ret o
+end
+
+fn mirror_of(c JClass) JObj                      # the object that is int.class or String.class
+  if c.mirror == null
+    c.mirror = new_object(find_class(c.m, "Ljava/lang/Class;"))
+    let p ptr = c
+    c.mirror.x = p
+  end
+  ret c.mirror
+end
+
+fn new_object(c JClass) JObj = JObj(c, alloc(c.count * 8) if c.count > 0 else null, 0, null, null, null, 0, 0)
+
+fn item_size(letter) i32 = 1 if letter == 'B' or letter == 'Z' else 2 if letter == 'C' or letter == 'S' else 4 if letter == 'I' or letter == 'F' else 8
+
+fn new_array_of(c JClass, n) JObj                # c is the class of the array
+  size = item_size(c.letter)
+  ret JObj(c, alloc(n * 8 + 8) if c.letter == 'L' else pixels(n * size + 8), n, null, null, null, 0, 0)
+end
+
+fn new_items(vm Machine, items JObj[], kind = "Ljava/lang/Object;") JObj
+  a = new_array_of(find_class(vm, "[" + kind), len(items))
+  for i, x in items: put_slot(a.f, i, ref(x))
+  ret a
+end
+
+fn new_bytes_of(vm Machine, s str) JObj
+  a = new_array_of(find_class(vm, "[B"), len(s))
+  copy_bytes(a.f, s, i64(len(s)))
+  ret a
+end
+
+fn new_class_like(vm Machine, name str, faces JClass[], run fn(JThread, ptr) i64) JClass      # a class made while the program runs
+  c = _empty(vm, name)
+  c.parent = vm.object
+  c.faces = faces
+  c.count = 1
+  c.state = 1
+  c.run = run
+  ret c
+end
+
+# --- finding methods ---
+fn _add_natives(list JClass[], c JClass, faces bool)
+  if c.dex == null and not faces and c != c.m.object: push(list, c)
+  if faces
+    for f in c.faces
+      if f.dex == null: push(list, f)
+      _add_natives(list, f, true)
+    end
+  end
+  if c.parent != null: _add_natives(list, c.parent, faces)
+end
+
+fn _in_faces(c JClass, key str) JMethod          # what an interface says for those who do not
+  for f in c.faces
+    m = f.methods.get(key, null)
+    if m != null and m.code != null: ret m
+    m = _in_faces(f, key)
+    if m != null: ret m
+  end
+  ret _in_faces(c.parent, key) if c.parent != null else null
+end
+
+fn method_for(c JClass, r JRef) JMethod          # for objects of class c
+  m = c.table.get(r.key, null)
+  if m != null: ret m
+  let k JClass = c
+  while k != null and k.dex != null
+    m = k.methods.get(r.key, null)
+    if m != null
+      if m.code != null: break
+      m = null
+    end
+    k = k.parent
+  end
+  if m == null: m = _in_faces(c, r.key)
+  if m == null: m = JMethod(c, r.name, r.sig, r.short, r.gives, 0, null, 0, 0, null)
+  c.table.set(r.key, m)
+  ret m
+end
+
+fn _native(t JThread, m JMethod, a ptr) i64
+  t.name = m.name
+  t.m = m
+  if m.run != null
+    t.missed = false
+    let r i64 = m.run(t, a)
+    if not t.missed: ret r
+  end
+  list = new JClass[0]
+  _add_natives(list, m.owner, false)
+  _add_natives(list, m.owner, true)
+  push(list, t.vm.object)
+  for c in list
+    if c.run == null: continue
+    t.missed = false
+    t.name = m.name
+    t.m = m
+    let r i64 = c.run(t, a)
+    if not t.missed
+      m.run = c.run
+      ret r
+    end
+  end
+  t.missed = false
+  what = m.owner.name + " " + m.name + m.sig
+  if m.name != "<init>" and t.vm.told.get(what, 0) == 0
+    t.vm.told.set(what, 1)
+    log("android: no " + what)
+  end
+  m.run = _nothing
+  ret 0
+end
+
+fn _nothing(t JThread, a ptr) i64 = 0
+
+fn miss(t JThread) i64                           # said by a function of a class: this method is not mine
+  t.missed = true
+  ret 0
+end
+
+# --- calls from the system ---
+fn new_thread(vm Machine) JThread
+  t = JThread(vm, "", null, null, null, null, alloc(_ROOM), new JFrame[0], 0, 0, null, null, false, null, current, 0, false)
+  t.top = t.room
+  push(vm.threads, t)
+  ret t
+end
+
+fn call(t JThread, m JMethod, a ptr) i64         # a: one slot for every argument, the object first
+  was = t.m
+  name = t.name
+  let r i64 = _call(t, m, a)
+  t.m = was
+  t.name = name
+  ret r
+end
+fn _call(t JThread, m JMethod, a_ ptr) i64
+  a = a_
+  if m.code == null
+    n = len(m.short) + (1 if m.flags & 8 == 0 else 0)
+    keep = t.top
+    t.top = t.top + n * 8
+    if a != null: copy_bytes(keep, a, i64(n) * 8)
+    let r i64 = _native(t, m, keep)
+    t.top = keep
+    ret r
+  end
+  if not _enter(t, m, true): ret 0
+  p = m.room - m.ins
+  if m.flags & 8 == 0
+    put_slot(t.r, p, slot(a, 0))
+    a = a + 8
+    p += 1
+  end
+  for i in len(m.short)
+    put_slot(t.r, p, slot(a, i))
+    p += 2 if m.short[i] == 'J' or m.short[i] == 'D' else 1
+  end
+  _go(t)
+  ret t.result
+end
+
+fn named_ref(name str, sig str) JRef = JRef(name + sig, name, sig, _shorty(sig), _gives(sig), null, null, null, null)
+fn call_named(t JThread, o JObj, name str, sig str, args i64[]) i64
+  if o == null: ret 0
+  r = JRef(name + sig, name, sig, _shorty(sig), _gives(sig), null, null, null, null)
+  a = alloc(len(args) * 8 + 8)
+  put_slot(a, 0, ref(o))
+  for i, v in args: put_slot(a, i + 1, v)
+  ret call(t, method_for(o.cls, r), a)
+end
+
+fn has_own(o JObj, key str) bool                 # does a class of the program say it?
+  let k JClass = o.cls
+  while k != null and k.dex != null
+    if k.methods.get(key, null) != null: ret true
+    k = k.parent
+  end
+  ret false
+end
+
+fn make(t JThread, name str, sig str, args i64[]) JObj       # new Name(args)
+  c = find_class(t.vm, name)
+  if not ready(t, c): ret null
+  o = new_object(c)
+  m = c.methods.get("<init>" + sig, null)
+  if m == null: m = JMethod(c, "<init>", sig, _shorty(sig), 'V', 0, null, 0, 0, null)
+  a = alloc(len(args) * 8 + 8)
+  put_slot(a, 0, ref(o))
+  for i, v in args: put_slot(a, i + 1, v)
+  call(t, m, a)
+  ret o
+end
+
+fn _enter(t JThread, m JMethod, outside bool) bool
+  if t.depth > 0: t.frames[t.depth - 1].pc = t.pc
+  if t.depth >= 1500 or address(t.top) + m.room * 8 + 4096 > address(t.room) + _ROOM
+    throw_new(t, "java/lang/StackOverflowError", "stack size 8MB", not outside)
+    ret false
+  end
+  if t.depth == len(t.frames): push(t.frames, JFrame(null, null, null, false))
+  f = t.frames[t.depth]
+  t.depth += 1
+  f.m = m
+  f.r = t.top
+  f.outside = outside
+  t.r = t.top
+  t.top = t.top + m.room * 8
+  t.pc = m.code + 16
+  ret true
+end
+
+fn _leave(t JThread) bool                        # true: the system called it
+  t.depth -= 1
+  f = t.frames[t.depth]
+  t.top = f.r
+  outside = f.outside
+  if t.depth > 0
+    t.r = t.frames[t.depth - 1].r
+    t.pc = t.frames[t.depth - 1].pc
+  end
+  ret outside
+end
+
+fn _go(t JThread)
+  level = t.depth
+  ops = _ops
+  while t.depth >= level
+    ops[t.pc[0]](t)
+    t.steps += 1
+    if t.steps > 3000
+      t.steps = 0
+      breathe()
+      if t.vm.over or t.stopped: end_task()
+    end
+  end
+end
+
+# --- exceptions ---
+fn throw_new(t JThread, name str, text str, inside = false)  # a native only says so and returns; `inside`: an instruction does it
+  o = new_object(find_class(t.vm, "L" + name + ";"))
+  o.s = text
+  t.thrown = o
+  if inside: _unwind(t)
+end
+
+fn _fail(t JThread, name str, text str): throw_new(t, "java/lang/" + name, text, true)
+
+fn _unwind(t JThread)
+  o = t.thrown
+  if o.x == null and o.cls != null: o.n = t.depth
+  while t.depth > 0
+    f = t.frames[t.depth - 1]
+    h = _handler(f.m, (address(t.pc) - address(f.m.code) - 16) / 2, o)
+    if h != null
+      t.pc = h
+      t.caught = o
+      t.thrown = null
+      ret
+    end
+    if f.m.flags & 0x20 != 0: _unlock(t, obj_at(t.r, f.m.room - f.m.ins) if f.m.flags & 8 == 0 else mirror_of(f.m.owner))
+    if _leave(t): ret
+  end
+end
+
+fn _handler(m JMethod, at_ i64, o JObj) ptr
+  tries = get16(m.code + 6)
+  if tries == 0: ret null
+  at = int(at_)
+  size = load(m.code + 12)
+  p = m.code + 16 + (size + (size & 1)) * 2
+  list = p + tries * 8
+  for i in tries
+    q = p + i * 8
+    if at < load(q) or at >= load(q) + get16(q + 4): continue
+    _p = list + get16(q + 6)
+    n = _sleb()
+    for k in abs(n)
+      type_ = _uleb()
+      to = _uleb()
+      keep = _p
+      c = _class_at(m.owner.dex, type_)
+      _p = keep
+      if is_a(o.cls, c): ret m.code + 16 + to * 2
+    end
+    if n <= 0: ret m.code + 16 + _uleb() * 2
+    ret null
+  end
+  ret null
+end
+
+fn trace_of(t JThread) str                       # where it is
+  out = ""
+  for i in t.depth
+    f = t.frames[t.depth - 1 - i]
+    out = out + "\tat " + java_name(f.m.owner) + "." + f.m.name + "\n"
+    if i > 20: break
+  end
+  ret out
+end
+
+fn java_name(c JClass) str
+  if c.item != null: ret replace(c.name, "/", ".")
+  if len(c.name) == 1
+    for x in ["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"]
+      if "IJZBCSFDV"[find("int long boolean byte char short float double void", x) * 0 + _place_in(x)] == c.name[0]: ret x
+    end
+  end
+  ret replace(c.name[1:len(c.name) - 1], "/", ".")
+end
+
+fn _place_in(x str) i32
+  for i, y in ["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"]
+    if x == y: ret i
+  end
+  ret 0
+end
+
+# --- one at a time ---
+fn _lock(t JThread, o JObj)
+  while o.owner != null and o.owner != t
+    if t.vm.over: end_task()
+    pause()
+  end
+  o.owner = t
+  o.depth += 1
+end
+
+fn _unlock(t JThread, o JObj)
+  if o == null or o.owner != t: ret
+  o.depth -= 1
+  if o.depth <= 0: o.owner = null
+end
+
+fn wait_for(t JThread, o JObj, ms i64)           # Object.wait
+  depth = o.depth
+  o.owner = null
+  o.depth = 0
+  seen = o.wake
+  until = clock_ms() + ms
+  while o.wake == seen and (ms == 0 or clock_ms() < until)
+    if t.vm.over: end_task()
+    wait_ms(5)
+  end
+  _lock(t, o)
+  o.depth = depth
+end
+
+# --- instructions ---
+fn _op_nop(t JThread): t.pc = t.pc + 2
+fn _op_move(t JThread)
+  p = t.pc
+  let a Slot = view(t.r + ((p[1] & 15) << 3))
+  let b Slot = view(t.r + (p[1] >> 4 << 3))
+  a.v = b.v
+  t.pc = p + 2
+end
+fn _op_move16(t JThread)
+  p = t.pc
+  put_slot(t.r, p[1], slot(t.r, get16(p + 2)))
+  t.pc = p + 4
+end
+fn _op_move32(t JThread)
+  p = t.pc
+  put_slot(t.r, get16(p + 2), slot(t.r, get16(p + 4)))
+  t.pc = p + 6
+end
+fn _op_result(t JThread)
+  p = t.pc
+  let a Slot = view(t.r + (p[1] << 3))
+  a.v = t.result
+  t.pc = p + 2
+end
+fn _op_exception(t JThread)
+  put_slot(t.r, t.pc[1], ref(t.caught))
+  t.pc = t.pc + 2
+end
+fn _op_return(t JThread)
+  p = t.pc
+  if p[0] != 0x0E: t.result = slot(t.r, p[1])
+  m = t.frames[t.depth - 1].m
+  if m.flags & 0x20 != 0: _unlock(t, obj_at(t.r, m.room - m.ins) if m.flags & 8 == 0 else mirror_of(m.owner))
+  if not _leave(t): t.pc = t.pc + 6
+end
+fn _op_const4(t JThread)
+  p = t.pc
+  let a Slot = view(t.r + ((p[1] & 15) << 3))
+  a.v = p[1] << 24 >> 28
+  t.pc = p + 2
+end
+fn _op_const16(t JThread)
+  p = t.pc
+  put_slot(t.r, p[1], _s16(p + 2))
+  t.pc = p + 4
+end
+fn _op_const(t JThread)
+  p = t.pc
+  put_slot(t.r, p[1], load(p + 2))
+  t.pc = p + 6
+end
+fn _op_const_high(t JThread)
+  p = t.pc
+  if p[0] == 0x15: put_slot(t.r, p[1], get16(p + 2) << 16)
+  else: put_slot(t.r, p[1], i64(get16(p + 2)) << 48)
+  t.pc = p + 4
+end
+fn _op_const_wide(t JThread)
+  p = t.pc
+  put_slot(t.r, p[1], get64(p + 2))
+  t.pc = p + 10
+end
+fn _op_string(t JThread)
+  p = t.pc
+  jumbo = p[0] == 0x1B
+  put_slot(t.r, p[1], ref(_text_at(t.frames[t.depth - 1].m.owner.dex, load(p + 2) if jumbo else get16(p + 2))))
+  t.pc = p + (6 if jumbo else 4)
+end
+fn _dex(t JThread) Dex = t.frames[t.depth - 1].m.owner.dex
+fn _op_class(t JThread)
+  p = t.pc
+  put_slot(t.r, p[1], ref(mirror_of(_class_at(_dex(t), get16(p + 2)))))
+  t.pc = p + 4
+end
+fn _op_monitor(t JThread)
+  p = t.pc
+  o = obj_at(t.r, p[1])
+  if o == null
+    _fail(t, "NullPointerException", "synchronized on null")
+    ret
+  end
+  if p[0] == 0x1D: _lock(t, o)
+  else: _unlock(t, o)
+  t.pc = p + 2
+end
+fn _op_cast(t JThread)
+  p = t.pc
+  o = obj_at(t.r, p[1])
+  c = _class_at(_dex(t), get16(p + 2))
+  if o != null
+    if o.cls != c and not is_a(o.cls, c)
+      if c.dex != null or c == t.vm.text or o.cls == t.vm.text and c.flags & 0x200 == 0 and starts(c.name, "Ljava/lang/")       # of classes of the system not everything is known
+        _fail(t, "ClassCastException", java_name(o.cls) + " cannot be cast to " + java_name(c))
+        ret
+      end
+    end
+  end
+  t.pc = p + 4
+end
+fn _op_instance(t JThread)
+  p = t.pc
+  o = obj_at(t.r, p[1] >> 4)
+  yes = o != null
+  if yes: yes = is_a(o.cls, _class_at(_dex(t), get16(p + 2)))
+  put_slot(t.r, p[1] & 15, 1 if yes else 0)
+  t.pc = p + 4
+end
+fn _op_length(t JThread)
+  p = t.pc
+  o = obj_at(t.r, p[1] >> 4)
+  if o == null
+    _fail(t, "NullPointerException", "Attempt to get length of null array")
+    ret
+  end
+  put_slot(t.r, p[1] & 15, o.n)
+  t.pc = p + 2
+end
+fn _op_new(t JThread)
+  p = t.pc
+  c = _class_at(_dex(t), get16(p + 2))
+  if c.state == 0
+    if not ready(t, c)
+      _unwind(t)
+      ret
+    end
+  end
+  put_slot(t.r, p[1], ref(new_object(c)))
+  t.pc = p + 4
+end
+fn _op_new_array(t JThread)
+  p = t.pc
+  n = load(t.r + (p[1] >> 4 << 3))
+  if n < 0
+    _fail(t, "NegativeArraySizeException", str(n))
+    ret
+  end
+  put_slot(t.r, p[1] & 15, ref(new_array_of(_class_at(_dex(t), get16(p + 2)), n)))
+  t.pc = p + 4
+end
+fn _op_filled(t JThread)
+  p = t.pc
+  many = p[0] == 0x25
+  n = p[1] if many else p[1] >> 4
+  a = new_array_of(_class_at(_dex(t), get16(p + 2)), n)
+  for i in n
+    k = get16(p + 4) + i if many else p[1] & 15 if i == 4 else p[4 + i / 2] >> (i & 1) * 4 & 15
+    if a.cls.letter == 'I': store(a.f + i * 4, load(t.r + k * 8))
+    else: put_slot(a.f, i, slot(t.r, k))
+  end
+  t.result = ref(a)
+  t.pc = p + 6
+end
+fn _op_fill_data(t JThread)
+  p = t.pc
+  o = obj_at(t.r, p[1])
+  q = p + load(p + 2) * 2
+  if o == null
+    _fail(t, "NullPointerException", "array is null")
+    ret
+  end
+  copy_bytes(o.f, q + 8, i64(min(load(q + 4), o.n)) * get16(q + 2))
+  t.pc = p + 6
+end
+fn _op_throw(t JThread)
+  o = obj_at(t.r, t.pc[1])
+  if o == null: _fail(t, "NullPointerException", "throw with null exception")
+  else
+    t.thrown = o
+    _unwind(t)
+  end
+end
+fn _op_goto(t JThread): t.pc = t.pc + (t.pc[1] << 24 >> 24) * 2
+fn _op_goto16(t JThread): t.pc = t.pc + _s16(t.pc + 2) * 2
+fn _op_goto32(t JThread): t.pc = t.pc + load(t.pc + 2) * 2
+fn _op_switch(t JThread)
+  p = t.pc
+  v = load(t.r + p[1] * 8)
+  q = p + load(p + 2) * 2
+  n = get16(q + 2)
+  if p[0] == 0x2B
+    i = v - load(q + 4)
+    if i >= 0 and i < n
+      t.pc = p + load(q + 8 + i * 4) * 2
+      ret
+    end
+  else
+    a = 0
+    b = n - 1
+    while a <= b
+      m = (a + b) / 2
+      k = load(q + 4 + m * 4)
+      if k == v
+        t.pc = p + load(q + 4 + n * 4 + m * 4) * 2
+        ret
+      end
+      if k < v: a = m + 1
+      else: b = m - 1
+    end
+  end
+  t.pc = p + 6
+end
+fn _op_cmp(t JThread)
+  p = t.pc
+  b = p[2]
+  c = p[3]
+  r = 0
+  if p[0] == 0x31
+    x = slot(t.r, b)
+    y = slot(t.r, c)
+    r = -1 if x < y else 1 if x > y else 0
+  else
+    x = float_at(t.r, b) if p[0] <= 0x2E else double_at(t.r, b)
+    y = float_at(t.r, c) if p[0] <= 0x2E else double_at(t.r, c)
+    if x != x or y != y: r = -1 if p[0] == 0x2D or p[0] == 0x2F else 1
+    else: r = -1 if x < y else 1 if x > y else 0
+  end
+  put_slot(t.r, p[1], r)
+  t.pc = p + 4
+end
+fn _op_if(t JThread)
+  p = t.pc
+  let a Slot = view(t.r + ((p[1] & 15) << 3))
+  let b Slot = view(t.r + (p[1] >> 4 << 3))
+  x = a.v
+  y = b.v
+  yes = false
+  switch p[0]
+    case 0x32: yes = x == y
+    case 0x33: yes = x != y
+    case 0x34: yes = x < y
+    case 0x35: yes = x >= y
+    case 0x36: yes = x > y
+    else: yes = x <= y
+  end
+  t.pc = p + (_s16(p + 2) * 2 if yes else 4)
+end
+fn _op_ifz(t JThread)
+  p = t.pc
+  let a Slot = view(t.r + (p[1] << 3))
+  x = a.v
+  yes = false
+  switch p[0]
+    case 0x38: yes = x == 0
+    case 0x39: yes = x != 0
+    case 0x3A: yes = x < 0
+    case 0x3B: yes = x >= 0
+    case 0x3C: yes = x > 0
+    else: yes = x <= 0
+  end
+  t.pc = p + (_s16(p + 2) * 2 if yes else 4)
+end
+
+fn _item(t JThread) ptr                          # where the item of an array is; null: thrown
+  p = t.pc
+  o = obj_at(t.r, p[2])
+  i = load(t.r + p[3] * 8)
+  if o == null
+    _fail(t, "NullPointerException", "Attempt to use null array")
+    ret null
+  end
+  if i < 0 or i >= o.n
+    _fail(t, "ArrayIndexOutOfBoundsException", f"length={o.n}; index={i}")
+    ret null
+  end
+  k = p[0] - 0x44
+  if k >= 7: k -= 7
+  ret o.f + i * (8 if k == 1 or k == 2 else 4 if k == 0 else 1 if k == 3 or k == 4 else 2)
+end
+fn _op_aget(t JThread)
+  p = t.pc
+  q = _item(t)
+  if q == null: ret
+  let v i64 = 0
+  switch p[0]
+    case 0x44: v = load(q)
+    case 0x45, 0x46: v = get64(q)
+    case 0x47: v = q[0]
+    case 0x48: v = q[0] << 24 >> 24
+    case 0x49: v = get16(q)
+    else: v = _s16(q)
+  end
+  put_slot(t.r, p[1], v)
+  t.pc = p + 4
+end
+fn _op_aput(t JThread)
+  p = t.pc
+  q = _item(t)
+  if q == null: ret
+  switch p[0]
+    case 0x4B: store(q, load(t.r + p[1] * 8))
+    case 0x4C: put64(q, slot(t.r, p[1]))
+    case 0x4D
+      x = obj_at(t.r, p[1])
+      if x != null
+        kind = obj_at(t.r, p[2]).cls.item
+        if kind != t.vm.object and x.cls != kind and not is_a(x.cls, kind) and (kind.dex != null or kind == t.vm.text or starts(kind.name, "Ljava/lang/") and x.cls == t.vm.text)
+          _fail(t, "ArrayStoreException", java_name(x.cls) + " cannot be stored in an array of type " + java_name(kind) + "[]")
+          ret
+        end
+      end
+      put64(q, slot(t.r, p[1]))
+    case 0x4E, 0x4F: q[0] = load(t.r + p[1] * 8)
+    else: put16(q, load(t.r + p[1] * 8))
+  end
+  t.pc = p + 4
+end
+
+fn _slot_of(t JThread, x Dex, i) i32             # of a field in its object
+  c = _class_at(x, get16(x.fields + i * 8))
+  name = _field_name(x, i)
+  let k JClass = c
+  while k != null
+    s = k.fields.get(name, -1)
+    if s >= 0
+      x.slots[i] = s + 1
+      ret s + 1
+    end
+    k = k.parent
+  end
+  what = c.name + " " + name
+  if t.vm.told.get(what, 0) == 0
+    t.vm.told.set(what, 1)
+    log("android: no field " + what)
+  end
+  ret 0
+end
+fn _op_iget(t JThread)
+  p = t.pc
+  o = obj_at(t.r, p[1] >> 4)
+  x = _dex(t)
+  i = get16(p + 2)
+  if o == null
+    _fail(t, "NullPointerException", f"Attempt to read from field '{_field_name(x, i)}' on a null object reference")
+    ret
+  end
+  s = x.slots[i]
+  if s == 0: s = _slot_of(t, x, i)
+  let a Slot = view(t.r + ((p[1] & 15) << 3))
+  let b Slot = view(o.f + (s - 1 << 3))
+  a.v = b.v if s > 0 else 0
+  t.pc = p + 4
+end
+fn _op_iput(t JThread)
+  p = t.pc
+  o = obj_at(t.r, p[1] >> 4)
+  x = _dex(t)
+  i = get16(p + 2)
+  if o == null
+    _fail(t, "NullPointerException", f"Attempt to write to field '{_field_name(x, i)}' on a null object reference")
+    ret
+  end
+  s = x.slots[i]
+  if s == 0: s = _slot_of(t, x, i)
+  if s > 0: put_slot(o.f, s - 1, slot(t.r, p[1] & 15))
+  t.pc = p + 4
+end
+
+fn _static_place(t JThread, x Dex, i) i64        # 0: thrown
+  c = _class_at(x, get16(x.fields + i * 8))
+  name = _field_name(x, i)
+  let k JClass = c
+  while k != null
+    if k.dex != null
+      s = k.static_at.get(name, -1)
+      if s >= 0
+        if not ready(t, k)
+          _unwind(t)
+          ret 0
+        end
+        x.places[i] = address(k.statics) + s * 8
+        ret x.places[i]
+      end
+      for f in k.faces
+        if f.static_at.get(name, -1) >= 0
+          if not ready(t, f)
+            _unwind(t)
+            ret 0
+          end
+          x.places[i] = address(f.statics) + f.static_at.get(name, 0) * 8
+          ret x.places[i]
+        end
+      end
+    else
+      q = k.places.get(name, null)
+      if q == null
+        q = alloc(8)
+        put64(q, on_static(t, k, name, dex_type(x, get16(x.fields + i * 8 + 2))))
+        k.places.set(name, q)
+      end
+      x.places[i] = address(q)
+      ret address(q)
+    end
+    k = k.parent
+  end
+  ret 0
+end
+fn _op_sget(t JThread)
+  p = t.pc
+  x = _dex(t)
+  at = x.places[get16(p + 2)]
+  if at == 0
+    at = _static_place(t, x, get16(p + 2))
+    if at == 0: ret
+  end
+  put_slot(t.r, p[1], get64(pointer(at)))
+  t.pc = p + 4
+end
+fn _op_sput(t JThread)
+  p = t.pc
+  x = _dex(t)
+  at = x.places[get16(p + 2)]
+  if at == 0
+    at = _static_place(t, x, get16(p + 2))
+    if at == 0: ret
+  end
+  put64(pointer(at), slot(t.r, p[1]))
+  t.pc = p + 4
+end
+
+fn _op_invoke(t JThread)
+  p = t.pc
+  x = _dex(t)
+  many = p[0] >= 0x74
+  kind = p[0] - (0x74 if many else 0x6E)         # 0 virtual, 1 super, 2 direct, 3 static, 4 interface
+  r = x.refs[get16(p + 2)]
+  if r == null: r = _ref_at(x, get16(p + 2))
+  first = get16(p + 4)
+  let m JMethod = null
+  let o JObj = null
+  if kind != 3
+    o = obj_at(t.r, first if many else first & 15)
+    if o == null
+      _fail(t, "NullPointerException", f"Attempt to invoke virtual method '{r.name}' on a null object reference")
+      ret
+    end
+  end
+  if kind == 0 or kind == 4
+    if r.seen == o.cls: m = r.found
+    else
+      m = method_for(o.cls, r)
+      r.seen = o.cls
+      r.found = m
+    end
+  elif kind == 1
+    m = method_for(t.frames[t.depth - 1].m.owner.parent, r)
+    if m.code == null and r.owner.dex != null and r.owner.flags & 0x200 != 0: m = r.owner.methods.get(r.key, m)
+  else
+    m = r.own
+    if m == null
+      m = _own_method(r, kind == 3)
+      r.own = m
+    end
+    if kind == 3 and m.owner.state == 0
+      if not ready(t, m.owner)
+        _unwind(t)
+        ret
+      end
+    end
+  end
+  short = r.short
+  still = kind == 3
+  if m.code == null                              # a native
+    a = t.top
+    n = 0
+    k = 0
+    if not still
+      put_slot(a, 0, ref(o))
+      n = 1
+      k = 1
+    end
+    for i in len(short)
+      reg = first + k if many else first >> k * 4 & 15 if k < 4 else p[1] & 15
+      put_slot(a, n, slot(t.r, reg))
+      n += 1
+      k += 2 if short[i] == 'J' or short[i] == 'D' else 1
+    end
+    t.top = a + n * 8
+    t.frames[t.depth - 1].pc = p
+    let v i64 = _native(t, m, a)
+    t.top = a
+    if t.thrown != null
+      t.pc = p
+      _unwind(t)
+      ret
+    end
+    t.result = v
+    t.pc = p + 6
+    ret
+  end
+  regs = t.r
+  if not _enter(t, m, false): ret
+  to = t.r + (m.room - m.ins) * 8
+  if many: copy_bytes(to, regs + first * 8, i64(m.ins) * 8)
+  else
+    for k in m.ins
+      let a Slot = view(to + (k << 3))
+      let b Slot = view(regs + ((first >> k * 4 & 15 if k < 4 else p[1] & 15) << 3))
+      a.v = b.v
+    end
+  end
+  if m.flags & 0x20 != 0: _lock(t, o if not still else mirror_of(m.owner))
+end
+
+fn _own_method(r JRef, still bool) JMethod
+  let c JClass = r.owner
+  while c != null and c.dex != null
+    m = c.methods.get(r.key, null)
+    if m != null: ret m
+    c = c.parent
+  end
+  ret JMethod(r.owner if c == null else r.owner if r.owner.dex == null else c, r.name, r.sig, r.short, r.gives, 8 if still else 0, null, 0, 0, null)
+end
+
+fn _op_unary(t JThread)
+  p = t.pc
+  b = p[1] >> 4
+  v = slot(t.r, b)
+  let r i64 = 0
+  switch p[0]
+    case 0x7B: r = -int(v)
+    case 0x7C, 0x7E: r = ~v
+    case 0x7D: r = -v
+    case 0x7F: r = float_bits(-float_at(t.r, b))
+    case 0x80: r = double_bits(-double_at(t.r, b))
+    case 0x81: r = v
+    case 0x82, 0x85: r = float_bits(float(v))
+    case 0x83, 0x86: r = double_bits(float(v))
+    case 0x84: r = int(v)
+    case 0x87: r = to_int(float_at(t.r, b))
+    case 0x88: r = to_long(float_at(t.r, b))
+    case 0x89: r = double_bits(float_at(t.r, b))
+    case 0x8A: r = to_int(double_at(t.r, b))
+    case 0x8B: r = to_long(double_at(t.r, b))
+    case 0x8C: r = float_bits(double_at(t.r, b))
+    case 0x8D: r = int(v) << 24 >> 24
+    case 0x8E: r = v & 0xFFFF
+    case 0x8F: r = int(v) << 16 >> 16
+  end
+  put_slot(t.r, p[1] & 15, r)
+  t.pc = p + 2
+end
+
+fn _op_add(t JThread)
+  p = t.pc
+  put_slot(t.r, p[1], load(t.r + p[2] * 8) + load(t.r + p[3] * 8))
+  t.pc = p + 4
+end
+fn _op_add2(t JThread)
+  p = t.pc
+  let a Slot = view(t.r + ((p[1] & 15) << 3))
+  let b Slot = view(t.r + (p[1] >> 4 << 3))
+  a.v = int(a.v) + int(b.v)
+  t.pc = p + 2
+end
+fn _op_add8(t JThread)
+  p = t.pc
+  put_slot(t.r, p[1], load(t.r + p[2] * 8) + (p[3] << 24 >> 24))
+  t.pc = p + 4
+end
+
+fn _whole(t JThread, op, x, y) i64               # t.missed: division by zero
+  switch op
+    case 0: ret x + y
+    case 1: ret x - y
+    case 2: ret x * y
+    case 3
+      if y == 0
+        t.missed = true
+        ret 0
+      end
+      ret -x if y == -1 else x / y
+    case 4
+      if y == 0
+        t.missed = true
+        ret 0
+      end
+      ret 0 if y == -1 else x % y
+    case 5: ret x & y
+    case 6: ret x | y
+    case 7: ret x ^ y
+    case 8: ret x << (y & 31)
+    case 9: ret x >> (y & 31)
+  end
+  ret int((i64(x) & 0xFFFFFFFF) >> (y & 31))
+end
+fn _zero(t JThread) bool
+  if not t.missed: ret false
+  t.missed = false
+  _fail(t, "ArithmeticException", "divide by zero")
+  ret true
+end
+fn _op_int(t JThread)
+  p = t.pc
+  t.missed = false
+  v = _whole(t, p[0] - 0x90, load(t.r + p[2] * 8), load(t.r + p[3] * 8))
+  if t.missed
+    if _zero(t): ret
+  end
+  put_slot(t.r, p[1], v)
+  t.pc = p + 4
+end
+fn _op_int2(t JThread)
+  p = t.pc
+  t.missed = false
+  v = _whole(t, p[0] - 0xB0, load(t.r + (p[1] & 15) * 8), load(t.r + (p[1] >> 4) * 8))
+  if t.missed
+    if _zero(t): ret
+  end
+  put_slot(t.r, p[1] & 15, v)
+  t.pc = p + 2
+end
+fn _op_lit16(t JThread)
+  p = t.pc
+  t.missed = false
+  op = p[0] - 0xD0
+  x = load(t.r + (p[1] >> 4) * 8)
+  y = _s16(p + 2)
+  v = _whole(t, op, y, x) if op == 1 else _whole(t, op, x, y)
+  if t.missed
+    if _zero(t): ret
+  end
+  put_slot(t.r, p[1] & 15, v)
+  t.pc = p + 4
+end
+fn _op_lit8(t JThread)
+  p = t.pc
+  t.missed = false
+  op = p[0] - 0xD8
+  x = load(t.r + p[2] * 8)
+  y = p[3] << 24 >> 24
+  v = _whole(t, op, y, x) if op == 1 else _whole(t, op, x, y)
+  if t.missed
+    if _zero(t): ret
+  end
+  put_slot(t.r, p[1], v)
+  t.pc = p + 4
+end
+
+fn _long(t JThread, op, x i64, y i64) i64
+  switch op
+    case 0: ret x + y
+    case 1: ret x - y
+    case 2: ret x * y
+    case 3
+      if y == 0
+        t.missed = true
+        ret 0
+      end
+      ret -x if y == -1 else x / y
+    case 4
+      if y == 0
+        t.missed = true
+        ret 0
+      end
+      ret 0 if y == -1 else x % y
+    case 5: ret x & y
+    case 6: ret x | y
+    case 7: ret x ^ y
+    case 8: ret x << int(y & 63)
+    case 9: ret x >> int(y & 63)
+  end
+  n = int(y & 63)
+  ret x if n == 0 else x >> n & 0x7FFFFFFFFFFFFFFF >> n - 1
+end
+fn _op_long(t JThread)
+  p = t.pc
+  t.missed = false
+  v = _long(t, p[0] - 0x9B, slot(t.r, p[2]), slot(t.r, p[3]))
+  if t.missed
+    if _zero(t): ret
+  end
+  put_slot(t.r, p[1], v)
+  t.pc = p + 4
+end
+fn _op_long2(t JThread)
+  p = t.pc
+  t.missed = false
+  v = _long(t, p[0] - 0xBB, slot(t.r, p[1] & 15), slot(t.r, p[1] >> 4))
+  if t.missed
+    if _zero(t): ret
+  end
+  put_slot(t.r, p[1] & 15, v)
+  t.pc = p + 2
+end
+
+fn _real(op, x f64, y f64) f64
+  switch op
+    case 0: ret x + y
+    case 1: ret x - y
+    case 2: ret x * y
+    case 3: ret x / y
+  end
+  if y == 0.0 or x != x or y != y or x - x != 0.0: ret 0.0 / 0.0 * 1.0 if y != y or x != x or y == 0.0 or x - x != 0.0 else x
+  if y - y != 0.0: ret x
+  ret x - float(to_long(x / y)) * y if abs(x / y) < 9000000000000000000.0 else 0.0
+end
+fn _op_real(t JThread)
+  p = t.pc
+  op = p[0] - 0xA6
+  if op < 5: put_slot(t.r, p[1], float_bits(_real(op, float_at(t.r, p[2]), float_at(t.r, p[3]))))
+  else: put_slot(t.r, p[1], double_bits(_real(op - 5, double_at(t.r, p[2]), double_at(t.r, p[3]))))
+  t.pc = p + 4
+end
+fn _op_real2(t JThread)
+  p = t.pc
+  op = p[0] - 0xC6
+  a = p[1] & 15
+  b = p[1] >> 4
+  if op < 5: put_slot(t.r, a, float_bits(_real(op, float_at(t.r, a), float_at(t.r, b))))
+  else: put_slot(t.r, a, double_bits(_real(op - 5, double_at(t.r, a), double_at(t.r, b))))
+  t.pc = p + 2
+end
+
+fn _op_unknown(t JThread): _fail(t, "VerifyError", f"instruction {t.pc[0]:x} is not known here")
+
+fn _fill_ops()
+  _ops = new (fn(JThread))[256]
+  for i in 256: _ops[i] = _op_unknown
+  _ops[0] = _op_nop
+  for i in [1, 4, 7]
+    _ops[i] = _op_move
+    _ops[i + 1] = _op_move16
+    _ops[i + 2] = _op_move32
+  end
+  for i in 0x0A..0x0D: _ops[i] = _op_result
+  _ops[0x0D] = _op_exception
+  for i in 0x0E..0x12: _ops[i] = _op_return
+  _ops[0x12] = _op_const4
+  _ops[0x13] = _op_const16
+  _ops[0x14] = _op_const
+  _ops[0x15] = _op_const_high
+  _ops[0x16] = _op_const16
+  _ops[0x17] = _op_const
+  _ops[0x18] = _op_const_wide
+  _ops[0x19] = _op_const_high
+  _ops[0x1A] = _op_string
+  _ops[0x1B] = _op_string
+  _ops[0x1C] = _op_class
+  _ops[0x1D] = _op_monitor
+  _ops[0x1E] = _op_monitor
+  _ops[0x1F] = _op_cast
+  _ops[0x20] = _op_instance
+  _ops[0x21] = _op_length
+  _ops[0x22] = _op_new
+  _ops[0x23] = _op_new_array
+  _ops[0x24] = _op_filled
+  _ops[0x25] = _op_filled
+  _ops[0x26] = _op_fill_data
+  _ops[0x27] = _op_throw
+  _ops[0x28] = _op_goto
+  _ops[0x29] = _op_goto16
+  _ops[0x2A] = _op_goto32
+  _ops[0x2B] = _op_switch
+  _ops[0x2C] = _op_switch
+  for i in 0x2D..0x32: _ops[i] = _op_cmp
+  for i in 0x32..0x38: _ops[i] = _op_if
+  for i in 0x38..0x3E: _ops[i] = _op_ifz
+  for i in 0x44..0x4B: _ops[i] = _op_aget
+  for i in 0x4B..0x52: _ops[i] = _op_aput
+  for i in 0x52..0x59: _ops[i] = _op_iget
+  for i in 0x59..0x60: _ops[i] = _op_iput
+  for i in 0x60..0x67: _ops[i] = _op_sget
+  for i in 0x67..0x6E: _ops[i] = _op_sput
+  for i in 0x6E..0x73: _ops[i] = _op_invoke
+  for i in 0x74..0x79: _ops[i] = _op_invoke
+  for i in 0x7B..0x90: _ops[i] = _op_unary
+  for i in 0x90..0x9B: _ops[i] = _op_int
+  for i in 0x9B..0xA6: _ops[i] = _op_long
+  for i in 0xA6..0xB0: _ops[i] = _op_real
+  for i in 0xB0..0xBB: _ops[i] = _op_int2
+  for i in 0xBB..0xC6: _ops[i] = _op_long2
+  for i in 0xC6..0xD0: _ops[i] = _op_real2
+  for i in 0xD0..0xD8: _ops[i] = _op_lit16
+  for i in 0xD8..0xE3: _ops[i] = _op_lit8
+  _ops[0x90] = _op_add
+  _ops[0xB0] = _op_add2
+  _ops[0xD8] = _op_add8
+end
+
+# --- what the system offers ---
+fn java_class(name str, parent str, faces str, fields str, run fn(JThread, ptr) i64)          # names with spaces between them
+  if natives == null: natives = new Map<str, JNative>
+  natives.set(name, JNative(parent, words(faces), words(fields), run))
+end

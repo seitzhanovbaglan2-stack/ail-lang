@@ -779,6 +779,66 @@ class Friendly:
         body.append(Node('ret', at, value=var('%t')))
         return self.call_made([('%x', type_)], 'str', body, [x], at, 'json', ('json', type_, tight))
 
+    def from_json(self, e, type_):
+        """from_json<Item>(text): the value that the text describes, or what is empty where a field is missing or of another kind."""
+        return self.expr(Node('call', e, name='%from', args=[Node('call', e, name=self.of_std('json_parse'), args=e.args)], of=type_))
+
+    def of_json(self, e, type_):
+        """The value of this type that a Json holds."""
+        kinds = {'i32': 'json_int', 'i64': 'json_long', 'f64': 'json_float', 'bool': 'json_bool', 'str': 'json_string'}
+        if type_ in kinds:
+            return self.expr(Node('call', e, name=self.of_std(kinds[type_]), args=e.args))
+        var = lambda name: Node('var', e, name=name)
+        of = lambda value, t: Node('call', e, name='%from', args=[value], of=t)
+        field = lambda name: Node('field', e, base=var('%j'), name=name)
+        empty = Node('if', e, cond=Node('bin', e, op='==', left=var('%j'), right=var('null'), augmented=False), then=[Node('ret', e, value=var('null'))], other=[])
+        fields = self.fields(type_)
+        if type_[-2:] == '[]':
+            body = [Node('let', e, name='%t', type=type_, value=Node('array', e, items=[])),
+                    Node('for', e, name='%i', second='%v', more=[], start=field('items'), stop=None, body=[
+                        Node('expr', e, expr=Node('call', e, name='push', args=[var('%t'), of(var('%v'), type_[:-2])]))]),
+                    Node('ret', e, value=var('%t'))]
+        elif type_[:8] == 'Map<str,':
+            body = [Node('let', e, name='%t', type=type_, value=Node('map', e, items=[], keys=[], values=[])),
+                    Node('for', e, name='%i', second='%v', more=[], start=field('items'), stop=None, body=[
+                        Node('expr', e, expr=Node('call', e, name='map_set', args=[
+                            var('%t'), Node('index', e, base=field('keys'), index=var('%i')), of(var('%v'), type_[8:-1])]))]),
+                    Node('ret', e, value=var('%t'))]
+        elif fields and not ASIDE.match(type_) and type_[:4] != 'Map<':
+            body = [Node('ret', e, value=Node('call', e, name=type_, args=[
+                of(Node('call', e, name=self.of_std('json_get'), args=[var('%j'), Node('str', e, value=n)]), f[1]) for n, f in fields.items()]))]
+        else:
+            self.fail('E011', f"Cannot make {self.type_name(type_)} from JSON", e)
+        j = self.expr(e.args[0])
+        return self.call_made([('%j', j.type)], type_, [empty, *body], [j], e, 'from_json', ('from_json', type_))
+
+    def expr_draw(self, e, want=None):
+        """A value for a test that runs with many; shown when it failed. 0 or nothing is what a smaller example tends to."""
+        value = self.drawn(e, e.of, ())
+        if not e.__dict__.get('name'):
+            return value
+        show = Node('if', e, cond=Node('call', e, name='test_showing', args=[]), then=[Node('expr', e, expr=Node('call', e, name='test_show', args=[
+            Node('str', e, value=e.name), Node('call', e, name='%json', args=[Node('var', e, name='%x')], tight=False)]))], other=[])
+        return self.call_made([('%x', e.of)], e.of, [show, Node('ret', e, value=Node('var', e, name='%x'))], [value], e, 'show', ('show', e.of, e.name))
+
+    def drawn(self, e, type_, around):
+        if type_ in ('i32', 'i64', 'f64', 'bool', 'str'):
+            return self.expr(Node('call', e, name='test_' + type_, args=[]))
+        var = lambda name: Node('var', e, name=name)
+        fields = self.fields(type_)
+        if type_[-2:] == '[]':
+            more = Node('call', e, name='test_more', args=[Node('call', e, name='len', args=[var('%t')])])
+            body = [Node('let', e, name='%t', type=type_, value=Node('array', e, items=[])), Node('while', e, cond=more, body=[
+                Node('expr', e, expr=Node('call', e, name='push', args=[var('%t'), Node('draw', e, of=type_[:-2])]))]), Node('ret', e, value=var('%t'))]
+        elif fields and type_[:4] != 'Map<':
+            if type_ in self.__dict__.setdefault('drawing', []):
+                return self.expr(var('null'))
+            body = [Node('ret', e, value=Node('call', e, name=type_, args=[
+                var('null') if f[1] == type_ else Node('draw', e, of=f[1]) for f in fields.values()]))]
+        else:
+            self.fail('E011', f"Cannot make values of {self.type_name(type_)} for a test", e, "take numbers, texts, arrays or structs of them and build it from these")
+        return self.call_made([], type_, body, [], e, 'draw', ('draw', type_))
+
     # --- methods of other languages ---
     def of_struct(self, e, struct, name, args):
         """Point.new(1, 2), Point::origin(): a function of the struct itself."""

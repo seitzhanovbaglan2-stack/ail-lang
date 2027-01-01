@@ -1,0 +1,906 @@
+# Drawing with any scale and turn, for the programs of Android and iOS: shapes, lines, texts and pictures through a matrix, clips of any
+# shape, half clear layers, colors that change from place to place.
+#   b = new_board(picture)   b.move_by(10.0, 20.0)   b.fill_path(oval_path(0.0, 0.0, 50.0, 30.0), solid_brush(0xFF3366CC))
+# Places are x, y one after another; GAP, GAP begins a new piece. Colors are 0xAARRGGBB.
+use "std/math" "cpu" "gfx"
+
+const GAP = 1.0e30
+
+struct Board
+  s Picture
+  m f64[]                                        # x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5
+  solid i32                                      # 0..255, for everything that is drawn
+  kept BoardState[]
+  layer Layer                                    # what is drawn now goes there first
+end
+struct BoardState
+  m f64[]
+  clip i32[]
+  solid i32
+  layer Layer
+end
+struct Layer
+  below Picture
+  mask Picture                                   # null: everything
+  solid i32
+  before Layer
+end
+
+struct Brush
+  kind i32                                       # 0 one color, 1 along a line, 2 round, 3 around, 4 a picture
+  color i32
+  colors i32[]
+  steps f64[]
+  x1 f64
+  y1 f64
+  x2 f64                                         # for 2: the radius
+  y2 f64
+  tile i32                                       # beyond the ends: 0 the last color, 1 again, 2 there and back
+  image Picture
+  m f64[]                                        # of its own; null: none
+end
+
+fn new_board(s Picture) Board = Board(s, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 255, new BoardState[0], null)
+fn solid_brush(color) Brush = Brush(0, color, null, null, 0.0, 0.0, 0.0, 0.0, 0, null, null)
+
+# --- the matrix ---
+fn both(a f64[], b f64[]) f64[]                  # first a, then b
+  ret [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3],
+       a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]]
+end
+fn back_from(m f64[]) f64[]                      # the other way round
+  d = m[0] * m[3] - m[1] * m[2]
+  if abs(d) < 0.000000001: ret [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+  ret [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d]
+end
+fn turned(degrees_ f64) f64[]
+  a = degrees_ / 180.0 * 3.141592653589793
+  ret [cos(a), sin(a), -sin(a), cos(a), 0.0, 0.0]
+end
+fn use_matrix(b Board, m f64[]): b.m = both(m, b.m)
+fn move_by(b Board, x f64, y f64): b.use_matrix([1.0, 0.0, 0.0, 1.0, x, y])
+fn stretch(b Board, x f64, y f64): b.use_matrix([x, 0.0, 0.0, y, 0.0, 0.0])
+fn turn_by(b Board, degrees_ f64): b.use_matrix(turned(degrees_))
+fn straight(m f64[]) bool = abs(m[1]) < 0.00001 and abs(m[2]) < 0.00001
+fn size_of(m f64[]) f64 = sqrt(abs(m[0] * m[3] - m[1] * m[2]))
+
+fn placed(m f64[], at f64[]) f64[]
+  out = new f64[len(at)]
+  for i in range(0, len(at), 2)
+    if at[i] == GAP
+      out[i] = GAP
+      out[i + 1] = GAP
+      continue
+    end
+    out[i] = at[i] * m[0] + at[i + 1] * m[2] + m[4]
+    out[i + 1] = at[i] * m[1] + at[i + 1] * m[3] + m[5]
+  end
+  ret out
+end
+fn bounds_of(at f64[]) f64[]                     # left, top, right, bottom
+  x1 = GAP
+  y1 = GAP
+  x2 = -GAP
+  y2 = -GAP
+  for i in range(0, len(at), 2)
+    if at[i] == GAP: continue
+    x1 = min(x1, at[i])
+    x2 = max(x2, at[i])
+    y1 = min(y1, at[i + 1])
+    y2 = max(y2, at[i + 1])
+  end
+  if x2 < x1: ret [0.0, 0.0, 0.0, 0.0]
+  ret [x1, y1, x2, y2]
+end
+
+# --- shapes ---
+fn box_path(x f64, y f64, w f64, h f64) f64[] = [x, y, x + w, y, x + w, y + h, x, y + h]
+fn arc_path(x f64, y f64, w f64, h f64, from f64, turn f64) f64[]      # in a box; degrees, clockwise from the right
+  rx = w / 2.0
+  ry = h / 2.0
+  n = max(min(int(sqrt(abs(rx) + abs(ry)) * abs(turn) * 0.03), 180), int(abs(turn) / 20.0) + 2)
+  out = new f64[0]
+  for i in n + 1
+    a = (from + turn * float(i) / float(n)) / 180.0 * 3.141592653589793
+    push(out, x + rx + cos(a) * rx)
+    push(out, y + ry + sin(a) * ry)
+  end
+  ret out
+end
+fn oval_path(x f64, y f64, w f64, h f64) f64[]
+  at = arc_path(x, y, w, h, 0.0, 360.0)
+  ret at[:len(at) - 2]
+end
+fn round_path(x f64, y f64, w f64, h f64, rx_ f64, ry_ f64) f64[]
+  rx = min(rx_, w / 2.0)
+  ry = min(ry_, h / 2.0)
+  if rx <= 0.0 or ry <= 0.0: ret box_path(x, y, w, h)
+  ret arc_path(x + w - rx * 2.0, y, rx * 2.0, ry * 2.0, -90.0, 90.0) + arc_path(x + w - rx * 2.0, y + h - ry * 2.0, rx * 2.0, ry * 2.0, 0.0, 90.0) + arc_path(x, y + h - ry * 2.0, rx * 2.0, ry * 2.0, 90.0, 90.0) + arc_path(x, y, rx * 2.0, ry * 2.0, 180.0, 90.0)
+end
+fn corners_path(x f64, y f64, w f64, h f64, r f64[]) f64[]             # every corner its own: 8 numbers from the left top, clockwise
+  ret arc_path(x, y, r[0] * 2.0, r[1] * 2.0, 180.0, 90.0) + arc_path(x + w - r[2] * 2.0, y, r[2] * 2.0, r[3] * 2.0, -90.0, 90.0) + arc_path(x + w - r[4] * 2.0, y + h - r[5] * 2.0, r[4] * 2.0, r[5] * 2.0, 0.0, 90.0) + arc_path(x, y + h - r[7] * 2.0, r[6] * 2.0, r[7] * 2.0, 90.0, 90.0)
+end
+fn curve_to(at f64[], x2 f64, y2 f64, x3 f64, y3 f64, x4 f64, y4 f64)  # from the last place on
+  n0 = len(at)
+  x1 = at[n0 - 2]
+  y1 = at[n0 - 1]
+  n = max(min(int(sqrt(abs(x2 - x1) + abs(y2 - y1) + abs(x3 - x2) + abs(y3 - y2) + abs(x4 - x3) + abs(y4 - y3)) * 1.6), 60), 8)
+  for i in n
+    t = float(i + 1) / float(n)
+    u = 1.0 - t
+    push(at, u * u * u * x1 + 3.0 * u * u * t * x2 + 3.0 * u * t * t * x3 + t * t * t * x4)
+    push(at, u * u * u * y1 + 3.0 * u * u * t * y2 + 3.0 * u * t * t * y3 + t * t * t * y4)
+  end
+end
+fn bow_to(at f64[], x2 f64, y2 f64, x3 f64, y3 f64)
+  n = len(at)
+  x1 = at[n - 2]
+  y1 = at[n - 1]
+  curve_to(at, x1 + (x2 - x1) * 2.0 / 3.0, y1 + (y2 - y1) * 2.0 / 3.0, x3 + (x2 - x3) * 2.0 / 3.0, y3 + (y2 - y3) * 2.0 / 3.0, x3, y3)
+end
+
+# The letters of SVG and of Android's vectors: "M3,5h12l-4,2z"
+fn read_path(d str) f64[]
+  out = new f64[0]
+  i = 0
+  how = 0
+  x = 0.0
+  y = 0.0
+  sx = 0.0
+  sy = 0.0
+  cx = 0.0                                       # the last helper place of a curve
+  cy = 0.0
+  was = 0
+  while true
+    while i < len(d) and (d[i] == ' ' or d[i] == ',' or d[i] == 10 or d[i] == 13 or d[i] == 9): i += 1
+    if i >= len(d): break
+    c = int(d[i])
+    if c | 32 >= 'a' and c | 32 <= 'z'
+      how = c
+      i += 1
+      if how | 32 == 'z'
+        x = sx
+        y = sy
+        push(out, x)
+        push(out, y)
+        was = 'z'
+        continue
+      end
+    elif how == 0: break
+    n = 1
+    switch how | 32
+      case 'm', 'l', 't': n = 2
+      case 'q', 's': n = 4
+      case 'c': n = 6
+      case 'a': n = 7
+    end
+    v = new f64[n]
+    for k in n
+      while i < len(d) and (d[i] == ' ' or d[i] == ',' or d[i] == 10 or d[i] == 13 or d[i] == 9): i += 1
+      if how | 32 == 'a' and (k == 3 or k == 4)  # flags may stand without spaces
+        v[k] = float(int(d[min(i, len(d) - 1)]) - '0')
+        i += 1
+        continue
+      end
+      from = i
+      if i < len(d) and (d[i] == '-' or d[i] == '+'): i += 1
+      dot_ = false
+      while i < len(d)
+        if d[i] == '.' and not dot_: dot_ = true
+        elif d[i] | 32 == 'e'
+          if i + 1 < len(d) and (d[i + 1] == '-' or d[i + 1] == '+'): i += 1
+        elif d[i] < '0' or d[i] > '9': break
+        i += 1
+      end
+      if i == from: ret out
+      v[k] = plain_number(d[from:i])
+    end
+    dx = x if how >= 'a' else 0.0
+    dy = y if how >= 'a' else 0.0
+    if was == 'z' and how | 32 != 'm'            # goes on from where the piece began
+      push(out, GAP)
+      push(out, GAP)
+      push(out, x)
+      push(out, y)
+    end
+    mx = 2.0 * x - cx if was == 'c' or was == 's' or was == 'q' or was == 't' else x
+    my = 2.0 * y - cy if was == 'c' or was == 's' or was == 'q' or was == 't' else y
+    was = how | 32
+    switch how | 32
+      case 'm'
+        if len(out) > 0
+          push(out, GAP)
+          push(out, GAP)
+        end
+        x = dx + v[0]
+        y = dy + v[1]
+        sx = x
+        sy = y
+        push(out, x)
+        push(out, y)
+        how = 'l' if how == 'm' else 'L'
+        continue
+      case 'l'
+        x = dx + v[0]
+        y = dy + v[1]
+      case 'h': x = dx + v[0]
+      case 'v': y = dy + v[0]
+      case 'c', 's'
+        k = 2 if was == 'c' else 0
+        ax = dx + v[0] if was == 'c' else mx
+        ay = dy + v[1] if was == 'c' else my
+        cx = dx + v[k]
+        cy = dy + v[k + 1]
+        x = dx + v[k + 2]
+        y = dy + v[k + 3]
+        curve_to(out, ax, ay, cx, cy, x, y)
+        continue
+      case 'q', 't'
+        cx = dx + v[0] if was == 'q' else mx
+        cy = dy + v[1] if was == 'q' else my
+        x = dx + v[n - 2]
+        y = dy + v[n - 1]
+        bow_to(out, cx, cy, x, y)
+        continue
+      case 'a'
+        _arc_to(out, x, y, v, dx + v[5], dy + v[6])
+        x = dx + v[5]
+        y = dy + v[6]
+        continue
+    end
+    push(out, x)
+    push(out, y)
+  end
+  ret out
+end
+fn plain_number(s_ str) f64
+  s = s_
+  if s == "": ret 0.0
+  minus = s[0] == '-'
+  if s[0] == '-' or s[0] == '+': s = s[1:]
+  if s == "": ret 0.0
+  if s[0] == '.': s = "0" + s
+  if s[len(s) - 1] == '.': s = s + "0"
+  ret -float(s) if minus else float(s)
+end
+fn _arc_to(out f64[], x1 f64, y1 f64, v f64[], x2 f64, y2 f64)
+  rx = abs(v[0])
+  ry = abs(v[1])
+  if rx == 0.0 or ry == 0.0 or x1 == x2 and y1 == y2
+    push(out, x2)
+    push(out, y2)
+    ret
+  end
+  a = v[2] / 180.0 * 3.141592653589793
+  px = cos(a) * (x1 - x2) / 2.0 + sin(a) * (y1 - y2) / 2.0
+  py = -sin(a) * (x1 - x2) / 2.0 + cos(a) * (y1 - y2) / 2.0
+  k = px * px / (rx * rx) + py * py / (ry * ry)
+  if k > 1.0
+    rx = rx * sqrt(k)
+    ry = ry * sqrt(k)
+  end
+  q = (rx * rx * ry * ry - rx * rx * py * py - ry * ry * px * px) / (rx * rx * py * py + ry * ry * px * px)
+  w = sqrt(max(q, 0.0)) * (-1.0 if (v[3] != 0.0) == (v[4] != 0.0) else 1.0)
+  qx = w * rx * py / ry
+  qy = -w * ry * px / rx
+  cx = cos(a) * qx - sin(a) * qy + (x1 + x2) / 2.0
+  cy = sin(a) * qx + cos(a) * qy + (y1 + y2) / 2.0
+  from = atan2((py - qy) / ry, (px - qx) / rx)
+  to = atan2((-py - qy) / ry, (-px - qx) / rx)
+  d = to - from
+  if v[4] != 0.0 and d < 0.0: d += 6.283185307179586
+  if v[4] == 0.0 and d > 0.0: d -= 6.283185307179586
+  n = max(int(abs(d) * 8.0), 4)
+  for i in n
+    t = from + d * float(i + 1) / float(n)
+    push(out, cx + cos(a) * cos(t) * rx - sin(a) * sin(t) * ry)
+    push(out, cy + sin(a) * cos(t) * rx + cos(a) * sin(t) * ry)
+  end
+end
+
+# --- colors ---
+fn brush_at(b Brush, x_ f64, y_ f64) i32
+  x = x_
+  y = y_
+  if b.m != null
+    q = back_from(b.m)
+    x = x_ * q[0] + y_ * q[2] + q[4]
+    y = x_ * q[1] + y_ * q[3] + q[5]
+  end
+  t = 0.0
+  switch b.kind
+    case 0: ret b.color
+    case 1
+      dx = b.x2 - b.x1
+      dy = b.y2 - b.y1
+      long_ = dx * dx + dy * dy
+      if long_ > 0.0: t = ((x - b.x1) * dx + (y - b.y1) * dy) / long_
+    case 2
+      if b.x2 > 0.0: t = sqrt((x - b.x1) * (x - b.x1) + (y - b.y1) * (y - b.y1)) / b.x2
+    case 3
+      t = atan2(y - b.y1, x - b.x1) / 6.283185307179586
+      if t < 0.0: t += 1.0
+    case 4
+      u = _tiled(int(floor(x)), b.image.width, b.tile)
+      v = _tiled(int(floor(y)), b.image.height, b.tile)
+      ret b.image.points[v * b.image.width + u] | (0 if b.image.clear else -0x1000000)
+  end
+  if b.tile == 1: t = t - floor(t)
+  elif b.tile == 2
+    t = abs(t)
+    t = t - floor(t / 2.0) * 2.0
+    if t > 1.0: t = 2.0 - t
+  end
+  n = len(b.colors)
+  if t <= b.steps[0]: ret b.colors[0]
+  for i in n - 1
+    if t <= b.steps[i + 1]
+      w = b.steps[i + 1] - b.steps[i]
+      ret mix_all(b.colors[i], b.colors[i + 1], 255 if w <= 0.0 else int((t - b.steps[i]) / w * 255.0))
+    end
+  end
+  ret b.colors[n - 1]
+end
+fn _tiled(v, n, tile) i32
+  if tile == 0: ret min(max(v, 0), n - 1)
+  k = (v % n + n) % n
+  if tile == 2 and ((v if v >= 0 else v - n + 1) / n) & 1 != 0: ret n - 1 - k
+  ret k
+end
+fn mix_all(a, b, k) i32                          # with how solid they are
+  s = (a >> 24 & 255) + ((b >> 24 & 255) - (a >> 24 & 255)) * k / 255
+  ret s << 24 | mix(a & 0xFFFFFF, b & 0xFFFFFF, k) & 0xFFFFFF
+end
+fn even_steps(n) f64[] = [float(i) / float(max(n - 1, 1)) for i in 0..n]
+fn faded(color, solid) i32 = (color >> 24 & 255) * solid / 255 << 24 | color & 0xFFFFFF
+
+# --- painting ---
+fn _to_sixteen(at f64[]) i32[]                   # pieces as one shape: every piece goes back to its beginning, and from there to the first one
+  out = new i32[0]
+  n = len(at)
+  first = 0
+  i = 0
+  while i <= n
+    ends_ = i == n
+    if not ends_: ends_ = at[i] == GAP
+    if ends_
+      if i > first
+        push(out, _six(at[first]))
+        push(out, _six(at[first + 1]))
+        if first > 0
+          push(out, out[0])
+          push(out, out[1])
+        end
+      end
+      first = i + 2
+    else
+      push(out, _six(at[i]))
+      push(out, _six(at[i + 1]))
+    end
+    i += 2
+  end
+  ret out
+end
+fn _six(v f64) i32 = int(floor(min(max(v, -20000.0), 20000.0) * 16.0 + 0.5))
+
+fn fill_path(b Board, at_ f64[], brush Brush)
+  if len(at_) < 6: ret
+  _fill_placed(b, placed(b.m, at_), brush, b.m)
+end
+
+fn _fill_placed(b Board, at f64[], brush Brush, m f64[])
+  s = b.s
+  box = bounds_of(at)
+  if box[2] < float(s.left) or box[3] < float(s.top) or box[0] > float(s.right) or box[1] > float(s.bottom): ret
+  if brush.kind == 0
+    a = (brush.color >> 24 & 255) * b.solid / 255
+    if a == 0: ret
+    if len(at) == 8                              # a box with whole places is quicker
+      if at[1] == at[3] and at[2] == at[4] and at[5] == at[7] and at[6] == at[0]
+        x1 = floor(at[0] + 0.5)
+        y1 = floor(at[1] + 0.5)
+        x2 = floor(at[2] + 0.5)
+        y2 = floor(at[5] + 0.5)
+        if abs(x1 - at[0]) + abs(y1 - at[1]) + abs(x2 - at[2]) + abs(y2 - at[5]) < 0.02 and x2 >= x1 and y2 >= y1
+          x = max(int(max(x1, -9000.0)), s.left)
+          y = max(int(max(y1, -9000.0)), s.top)
+          w = min(int(min(x2, 9000.0)), s.right) - x
+          h = min(int(min(y2, 9000.0)), s.bottom) - y
+          if w <= 0 or h <= 0: ret
+          if a == 255 and not s.clear: s.fill(x, y, w, h, brush.color & 0xFFFFFF)
+          else: s.tint(x, y, w, h, brush.color & 0xFFFFFF, a)
+          ret
+        end
+      end
+    end
+    s.shape(_to_sixteen(at), brush.color & 0xFFFFFF, a)
+    ret
+  end
+  x0 = max(int(floor(max(box[0], 0.0))), s.left)
+  y0 = max(int(floor(max(box[1], 0.0))), s.top)
+  w = min(int(ceil(min(box[2], 9000.0))), s.right) - x0
+  h = min(int(ceil(min(box[3], 9000.0))), s.bottom) - y0
+  if w <= 0 or h <= 0: ret
+  t = new_picture(w, h, true)
+  t.shape(_to_sixteen([v - (float(x0) if i & 1 == 0 else float(y0)) if v != GAP else v for i, v in at]), 0xFFFFFF)
+  q = back_from(m)
+  for y in h
+    for x in w
+      a = t.points[y * w + x] >> 24 & 255
+      if a == 0: continue
+      px = float(x + x0) + 0.5
+      py = float(y + y0) + 0.5
+      c = brush_at(brush, px * q[0] + py * q[2] + q[4], px * q[1] + py * q[3] + q[5])
+      t.points[y * w + x] = (c >> 24 & 255) * a / 255 << 24 | c & 0xFFFFFF
+    end
+  end
+  s.put(t, x0, y0, b.solid)
+end
+
+fn _pieces(at f64[]) f64[][]
+  out = new (f64[])[0]
+  one = new f64[0]
+  for i in range(0, len(at), 2)
+    if at[i] == GAP
+      if len(one) > 0: push(out, one)
+      one = new f64[0]
+      continue
+    end
+    n = len(one)
+    if n >= 2
+      if abs(one[n - 2] - at[i]) < 0.001 and abs(one[n - 1] - at[i + 1]) < 0.001: continue
+    end
+    push(one, at[i])
+    push(one, at[i + 1])
+  end
+  if len(one) > 0: push(out, one)
+  ret out
+end
+
+# cap: 0 straight, 1 round, 2 half the width further. A piece that ends where it began is closed.
+fn stroke_path(b Board, at f64[], wide f64, brush Brush, closed = false, cap = 0, dash f64[] = null)
+  w = max(wide * size_of(b.m), 1.0)
+  if len(at) == 4 and w == 1.0 and brush.kind == 0 and (at[0] == at[2] or at[1] == at[3]) and straight(b.m)       # thin and straight: one line of points
+    q = placed(b.m, at)
+    x = floor(min(q[0], q[2]))
+    y = floor(min(q[1], q[3]))
+    _fill_placed(b, box_path(x, y, max(floor(abs(q[2] - q[0]) + 0.5), 1.0), max(floor(abs(q[3] - q[1]) + 0.5), 1.0)), brush, b.m)
+    ret
+  end
+  for one in _pieces(placed(b.m, at))
+    if dash != null and len(dash) > 1
+      for part in _pieces(_dashed(one, closed, [v * size_of(b.m) for v in dash])): _outline(b, part, w, brush, false, cap)
+    else: _outline(b, one, w, brush, closed, cap)
+  end
+end
+
+fn _dashed(at_ f64[], closed bool, dash f64[]) f64[]
+  at = at_ + [at_[0], at_[1]] if closed else at_
+  out = new f64[0]
+  k = 0
+  left_ = dash[0]
+  sum = 0.0
+  for v in dash: sum += v
+  if sum < 0.5: ret at_
+  push(out, at[0])
+  push(out, at[1])
+  for i in range(0, len(at) - 2, 2)
+    x = at[i]
+    y = at[i + 1]
+    dx = at[i + 2] - x
+    dy = at[i + 3] - y
+    long_ = sqrt(dx * dx + dy * dy)
+    if long_ == 0.0: continue
+    done = 0.0
+    while long_ - done > left_
+      done += left_
+      if k & 1 == 0
+        push(out, x + dx * done / long_)
+        push(out, y + dy * done / long_)
+        push(out, GAP)
+        push(out, GAP)
+      else
+        push(out, x + dx * done / long_)
+        push(out, y + dy * done / long_)
+      end
+      k = (k + 1) % (len(dash) if len(dash) & 1 == 0 else len(dash) * 2)
+      left_ = dash[k % len(dash)]
+    end
+    left_ -= long_ - done
+    if k & 1 == 0
+      push(out, at[i + 2])
+      push(out, at[i + 3])
+    end
+  end
+  ret out
+end
+
+fn _outline(b Board, at_ f64[], w f64, brush Brush, closed_ bool, cap)
+  at = at_
+  closed = closed_
+  n = len(at) / 2
+  if n > 2 and abs(at[0] - at[n * 2 - 2]) < 0.01 and abs(at[1] - at[n * 2 - 1]) < 0.01
+    closed = true
+    at = at[:n * 2 - 2]
+    n -= 1
+  end
+  half = w / 2.0
+  if n == 1
+    if cap == 1: _fill_placed(b, oval_path(at[0] - half, at[1] - half, w, w), brush, b.m)
+    elif cap == 2: _fill_placed(b, box_path(at[0] - half, at[1] - half, w, w), brush, b.m)
+    ret
+  end
+  if n == 2: closed = false
+  sharp = false                                  # sharp corners are painted as separate lines with round ends
+  for i in (n if closed else n - 2)
+    j = i if closed else i + 1
+    p = (j + n - 1) % n
+    q = (j + 1) % n
+    ax = at[j * 2] - at[p * 2]
+    ay = at[j * 2 + 1] - at[p * 2 + 1]
+    bx = at[q * 2] - at[j * 2]
+    by = at[q * 2 + 1] - at[j * 2 + 1]
+    c = (ax * bx + ay * by) / sqrt((ax * ax + ay * ay) * (bx * bx + by * by) + 0.000001)
+    if c < -0.1 or c < 0.8 and min(ax * ax + ay * ay, bx * bx + by * by) < w * w: sharp = true
+  end
+  if sharp and w > 1.5
+    a = (brush.color >> 24 & 255) * b.solid / 255
+    if brush.kind == 0 and a < 255               # half clear: first all of it, then onto the picture at once
+      box = bounds_of(at)
+      x0 = max(int(floor(max(box[0] - w, 0.0))), b.s.left)
+      y0 = max(int(floor(max(box[1] - w, 0.0))), b.s.top)
+      wide_ = min(int(ceil(box[2] + w)), b.s.right) - x0
+      high = min(int(ceil(box[3] + w)), b.s.bottom) - y0
+      if wide_ <= 0 or high <= 0: ret
+      t = new_board(new_picture(wide_, high, true))
+      moved = [v - (float(x0) if i & 1 == 0 else float(y0)) for i, v in at]
+      _outline(t, moved, w, solid_brush(brush.color | -0x1000000), closed, cap)
+      b.s.put(t.s, x0, y0, a)
+      ret
+    end
+    for i in (n if closed else n - 1)
+      j = (i + 1) % n
+      _outline(b, [at[i * 2], at[i * 2 + 1], at[j * 2], at[j * 2 + 1]], w, brush, false, 1 if closed else cap)
+      if (i + 1 < n - 1 or closed) and w > 2.0: _fill_placed(b, oval_path(at[j * 2] - half, at[j * 2 + 1] - half, w, w), brush, b.m)
+    end
+    ret
+  end
+  left_ = new f64[0]
+  right_ = new f64[0]
+  for i in n
+    p = i - 1 if i > 0 else n - 1 if closed else -1
+    q = i + 1 if i + 1 < n else 0 if closed else -1
+    nx = 0.0
+    ny = 0.0
+    ax = 0.0
+    ay = 0.0
+    if p >= 0
+      dx = at[i * 2] - at[p * 2]
+      dy = at[i * 2 + 1] - at[p * 2 + 1]
+      l = sqrt(dx * dx + dy * dy) + 0.0000001
+      nx = -dy / l
+      ny = dx / l
+      ax = nx
+      ay = ny
+    end
+    if q >= 0
+      dx = at[q * 2] - at[i * 2]
+      dy = at[q * 2 + 1] - at[i * 2 + 1]
+      l = sqrt(dx * dx + dy * dy) + 0.0000001
+      nx += -dy / l
+      ny += dx / l
+      if p < 0
+        ax = -dy / l
+        ay = dx / l
+      end
+    end
+    l = sqrt(nx * nx + ny * ny) + 0.0000001
+    nx = nx / l
+    ny = ny / l
+    k = half / max(nx * ax + ny * ay, 0.25)
+    ex = 0.0
+    ey = 0.0
+    if cap == 2 and not closed and (i == 0 or i == n - 1)
+      ex = (ny if i > 0 else -ny) * half
+      ey = (-nx if i > 0 else nx) * half
+    end
+    push(left_, at[i * 2] + nx * k + ex)
+    push(left_, at[i * 2 + 1] + ny * k + ey)
+    push(right_, at[i * 2] - nx * k + ex)
+    push(right_, at[i * 2 + 1] - ny * k + ey)
+  end
+  if closed: _fill_placed(b, left_ + [GAP, GAP] + right_, brush, b.m)
+  else
+    for i in n
+      push(left_, right_[(n - 1 - i) * 2])
+      push(left_, right_[(n - 1 - i) * 2 + 1])
+    end
+    _fill_placed(b, left_, brush, b.m)
+    if cap == 1 and w > 2.0
+      _fill_placed(b, oval_path(at[0] - half, at[1] - half, w, w), brush, b.m)
+      _fill_placed(b, oval_path(at[n * 2 - 2] - half, at[n * 2 - 1] - half, w, w), brush, b.m)
+    end
+  end
+end
+
+# --- pictures ---
+fn part_of_image(s Picture, x, y, w, h) Picture
+  if x == 0 and y == 0 and w == s.width and h == s.height and s.clear: ret s
+  p = new_picture(max(w, 1), max(h, 1), true)
+  for j in p.height
+    if y + j < 0 or y + j >= s.height: continue
+    for i in p.width
+      if x + i < 0 or x + i >= s.width: continue
+      v = s.points[(y + j) * s.width + x + i]
+      p.points[j * p.width + i] = v if s.clear else v | -0x1000000
+    end
+  end
+  ret p
+end
+
+fn recolored(s Picture, color) Picture           # its shape in one color
+  p = new_picture(s.width, s.height, true)
+  a = color >> 24 & 255
+  for i, v in s.points: p.points[i] = ((v >> 24 & 255 if s.clear else 255) * a / 255) << 24 | color & 0xFFFFFF
+  ret p
+end
+
+fn put_image(b Board, from Picture, sx, sy, sw, sh, x f64, y f64, w f64, h f64, solid = 255)
+  if sw <= 0 or sh <= 0 or w == 0.0 or h == 0.0: ret
+  a = solid * b.solid / 255
+  if a == 0: ret
+  s = b.s
+  m = b.m
+  if straight(m) and m[0] * w > 0.0 and m[3] * h > 0.0
+    x1 = int(floor(x * m[0] + m[4] + 0.5))
+    y1 = int(floor(y * m[3] + m[5] + 0.5))
+    x2 = max(int(floor((x + w) * m[0] + m[4] + 0.5)), x1 + 1)
+    y2 = max(int(floor((y + h) * m[3] + m[5] + 0.5)), y1 + 1)
+    if x1 >= s.right or y1 >= s.bottom or x2 <= s.left or y2 <= s.top: ret
+    if x2 - x1 == sw and y2 - y1 == sh and a == 255
+      if from.clear and sx == 0 and sy == 0 and sw == from.width and sh == from.height: s.put(from, x1, y1)
+      elif from.clear or s.clear: s.put(part_of_image(from, sx, sy, sw, sh), x1, y1)
+      else: s.copy(from, sx, sy, sw, sh, x1, y1)
+      ret
+    end
+    p = from if sx == 0 and sy == 0 and sw == from.width and sh == from.height else part_of_image(from, sx, sy, sw, sh)
+    if x2 - x1 > sw * 3 / 2 or y2 - y1 > sh * 3 / 2: _put_smooth(b, p, x, y, w, h, a)      # much bigger: soft
+    elif a == 255: s.put_sized(p, x1, y1, x2 - x1, y2 - y1)
+    else: s.put(p.sized(x2 - x1, y2 - y1), x1, y1, a)
+    ret
+  end
+  _put_smooth(b, from if sx == 0 and sy == 0 and sw == from.width and sh == from.height else part_of_image(from, sx, sy, sw, sh), x, y, w, h, a)
+end
+
+fn _put_smooth(b Board, p Picture, x f64, y f64, w f64, h f64, solid)  # turned or bigger: from 4 points each
+  s = b.s
+  box = bounds_of(placed(b.m, box_path(x, y, w, h)))
+  x0 = max(int(floor(max(box[0], -9000.0))), s.left)
+  y0 = max(int(floor(max(box[1], -9000.0))), s.top)
+  x1 = min(int(ceil(min(box[2], 9000.0))), s.right)
+  y1 = min(int(ceil(min(box[3], 9000.0))), s.bottom)
+  if x1 <= x0 or y1 <= y0: ret
+  t = new_picture(x1 - x0, y1 - y0, true)
+  q = back_from(b.m)
+  kx = float(p.width) / w
+  ky = float(p.height) / h
+  edge = not straight(b.m)
+  xs = p.points
+  for j in t.height
+    for i in t.width
+      px = float(x0 + i) + 0.5
+      py = float(y0 + j) + 0.5
+      u = (px * q[0] + py * q[2] + q[4] - x) * kx - 0.5
+      v = (px * q[1] + py * q[3] + q[5] - y) * ky - 0.5
+      if u < -1.0 or v < -1.0 or u > float(p.width) or v > float(p.height): continue
+      ui = int(floor(u))
+      vi = int(floor(v))
+      fu = int((u - float(ui)) * 256.0)
+      fv = int((v - float(vi)) * 256.0)
+      sa = 0
+      sr = 0
+      sg = 0
+      sb = 0
+      for k in 4
+        cu = ui + (k & 1)
+        cv = vi + (k >> 1)
+        part = (fu if k & 1 != 0 else 256 - fu) * (fv if k >> 1 != 0 else 256 - fv) >> 8
+        if part == 0: continue
+        if cu < 0 or cv < 0 or cu >= p.width or cv >= p.height
+          if edge: continue
+          cu = min(max(cu, 0), p.width - 1)
+          cv = min(max(cv, 0), p.height - 1)
+        end
+        c = xs[cv * p.width + cu]
+        a = (c >> 24 & 255 if p.clear else 255) * part >> 8
+        sa += a
+        sr += (c >> 16 & 255) * a
+        sg += (c >> 8 & 255) * a
+        sb += (c & 255) * a
+      end
+      if sa > 0: t.points[j * t.width + i] = min(sa, 255) << 24 | (sr / sa) << 16 | (sg / sa) << 8 | sb / sa
+    end
+  end
+  s.put(t, x0, y0, solid)
+end
+
+# --- texts: x is the left end, y the line on which the letters stand ---
+fn font_for(size f64, bold = false, mono = false) i32 = font_sized(int(size + 0.5), bold, mono)
+
+fn put_text(b Board, t str, x f64, y f64, size f64, bold bool, mono bool, color)
+  a = (color >> 24 & 255) * b.solid / 255
+  if a == 0 or t == "": ret
+  m = b.m
+  if straight(m) and m[0] > 0.0 and m[3] > 0.0
+    f = font_for(size * m[3], bold, mono)
+    b.s.text(int(floor(x * m[0] + m[4] + 0.5)), int(floor(y * m[3] + m[5] + 0.5)) - text_ascent(f), f, t, color & 0xFFFFFF, a)
+    ret
+  end
+  k = max(size_of(m), 0.2)                       # turned: written straight first
+  f = font_for(size * k, bold, mono)
+  w = text_wide(f, t) + 4
+  p = new_picture(w, text_high(f) + 4, true)
+  p.text(2, 2, f, t, color & 0xFFFFFF)
+  _put_smooth(b, p, x - 2.0 / k, y - float(text_ascent(f) + 2) / k, float(p.width) / k, float(p.height) / k, a)
+end
+fn wide_of_text(t str, size f64, bold = false, mono = false) f64
+  f = font_for(size, bold, mono)
+  ret float(text_wide(f, t))
+end
+
+# --- keeping and coming back, clips, layers ---
+fn save(b Board) i32
+  s = b.s
+  push(b.kept, BoardState(b.m, [s.left, s.top, s.right, s.bottom], b.solid, b.layer))
+  ret len(b.kept) - 1
+end
+fn restore(b Board)
+  if len(b.kept) == 0: ret
+  k = pop(b.kept)
+  while b.layer != k.layer: _end_layer(b)
+  b.m = k.m
+  b.solid = k.solid
+  s = b.s
+  s.left = k.clip[0]
+  s.top = k.clip[1]
+  s.right = k.clip[2]
+  s.bottom = k.clip[3]
+end
+fn restore_to(b Board, n): while len(b.kept) > n: b.restore()
+
+fn begin_layer(b Board, solid, mask Picture = null)
+  s = b.s
+  b.layer = Layer(s, mask, solid, b.layer)
+  t = new_picture(s.width, s.height, true)
+  t.clip(s.left, s.top, s.right - s.left, s.bottom - s.top)
+  b.s = t
+end
+fn _end_layer(b Board)
+  l = b.layer
+  t = b.s
+  s = l.below
+  if l.mask != null
+    for y in t.top..t.bottom
+      for i in y * t.width + t.left..y * t.width + t.right
+        v = t.points[i]
+        if v >> 24 & 255 == 0: continue
+        t.points[i] = (v >> 24 & 255) * (l.mask.points[i] >> 24 & 255) / 255 << 24 | v & 0xFFFFFF
+      end
+    end
+  end
+  s.put(t, 0, 0, l.solid)
+  b.s = s
+  b.layer = l.before
+end
+
+fn clip_box(b Board, x f64, y f64, w f64, h f64) bool                  # is anything left?
+  if straight(b.m)
+    q = bounds_of(placed(b.m, box_path(x, y, w, h)))
+    x1 = int(floor(min(max(q[0], -9000.0), 9000.0) + 0.5))
+    y1 = int(floor(min(max(q[1], -9000.0), 9000.0) + 0.5))
+    b.s.clip_more(x1, y1, int(floor(min(max(q[2], -9000.0), 9000.0) + 0.5)) - x1, int(floor(min(max(q[3], -9000.0), 9000.0) + 0.5)) - y1)
+  else: b.clip_path(box_path(x, y, w, h))
+  ret b.s.left < b.s.right and b.s.top < b.s.bottom
+end
+fn clip_path(b Board, at f64[], outside = false)
+  s = b.s
+  q = placed(b.m, at)
+  if not outside
+    box = bounds_of(q)
+    x1 = int(floor(min(max(box[0], -9000.0), 9000.0)))
+    y1 = int(floor(min(max(box[1], -9000.0), 9000.0)))
+    s.clip_more(x1, y1, int(ceil(min(max(box[2], -9000.0), 9000.0))) - x1, int(ceil(min(max(box[3], -9000.0), 9000.0))) - y1)
+  end
+  if s.left >= s.right or s.top >= s.bottom: ret
+  if len(q) == 8 and not outside
+    if q[1] == q[3] and q[2] == q[4] and q[5] == q[7] and q[6] == q[0]: ret
+  end
+  mask = new_picture(s.width, s.height, true)
+  mask.shape(_to_sixteen(q), 0xFFFFFF)
+  if outside: for i, v in mask.points: mask.points[i] = 255 - (v >> 24 & 255) << 24
+  b.begin_layer(255, mask)
+end
+fn finish(b Board)
+  b.restore_to(0)
+  while b.layer != null: _end_layer(b)
+end
+
+# A soft shadow of a box with round corners.
+fn shadow_box(b Board, x f64, y f64, w f64, h f64, r f64, blur f64, color)
+  if not straight(b.m): ret
+  k = size_of(b.m)
+  q = placed(b.m, [x, y])
+  g = max(blur * k, 0.5)
+  a = (color >> 24 & 255) * b.solid / 255
+  x1 = q[0]
+  y1 = q[1]
+  x2 = x1 + w * k
+  y2 = y1 + h * k
+  rr = min(max(r * k, g), min(x2 - x1, y2 - y1) / 2.0)
+  s = b.s
+  for j in max(int(y1 - g), s.top)..min(int(y2 + g) + 1, s.bottom)
+    dy = max(max(y1 + rr - float(j), float(j) - y2 + rr), 0.0)
+    for i in max(int(x1 - g), s.left)..min(int(x2 + g) + 1, s.right)
+      dx = max(max(x1 + rr - float(i), float(i) - x2 + rr), 0.0)
+      if dx == 0.0 and dy == 0.0 and i > int(x1 + rr) + 1 and i < int(x2 - rr) - 1: continue
+      d = sqrt(dx * dx + dy * dy) - rr
+      t = min(max((g - d) / (g * 2.0), 0.0), 1.0)
+      v = int(t * t * (3.0 - 2.0 * t) * float(a))
+      if v > 0: s.tint(i, j, 1, 1, color & 0xFFFFFF, v)
+    end
+  end
+end
+
+# What was drawn since begin_layer(b, 255) goes onto the picture in another way: "CLEAR", "SRC", "DST_OUT", "DST_IN", "SRC_IN", "DST_OVER", "MULTIPLY", "SCREEN", "ADD", "XOR", ...
+fn end_with_mode(b Board, mode str)
+  l = b.layer
+  t = b.s
+  s = l.below
+  whole = mode == "DST_IN" or mode == "SRC_IN" or mode == "SRC_OUT" or mode == "DST_ATOP"
+  for y in t.top..t.bottom
+    for i in y * t.width + t.left..y * t.width + t.right
+      v = t.points[i]
+      a = v >> 24 & 255
+      if a == 0 and not whole: continue
+      old = s.points[i]
+      o = old >> 24 & 255 if s.clear else 255
+      c = v & 0xFFFFFF
+      d = old & 0xFFFFFF
+      n = o
+      switch mode
+        case "CLEAR", "DST_OUT": n = o * (255 - a) / 255
+        case "DST_IN": n = o * a / 255
+        case "SRC"
+          n = a
+          d = c
+        case "SRC_IN"
+          n = a * o / 255
+          d = c
+        case "SRC_OUT"
+          n = a * (255 - o) / 255
+          d = c
+        case "SRC_ATOP": d = mix(d, c, a)
+        case "DST_OVER", "DST_ATOP"
+          n = o + a * (255 - o) / 255
+          if n > 0: d = mix(c, d, o * 255 / n)
+        case "XOR"
+          n = (o * (255 - a) + a * (255 - o)) / 255
+          if o < a: d = c
+        case "DST": n = o
+        else
+          r = 0
+          for k in [0, 8, 16]
+            x = c >> k & 255
+            z = d >> k & 255
+            w = x * z / 255 if mode == "MULTIPLY" or mode == "MODULATE" else 255 - (255 - x) * (255 - z) / 255 if mode == "SCREEN" else min(x + z, 255) if mode == "ADD" or mode == "PLUS" else min(x, z) if mode == "DARKEN" else max(x, z) if mode == "LIGHTEN" else x
+            r = r | w << k
+          end
+          n = o + a * (255 - o) / 255
+          d = r if o == 0 and mode == "ADD" else mix(d, r, a) if o > 0 else c
+      end
+      s.points[i] = n << 24 | d & 0xFFFFFF if s.clear else mix(0, d, n) if n < 255 and mode != "SRC" else d
+    end
+  end
+  b.s = s
+  b.layer = l.before
+end

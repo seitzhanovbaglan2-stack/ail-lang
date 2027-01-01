@@ -1,0 +1,2136 @@
+# Runs programs for Android: opens an .apk, starts its first Activity and keeps going round: messages, touches, layout, drawing.
+#   open_android(path)     what the views do stands in droidview.ail, drawing in droidraw.ail, the smaller services in droidmore.ail
+use "std/text" "std/map" "std/math" "std/zip" "cpu" "gfx" "vec" "icons" "disk" "desk" "input" "edit" "image" "dex" "java" "apk" "droidraw" "droidview" "droidmore" "droidsql"
+
+const NAV_HIGH = 40                              # the bar with back, home
+
+fn current_java() JThread
+  let t JThread = view(current.data)
+  ret t
+end
+
+# --- starting ---
+fn open_android(path str)
+  t = new_task(path_name(path), _run_android)
+  t.kind = path
+end
+
+fn unzip_file(k Apk, name str) str = unzip(k.data, name)
+fn read_picture_of(d str) Picture = read_picture(d)
+
+fn _run_android()
+  path = current.kind
+  data = read_all(path)
+  k = open_apk(data) if data != null else null
+  if k == null
+    ask(path_name(path), "Бұл файл бүлінген немесе Android бағдарламасы емес.", ["Жарайды"], "error")
+    ret
+  end
+  vm = new_machine()
+  n = 0
+  for i in 1..100
+    name = "classes.dex" if i == 1 else f"classes{i}.dex"
+    if not (name in k.files): break
+    if open_dex(vm, unzip(data, name)): n += 1
+  end
+  if n == 0
+    ask(path_name(path), "Бұл файлда бағдарламаның өзі (classes.dex) жоқ.", ["Жарайды"], "error")
+    ret
+  end
+  g = new DApp
+  g.vm = vm
+  g.apk = k
+  g.path = path
+  g.screens = new DScreen[0]
+  g.layers = new DLayer[0]
+  g.bases = new JObj[0]
+  g.marks_ = new i32[0]
+  g.moving = new DAnim[0]
+  g.services = new Map<str, JObj>
+  g.receivers = new JObj[0]
+  g.filters = new JObj[0]
+  g.prefs = new Map<str, JObj>
+  g.words_ = new str[0]
+  g.loopers = new DLooper[0]
+  g.places = "/data/data/" + k.package
+  g.answered = new Map<str, i32>
+  let p ptr = g
+  vm.data = p
+  t = new_thread(vm)
+  vm.main = t
+  g.main = t
+  let q ptr = t
+  current.data = q
+  on_uncaught = _uncaught
+  g.looper = looper_of(g, t)
+  app = _application(k)
+  g.theme = read_theme(k, _theme_id(app))
+  g.icon = picture_of_apk(k, 48)
+  g.window = open_window(label_of(k), g.icon, 360, min(680, desk_height - BAR_HIGH - 90), PHONE)
+  g.window.program = path
+  g.low = g.window.height - NAV_HIGH
+  g.window.face.fill(0, 0, g.window.width, g.window.height, 0xFAFAFA)
+  show(g.window)
+  name = attr_text(app, "name")
+  if app != null and name != ""
+    g.context = make(t, _class_name(k, name), "()V", new i64[0])
+    if t.thrown == null and has_own(g.context, "attachBaseContext(Landroid/content/Context;)V"): call_named(t, g.context, "attachBaseContext", "(Landroid/content/Context;)V", [ref(g.context)])
+    if t.thrown == null: call_named(t, g.context, "onCreate", "()V", new i64[0])
+  else: g.context = new_native(t, "android/app/Application")
+  if not failed(g)
+    first = _first_activity(k)
+    if first == ""
+      ask(label_of(k), "Бұл бағдарламаның терезесі жоқ: ол тек фондық қызмет.", ["Жарайды"], "about")
+      g.over = true
+    else
+      i = new_intent(t)
+      intent_of(i).class_ = first
+      intent_of(i).action = "android.intent.action.MAIN"
+      open_screen(g, i, -1)
+    end
+  end
+  while not g.over and not vm.over: _round(g)
+  _finish_all(g)
+  save_bases(g)
+  vm.over = true
+  close_window(g.window)
+end
+
+fn _application(k Apk) Tag
+  for x in k.manifest.kids: if x.name == "application": ret x
+  ret null
+end
+fn _theme_id(x Tag) i32
+  v = attr(x, "theme") if x != null else null
+  ret v.data if v != null else 0
+end
+fn _class_name(k Apk, name str) str
+  s = k.package + name if starts(name, ".") else name if find(name, ".") >= 0 else k.package + "." + name
+  ret "L" + replace(s, ".", "/") + ";"
+end
+fn _first_activity(k Apk) str
+  app = _application(k)
+  if app == null: ret ""
+  let first Tag = null
+  for x in app.kids
+    if x.name != "activity" and x.name != "activity-alias": continue
+    if first == null: first = x
+    for f in x.kids
+      a = false
+      c = false
+      for q in f.kids
+        if q.name == "action" and attr_text(q, "name") == "android.intent.action.MAIN": a = true
+        if q.name == "category" and (attr_text(q, "name") == "android.intent.category.LAUNCHER" or attr_text(q, "name") == "android.intent.category.LEANBACK_LAUNCHER"): c = true
+      end
+      if a and c: ret _plain_class(k, attr_text(x, "targetActivity") if x.name == "activity-alias" else attr_text(x, "name"))
+    end
+  end
+  ret _plain_class(k, attr_text(first, "name")) if first != null else ""
+end
+fn _plain_class(k Apk, name str) str
+  s = _class_name(k, name)
+  ret replace(s[1:len(s) - 1], "/", ".")
+end
+fn _activity_tag(k Apk, name str) Tag
+  app = _application(k)
+  if app != null: for x in app.kids: if (x.name == "activity" or x.name == "activity-alias") and _plain_class(k, attr_text(x, "name")) == name: ret x
+  ret null
+end
+
+fn picture_of_apk(k Apk, size) Picture           # its icon, also if it consists of layers
+  p = icon_of(k, size)
+  if p != null: ret p
+  app = _application(k)
+  m = read_theme(k, 0)
+  v = settled(k, m, attr(app, "icon")) if app != null else null
+  if v == null or v.kind != 3: ret icon("android", size)
+  x = k.xml_of(v.text)
+  if x == null: ret icon("android", size)
+  # A machine of its own draws it: the drawables belong to one.
+  vm = new_machine()
+  g = new DApp
+  g.vm = vm
+  g.apk = k
+  g.theme = m
+  let q ptr = g
+  vm.data = q
+  t = JThread(vm, "", null, null, null, null, alloc(4096), new JFrame[0], 0, 0, null, null, false, null, current, 0, false)
+  t.top = t.room
+  o = drawable_of_tag(t, m, x)
+  if o == null: ret icon("android", size)
+  s = new_picture(size, size, true)
+  b = new_board(s)
+  z = float(size)
+  if x.name == "adaptive-icon"
+    b.clip_path(round_path(0.0, 0.0, z, z, z / 4.5, z / 4.5))
+    draw_drawable(t, b, o, -z / 4.0, -z / 4.0, z * 1.5, z * 1.5, ENABLED)
+  else: draw_drawable(t, b, o, 0.0, 0.0, z, z, ENABLED)
+  b.finish()
+  ret s
+end
+
+# --- when something goes wrong ---
+fn _uncaught(t JThread, o JObj)
+  g = droid(t)
+  if g.over: ret
+  s = error_text(t, o)
+  log("android: " + s)
+  c = obj_at(o.f, 0)
+  while c != null and c != o
+    log("android: caused by " + error_text(t, c))
+    s = s + "\n\nСебебі: " + error_text(t, c)
+    if obj_at(c.f, 0) == c: break
+    c = obj_at(c.f, 0)
+  end
+  if o.x != null and o.cls.dex == null: log("android: " + trace_text(o))
+  t.thrown = null
+  g.over = true
+  ask(label_of(g.apk) + " тоқтап қалды", s, ["Жабу"], "error")
+  t.vm.over = true
+  awake(g.main.task)
+end
+fn trace_text(o JObj) str = o.s if o.s != null else ""
+fn failed(g DApp) bool                           # true: the program threw something that nobody caught
+  t = g.main
+  if t.thrown == null: ret false
+  o = t.thrown
+  t.thrown = null
+  t.depth = 0
+  t.top = t.room
+  _uncaught(t, o)
+  ret true
+end
+
+# --- messages ---
+fn looper_of(g DApp, t JThread) DLooper
+  for l in g.loopers: if l.thread == t: ret l
+  l = DLooper(new DMsg[0], t, false, null, 0)
+  push(g.loopers, l)
+  ret l
+end
+fn looper_object(t JThread, l DLooper) JObj
+  if l.me == null
+    l.me = new_native(t, "android/os/Looper")
+    let p ptr = l
+    l.me.x = p
+  end
+  ret l.me
+end
+fn post_to(l DLooper, m DMsg)
+  l.count += 1
+  m.number = l.count
+  i = len(l.list)
+  while i > 0 and l.list[i - 1].at > m.at: i -= 1
+  if i == len(l.list): push(l.list, m)
+  else: l.list = l.list[:i] + [m] + l.list[i:]
+  if l.thread.task != current: awake(l.thread.task)
+end
+fn post_run(g DApp, run JObj, ms i64) bool
+  post_to(g.looper, DMsg(clock_ms() + max(ms, i64(0)), 0, null, null, run, null, null))
+  ret true
+end
+fn post_act(g DApp, ms i64, act fn(DApp, JObj), who JObj): post_to(g.looper, DMsg(clock_ms() + max(ms, i64(0)), 0, null, null, null, act, who))
+fn drop_posts(g DApp, handler JObj, run JObj): for l in g.loopers: l.list = [m for m in l.list if not (m.run == run and run != null and (handler == null or m.handler == handler))]
+
+fn main_handler(t JThread) JObj
+  g = droid(t)
+  o = new_native(t, "android/os/Handler")
+  put_slot(o.f, 0, ref(looper_object(t, g.looper)))
+  ret o
+end
+
+fn run_message(g DApp, t JThread, m DMsg)
+  if m.act != null
+    f = m.act
+    f(g, m.who)
+  elif m.handler != null
+    x = m.message
+    if x == null
+      x = new_native(t, "android/os/Message")
+      put_field(x, "callback", ref(m.run))
+    end
+    call_named(t, m.handler, "dispatchMessage", "(Landroid/os/Message;)V", [ref(x)])
+  elif m.run != null: call_named(t, m.run, "run", "()V", new i64[0])
+end
+
+fn run_looper(t JThread, l DLooper)              # Looper.loop() of another thread
+  g = droid(t)
+  while not l.over and not t.vm.over
+    if len(l.list) == 0
+      wait_awake(200)
+      continue
+    end
+    m = l.list[0]
+    left_ = m.at - clock_ms()
+    if left_ > 0
+      wait_awake(int(min(left_, i64(200))))
+      continue
+    end
+    l.list = l.list[1:]
+    run_message(g, t, m)
+    if t.thrown != null: ret
+    pause()
+  end
+end
+
+# --- one round ---
+fn _round(g DApp)
+  t = g.main
+  now = clock_ms()
+  for i in 30
+    if len(g.looper.list) == 0: break
+    m = g.looper.list[0]
+    if m.at > now: break
+    g.looper.list = g.looper.list[1:]
+    run_message(g, t, m)
+    if failed(g) or g.over: ret
+  end
+  while len(g.window.box.events) > 0
+    e = take_event(g.window.box)
+    _event(g, e)
+    if failed(g) or g.over: ret
+  end
+  if g.held > 0 and clock_ms() >= g.held
+    g.held = 0
+    o = g.hold
+    if hold_view(t, o)
+      g.skip = true
+      if g.touch != null: _touch_all(g, 3, g.touch.raw_x, g.touch.raw_y)
+      dirty(t)
+    end
+    if failed(g): ret
+  end
+  _end_screens(g)
+  if failed(g) or g.over: ret
+  step_moves(g)
+  if failed(g): ret
+  if g.focus != null and clock_ms() - g.caret_at > 500
+    g.caret_at = clock_ms()
+    g.caret = not g.caret
+    g.drawn = false
+  end
+  if g.words_until > 0 and clock_ms() > g.words_until
+    g.words_until = 0
+    g.words_ = g.words_[1:]
+    g.drawn = false
+  end
+  if len(g.words_) > 0 and g.words_until == 0: g.words_until = clock_ms() + 2500
+  if not g.window.small
+    if not g.laid
+      g.laid = true
+      _lay_all(g)
+      g.drawn = false
+      if failed(g): ret
+    end
+    if not g.drawn
+      g.drawn = true
+      _draw_all(g)
+      if failed(g): ret
+    end
+  end
+  let wait i64 = 1000
+  if (not g.drawn or not g.laid) and not g.window.small or len(g.moving) > 0: wait = 16
+  else
+    if len(g.looper.list) > 0: wait = min(wait, g.looper.list[0].at - clock_ms())
+    if g.held > 0: wait = min(wait, g.held - clock_ms())
+    if g.focus != null: wait = min(wait, g.caret_at + 505 - clock_ms())
+    if g.words_until > 0: wait = min(wait, g.words_until + 5 - clock_ms())
+  end
+  if len(g.window.box.events) > 0 or g.over or t.vm.over: ret
+  if wait > 0: wait_awake(int(wait))
+  else: pause()
+end
+
+fn top_screen(g DApp) DScreen
+  for i in len(g.screens)
+    s = g.screens[len(g.screens) - 1 - i]
+    if not s.over: ret s
+  end
+  ret null
+end
+
+fn _lay_all(g DApp)
+  t = g.main
+  w = g.window.width
+  h = g.low
+  s = top_screen(g)
+  if s != null and s.root != null
+    measure(t, s.root, EXACT | w, EXACT | h)
+    place(t, s.root, 0, 0, w, h)
+  end
+  for l in g.layers[:]
+    if l.root == null: continue
+    v = dv(l.root)
+    iw = pw(v) if v.params != null else WRAP
+    ih = ph(v) if v.params != null else WRAP
+    most_w = w - 32 if l.dim else w
+    most_h = h - 32 if l.dim else h
+    if l.w > 0: iw = l.w
+    if l.h > 0: ih = l.h
+    if l.w == MATCH: iw = MATCH
+    if l.h == MATCH: ih = MATCH
+    measure(t, l.root, EXACT | min(iw, w) if iw > 0 else EXACT | most_w if iw == MATCH else MOST | most_w, EXACT | min(ih, h) if ih > 0 else EXACT | most_h if ih == MATCH else MOST | most_h)
+    if l.dim and v.mw < 280 and iw == WRAP: measure(t, l.root, EXACT | 280, MOST | most_h)
+    x = l.x
+    y = l.y
+    if l.gravity & 7 == 1: x += (w - v.mw) / 2
+    elif l.gravity & 7 == 5: x = w - v.mw - l.x
+    if l.gravity & 0x70 == 16: y += (h - v.mh) / 2
+    elif l.gravity & 0x70 == 0x50: y = h - v.mh - l.y
+    if l.gravity == 0
+      x = min(max(x, 4), max(w - v.mw - 4, 4))
+      if y + v.mh > h - 4: y = max(h - v.mh - 4, 4)
+    end
+    place(t, l.root, x, y, v.mw, v.mh)
+  end
+end
+
+fn _draw_all(g DApp)
+  t = g.main
+  s = top_screen(g)
+  f = g.window.face
+  f.no_clip()
+  if g.board == null or g.board.s != f: g.board = new_board(f)
+  b = g.board
+  b.m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+  b.solid = 255
+  b.restore_to(0)
+  f.fill(0, 0, f.width, g.low, 0x303030 if g.dark else 0xFAFAFA)
+  k = b.save()
+  b.clip_box(0.0, 0.0, float(f.width), float(g.low))
+  if s != null and s.root != null: draw_view(t, b, s.root)
+  for l in g.layers[:]
+    if l.root == null: continue
+    if l.dim: b.fill_path(box_path(0.0, 0.0, float(f.width), float(g.low)), solid_brush(0x80000000))
+    draw_view(t, b, l.root)
+  end
+  if len(g.words_) > 0: _draw_words(g, b)
+  b.restore_to(k)
+  b.finish()
+  _draw_nav(g, f)
+  show(g.window)
+end
+
+fn _draw_words(g DApp, b Board)
+  font = font_for(14.0)
+  list = break_text(g.words_[0], font, g.window.width - 110, false)
+  w = 0
+  for x in list: w = max(w, text_wide(font, x))
+  h = len(list) * 19 + 22
+  x = (g.window.width - w - 48) / 2
+  y = g.low - h - 56
+  b.fill_path(round_path(float(x), float(y), float(w + 48), float(h), 20.0, 20.0), solid_brush(0xE6323232))
+  for i, l in list: b.put_text(l, float(x + 24 + (w - text_wide(font, l)) / 2), float(y + 11 + i * 19 + 14), 14.0, false, false, 0xFFFFFFFF)
+end
+
+fn _draw_nav(g DApp, f Picture)
+  dark = g.dark
+  c = 0x000000 if dark else 0xF4F4F6
+  p = 0xE0E0E0 if dark else 0x5F6368
+  y = g.low
+  f.fill(0, y, f.width, f.height - y, c)
+  m = y + (f.height - y) / 2 - 2
+  x = f.width / 6
+  f.shape([(x + 6) * 16, (m - 7) * 16, (x + 6) * 16, (m + 7) * 16, (x - 6) * 16, m * 16], p)
+  x = f.width / 2
+  f.ring(x - 7, m - 7, 14, 14, 7, p, 2)
+  x = f.width * 5 / 6
+  f.ring(x - 6, m - 6, 12, 12, 2, p, 2)
+  g.window.dark_bars = dark
+end
+
+# --- what the person does ---
+fn _event(g DApp, e Event)
+  t = g.main
+  switch e.kind
+    case CLOSE: g.over = true
+    case DOWN, DOUBLE
+      if e.button == 2
+        _back(g)
+        ret
+      end
+      if e.y >= g.low
+        if e.x < g.window.width / 3: _back(g)
+        elif e.x < g.window.width * 2 / 3: put_away(g.window)
+        ret
+      end
+      g.skip = false
+      e1 = DTouch(0, 0.0, 0.0, 0.0, 0.0, clock_ms(), clock_ms(), null)
+      new_motion(t, e1)
+      g.touch = e1
+      g.target = null
+      _touch_all(g, 0, float(e.x), float(e.y))
+    case MOVE: if g.touch != null and not g.skip: _touch_all(g, 2, float(e.x), float(e.y))
+    case UP
+      if g.touch != null and not g.skip: _touch_all(g, 1, float(e.x), float(e.y))
+      stop_hold(t)
+      g.touch = null
+      g.skip = false
+    case WHEEL
+      o = _top_root(g)
+      if o != null: wheel_view(t, o, e.x - dv(o).x, e.y - dv(o).y, e.button)
+    case KEY: _key(g, e.key)
+    case FOCUS, BLUR, SIZE: dirty(t)
+  end
+end
+fn _top_root(g DApp) JObj
+  if len(g.layers) > 0: if g.layers[len(g.layers) - 1].root != null: ret g.layers[len(g.layers) - 1].root
+  s = top_screen(g)
+  ret s.root if s != null else null
+end
+
+fn _touch_all(g DApp, action, x f64, y f64)
+  t = g.main
+  e = g.touch
+  e.action = action
+  e.time = clock_ms()
+  e.raw_x = x
+  e.raw_y = y
+  if action == 0
+    g.target = _top_root(g)
+    if len(g.layers) > 0
+      l = g.layers[len(g.layers) - 1]
+      v = dv(l.root)
+      if x < float(v.x) or y < float(v.y) or x >= float(v.x + v.w) or y >= float(v.y + v.h)
+        g.target = null
+        g.touch = null
+        if l.outside: close_layer(g, l, true)
+        ret
+      end
+    end
+  end
+  o = g.target
+  if o == null: ret
+  v = dv(o)
+  e.x = x - float(v.x)
+  e.y = y - float(v.y)
+  s = top_screen(g)
+  if s != null and s.root == o and has_own(s.o, "dispatchTouchEvent(Landroid/view/MotionEvent;)Z"): call_named(t, s.o, "dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z", [ref(e.o)])
+  else: touch_top(t, e)
+end
+fn touch_top(t JThread, e DTouch) bool           # Activity.dispatchTouchEvent
+  g = droid(t)
+  let done bool = touch_view(t, g.target, e)
+  s = top_screen(g)
+  if not done and s != null and s.root == g.target and t.thrown == null: done = call_named(t, s.o, "onTouchEvent", "(Landroid/view/MotionEvent;)Z", [ref(e.o)]) & 1 != 0
+  ret done
+end
+
+fn start_hold(t JThread, o JObj)
+  g = droid(t)
+  g.hold = o
+  g.held = clock_ms() + 500
+end
+fn stop_hold(t JThread)
+  g = droid(t)
+  g.held = 0
+  g.hold = null
+end
+
+fn _back(g DApp)
+  t = g.main
+  if len(g.layers) > 0
+    l = g.layers[len(g.layers) - 1]
+    if l.o != null and is_named(l.o, "android/app/Dialog")
+      call_named(t, l.o, "onBackPressed", "()V", new i64[0])
+      ret
+    end
+    close_layer(g, l, true)
+    ret
+  end
+  s = top_screen(g)
+  if s == null: ret
+  if has_own(s.o, "onKeyDown(ILandroid/view/KeyEvent;)Z")
+    if call_named(t, s.o, "onKeyDown", "(ILandroid/view/KeyEvent;)Z", [4, ref(new_key(t, 4, 0, true))]) & 1 != 0: ret
+  end
+  call_named(t, s.o, "onBackPressed", "()V", new i64[0])
+end
+
+fn _android_key(k Key) i32                       # its number in Android
+  c = k.code
+  if c >= 'A' and c <= 'Z': ret c - 'A' + 29
+  if c >= '0' and c <= '9': ret c - '0' + 7
+  if c >= 96 and c <= 105: ret c - 96 + 144
+  if c >= 112 and c <= 123: ret c - 112 + 131
+  switch c
+    case 13: ret 66
+    case 8: ret 67
+    case 46: ret 112
+    case 9: ret 61
+    case 32: ret 62
+    case 37: ret 21
+    case 38: ret 19
+    case 39: ret 22
+    case 40: ret 20
+    case 27: ret 4
+    case 33: ret 92
+    case 34: ret 93
+    case 36: ret 122
+    case 35: ret 123
+    case 16: ret 59
+    case 17: ret 113
+    case 18: ret 57
+    case 188: ret 55
+    case 190: ret 56
+    case 189: ret 69
+    case 187: ret 70
+  end
+  ret 0
+end
+fn new_key(t JThread, code, letter, down bool) JObj
+  o = new_native(t, "android/view/KeyEvent")
+  put_slot(o.f, 0, 0 if down else 1)
+  put_slot(o.f, 1, code)
+  put_slot(o.f, 2, letter)
+  ret o
+end
+fn _key(g DApp, k Key)
+  t = g.main
+  if k.code == 27
+    if k.down: _back(g)
+    ret
+  end
+  s = top_screen(g)
+  if k.down and k.code == 9
+    all = new JObj[0]
+    if _top_root(g) != null: next_field(_top_root(g), all)
+    for i, o in all
+      if o == g.focus
+        focus_view(t, all[(i + (len(all) - 1 if k.shift else 1)) % len(all)])
+        ret
+      end
+    end
+    if len(all) > 0: focus_view(t, all[0])
+    ret
+  end
+  if g.focus == null and k.down and k.letter >= 32 and _top_root(g) != null    # writing without having chosen a field: into the first one
+    all = new JObj[0]
+    next_field(_top_root(g), all)
+    for o in all
+      if dv(o).edit != null
+        focus_view(t, o)
+        break
+      end
+    end
+  end
+  if g.focus != null and dv(g.focus).edit != null
+    v = dv(g.focus)
+    f = v.hear.get("Key", null)
+    if f != null: if call_named(t, f, "onKey", "(Landroid/view/View;ILandroid/view/KeyEvent;)Z", [ref(v.o), i64(_android_key(k)), ref(new_key(t, _android_key(k), k.letter, k.down))]) & 1 != 0: ret
+    if k.down: if key_into(t, v, k): ret
+    ret
+  end
+  code = _android_key(k)
+  if code == 0: ret
+  e = new_key(t, code, k.letter, k.down)
+  if g.focus != null
+    v = dv(g.focus)
+    f = v.hear.get("Key", null)
+    if f != null: if call_named(t, f, "onKey", "(Landroid/view/View;ILandroid/view/KeyEvent;)Z", [ref(v.o), i64(code), ref(e)]) & 1 != 0: ret
+    if call_named(t, g.focus, "onKeyDown" if k.down else "onKeyUp", "(ILandroid/view/KeyEvent;)Z", [i64(code), ref(e)]) & 1 != 0: ret
+  end
+  if s == null or len(g.layers) > 0: ret
+  if has_own(s.o, "dispatchKeyEvent(Landroid/view/KeyEvent;)Z"): if call_named(t, s.o, "dispatchKeyEvent", "(Landroid/view/KeyEvent;)Z", [ref(e)]) & 1 != 0: ret
+  call_named(t, s.o, "onKeyDown" if k.down else "onKeyUp", "(ILandroid/view/KeyEvent;)Z", [i64(code), ref(e)])
+end
+
+# --- activities ---
+fn screen_of(o JObj) DScreen
+  if o == null or o.x == null or not is_named(o, "android/app/Activity"): ret null
+  let s DScreen = view(o.x)
+  ret s
+end
+
+fn open_screen(g DApp, intent JObj, code) bool
+  t = g.main
+  i = intent_of(intent)
+  k = g.apk
+  name = i.class_
+  if name == "": name = _who_can(k, i, "activity")
+  if name == "": ret false
+  tag = _activity_tag(k, name)
+  if tag != null and tag.name == "activity-alias": name = _plain_class(k, attr_text(tag, "targetActivity"))
+  if t.vm.defs.get("L" + replace(name, ".", "/") + ";", -1) < 0: ret false
+  below = top_screen(g)
+  mode = attr(tag, "launchMode").data if tag != null and attr(tag, "launchMode") != null else 0
+  if below != null and java_name(below.o.cls) == name and (mode > 0 or i.flags & 0x20000000 != 0)      # it is there already
+    call_named(t, below.o, "onNewIntent", "(Landroid/content/Intent;)V", [ref(intent)])
+    ret true
+  end
+  if mode >= 2 or i.flags & 0x04000000 != 0
+    for s in g.screens
+      if java_name(s.o.cls) == name and not s.over
+        up = false
+        for q in g.screens
+          if up: q.over = true
+          if q == s: up = true
+        end
+        call_named(t, s.o, "onNewIntent", "(Landroid/content/Intent;)V", [ref(intent)])
+        ret true
+      end
+    end
+  end
+  if i.flags & 0x8000 != 0: for s in g.screens: s.over = true
+  s = new DScreen
+  s.intent = intent
+  s.code = code
+  s.theme = read_theme(k, _theme_id(tag) if _theme_id(tag) != 0 else _theme_id(_application(k)))
+  s.bar = s.theme.bar
+  s.result = 0
+  label = text_from(k, s.theme, attr(tag, "label")) if tag != null else null
+  s.title = label if label != null and label != "" else label_of(k)
+  if below != null and below.state == 2
+    call_named(t, below.o, "onPause", "()V", new i64[0])
+    below.state = 1
+  end
+  g.theme = s.theme
+  g.dark = s.theme.dark
+  g.focus = null
+  push(g.screens, s)
+  c = find_class(t.vm, "L" + replace(name, ".", "/") + ";")
+  if not ready(t, c): ret true
+  s.o = new_object(c)
+  let p ptr = s
+  s.o.x = p
+  _make_root(g, s)
+  m = c.methods.get("<init>()V", null)
+  if m != null
+    a = alloc(8)
+    put_slot(a, 0, ref(s.o))
+    call(t, m, a)
+  end
+  if t.thrown == null and has_own(s.o, "attachBaseContext(Landroid/content/Context;)V"): call_named(t, s.o, "attachBaseContext", "(Landroid/content/Context;)V", [ref(g.context)])
+  if t.thrown == null: call_named(t, s.o, "onCreate", "(Landroid/os/Bundle;)V", [0])
+  if t.thrown != null: ret true
+  call_named(t, s.o, "onStart", "()V", new i64[0])
+  if t.thrown == null: call_named(t, s.o, "onPostCreate", "(Landroid/os/Bundle;)V", [0])
+  if t.thrown == null: call_named(t, s.o, "onResume", "()V", new i64[0])
+  s.state = 2
+  s.up = true
+  if below != null and t.thrown == null and not s.theme.dialog: call_named(t, below.o, "onStop", "()V", new i64[0])
+  if t.thrown == null: call_named(t, s.o, "onAttachedToWindow", "()V", new i64[0])
+  if t.thrown == null: refresh_bar(g, s)
+  if t.thrown == null and s.root != null: attached(t, s.root, true)
+  if t.thrown == null: call_named(t, s.o, "onWindowFocusChanged", "(Z)V", [1])
+  rename(g.window, s.title)
+  relay(t)
+  ret true
+end
+fn _who_can(k Apk, i DIntent, kind str) str      # which of its own answers to this action
+  app = _application(k)
+  if app == null or i.action == "": ret ""
+  for x in app.kids
+    if x.name != kind: continue
+    for f in x.kids: for q in f.kids: if q.name == "action" and attr_text(q, "name") == i.action and i.action != "android.intent.action.MAIN": ret _plain_class(k, attr_text(x, "name"))
+  end
+  ret ""
+end
+
+fn _end_screens(g DApp)                          # those that called finish()
+  t = g.main
+  gone = false
+  let last DScreen = null
+  j = len(g.screens)
+  while j > 0
+    j -= 1
+    if j >= len(g.screens): continue             # onDestroy closed others too
+    s = g.screens[j]
+    if not s.over: continue
+    g.screens = g.screens[:j] + g.screens[j + 1:]
+    for l in g.layers[:]: close_layer(g, l, false)
+    if s.o != null and t.thrown == null
+      if s.state == 2: call_named(t, s.o, "onPause", "()V", new i64[0])
+      if t.thrown == null: call_named(t, s.o, "onStop", "()V", new i64[0])
+      if t.thrown == null: call_named(t, s.o, "onDestroy", "()V", new i64[0])
+      if s.root != null: attached(t, s.root, false)
+    end
+    if j == len(g.screens): last = s
+    gone = true
+  end
+  if not gone or t.thrown != null: ret
+  s = top_screen(g)
+  if s == null
+    if len(g.looper.list) > 0 and _starts_soon(g): ret
+    g.over = true
+    ret
+  end
+  g.theme = s.theme
+  g.dark = s.theme.dark
+  g.focus = null
+  rename(g.window, s.title)
+  if last != null and last.code >= 0: call_named(t, s.o, "onActivityResult", "(IILandroid/content/Intent;)V", [i64(last.code), i64(last.result), ref(last.answer)])
+  if s.state != 2 and t.thrown == null
+    call_named(t, s.o, "onRestart", "()V", new i64[0])
+    if t.thrown == null: call_named(t, s.o, "onStart", "()V", new i64[0])
+    if t.thrown == null: call_named(t, s.o, "onResume", "()V", new i64[0])
+    s.state = 2
+  end
+  relay(t)
+end
+fn _starts_soon(g DApp) bool                     # one closed itself to let another come
+  for m in g.looper.list: if m.who != null and is_named(m.who, "android/content/Intent"): ret true
+  ret false
+end
+fn _finish_all(g DApp)
+  t = g.main
+  if t.vm.over: ret
+  for i in len(g.screens)
+    s = g.screens[len(g.screens) - 1 - i]
+    if s.o == null or t.thrown != null: continue
+    if s.state == 2: call_named(t, s.o, "onPause", "()V", new i64[0])
+    if t.thrown == null: call_named(t, s.o, "onStop", "()V", new i64[0])
+    if t.thrown == null: call_named(t, s.o, "onDestroy", "()V", new i64[0])
+  end
+  for name, o in g.services: if t.thrown == null: call_named(t, o, "onDestroy", "()V", new i64[0])
+end
+
+# A screen: the bar with the title, below it what the program shows.
+fn _make_root(g DApp, s DScreen)
+  t = g.main
+  s.root = new_view(t, "LinearLayout")
+  v = dv(s.root)
+  v.tall = true
+  v.back = drawable_from(t, s.theme, RVal(2, 0x01010054, null))
+  c = new_view(t, "FrameLayout")
+  dv(c).id = 0x01020002
+  q = new_params(t, v, MATCH, 0)
+  put_field(q, "weight", float_bits(1.0))
+  dv(c).params = q
+  add_view(t, s.root, c, -1)
+  s.bar_color = color_of(g.apk, s.theme, RVal(2, 0x01010433, null), 0xFF3F51B5)
+  s.bar_text = 0
+end
+fn content_of(s DScreen) JObj = find_view(s.root, 0x01020002)
+
+fn is_light(c) bool = (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) > 1700
+
+fn refresh_bar(g DApp, s DScreen)                # the title and what the menu puts beside it
+  t = g.main
+  v = dv(s.root)
+  old = find_view(s.root, 0x0102F001)
+  if old != null: remove_view(t, s.root, old)
+  if s.menu == null and s.o != null
+    s.menu = new_menu(t, s.o, 0)
+    call_named(t, s.o, "onCreateOptionsMenu", "(Landroid/view/Menu;)Z", [ref(s.menu)])
+    if t.thrown != null: ret
+  end
+  if s.o != null: call_named(t, s.o, "onPrepareOptionsMenu", "(Landroid/view/Menu;)Z", [ref(s.menu)])
+  if not s.bar or t.thrown != null: ret
+  pen = s.bar_text if s.bar_text != 0 else 0xDE000000 if is_light(s.bar_color) else 0xFFFFFFFF
+  bar = new_view(t, "LinearLayout")
+  b = dv(bar)
+  b.id = 0x0102F001
+  b.back = color_drawable(t, s.bar_color)
+  b.gravity = 16
+  b.pl = 16
+  b.pr = 4
+  b.lift = 0.0
+  b.params = new_params(t, v, MATCH, 56)
+  if s.up and s.answer == null and g.answered.get("up " + java_name(s.o.cls), 0) != 0
+    q = new_view(t, "ImageView")
+    k = dv(q)
+    k.image = _path_drawable(t, "M20 11h-12.200l5.600-5.600-1.400-1.400-8 8 8 8 1.400-1.400-5.600-5.600h12.200z", pen)
+    k.fit = "CENTER"
+    k.clicks = true
+    k.act = _go_up
+    k.params = new_params(t, b, 40, 56)
+    add_view(t, bar, q, -1)
+    b.pl = 4
+  end
+  words_box = new_view(t, "LinearLayout")
+  w = dv(words_box)
+  w.tall = true
+  w.gravity = 16
+  x = new_params(t, b, 0, WRAP)
+  put_field(x, "weight", float_bits(1.0))
+  w.params = x
+  for i in 2
+    if i == 1 and s.sub == "": continue
+    if i == 1 and s.sub == null: continue
+    q = new_view(t, "TextView")
+    k = dv(q)
+    k.text = s.title if i == 0 else s.sub
+    k.size = 20.0 if i == 0 else 14.0
+    k.bold = i == 0
+    k.single = true
+    k.dots = true
+    k.shades = one_shade(pen)
+    k.params = new_params(t, w, MATCH, WRAP)
+    add_view(t, words_box, q, -1)
+  end
+  add_view(t, bar, words_box, -1)
+  rest = false
+  for o in menu_of_(s.menu).items
+    i = item_of(o)
+    if not i.seen: continue
+    if i.beside & 3 == 0
+      rest = true
+      continue
+    end
+    if i.view != null
+      if dv(i.view).params == null: dv(i.view).params = new_params(t, b, WRAP, WRAP)
+      if dv(i.view).up != null: remove_view(t, dv(i.view).up, i.view)
+      add_view(t, bar, i.view, -1)
+      continue
+    end
+    q = new_view(t, "ImageView" if i.image != null else "TextView")
+    k = dv(q)
+    k.clicks = true
+    k.act = _act_item
+    k.tag = o
+    k.off = not i.can
+    if i.image != null
+      k.image = i.image
+      k.fit = "CENTER_INSIDE"
+      k.pl = 10
+      k.pr = 10
+      if draw_of(i.image).kind == SIGN: k.tint = one_shade(pen)
+      k.params = new_params(t, b, 44, 56)
+    else
+      k.text = i.title
+      k.size = 14.0
+      k.bold = true
+      k.caps = true
+      k.pl = 8
+      k.pr = 8
+      k.gravity = 17
+      k.shades = one_shade(pen)
+      k.params = new_params(t, b, WRAP, 56)
+    end
+    add_view(t, bar, q, -1)
+  end
+  if rest
+    q = new_view(t, "ImageView")
+    k = dv(q)
+    k.image = _path_drawable(t, "M12 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM12 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4z", pen)
+    k.fit = "CENTER"
+    k.clicks = true
+    k.act = _open_rest
+    k.params = new_params(t, b, 40, 56)
+    add_view(t, bar, q, -1)
+  end
+  add_view(t, s.root, bar, 0)
+end
+fn _path_drawable(t JThread, at str, color) JObj # 24 x 24
+  x = Tag("vector", ["width"], [0], [RVal(5, 24 << 8 | 1, null)], new Tag[0], null, "")
+  p = Tag("path", ["pathData", "fillColor"], [0, 0], [RVal(3, 0, at), color_val(color)], new Tag[0], x, "")
+  push(x.kids, p)
+  d = blank_draw(VECTOR)
+  d.tag = x
+  d.w = 24
+  d.h = 24
+  ret drawable(t, "VectorDrawable", d)
+end
+fn _go_up(g DApp, o JObj)
+  s = top_screen(g)
+  t = g.main
+  i = new_item(t, s.menu, 0, 0x0102002C, "")
+  if call_named(t, s.o, "onOptionsItemSelected", "(Landroid/view/MenuItem;)Z", [ref(i)]) & 1 == 0 and t.thrown == null: call_named(t, s.o, "onNavigateUp", "()Z", new i64[0])
+end
+fn _open_rest(g DApp, o JObj)
+  s = top_screen(g)
+  p = place_on_screen(o)
+  list = [x for x in menu_of_(s.menu).items if item_of(x).beside & 3 == 0]
+  show_items(g, list, p[0] + 36 - 200, p[1] + 6, null)
+end
+
+fn toast_of(t JThread, s str)
+  g = droid(t)
+  if len(g.words_) > 0 and g.words_until > 0: g.words_ = [s]
+  else: push(g.words_, s)
+  if len(g.words_) > 6: g.words_ = g.words_[1:]
+  g.words_until = 0
+  dirty(t)
+end
+
+# --- layers: dialogs, menus, windows of the program that lie over the screen ---
+fn open_layer(g DApp, o JObj, root JObj, x, y, w, h, dim bool, outside bool, gravity, on_close fn(DApp, DLayer) = null) DLayer
+  l = DLayer(o, root, x, y, w, h, dim, outside, 0, on_close, gravity)
+  push(g.layers, l)
+  attached(g.main, root, true)
+  g.focus = null
+  relay(g.main)
+  ret l
+end
+fn close_layer(g DApp, l DLayer, by_person bool)
+  if not (l in g.layers): ret
+  if by_person and l.o != null and is_named(l.o, "android/app/Dialog")
+    call_named(g.main, l.o, "cancel", "()V", new i64[0])
+    ret
+  end
+  g.layers = [x for x in g.layers if x != l]
+  attached(g.main, l.root, false)
+  if g.focus != null and is_inside(g.focus, l.root): g.focus = null
+  relay(g.main)
+  f = l.on_close
+  if f != null: f(g, l)
+end
+
+# --- menus ---
+struct DMenu
+  items JObj[]
+  owner JObj                                     # an Activity, a PopupMenu
+  kind i32                                       # 0 of the screen, 1 of a view, 2 a PopupMenu
+  item JObj                                      # a menu in a menu: where it hangs
+  title str
+end
+struct DItem
+  menu JObj
+  id i32
+  group i32
+  order i32
+  title str
+  image JObj
+  can_mark bool
+  marked bool
+  one bool                                       # only one of its group
+  seen bool
+  can bool
+  beside i32
+  sub JObj
+  click JObj
+  view JObj
+  intent JObj
+  info JObj
+end
+fn menu_of_(o JObj) DMenu
+  let m DMenu = view(o.x)
+  ret m
+end
+fn item_of(o JObj) DItem
+  let m DItem = view(o.x)
+  ret m
+end
+fn new_menu(t JThread, owner JObj, kind) JObj
+  o = new_native(t, "android/view/Menu$Of")
+  m = DMenu(new JObj[0], owner, kind, null, "")
+  let p ptr = m
+  o.x = p
+  ret o
+end
+fn new_item(t JThread, menu JObj, group, id, title str, order = 0) JObj
+  o = new_native(t, "android/view/MenuItem$Of")
+  m = DItem(menu, id, group, order, title, null, false, false, false, true, true, 0, null, null, null, null, null)
+  let p ptr = m
+  o.x = p
+  ret o
+end
+fn _add_item(m DMenu, o JObj)
+  i = len(m.items)
+  while i > 0 and item_of(m.items[i - 1]).order & 0xFFFF > item_of(o).order & 0xFFFF: i -= 1
+  m.items = m.items[:i] + [o] + m.items[i:]
+end
+fn _find_item(m DMenu, id) JObj
+  for o in m.items
+    if item_of(o).id == id: ret o
+    if item_of(o).sub != null
+      x = _find_item(menu_of_(item_of(o).sub), id)
+      if x != null: ret x
+    end
+  end
+  ret null
+end
+
+fn _menu(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  m = menu_of_(o)
+  short = t.m.short
+  g = droid(t)
+  switch t.name
+    case "add", "addSubMenu"
+      n = len(short)
+      x = short[n - 1] == 'L'
+      title = any_text(t, obj_at(a, n)) if x else text_from(g.apk, g.theme, RVal(1, int_at(a, n), null))
+      i = new_item(t, o, int_at(a, 1) if n > 1 else 0, int_at(a, 2) if n > 1 else 0, title if title != null else "", int_at(a, 3) if n > 1 else 0)
+      _add_item(m, i)
+      if t.name == "add": ret ref(i)
+      item_of(i).sub = new_menu(t, m.owner, m.kind)
+      menu_of_(item_of(i).sub).item = i
+      ret ref(item_of(i).sub)
+    case "findItem": ret ref(_find_item(m, int_at(a, 1)))
+    case "getItem": ret ref(m.items[int_at(a, 1)]) if int_at(a, 1) < len(m.items) and m.item == null or len(short) > 0 else ref(m.item)
+    case "size": ret len(m.items)
+    case "clear": m.items = new JObj[0]
+    case "removeItem": m.items = [x for x in m.items if item_of(x).id != int_at(a, 1)]
+    case "removeGroup": m.items = [x for x in m.items if item_of(x).group != int_at(a, 1)]
+    case "hasVisibleItems": ret yes(len(m.items) > 0)
+    case "setGroupVisible": for x in m.items: if item_of(x).group == int_at(a, 1): item_of(x).seen = int_at(a, 2) != 0
+    case "setGroupEnabled": for x in m.items: if item_of(x).group == int_at(a, 1): item_of(x).can = int_at(a, 2) != 0
+    case "setGroupCheckable"
+      for x in m.items
+        if item_of(x).group == int_at(a, 1)
+          item_of(x).can_mark = int_at(a, 2) != 0
+          item_of(x).one = int_at(a, 3) != 0
+        end
+      end
+    case "setHeaderTitle"
+      m.title = any_text(t, obj_at(a, 1)) if short[0] == 'L' else text_from(g.apk, g.theme, RVal(1, int_at(a, 1), null))
+      ret ref(o)
+    case "setHeaderIcon", "setIcon", "setHeaderView": ret ref(o)
+    case "setQwertyMode", "setGroupDividerEnabled", "close", "clearHeader": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _menu_item(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  i = item_of(o)
+  g = droid(t)
+  l = len(t.m.short) > 0 and t.m.short[0] == 'L'
+  switch t.name
+    case "getItemId": ret i.id
+    case "getGroupId": ret i.group
+    case "getOrder": ret i.order
+    case "getTitle", "getTitleCondensed": ret give(t, i.title)
+    case "setTitle": i.title = any_text(t, obj_at(a, 1)) if l else text_from(g.apk, g.theme, RVal(1, int_at(a, 1), null))
+    case "setIcon": i.image = obj_at(a, 1) if l else drawable_from(t, g.theme, RVal(1, int_at(a, 1), null))
+    case "getIcon": ret ref(i.image)
+    case "setShowAsAction", "setShowAsActionFlags": i.beside = int_at(a, 1)
+    case "setOnMenuItemClickListener": i.click = obj_at(a, 1)
+    case "setEnabled": i.can = int_at(a, 1) != 0
+    case "isEnabled": ret yes(i.can)
+    case "setVisible": i.seen = int_at(a, 1) != 0
+    case "isVisible": ret yes(i.seen)
+    case "setCheckable": i.can_mark = int_at(a, 1) != 0
+    case "isCheckable": ret yes(i.can_mark)
+    case "setChecked"
+      if i.one and int_at(a, 1) != 0: for x in menu_of_(i.menu).items: if item_of(x).group == i.group: item_of(x).marked = false
+      i.marked = int_at(a, 1) != 0
+      i.can_mark = true
+    case "isChecked": ret yes(i.marked)
+    case "setActionView": i.view = obj_at(a, 1) if l else inflate(t, int_at(a, 1), null, false)
+    case "getActionView": ret ref(i.view)
+    case "setIntent": i.intent = obj_at(a, 1)
+    case "getIntent": ret ref(i.intent)
+    case "hasSubMenu": ret yes(i.sub != null)
+    case "getSubMenu": ret ref(i.sub)
+    case "getMenuInfo": ret ref(i.info)
+    case "setAlphabeticShortcut", "setNumericShortcut", "setShortcut", "setTitleCondensed", "setContentDescription", "setTooltipText", "setOnActionExpandListener": ret ref(o)
+    case "expandActionView", "collapseActionView", "isActionViewExpanded": ret 0
+    else: ret miss(t)
+  end
+  s = top_screen(g)                              # what it shows may be on the screen
+  if s != null and s.up and i.menu == s.menu and starts(t.name, "set"): post_act(g, 0, _again_bar, null)
+  ret ref(o)
+end
+fn _again_bar(g DApp, o JObj)
+  s = top_screen(g)
+  if s != null and s.up and s.root != null: refresh_bar(g, s)
+end
+
+fn _menu_from(t JThread, x Tag, menu JObj, group)
+  g = droid(t)
+  k = g.apk
+  m = g.theme
+  for q in x.kids
+    if q.name == "group"
+      _menu_from(t, q, menu, attr_id(q))
+      v = attr(q, "checkableBehavior")
+      if v != null
+        for o in menu_of_(menu).items
+          if item_of(o).group != attr_id(q): continue
+          item_of(o).can_mark = v.data != 0
+          item_of(o).one = v.data == 2
+        end
+      end
+      continue
+    end
+    if q.name != "item": continue
+    s = text_from(k, m, attr(q, "title"))
+    v = attr(q, "orderInCategory")
+    o = new_item(t, menu, group, attr_id(q), s if s != null else "", v.data if v != null else 0)
+    i = item_of(o)
+    if attr(q, "icon") != null: i.image = drawable_from(t, m, attr(q, "icon"))
+    v = attr(q, "showAsAction")
+    if v != null: i.beside = v.data if v.kind >= 16 else 2 if find(v.text, "always") >= 0 else 1 if find(v.text, "ifRoom") >= 0 else 0
+    v = attr(q, "checkable")
+    if v != null: i.can_mark = v.data != 0
+    v = attr(q, "checked")
+    if v != null: i.marked = v.data != 0
+    v = settled(k, m, attr(q, "visible"))
+    if v != null: i.seen = v.data != 0
+    v = attr(q, "enabled")
+    if v != null: i.can = v.data != 0
+    v = attr(q, "actionLayout")
+    if v != null: i.view = inflate(t, v.data, null, false)
+    v = attr(q, "actionViewClass")
+    if v != null: i.view = make(t, "L" + replace(v.text, ".", "/") + ";", "(Landroid/content/Context;)V", [ref(app_context(t))])
+    v = attr(q, "onClick")
+    if v != null: i.info = new_string(t.vm, text_from(k, m, v))
+    _add_item(menu_of_(menu), o)
+    if len(q.kids) > 0
+      i.sub = new_menu(t, menu_of_(menu).owner, menu_of_(menu).kind)
+      menu_of_(i.sub).item = o
+      _menu_from(t, q.kids[0], i.sub, 0)
+    end
+  end
+end
+fn _menu_inflater(t JThread, a ptr) i64
+  if t.name == "<init>": ret 0
+  if t.name != "inflate": ret miss(t)
+  g = droid(t)
+  v = resource(g.apk, int_at(a, 1))
+  if v == null: ret 0
+  x = g.apk.xml_of(v.text)
+  if x != null: _menu_from(t, x, obj_at(a, 2), 0)
+  ret 0
+end
+
+# A list of entries over the screen.
+fn show_items(g DApp, list JObj[], x, y, title str) DLayer
+  t = g.main
+  s = new_view(t, "ScrollView")
+  dv(s).back = round_drawable(t, one_shade(0xFFFFFFFF if not g.dark else 0xFF424242), 4.0)
+  dv(s).lift = 8.0
+  o = new_view(t, "LinearLayout")
+  v = dv(o)
+  v.tall = true
+  v.pt = 8
+  v.pb = 8
+  v.params = new_params(t, dv(s), MATCH, WRAP)
+  w = 160
+  font = font_for(16.0)
+  if title != null and title != ""
+    q = new_view(t, "TextView")
+    k = dv(q)
+    k.text = title
+    k.size = 14.0
+    k.bold = true
+    k.pl = 16
+    k.pt = 8
+    k.pb = 8
+    add_view(t, o, q, -1)
+    w = max(w, text_wide(font, title) + 32)
+  end
+  for i in list
+    it = item_of(i)
+    if not it.seen: continue
+    q = new_view(t, "CheckBox" if it.can_mark else "TextView")
+    k = dv(q)
+    k.text = it.title + ("  ▸" if it.sub != null else "")
+    k.size = 16.0
+    k.shades = one_shade(0xDE000000 if not g.dark else 0xFFFFFFFF)
+    k.gravity = 0x800013
+    k.pl = 16
+    k.pr = 16
+    k.off = not it.can
+    if it.marked: k.state = k.state | CHECKED
+    k.clicks = true
+    k.act = _act_item
+    k.tag = i
+    k.params = new_params(t, v, MATCH, 46)
+    add_view(t, o, q, -1)
+    w = max(w, text_wide(font, k.text) + 32 + (32 if it.can_mark else 0))
+  end
+  add_view(t, s, o, -1)
+  w = min(w, g.window.width - 24)
+  ret open_layer(g, null, s, x + (200 - w if x + 200 > g.window.width - 40 else 0), y, w, WRAP, false, true, 0)
+end
+fn _act_item(g DApp, o JObj)
+  i = dv(o).tag
+  while len(g.layers) > 0 and g.layers[max(len(g.layers) - 1, 0)].o == null: close_layer(g, g.layers[len(g.layers) - 1], false)
+  p = place_on_screen(o)
+  choose_item(g, i, p[0], p[1])
+end
+fn choose_item(g DApp, o JObj, x, y)
+  t = g.main
+  i = item_of(o)
+  if i.sub != null
+    show_items(g, menu_of_(i.sub).items, x, y, i.title)
+    ret
+  end
+  if i.click != null: if call_named(t, i.click, "onMenuItemClick", "(Landroid/view/MenuItem;)Z", [ref(o)]) & 1 != 0: ret
+  m = menu_of_(i.menu)
+  if i.info != null and i.info.cls == t.vm.text and i.info.s != ""
+    call_named(t, m.owner, i.info.s, "(Landroid/view/MenuItem;)V", [ref(o)])
+    ret
+  end
+  if m.owner == null or t.thrown != null: ret
+  if m.kind == 2
+    f = obj_at(m.owner.f, 1)
+    if f != null: call_named(t, f, "onMenuItemClick", "(Landroid/view/MenuItem;)Z", [ref(o)])
+    ret
+  end
+  let done i64 = call_named(t, m.owner, "onOptionsItemSelected" if m.kind == 0 else "onContextItemSelected", "(Landroid/view/MenuItem;)Z", [ref(o)])
+  if done & 1 == 0 and i.intent != null and t.thrown == null: start_soon(t, i.intent, -1)
+end
+
+fn open_context_menu(t JThread, v DView, row) bool
+  g = droid(t)
+  s = top_screen(g)
+  menu = new_menu(t, s.o, 1)
+  let info JObj = null
+  if row >= 0
+    info = new_native(t, "android/widget/AdapterView$AdapterContextMenuInfo")
+    put_field(info, "position", row)
+    put_field(info, "id", call_named(t, v.adapter, "getItemId", "(I)J", [i64(row - len(v.heads))]))
+    for i, p in v.places: if p == row: put_field(info, "targetView", ref(v.kids[i]))
+  end
+  f = v.hear.get("CreateContextMenu", null)
+  if f == null: f = v.tags.get(-7, null)
+  call_named(t, f, "onCreateContextMenu", "(Landroid/view/ContextMenu;Landroid/view/View;Landroid/view/ContextMenu$ContextMenuInfo;)V", [ref(menu), ref(v.o), ref(info)])
+  m = menu_of_(menu)
+  if len(m.items) == 0 or t.thrown != null: ret false
+  for o in m.items: if item_of(o).info == null: item_of(o).info = info
+  show_items(g, m.items, int(g.touch.raw_x) if g.touch != null else 80, int(g.touch.raw_y) if g.touch != null else 200, m.title)
+  g.touch = null
+  ret true
+end
+
+fn _popup_menu(t JThread, a ptr) i64             # fields: menu, listener, anchor
+  o = obj_at(a, 0)
+  g = droid(t)
+  switch t.name
+    case "<init>"
+      put_slot(o.f, 0, ref(new_menu(t, o, 2)))
+      put_slot(o.f, 2, slot(a, 2))
+    case "getMenu": ret slot(o.f, 0)
+    case "getMenuInflater": ret ref(new_native(t, "android/view/MenuInflater"))
+    case "inflate"
+      v = resource(g.apk, int_at(a, 1))
+      if v != null: _menu_from(t, g.apk.xml_of(v.text), obj_at(o.f, 0), 0)
+    case "setOnMenuItemClickListener": put_slot(o.f, 1, slot(a, 1))
+    case "show"
+      q = obj_at(o.f, 2)
+      p = place_on_screen(q)
+      show_items(g, menu_of_(obj_at(o.f, 0)).items, p[0], p[1] + dv(q).h, null)
+    case "dismiss": if len(g.layers) > 0: close_layer(g, g.layers[len(g.layers) - 1], false)
+    case "setOnDismissListener", "setGravity": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+
+# --- a list that hangs from a view ---
+fn open_spinner(t JThread, v DView)
+  g = droid(t)
+  if v.adapter == null: ret
+  n = min(adapter_count(t, v.adapter), 300)
+  s = new_view(t, "ScrollView")
+  dv(s).back = round_drawable(t, one_shade(0xFFFFFFFF if not g.dark else 0xFF424242), 4.0)
+  dv(s).lift = 8.0
+  o = new_view(t, "LinearLayout")
+  dv(o).tall = true
+  dv(o).params = new_params(t, dv(s), MATCH, WRAP)
+  for i in n
+    q = obj_of(call_named(t, v.adapter, "getDropDownView", "(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;", [i64(i), 0, ref(o)]))
+    if q == null or t.thrown != null: ret
+    f = new_view(t, "FrameLayout")
+    k = dv(f)
+    k.clicks = true
+    k.act = _act_spinner
+    k.tag = v.o
+    k.value = i
+    k.params = new_params(t, dv(o), MATCH, WRAP)
+    if i == v.chosen: k.back = color_drawable(t, 0x14000000 if not g.dark else 0x22FFFFFF)
+    if dv(q).kind == RADIO: dv(q).kind = TEXT
+    dv(q).clicks = false
+    add_view(t, f, q, -1)
+    add_view(t, o, f, -1)
+  end
+  add_view(t, s, o, -1)
+  p = place_on_screen(v.o)
+  open_layer(g, null, s, p[0], p[1], max(v.w, 160), WRAP, false, true, 0)
+end
+fn _act_spinner(g DApp, o JObj)
+  v = dv(dv(o).tag)
+  close_layer(g, g.layers[len(g.layers) - 1], false)
+  if v.chosen == dv(o).value: ret
+  v.chosen = dv(o).value
+  relay(g.main)
+end
+
+# --- dialogs ---
+struct DDialog
+  title str
+  words str
+  icon JObj
+  buttons str[]                                  # yes, no, a third
+  clicks JObj[]
+  items JObj[]
+  item_click JObj
+  kind i32                                       # of the list: 0, 1 one of them, 2 many
+  checked i32
+  marks bool[]
+  view JObj
+  adapter JObj
+  fixed bool                                     # the person cannot close it
+  stay bool                                      # a touch beside does not close it
+  on_cancel JObj
+  on_dismiss JObj
+  on_show JObj
+  layer DLayer
+  list JObj
+  views JObj[]
+  root JObj
+  sort i32                                       # 0 plain, 1 with a message, 2 with a wheel, 3 day, 4 time
+  picks JObj[]
+  told JObj                                      # tells the day or the time
+  most i32
+  value i32
+  bar bool                                       # not a wheel but a bar
+  made bool
+  w i32
+  h i32
+  gravity i32
+  see bool                                       # its back can be seen through
+  words_view JObj
+  bar_view JObj
+  custom JObj
+end
+fn dialog_of(o JObj) DDialog
+  if o.x == null
+    d = new DDialog
+    d.title = ""
+    d.words = null
+    d.buttons = ["", "", ""]
+    d.clicks = new JObj[3]
+    d.checked = -1
+    d.views = new JObj[3]
+    d.most = 100
+    d.w = WRAP
+    d.h = WRAP
+    d.gravity = 17
+    if is_named(o, "android/app/ProgressDialog"): d.sort = 2
+    elif is_named(o, "android/app/DatePickerDialog"): d.sort = 3
+    elif is_named(o, "android/app/TimePickerDialog"): d.sort = 4
+    elif is_named(o, "android/app/AlertDialog") or is_named(o, "android/app/AlertDialog$Builder"): d.sort = 1
+    let p ptr = d
+    o.x = p
+  end
+  let d DDialog = view(o.x)
+  ret d
+end
+fn _words_or(t JThread, a ptr, i) str            # an argument that is a text or the number of one
+  if t.m.short[i - 1] == 'I': ret text_from(droid(t).apk, droid(t).theme, RVal(1, int_at(a, i), null))
+  ret any_text(t, obj_at(a, i)) if slot(a, i) != 0 else null
+end
+
+fn _dialog_root(t JThread, o JObj, d DDialog)
+  if d.root != null: ret
+  g = droid(t)
+  d.root = new_view(t, "LinearLayout")
+  v = dv(d.root)
+  v.tall = true
+  v.back = round_drawable(t, one_shade(0xFFFFFFFF if not g.dark else 0xFF424242), 4.0) if not d.see else null
+  v.lift = 16.0
+  if d.sort == 0
+    q = new_view(t, "FrameLayout")
+    dv(q).id = 0x01020002
+    dv(q).params = new_params(t, v, MATCH if d.w != WRAP else WRAP, WRAP)
+    add_view(t, d.root, q, -1)
+  end
+end
+fn _label(t JThread, parent JObj, s str, size f64, bold bool, color, l, u, r, b) JObj
+  q = new_view(t, "TextView")
+  k = dv(q)
+  k.text = s
+  k.size = size
+  k.bold = bold
+  k.shades = one_shade(color)
+  k.pl = l
+  k.pt = u
+  k.pr = r
+  k.pb = b
+  k.params = new_params(t, dv(parent), MATCH, WRAP)
+  add_view(t, parent, q, -1)
+  ret q
+end
+
+fn _build_dialog(t JThread, o JObj, d DDialog)
+  g = droid(t)
+  _dialog_root(t, o, d)
+  if d.made or d.sort == 0: ret
+  d.made = true
+  v = dv(d.root)
+  dark = g.dark
+  pen = 0xDE000000 if not dark else 0xFFFFFFFF
+  faint = 0x8A000000 if not dark else 0xB3FFFFFF
+  let head JObj = null
+  if d.title != ""
+    head = _label(t, d.root, d.title, 20.0, true, pen, 24, 20, 24, 4)
+    if d.icon != null
+      set_side(t, dv(head), 0, d.icon)
+      dv(head).side_gap = 12
+      dv(head).gravity = 0x800013
+    end
+  end
+  room = new_view(t, "FrameLayout")              # the middle part gives way when there is little room
+  rp = new_params(t, v, MATCH, WRAP)
+  put_field(rp, "weight", float_bits(1.0))
+  dv(room).params = rp
+  if d.words != null and d.sort == 1 and d.items == null and d.adapter == null and d.view == null
+    s = new_view(t, "ScrollView")
+    dv(s).params = new_params(t, dv(room), MATCH, WRAP)
+    d.words_view = _label(t, s, d.words, 16.0, false, faint, 24, 16 if d.title == "" else 12, 24, 12)
+    dv(d.words_view).id = 0x0102000B
+    add_view(t, room, s, -1)
+  elif d.words != null and d.sort == 1
+    d.words_view = _label(t, d.root, d.words, 16.0, false, faint, 24, 12, 24, 4)
+    dv(d.words_view).id = 0x0102000B
+  end
+  if d.sort == 2
+    row = new_view(t, "LinearLayout")
+    dv(row).tall = d.bar
+    dv(row).gravity = 16
+    dv(row).pl = 24
+    dv(row).pr = 24
+    dv(row).pt = 20
+    dv(row).pb = 20
+    d.bar_view = new_view(t, "ProgressBar")
+    k = dv(d.bar_view)
+    k.flat = d.bar
+    k.endless = not d.bar
+    k.most = d.most
+    k.value = d.value
+    k.params = new_params(t, dv(row), MATCH if d.bar else 44, 24 if d.bar else 44)
+    if not d.bar: add_view(t, row, d.bar_view, -1)
+    q = _label(t, row, d.words if d.words != null else "", 16.0, false, pen, 0 if d.bar else 18, 0, 0, 8 if d.bar else 0)
+    d.words_view = q
+    if d.bar: add_view(t, row, d.bar_view, -1)
+    add_view(t, room, row, -1)
+  elif d.sort >= 3
+    row = new_view(t, "LinearLayout")
+    dv(row).gravity = 17
+    dv(row).pt = 12
+    dv(row).pb = 12
+    for q in d.picks
+      dv(q).params = new_params(t, dv(row), 92 if d.sort == 3 else 76, 176)
+      add_view(t, row, q, -1)
+    end
+    dv(row).params = new_params(t, dv(room), MATCH, WRAP)
+    add_view(t, room, row, -1)
+  end
+  if d.items != null or d.adapter != null
+    d.list = new_view(t, "ListView")
+    k = dv(d.list)
+    k.divider = null
+    k.gap_y = 0
+    k.params = new_params(t, dv(room), MATCH, WRAP)
+    if d.adapter != null: set_adapter(t, k, d.adapter)
+    else
+      n = new_native(t, "android/widget/ArrayAdapter")
+      q = adapter_of(n)
+      q.items = new_list(t, d.items)
+      q.layout = system_number("layout/simple_list_item_1" if d.kind == 0 else "layout/simple_list_item_single_choice" if d.kind == 1 else "layout/simple_list_item_multiple_choice")
+      set_adapter(t, k, n)
+    end
+    k.many = d.kind
+    k.marks = new Map<i32, bool>
+    if d.kind == 1 and d.checked >= 0
+      k.marks.set(d.checked, true)
+      k.first = max(d.checked - 2, 0)
+    end
+    if d.kind == 2 and d.marks != null: for i, on in d.marks: if on: k.marks.set(i, true)
+    k.act = _act_choice
+    k.tag = o
+    dv(room).pt = 8
+    add_view(t, room, d.list, -1)
+  end
+  if d.view != null
+    q = d.view
+    if dv(q).up != null: remove_view(t, dv(q).up, q)
+    if dv(q).params == null: dv(q).params = new_params(t, dv(room), MATCH, WRAP)
+    f = new_view(t, "FrameLayout")
+    dv(f).id = 0x0102002B
+    dv(f).params = new_params(t, dv(room), MATCH, WRAP)
+    dv(f).pt = 4
+    add_view(t, f, q, -1)
+    add_view(t, room, f, -1)
+  end
+  if len(dv(room).kids) > 0: add_view(t, d.root, room, -1)
+  if d.buttons[0] == "" and d.buttons[1] == "" and d.buttons[2] == ""
+    v.pb = 12
+    ret
+  end
+  row = new_view(t, "LinearLayout")
+  r = dv(row)
+  r.gravity = 21
+  r.pl = 8
+  r.pr = 8
+  r.pt = 6
+  r.pb = 6
+  r.params = new_params(t, v, MATCH, WRAP)
+  wide = 0
+  for s in d.buttons: if s != "": wide += text_wide(font_for(14.0, true), upper(s)) + 28
+  if wide > 296
+    r.tall = true
+    r.gravity = 5
+  end
+  for i in [2, 1, 0]
+    if d.buttons[i] == "": continue
+    q = new_view(t, "Button")
+    k = dv(q)
+    k.back = round_drawable(t, Shades([PRESSED, 0], [0, 0], [0x1F000000 if not dark else 0x33FFFFFF, 0]), 4.0)
+    k.text = d.buttons[i]
+    k.caps = true
+    k.shades = one_shade(accent(t, k))
+    k.least_w = 64
+    k.least_h = 40
+    k.pl = 12
+    k.pr = 12
+    k.act = _act_button
+    k.tag = o
+    k.value = i
+    k.id = 0x01020019 + i
+    k.params = new_params(t, r, WRAP, WRAP)
+    add_view(t, row, q, -1)
+    d.views[i] = q
+  end
+  add_view(t, d.root, row, -1)
+end
+
+fn _act_button(g DApp, q JObj)
+  o = dv(q).tag
+  d = dialog_of(o)
+  i = dv(q).value
+  t = g.main
+  if i == 0 and d.sort >= 3 and d.told != null
+    if d.sort == 3: call_named(t, d.told, "onDateSet", "(Landroid/widget/DatePicker;III)V", [0, i64(dv(d.picks[2]).value), i64(dv(d.picks[1]).value), i64(dv(d.picks[0]).value)])
+    else: call_named(t, d.told, "onTimeSet", "(Landroid/widget/TimePicker;II)V", [0, i64(dv(d.picks[0]).value), i64(dv(d.picks[1]).value)])
+  end
+  f = d.clicks[i]
+  if f != null: call_named(t, f, "onClick", "(Landroid/content/DialogInterface;I)V", [ref(o), i64(-1 - i)])
+  if t.thrown == null: call_named(t, o, "dismiss", "()V", new i64[0])
+end
+fn _act_choice(g DApp, q JObj)
+  o = dv(q).tag
+  d = dialog_of(o)
+  t = g.main
+  k = dv(q).chosen
+  f = d.item_click
+  if d.kind == 2
+    on = dv(q).marks.get(k, false)
+    if d.marks != null and k < len(d.marks): d.marks[k] = on
+    if f != null: call_named(t, f, "onClick", "(Landroid/content/DialogInterface;IZ)V", [ref(o), i64(k), yes(on)])
+    ret
+  end
+  d.checked = k
+  if f != null: call_named(t, f, "onClick", "(Landroid/content/DialogInterface;I)V", [ref(o), i64(k)])
+  if d.kind == 0 and t.thrown == null: call_named(t, o, "dismiss", "()V", new i64[0])
+end
+
+fn _picker(t JThread, low, most, value, turns bool) JObj
+  q = new_view(t, "NumberPicker")
+  k = dv(q)
+  k.low = low
+  k.most = most
+  k.value = value
+  k.adjust = turns
+  ret q
+end
+
+fn _dialog(t JThread, a ptr) i64                 # Dialog and those that come from it, and AlertDialog.Builder
+  o = obj_at(a, 0)
+  d = dialog_of(o)
+  g = droid(t)
+  short = t.m.short
+  n = len(short)
+  builder = o.cls.name == "Landroid/app/AlertDialog$Builder;" or is_named(o, "android/app/AlertDialog$Builder")
+  if t.m.flags & 8 != 0
+    if t.name != "show": ret miss(t)             # ProgressDialog.show(context, title, message, ...)
+    q = new_native(t, "android/app/ProgressDialog")
+    e = dialog_of(q)
+    e.title = any_text(t, obj_at(a, 1)) if slot(a, 1) != 0 else ""
+    e.words = any_text(t, obj_at(a, 2)) if slot(a, 2) != 0 else ""
+    e.fixed = n < 5 or int_at(a, 4) == 0
+    call_named(t, q, "show", "()V", new i64[0])
+    ret ref(q)
+  end
+  switch t.name
+    case "<init>"
+      if d.sort == 3
+        d.told = obj_at(a, n - 3)
+        d.picks = [_picker(t, 1, 31, int_at(a, n), true), _picker(t, 0, 11, int_at(a, n - 1), true), _picker(t, 1900, 2100, int_at(a, n - 2), false)]
+        dv(d.picks[1]).words_ = MONTHS
+      elif d.sort == 4
+        k = 4 if n == 5 else 5
+        d.told = obj_at(a, k - 2)
+        d.picks = [_picker(t, 0, 23, int_at(a, k - 1), true), _picker(t, 0, 59, int_at(a, k), true)]
+        dv(d.picks[1]).words_ = [pad_zeros(str(i), 2) for i in 0..60]
+      end
+      if d.sort >= 3
+        d.buttons = ["ОК", "Бас тарту", ""]
+        if n == 0: d.told = null
+      end
+      ret 0
+    case "setTitle": d.title = _words_or(t, a, 1) if _words_or(t, a, 1) != null else ""
+    case "setMessage"
+      d.words = _words_or(t, a, 1)
+      if d.words_view != null: set_text(t, dv(d.words_view), d.words if d.words != null else "")
+    case "setIcon": d.icon = obj_at(a, 1) if short[0] == 'L' else drawable_from(t, g.theme, RVal(1, int_at(a, 1), null))
+    case "setIconAttribute", "setInverseBackgroundForced", "setRecycleOnMeasureEnabled", "setCustomTitle", "setOnKeyListener", "setOnItemSelectedListener": if not builder: ret 0
+    case "setPositiveButton", "setNegativeButton", "setNeutralButton"
+      i = 0 if t.name == "setPositiveButton" else 1 if t.name == "setNegativeButton" else 2
+      s = _words_or(t, a, 1)
+      d.buttons[i] = s if s != null else ""
+      d.clicks[i] = obj_at(a, 2)
+    case "setButton"
+      i = -1 - int_at(a, 1)
+      d.buttons[i] = any_text(t, obj_at(a, 2))
+      d.clicks[i] = obj_at(a, 3)
+    case "getButton": ret ref(d.views[-1 - int_at(a, 1)]) if int_at(a, 1) < 0 else 0
+    case "setItems", "setSingleChoiceItems", "setMultiChoiceItems"
+      if short[0] == 'I': d.items = [new_string(t.vm, s) for s in text_array(g, int_at(a, 1))]
+      elif slot(a, 1) != 0 and is_named(obj_at(a, 1), "android/widget/ListAdapter"): d.adapter = obj_at(a, 1)
+      elif slot(a, 1) != 0: d.items = items_of(t, obj_at(a, 1))
+      d.item_click = obj_at(a, n)
+      if t.name == "setSingleChoiceItems"
+        d.kind = 1
+        d.checked = int_at(a, 2)
+      elif t.name == "setMultiChoiceItems"
+        d.kind = 2
+        d.marks = new bool[len(d.items)]
+        x = obj_at(a, 2)
+        if x != null: for i in min(x.n, len(d.items)): d.marks[i] = x.f[i] != 0
+      end
+    case "setAdapter"
+      d.adapter = obj_at(a, 1)
+      d.item_click = obj_at(a, 2)
+    case "setView", "setContentView"
+      q = inflate(t, int_at(a, 1), null, false) if short[0] == 'I' else obj_at(a, 1)
+      if t.name == "setView" or d.sort == 1: d.view = q
+      else
+        _dialog_root(t, o, d)
+        f = find_view(d.root, 0x01020002)
+        for x in dv(f).kids[:]: remove_view(t, f, x)
+        if n == 2: dv(q).params = obj_at(a, 2)
+        if short[0] == 'I'                       # its own size as the file says
+          v = resource(g.apk, int_at(a, 1))
+          dv(q).params = params_from(t, dv(f), g.apk.xml_of(v.text))
+        end
+        add_view(t, f, q, -1)
+      end
+    case "setCancelable": d.fixed = int_at(a, 1) == 0
+    case "setCanceledOnTouchOutside": d.stay = int_at(a, 1) == 0
+    case "setOnCancelListener": d.on_cancel = obj_at(a, 1)
+    case "setOnDismissListener": d.on_dismiss = obj_at(a, 1)
+    case "setOnShowListener": d.on_show = obj_at(a, 1)
+    case "create"
+      if not builder: ret 0
+      q = new_native(t, "android/app/AlertDialog")
+      q.x = o.x
+      e = dialog_of(o)
+      c = new DDialog                            # every dialog of a builder is its own
+      copy_dialog(c, e)
+      let p ptr = c
+      q.x = p
+      ret ref(q)
+    case "show"
+      if builder
+        q = obj_of(call_named(t, o, "create", "()Landroid/app/AlertDialog;", new i64[0]))
+        call_named(t, q, "show", "()V", new i64[0])
+        ret ref(q)
+      end
+      if d.layer != null: ret 0
+      if not d.made: call_named(t, o, "onCreate", "(Landroid/os/Bundle;)V", [0])
+      if t.thrown != null: ret 0
+      _build_dialog(t, o, d)
+      d.made = true
+      call_named(t, o, "onStart", "()V", new i64[0])
+      d.layer = open_layer(g, o, d.root, 0, 0, d.w, d.h, true, not d.fixed and not d.stay, d.gravity)
+      if d.on_show != null: call_named(t, d.on_show, "onShow", "(Landroid/content/DialogInterface;)V", [ref(o)])
+      ret 0
+    case "dismiss", "hide"
+      l = d.layer
+      if l == null: ret 0
+      if current != g.main.task                  # from another thread
+        post_act(g, 0, _dismiss, o)
+        ret 0
+      end
+      d.layer = null
+      close_layer(g, l, false)
+      if t.name == "dismiss"
+        call_named(t, o, "onStop", "()V", new i64[0])
+        if d.on_dismiss != null: call_named(t, d.on_dismiss, "onDismiss", "(Landroid/content/DialogInterface;)V", [ref(o)])
+      end
+      ret 0
+    case "cancel"
+      if d.layer == null: ret 0
+      if d.on_cancel != null: call_named(t, d.on_cancel, "onCancel", "(Landroid/content/DialogInterface;)V", [ref(o)])
+      if t.thrown == null: call_named(t, o, "dismiss", "()V", new i64[0])
+      ret 0
+    case "onBackPressed"
+      if not d.fixed: call_named(t, o, "cancel", "()V", new i64[0])
+      ret 0
+    case "isShowing": ret yes(d.layer != null)
+    case "findViewById", "requireViewById"
+      _build_dialog(t, o, d)
+      ret ref(find_view(d.root, int_at(a, 1)))
+    case "getListView": ret ref(d.list)
+    case "getWindow"
+      q = new_native(t, "android/view/Window")
+      put_slot(q.f, 0, ref(o))
+      ret ref(q)
+    case "getContext": ret ref(app_context(t))
+    case "getLayoutInflater": ret ref(new_native(t, "android/view/LayoutInflater"))
+    case "getDatePicker": ret 0
+    case "requestWindowFeature": ret 1
+    case "onCreate", "onStart", "onStop", "onAttachedToWindow", "onDetachedFromWindow", "onWindowFocusChanged", "setOwnerActivity", "setVolumeControlStream", "onContentChanged": ret 0
+    case "onTouchEvent", "onKeyDown", "onKeyUp": ret 0
+    # --- with a wheel or a bar ---
+    case "setProgressStyle": d.bar = int_at(a, 1) == 1
+    case "setIndeterminate": if d.bar_view != null: dv(d.bar_view).endless = int_at(a, 1) != 0
+    case "setMax"
+      d.most = int_at(a, 1)
+      if d.bar_view != null: dv(d.bar_view).most = d.most
+    case "setProgress", "incrementProgressBy"
+      d.value = int_at(a, 1) + (d.value if t.name == "incrementProgressBy" else 0)
+      if d.bar_view != null: set_value_of(t, dv(d.bar_view), d.value, false)
+    case "getProgress": ret d.value
+    case "getMax": ret d.most
+    case "setProgressNumberFormat", "setProgressPercentFormat": ret 0
+    case "updateDate"
+      for i in 3: dv(d.picks[2 - i]).value = int_at(a, 1 + i)
+    case "updateTime"
+      for i in 2: dv(d.picks[i]).value = int_at(a, 1 + i)
+    else: ret miss(t)
+  end
+  ret ref(o) if builder else 0
+end
+fn _dismiss(g DApp, o JObj): call_named(g.main, o, "dismiss", "()V", new i64[0])
+fn copy_dialog(c DDialog, e DDialog)
+  c.title = e.title
+  c.words = e.words
+  c.icon = e.icon
+  c.buttons = e.buttons[:]
+  c.clicks = e.clicks[:]
+  c.items = e.items
+  c.item_click = e.item_click
+  c.kind = e.kind
+  c.checked = e.checked
+  c.marks = e.marks
+  c.view = e.view
+  c.adapter = e.adapter
+  c.fixed = e.fixed
+  c.on_cancel = e.on_cancel
+  c.on_dismiss = e.on_dismiss
+  c.views = new JObj[3]
+  c.sort = 1
+  c.w = e.w
+  c.h = e.h
+  c.gravity = e.gravity
+  c.most = 100
+end
+
+fn _popup_window(t JThread, a ptr) i64           # fields: view, width, height, outside, dismissed; x: its layer
+  o = obj_at(a, 0)
+  g = droid(t)
+  short = t.m.short
+  switch t.name
+    case "<init>"
+      put_slot(o.f, 1, WRAP)
+      put_slot(o.f, 2, WRAP)
+      k = 1
+      if len(short) > 0 and short[0] == 'L'
+        if is_named(obj_at(a, 1), "android/view/View"): put_slot(o.f, 0, slot(a, 1))
+        k = 2
+      end
+      if len(short) >= k + 1 and short[k - 1] == 'I'
+        put_slot(o.f, 1, slot(a, k))
+        put_slot(o.f, 2, slot(a, k + 1))
+      end
+    case "setContentView": put_slot(o.f, 0, slot(a, 1))
+    case "getContentView": ret slot(o.f, 0)
+    case "setWidth": put_slot(o.f, 1, slot(a, 1))
+    case "setHeight": put_slot(o.f, 2, slot(a, 1))
+    case "setOutsideTouchable", "setFocusable": put_slot(o.f, 3, slot(a, 1))
+    case "setOnDismissListener": put_slot(o.f, 4, slot(a, 1))
+    case "showAsDropDown", "showAtLocation"
+      if o.x != null: ret 0
+      q = obj_at(a, 1)
+      p = place_on_screen(q)
+      drop = t.name == "showAsDropDown"
+      x = p[0] + (int_at(a, 2) if len(short) > 1 else 0) if drop else int_at(a, 3)
+      y = p[1] + dv(q).h + (int_at(a, 3) if len(short) > 1 else 0) if drop else int_at(a, 4)
+      l = open_layer(g, o, obj_at(o.f, 0), x, y, int_at(o.f, 1), int_at(o.f, 2), false, slot(o.f, 3) != 0, 0 if drop else int_at(a, 2), _popup_closed)
+      let h ptr = l
+      o.x = h
+    case "dismiss"
+      if o.x != null
+        let l DLayer = view(o.x)
+        close_layer(g, l, false)
+      end
+    case "isShowing": ret yes(o.x != null)
+    case "setBackgroundDrawable", "setAnimationStyle", "setElevation", "setTouchable", "setInputMethodMode", "setSoftInputMode", "update", "setClippingEnabled": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _popup_closed(g DApp, l DLayer)
+  l.o.x = null
+  f = obj_at(l.o.f, 4)
+  if f != null: call_named(g.main, f, "onDismiss", "()V", new i64[0])
+end
+
+# --- the Activity ---
+fn _activity(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  g = droid(t)
+  s = screen_of(o)
+  short = t.m.short
+  if s == null: ret miss(t)
+  switch t.name
+    case "<init>", "onCreate", "onStart", "onResume", "onPause", "onStop", "onDestroy", "onRestart", "onPostCreate", "onPostResume", "onAttachedToWindow", "onDetachedFromWindow", "onWindowFocusChanged", "onSaveInstanceState", "onRestoreInstanceState", "onActivityResult", "onUserLeaveHint", "onUserInteraction", "onContentChanged", "onRequestPermissionsResult", "onOptionsMenuClosed", "onContextMenuClosed", "onConfigurationChanged", "onLowMemory", "onTrimMemory", "onTitleChanged", "onNewIntent"
+      if t.name == "onNewIntent": s.intent = s.intent
+      ret 0
+    case "setContentView"
+      c = content_of(s)
+      for x in dv(c).kids[:]: remove_view(t, c, x)
+      if short[0] == 'I': inflate(t, int_at(a, 1), c, true)
+      else
+        x = obj_at(a, 1)
+        if len(short) == 2: dv(x).params = obj_at(a, 2)
+        elif dv(x).params == null: dv(x).params = new_params(t, dv(c), MATCH, MATCH)
+        if dv(x).up != null: remove_view(t, dv(x).up, x)
+        add_view(t, c, x, -1)
+      end
+      if t.thrown == null: call_named(t, o, "onContentChanged", "()V", new i64[0])
+    case "addContentView"
+      dv(obj_at(a, 1)).params = obj_at(a, 2)
+      add_view(t, content_of(s), obj_at(a, 1), -1)
+    case "findViewById", "requireViewById": ret ref(find_view(s.root, int_at(a, 1)))
+    case "getIntent": ret ref(s.intent)
+    case "setIntent": s.intent = obj_at(a, 1)
+    case "finish", "finishAffinity", "finishAndRemoveTask", "finishAfterTransition"
+      s.over = true
+      if t.name == "finishAffinity" or t.name == "finishAndRemoveTask": for x in g.screens: x.over = true
+      dirty(t)
+    case "isFinishing", "isDestroyed": ret yes(s.over)
+    case "isTaskRoot": ret yes(len(g.screens) > 0 and g.screens[0] == s)
+    case "onBackPressed": s.over = true
+    case "onNavigateUp"
+      s.over = true
+      ret 1
+    case "setResult"
+      s.result = int_at(a, 1)
+      s.answer = obj_at(a, 2) if len(short) > 1 else null
+    case "startActivityForResult"
+      start_soon(t, obj_at(a, 1), int_at(a, 2))
+    case "runOnUiThread"
+      if t == g.main: call_named(t, obj_at(a, 1), "run", "()V", new i64[0])
+      else: post_run(g, obj_at(a, 1), 0)
+    case "getWindow"
+      q = new_native(t, "android/view/Window")
+      put_slot(q.f, 0, ref(o))
+      ret ref(q)
+    case "getWindowManager": ret ref(new_native(t, "android/view/WindowManager"))
+    case "getActionBar"
+      if not s.bar: ret 0
+      q = new_native(t, "android/app/ActionBar")
+      put_slot(q.f, 0, ref(o))
+      ret ref(q)
+    case "getMenuInflater": ret ref(new_native(t, "android/view/MenuInflater"))
+    case "getLayoutInflater": ret ref(new_native(t, "android/view/LayoutInflater"))
+    case "invalidateOptionsMenu"
+      s.menu = null
+      post_act(g, 0, _again_bar, null)
+    case "openOptionsMenu", "closeOptionsMenu": ret 0
+    case "onCreateOptionsMenu", "onPrepareOptionsMenu": ret 1
+    case "onOptionsItemSelected", "onContextItemSelected", "onMenuItemSelected", "onMenuOpened": ret 0
+    case "onCreateContextMenu": ret 0
+    case "registerForContextMenu"
+      dv(obj_at(a, 1)).tags.set(-7, o)
+      if dv(obj_at(a, 1)).kind != LIST: dv(obj_at(a, 1)).clicks = true
+    case "unregisterForContextMenu": dv(obj_at(a, 1)).tags.set(-7, null)
+    case "openContextMenu": open_context_menu(t, dv(obj_at(a, 1)), -1)
+    case "dispatchTouchEvent": ret yes(touch_top(t, touch_of(obj_at(a, 1))))
+    case "onTouchEvent", "dispatchKeyEvent", "onKeyUp", "onKeyLongPress", "onKeyDown", "onGenericMotionEvent": ret 0
+    case "getTitle": ret give(t, s.title)
+    case "setTitle"
+      s.title = _words_or(t, a, 1)
+      if s == top_screen(g): rename(g.window, s.title)
+      if s.up: post_act(g, 0, _again_bar, null)
+    case "setTitleColor": s.bar_text = int_at(a, 1)
+    case "getCurrentFocus": ret ref(g.focus)
+    case "requestWindowFeature"
+      if int_at(a, 1) == 1: s.bar = false
+      ret 1
+    case "getRequestedOrientation": ret 1
+    case "setRequestedOrientation", "overridePendingTransition", "setVolumeControlStream", "setProgressBarIndeterminateVisibility", "setProgressBarVisibility", "setVisible", "setImmersive", "recreate", "moveTaskToBack", "reportFullyDrawn", "setShowWhenLocked", "setTurnScreenOn", "setTaskDescription", "setFinishOnTouchOutside", "supportRequestWindowFeature", "postponeEnterTransition", "startPostponedEnterTransition", "setDefaultKeyMode": ret 0
+    case "requestPermissions"
+      q = obj_at(a, 1)
+      i = new_native(t, "android/content/Intent")
+      put_slot(i.f, 0, ref(q))
+      put_slot(i.f, 1, slot(a, 2))
+      put_slot(i.f, 2, ref(o))
+      post_act(g, 0, _allowed, i)
+    case "shouldShowRequestPermissionRationale": ret 0
+    case "getCallingActivity", "getCallingPackage", "getParent", "getReferrer": ret 0
+    case "getComponentName": ret ref(component(t, g.apk.package, java_name(o.cls)))
+    case "getLocalClassName": ret give(t, java_name(o.cls))
+    case "getPreferences": ret ref(preferences(t, java_name(o.cls)))
+    case "getTaskId", "getChangingConfigurations": ret 1
+    case "isInMultiWindowMode", "isInPictureInPictureMode", "isChangingConfigurations", "hasWindowFocus", "isImmersive": ret yes(t.name == "hasWindowFocus")
+    case "getFragmentManager": ret 0
+    case "getListView", "setListAdapter", "getListAdapter", "onListItemClick"      # ListActivity
+      if t.name == "onListItemClick": ret 0
+      q = find_view(s.root, 0x0102000A)
+      if q == null
+        q = new_view(t, "ListView")
+        dv(q).id = 0x0102000A
+        dv(q).params = new_params(t, dv(content_of(s)), MATCH, MATCH)
+        add_view(t, content_of(s), q, -1)
+      end
+      if t.name == "getListView": ret ref(q)
+      if t.name == "getListAdapter": ret ref(dv(q).adapter)
+      set_adapter(t, dv(q), obj_at(a, 1))
+      dv(q).act = _act_list_screen
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _act_list_screen(g DApp, q JObj)
+  t = g.main
+  v = dv(q)
+  s = top_screen(g)
+  for i, p in v.places: if p == v.chosen: call_named(t, s.o, "onListItemClick", "(Landroid/widget/ListView;Landroid/view/View;IJ)V", [ref(q), ref(v.kids[i]), i64(p), i64(p)])
+end
+fn _allowed(g DApp, i JObj)                      # all that was asked for is given
+  t = g.main
+  q = obj_at(i.f, 0)
+  n = new_array_of(find_class(t.vm, "[I"), q.n)
+  call_named(t, obj_at(i.f, 2), "onRequestPermissionsResult", "(I[Ljava/lang/String;[I)V", [slot(i.f, 1), ref(q), ref(n)])
+end
+
+fn start_soon(t JThread, intent JObj, code)      # startActivity: when the program has done what it does now
+  g = droid(t)
+  i = intent_of(intent)
+  if i.action == "android.intent.action.CHOOSER": ret
+  i.code = code
+  if i.class_ == "" and _who_can(g.apk, i, "activity") == ""
+    if not outside_intent(t, i): throw_new(t, "android/content/ActivityNotFoundException", "No Activity found to handle Intent { act=" + i.action + " }")
+    ret
+  end
+  if i.class_ != "" and t.vm.defs.get("L" + replace(i.class_, ".", "/") + ";", -1) < 0
+    throw_new(t, "android/content/ActivityNotFoundException", "Unable to find explicit activity class {" + g.apk.package + "/" + i.class_ + "}")
+    ret
+  end
+  post_act(g, 0, _open_wish, intent)
+end
+fn _open_wish(g DApp, o JObj): open_screen(g, o, intent_of(o).code)
+
+fn _action_bar(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  g = droid(t)
+  s = screen_of(obj_at(o.f, 0))
+  switch t.name
+    case "setTitle"
+      s.title = _words_or(t, a, 1)
+      rename(g.window, s.title)
+    case "setSubtitle": s.sub = _words_or(t, a, 1)
+    case "getTitle": ret give(t, s.title)
+    case "getSubtitle": ret give(t, s.sub)
+    case "hide", "show": s.bar = t.name == "show"
+    case "isShowing": ret yes(s.bar)
+    case "getHeight": ret 56
+    case "setBackgroundDrawable"
+      d = draw_of(obj_at(a, 1))
+      if d.shades != null: s.bar_color = d.shades.colors[0]
+    case "setDisplayHomeAsUpEnabled": g.answered.set("up " + java_name(s.o.cls), int_at(a, 1))
+    case "setDisplayShowTitleEnabled": if int_at(a, 1) == 0: s.title = ""
+    case "setHomeButtonEnabled", "setDisplayShowHomeEnabled", "setDisplayUseLogoEnabled", "setDisplayOptions", "setIcon", "setLogo", "setElevation", "setNavigationMode", "setHomeAsUpIndicator", "setDisplayShowCustomEnabled", "setHideOnContentScrollEnabled": ret 0
+    case "setCustomView": ret 0
+    case "getThemedContext": ret slot(o.f, 0)
+    else: ret miss(t)
+  end
+  if s.up: post_act(g, 0, _again_bar, null)
+  ret 0
+end
+
+fn _window(t JThread, a ptr) i64                 # field: its Activity or Dialog
+  o = obj_at(a, 0)
+  g = droid(t)
+  q = obj_at(o.f, 0)
+  s = screen_of(q)
+  let d DDialog = null
+  if s == null and q != null and is_named(q, "android/app/Dialog"): d = dialog_of(q)
+  switch t.name
+    case "getDecorView", "peekDecorView"
+      if s != null: ret ref(s.root)
+      _build_dialog(t, q, d)
+      ret ref(d.root)
+    case "findViewById": ret ref(find_view(s.root if s != null else d.root, int_at(a, 1)))
+    case "setFlags", "addFlags", "clearFlags", "setSoftInputMode", "setFormat", "setBackgroundDrawableResource", "setWindowAnimations", "setEnterTransition", "setExitTransition", "setSharedElementEnterTransition", "setNavigationBarColor", "setNavigationBarContrastEnforced", "setDecorFitsSystemWindows", "setCallback", "setSustainedPerformanceMode", "setColorMode"
+      ret 0
+    case "setStatusBarColor": ret 0
+    case "getStatusBarColor", "getNavigationBarColor": ret 0xFF000000
+    case "requestFeature"
+      if s != null and int_at(a, 1) == 1: s.bar = false
+      ret 1
+    case "setBackgroundDrawable"
+      if d != null
+        x = obj_at(a, 1)
+        d.see = true
+        if d.root != null: dv(d.root).back = x
+        if x == null: ret 0
+        e = draw_of(x)
+        if e.kind == COLOR and e.shades.colors[0] >> 24 & 255 == 0: ret 0
+        d.see = false
+      elif s != null: dv(s.root).back = obj_at(a, 1)
+      dirty(t)
+      ret 0
+    case "setLayout"
+      if d != null
+        d.w = int_at(a, 1)
+        d.h = int_at(a, 2)
+        if d.layer != null
+          d.layer.w = d.w
+          d.layer.h = d.h
+        end
+        relay(t)
+      end
+      ret 0
+    case "setGravity"
+      if d != null
+        d.gravity = int_at(a, 1)
+        if d.layer != null: d.layer.gravity = d.gravity
+      end
+      ret 0
+    case "getAttributes"
+      p = new_native(t, "android/view/WindowManager$LayoutParams")
+      put_slot(p.f, 0, d.w if d != null else MATCH)
+      put_slot(p.f, 1, d.h if d != null else MATCH)
+      put_field(p, "gravity", d.gravity if d != null else 17)
+      ret ref(p)
+    case "setAttributes"
+      if d != null
+        p = obj_at(a, 1)
+        d.w = int_at(p.f, 0)
+        d.h = int_at(p.f, 1)
+        if field(p, "gravity") != 0: d.gravity = int(field(p, "gravity"))
+      end
+      ret 0
+    case "getWindowManager": ret ref(new_native(t, "android/view/WindowManager"))
+    case "getContext": ret ref(app_context(t))
+    case "getInsetsController", "getCallback": ret 0
+    case "isFloating": ret yes(d != null)
+  end
+  ret miss(t)
+end
+
+fn _layout_infl(t JThread, a ptr) i64 = miss(t)
+
+fn start_droid()
+  j = java_class
+  j("android/app/Activity", "android/view/ContextThemeWrapper", "android/view/LayoutInflater$Factory2 android/view/Window$Callback android/view/KeyEvent$Callback android/view/View$OnCreateContextMenuListener android/content/ComponentCallbacks2", "", _activity)
+  j("android/app/ListActivity", "android/app/Activity", "", "", _activity)
+  j("android/app/ActionBar", "java/lang/Object", "", "activity", _action_bar)
+  j("android/view/Window", "java/lang/Object", "", "owner", _window)
+  j("android/view/Menu", "java/lang/Object", "", "", null)
+  j("android/view/SubMenu", "java/lang/Object", "android/view/Menu", "", null)
+  j("android/view/ContextMenu", "java/lang/Object", "android/view/Menu", "", null)
+  j("android/view/MenuItem", "java/lang/Object", "", "", null)
+  j("android/view/Menu$Of", "java/lang/Object", "android/view/SubMenu android/view/ContextMenu", "", _menu)
+  j("android/view/MenuItem$Of", "java/lang/Object", "android/view/MenuItem", "", _menu_item)
+  j("android/view/MenuInflater", "java/lang/Object", "", "", _menu_inflater)
+  j("android/widget/PopupMenu", "java/lang/Object", "", "menu listener anchor", _popup_menu)
+  j("android/widget/PopupWindow", "java/lang/Object", "", "view width height outside dismissed", _popup_window)
+  j("android/widget/AdapterView$AdapterContextMenuInfo", "java/lang/Object", "android/view/ContextMenu$ContextMenuInfo", "targetView position id", null)
+  j("android/app/Dialog", "java/lang/Object", "android/content/DialogInterface", "", _dialog)
+  for x in ["AlertDialog Dialog", "ProgressDialog AlertDialog", "DatePickerDialog AlertDialog", "TimePickerDialog AlertDialog"]
+    p = split(x, " ")
+    j("android/app/" + p[0], "android/app/" + p[1], "", "", _dialog)
+  end
+  j("android/app/AlertDialog$Builder", "java/lang/Object", "", "", _dialog)
+end

@@ -1,0 +1,599 @@
+# Keys and mouse. PS/2 (also what laptops and virtual machines imitate) is read here directly, which gives every key going down and up;
+# USB keyboards come through the firmware, other mice through mice.ail.
+#   start_input(width, height)
+#   poll_input(on_mouse, on_key)     on_mouse(x, y, buttons, wheel)    on_key(Key)
+use "std/text" "cpu" "mice"
+
+struct Key
+  code i32                                       # as Windows numbers them: 'A', '0', 13 Enter, 27 Esc, 37 left, 112 F1, ...
+  letter i32                                     # what it writes; 0: nothing
+  down bool
+  shift bool
+  control bool
+  alt bool
+  win bool
+end
+
+struct Layout
+  name str
+  plain str
+  shifted str
+end
+
+global mouse_x = 0
+global mouse_y = 0
+global mouse_buttons = 0                         # 1 left, 2 right, 4 middle
+global layouts Layout[]
+global layout = 0
+global on_layout fn()
+
+global _wide = 0
+global _high = 0
+global _ps2 = false
+global _vm = false                               # the mouse of QEMU and VMware that tells where it is
+global _shift = false
+global _held bool[]                              # keys that are down, by code
+global _control = false
+global _alt = false
+global _win = false
+global _caps = false
+global _extended = false
+global _packet bytes[4]
+global _in_packet = 0
+global _packet_size = 3
+global ps2_text = "no PS/2"                     # what the old port said, for C:\System\devices.txt
+global ps2_mouse = false
+global _keyboard ptr                             # EFI_SIMPLE_TEXT_INPUT_EX
+
+struct _Keyboard
+  reset ptr
+  read fn(_Keyboard, ptr) i64
+  wait ptr
+  set_state fn(_Keyboard, ptr) i64
+end
+
+extern _ask_machine "code" "53 4989C8 418B00 418B5804 418B4808 418B500C ED 418900 41895804 41894808 4189500C 5B C3" (ptr)
+
+fn _machine(command, value) i32[]
+  r = new i32[4]
+  r[0] = 0x564D5868
+  r[1] = value
+  r[2] = command
+  r[3] = 0x5658
+  _ask_machine(r)
+  ret r
+end
+
+# --- PS/2 ---
+fn _can_write() bool
+  for i in 20000
+    if port_in(0x64) & 2 == 0: ret true
+  end
+  ret false
+end
+
+fn _answer() i32                                 # -1: none came
+  for i in 20000
+    if port_in(0x64) & 1 != 0: ret port_in(0x60)
+  end
+  ret -1
+end
+
+fn _order(byte)
+  _can_write()
+  port_out(0x64, byte)
+end
+
+fn _to_mouse(byte) i32
+  _order(0xD4)
+  _can_write()
+  port_out(0x60, byte)
+  ret _answer()
+end
+
+fn _start_ps2()
+  if port_in(0x64) == 0xFF: ret
+  # The firmware must not read the same port: take its keyboard away.
+  for h in handles_of(0x11D269C7387477C1, 0x3B7269C9A000398E)
+    if _is_ps2(h): _disconnect(h)
+  end
+  _order(0xAD)
+  _order(0xA7)
+  for i in 32
+    if port_in(0x64) & 1 == 0: break
+    port_in(0x60)
+  end
+  _order(0x20)
+  about = _answer()
+  if about < 0: ret
+  _order(0x60)
+  _can_write()
+  port_out(0x60, (about | 0x40) & ~0x33)         # translated codes, no interrupts, both devices on
+  _order(0xAE)
+  _order(0xA8)
+  _to_mouse(0xF6)
+  for rate in [200, 100, 80]                     # the sign for a wheel
+    _to_mouse(0xF3)
+    _to_mouse(rate)
+  end
+  _to_mouse(0xF2)
+  if _answer() == 3: _packet_size = 4
+  _to_mouse(0xF3)
+  _to_mouse(100)
+  last = _to_mouse(0xF4)
+  ps2_mouse = last == 0xFA
+  ps2_text = f"PS/2: settings {about}, mouse answers {last}, {_packet_size} bytes"
+  _ps2 = true
+end
+
+fn _disconnect(h ptr)
+  let f fn(ptr, ptr, ptr) i64 = view(pointer(get64(pointer(get64(firmware() + 96)) + 272)))
+  f(h, null, null)
+end
+
+fn _is_ps2(h ptr) bool                           # its path ends with PNP03xx
+  p = protocol_of(h, 0x11D26D3F09576E91, 0x3B7269C9A000398E)
+  if p == null: ret false
+  last = 0
+  while p[0] != 0x7F
+    if p[0] == 2 and p[1] == 1: last = load(p + 4)
+    n = get16(p + 2)
+    if n < 4: ret false
+    p = p + n
+  end
+  ret last & 0xFFFF == 0x41D0 and last >> 24 == 3
+end
+
+fn start_input(width, height)
+  _held = new bool[256]
+  _wide = width
+  _high = height
+  mouse_x = width / 2
+  mouse_y = height / 2
+  _start_layouts()
+  own = pointer(get64(firmware() + 40))
+  quick_timer()
+  start_mice()
+  if all_at_usb(): ps2_text = "PS/2: left alone, keyboard and mouse are at USB"
+  else: _start_ps2()
+  _keyboard = protocol_of(own, 0x46987762DD9E7534, 0xAA25A61785F5148C)
+  if _keyboard != null
+    let k _Keyboard = view(_keyboard)
+    let toggle bytes[4]
+    toggle[0] = 0xC0                             # also tell of Shift, Ctrl and the Windows key alone
+    k.set_state(k, toggle)
+  end
+  r = _machine(10, 0)
+  if r[1] == 0x564D5868 and _ps2
+    _machine(41, 0x45414552)                     # on, then absolute places
+    _machine(39, 1)
+    _machine(41, 0x53424152)
+    _vm = true
+  end
+end
+
+# --- letters ---
+# The rows of the keyboard: 1..=  q..]  a..'  \  z../  as US keyboards have them.
+fn _start_layouts()
+  layouts = new Layout[0]
+  push(layouts, Layout("ҚАЗ", "\"әіңғ,.үұқөһ" + "йцукенгшщзхъ" + "фывапролджэ" + "\\" + "ячсмитьбю№", "!ӘІҢҒ;:ҮҰҚӨҺ" + "ЙЦУКЕНГШЩЗХЪ" + "ФЫВАПРОЛДЖЭ" + "/" + "ЯЧСМИТЬБЮ?"))
+  push(layouts, Layout("РУС", "1234567890-=" + "йцукенгшщзхъ" + "фывапролджэ" + "\\" + "ячсмитьбю.", "!\"№;%:?*()_+" + "ЙЦУКЕНГШЩЗХЪ" + "ФЫВАПРОЛДЖЭ" + "/" + "ЯЧСМИТЬБЮ,"))
+  push(layouts, Layout("ENG", "1234567890-=" + "qwertyuiop[]" + "asdfghjkl;'" + "\\" + "zxcvbnm,./", "!@#$%^&*()_+" + "QWERTYUIOP{}" + "ASDFGHJKL:\"" + "|" + "ZXCVBNM<>?"))
+  layout = 2
+end
+
+fn next_layout()
+  layout = (layout + 1) % len(layouts)
+  if on_layout != null: on_layout()
+end
+
+const _PLACES = "02030405060708090A0B0C0D101112131415161718191A1B1E1F202122232425262728" + "2B2C2D2E2F303132333435"
+
+const _KEYPAD = "789D456B1230E"               # the keys 0x47..0x53: digits, - + .
+
+fn _hex(c) i32 = c - '0' if c <= '9' else c - 'A' + 10
+
+fn _written(scan) i32
+  if scan == 0x39: ret ' '
+  for i in len(_PLACES) / 2
+    if _hex(_PLACES[i * 2]) * 16 + _hex(_PLACES[i * 2 + 1]) == scan
+      l = layouts[layout]
+      c = letter_code(l.plain, i)
+      big = letter_code(l.shifted, i)
+      is_word = big != c and (big >= 'A' and big <= 'Z' or big >= 0x400)
+      up = _shift
+      if _caps and is_word: up = not up
+      ret big if up else c
+    end
+  end
+  ret 0
+end
+
+fn letter_code(s str, at) i32                    # the number of its letter `at`
+  i = 0
+  for k in at: i += _long(s[i])
+  c = int(s[i])
+  if c >= 0xE0: ret (c & 15) << 12 | (s[i + 1] & 63) << 6 | s[i + 2] & 63
+  if c >= 0xC0: ret (c & 31) << 6 | s[i + 1] & 63
+  ret c
+end
+
+fn key_of_letter(at) i32                         # what Windows calls the key of letter `at`
+  if at < 24 and at >= 22 or at == 10 or at == 11: ret [189, 187, 219, 221][at - 10 if at < 12 else at - 20]
+  if at < 10: ret int("1234567890"[at])
+  if at < 22: ret int("QWERTYUIOP"[at - 12])
+  if at < 33: ret int("ASDFGHJKL"[at - 24])
+  if at < 36: ret [186, 222, 220][at - 33]
+  if at < 43: ret int("ZXCVBNM"[at - 36])
+  ret [188, 190, 191][at - 43]
+end
+
+fn _long(c) i32 = 1 if c < 0xC0 else 2 if c < 0xE0 else 3 if c < 0xF0 else 4
+
+fn _code(scan, extended bool) i32                # the number that Windows gives a key
+  if extended
+    switch scan
+      case 0x48: ret 38
+      case 0x50: ret 40
+      case 0x4B: ret 37
+      case 0x4D: ret 39
+      case 0x47: ret 36
+      case 0x4F: ret 35
+      case 0x49: ret 33
+      case 0x51: ret 34
+      case 0x52: ret 45
+      case 0x53: ret 46
+      case 0x1C: ret 13
+      case 0x35: ret 111
+      case 0x5B: ret 91
+      case 0x5C: ret 91
+      case 0x5D: ret 93
+      case 0x1D: ret 17
+      case 0x38: ret 18
+    end
+    ret 0
+  end
+  if scan >= 2 and scan <= 10: ret '0' + scan - 1
+  if scan == 11: ret '0'
+  if scan >= 0x3B and scan <= 0x44: ret 112 + scan - 0x3B
+  switch scan
+    case 1: ret 27
+    case 12: ret 189
+    case 13: ret 187
+    case 14: ret 8
+    case 15: ret 9
+    case 26: ret 219
+    case 27: ret 221
+    case 28: ret 13
+    case 29: ret 17
+    case 39: ret 186
+    case 40: ret 222
+    case 41: ret 192
+    case 42: ret 16
+    case 43: ret 220
+    case 51: ret 188
+    case 52: ret 190
+    case 53: ret 191
+    case 54: ret 16
+    case 55: ret 106
+    case 56: ret 18
+    case 57: ret 32
+    case 58: ret 20
+    case 0x57: ret 122
+    case 0x58: ret 123
+    case 0x4A: ret 109
+    case 0x4E: ret 107
+  end
+  if scan >= 0x47 and scan <= 0x53: ret 96 + _hex(_KEYPAD[scan - 0x47])
+  rows = "QWERTYUIOP"
+  if scan >= 16 and scan <= 25: ret int(rows[scan - 16])
+  rows = "ASDFGHJKL"
+  if scan >= 30 and scan <= 38: ret int(rows[scan - 30])
+  rows = "ZXCVBNM"
+  if scan >= 44 and scan <= 50: ret int(rows[scan - 44])
+  ret 0
+end
+
+global _alone = false                            # the Windows key was pressed and nothing else
+
+fn _scanned(byte, on_key fn(Key))
+  if byte == 0xE0
+    _extended = true
+    ret
+  end
+  if byte >= 0xFA or byte == 0xE1: ret
+  extended = _extended
+  _extended = false
+  down = byte & 0x80 == 0
+  scan = byte & 0x7F
+  if extended and scan == 0x2A: ret              # comes along with arrows
+  code = _code(scan, extended)
+  if code == 0: ret
+  if code == 16: _shift = down
+  elif code == 17: _control = down
+  elif code == 18: _alt = down
+  elif code == 91: _win = down
+  elif code == 20 and down: _caps = not _caps
+  if code == 91 and down: _alone = true
+  elif code != 91: _alone = false
+  if down and (code == 16 and _alt or code == 18 and _shift or code == 32 and _win): next_layout()
+  letter = 0
+  if code == 13: letter = 13
+  elif code == 8: letter = 8
+  elif code == 9: letter = 9
+  elif code == 27: letter = 27
+  elif not extended: letter = _written(scan)
+  if extended and scan == 0x35: letter = '/'
+  if scan == 0x37 and not extended: letter = '*'
+  if not extended and scan >= 0x47 and scan <= 0x53
+    letter = int(_KEYPAD[scan - 0x47])
+    if letter > '9': letter = '-' if letter == 'D' else '+' if letter == 'B' else '.'
+  end
+  k = Key(code, letter, down, _shift, _control, _alt, _win)
+  if code > 0 and code < 256: _held[code] = down
+  if code == 91 and not down and not _alone: k.code = 0
+  if k.code != 0: on_key(k)
+end
+
+# --- mouse ---
+fn _moved(x, y, buttons, wheel, on_mouse fn(i32, i32, i32, i32))
+  mouse_x = min(max(x, 0), _wide - 1)
+  mouse_y = min(max(y, 0), _high - 1)
+  mouse_buttons = buttons
+  on_mouse(mouse_x, mouse_y, buttons, wheel)
+end
+
+fn _mouse_byte(byte, on_mouse fn(i32, i32, i32, i32))
+  if _in_packet == 0 and byte & 8 == 0: ret      # not the start of a message
+  _packet[_in_packet] = byte
+  _in_packet += 1
+  if _in_packet < _packet_size: ret
+  _in_packet = 0
+  if _vm: ret                                    # only a sign to ask the machine
+  first = _packet[0]
+  dx = _packet[1] - (256 if first & 16 != 0 else 0)
+  dy = _packet[2] - (256 if first & 32 != 0 else 0)
+  wheel = 0
+  if _packet_size == 4
+    wheel = _packet[3] & 15
+    if wheel > 7: wheel -= 16
+  end
+  if dx != 0 or dy != 0: mice_moved = true
+  _pushed(dx, -dy, first & 7, -wheel, on_mouse)
+end
+
+global _on_mouse fn(i32, i32, i32, i32)
+global _on_key fn(Key)
+global _shown_once = false
+
+global mouse_speed = 4                           # 1..7
+global _speed = 100                              # percent
+global _rest_x = 0
+global _rest_y = 0
+
+fn set_mouse_speed(n)
+  mouse_speed = min(max(n, 1), 7)
+  _speed = [40, 60, 80, 100, 140, 190, 260][mouse_speed - 1]
+end
+
+fn _pushed(x, y, buttons, wheel, on_mouse fn(i32, i32, i32, i32))      # a movement; what is less than a point counts the next time
+  k = _speed * 3 / 2 if abs(x) + abs(y) > 12 else _speed              # faster when moved fast
+  a = _rest_x + x * k
+  b = _rest_y + y * k
+  _rest_x = a % 100
+  _rest_y = b % 100
+  _moved(mouse_x + a / 100, mouse_y + b / 100, buttons, wheel, on_mouse)
+end
+
+fn _mouse_told(x, y, buttons, wheel, still bool)
+  if still: _moved(int(i64(x) * _wide / 65535), int(i64(y) * _high / 65535), buttons, wheel, _on_mouse)
+  else: _pushed(x, y, buttons, wheel, _on_mouse)
+end
+
+# --- the mouse by keys: Win + M, or F12 as long as no mouse has moved ---
+global key_mouse = false
+global on_key_mouse fn()
+global _steps = 0                                # how long an arrow is down
+global _step_at i64
+global _step_to = 0
+
+global last_key = 0
+global keys_told = 0
+
+fn _first_key(k Key)
+  if k.down
+    last_key = k.code
+    keys_told += 1
+  end
+  if k.down and (k.win and k.code == 'M' or k.code == 123 and (key_mouse or not mice_moved or mice_said() > 0 and mice_said() < 20))
+    key_mouse = not key_mouse
+    _steps = 0
+    if on_key_mouse != null: on_key_mouse()
+    ret
+  end
+  if key_mouse and not k.win and not k.alt and not k.control
+    button = 1 if k.code == 13 or k.code == 32 else 2 if k.code == 8 or k.code == 93 else 0
+    if button != 0
+      if k.down and mouse_buttons & button == 0: _moved(mouse_x, mouse_y, mouse_buttons | button, 0, _on_mouse)
+      if not k.down: _moved(mouse_x, mouse_y, mouse_buttons & ~button, 0, _on_mouse)
+      ret
+    end
+    if k.code == 33 or k.code == 34
+      if k.down: _moved(mouse_x, mouse_y, mouse_buttons, -2 if k.code == 33 else 2, _on_mouse)
+      ret
+    end
+    if k.code >= 37 and k.code <= 40
+      if not k.down: ret
+      now = clock_ms()
+      _steps = _steps + 1 if now - _step_at < 300 and k.code == _step_to else 0
+      _step_to = k.code
+      _step_at = now
+      far = min(6 + _steps * 3, 48)
+      if k.shift: far = 1
+      dx = [-far, 0, far, 0][k.code - 37]
+      dy = [0, -far, 0, far][k.code - 37]
+      _moved(mouse_x + dx, mouse_y + dy, mouse_buttons, 0, _on_mouse)
+      ret
+    end
+    if k.code == 27 and k.down
+      key_mouse = false
+      if on_key_mouse != null: on_key_mouse()
+      ret
+    end
+  end
+  _on_key(k)
+end
+
+fn poll_input(on_mouse fn(i32, i32, i32, i32), on_every_key fn(Key))
+  _on_mouse = on_mouse
+  _on_key = on_every_key
+  on_key = _first_key
+  if not _shown_once                             # it is there from the beginning, also if no mouse is
+    _shown_once = true
+    _moved(mouse_x, mouse_y, 0, 0, on_mouse)
+  end
+  if _ps2
+    for i in 64
+      about = port_in(0x64)
+      if about & 1 == 0: break
+      byte = port_in(0x60)
+      if about & 32 != 0: _mouse_byte(byte, on_mouse)
+      else: _scanned(byte, on_key)
+    end
+  end
+  if _vm
+    for i in 32
+      n = _machine(40, 0)[0]
+      if n & 0xFFFF == 0 or n == -1: break
+      r = _machine(39, 4)
+      b = r[0]
+      buttons = (1 if b & 0x20 != 0 else 0) | (2 if b & 0x10 != 0 else 0) | (4 if b & 8 != 0 else 0)
+      z = r[3] & 255
+      if z > 127: z -= 256
+      mice_moved = true
+      _moved(int(i64(r[1] & 0xFFFF) * _wide / 65535), int(i64(r[2] & 0xFFFF) * _high / 65535), buttons, z, on_mouse)
+    end
+  end
+  from = cycles()
+  poll_mice(_mouse_told)
+  took(2, from)
+  from = cycles()
+  if _keyboard != null: _firmware_keys(on_key)
+  took(1, from)
+end
+
+global _win_at i64                                # when the Windows key went down alone, at the firmware
+global keys_heard = 0                            # at the firmware
+global keys_trace = ""
+global _plain_keys = false
+global _until i64[]                              # the firmware does not tell that a key goes up: it repeats while it is down
+
+fn _firmware_keys(on_key fn(Key))
+  let k _Keyboard = view(_keyboard)
+  now = clock_ms()
+  if _until == null: _until = new i64[256]
+  for i in 256
+    if _until[i] != 0 and now > _until[i]
+      _until[i] = 0
+      _held[i] = false
+      on_key(Key(i, 0, false, false, false, false, false))
+    end
+  end
+  if _win_at != 0 and now > _win_at + 250
+    _win_at = 0
+    on_key(Key(91, 0, true, false, false, false, true))
+    on_key(Key(91, 0, false, false, false, false, false))
+  end
+  for i in 8
+    let d bytes[16]
+    r = k.read(k, d)
+    if r != 0 and i == 0 and k.wait != null: if boot().check_event(k.wait) == 0: r = k.read(k, d)
+    if r != 0
+      # Nothing ever came this way: then ask as in the first days of UEFI, which tells no Shift and no Ctrl.
+      if _ps2 or keys_heard > 0 and not _plain_keys or now < 8000: ret
+      c = firmware_key(false)
+      if c < 0: ret
+      _plain_keys = true
+      put16(d, c if c < 0x10000 else 0)
+      put16(d + 2, 0 if c < 0x10000 else c & 0xFFFF)
+      store(d + 4, 0)
+    end
+    scan = get16(d)
+    letter = get16(d + 2)
+    state = load(d + 4)
+    keys_heard += 1
+    if keys_heard <= 40: keys_trace += f" {scan}:{letter}:{hex64(i64(state) & 0xFFFFFFFF)}"
+    shift = state & 3 != 0
+    control = state & 12 != 0
+    alt = state & 48 != 0
+    win = state & 192 != 0
+    if state >= 0
+      shift = false
+      control = false
+      alt = false
+      win = false
+    end
+    if scan == 0 and letter == 0
+      _win_at = now if win and not shift and not control and not alt else i64(0)
+      if shift and alt: next_layout()
+      continue
+    end
+    _win_at = 0
+    code = 0
+    switch scan
+      case 1: code = 38
+      case 2: code = 40
+      case 3: code = 39
+      case 4: code = 37
+      case 5: code = 36
+      case 6: code = 35
+      case 7: code = 45
+      case 8: code = 46
+      case 9: code = 33
+      case 10: code = 34
+      case 0x17: code = 27
+    end
+    if scan >= 11 and scan <= 22: code = 112 + scan - 11
+    if letter > 0
+      code = int(upper(chr(letter))[0])
+      if control and letter < 27
+        code = letter + 64
+        letter = 0
+      end
+      if letter >= 32
+        us = layouts[2]
+        for at in 46                             # the same key in the layout of now
+          if letter_code(us.plain, at) == letter
+            letter = letter_code(layouts[layout].plain, at)
+            code = key_of_letter(at)             # not the number of the letter: that of "." is the key Delete
+            break
+          end
+          if letter_code(us.shifted, at) == letter
+            letter = letter_code(layouts[layout].shifted, at)
+            code = key_of_letter(at)
+            break
+          end
+        end
+      end
+    end
+    if code == 32 and win: next_layout()
+    elif code != 0
+      on_key(Key(code, letter, true, shift, control, alt, win))
+      if code > 255 or control or alt or win: on_key(Key(code, letter, false, shift, control, alt, win))
+      else
+        _until[code] = now + (150 if _held[code] else 550 if code >= 37 and code <= 40 else 100)
+        _held[code] = true
+      end
+    end
+  end
+end
+
+fn key_is_down(code) bool
+  if code == 16: ret _shift
+  if code == 17: ret _control
+  if code == 18: ret _alt
+  if code == 1: ret mouse_buttons & 1 != 0
+  if code == 2: ret mouse_buttons & 2 != 0
+  if code == 4: ret mouse_buttons & 4 != 0
+  ret code > 0 and code < 256 and _held[code & 255]
+end

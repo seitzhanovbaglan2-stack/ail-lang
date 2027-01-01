@@ -1,0 +1,60 @@
+# More for tests. A test can run with many values, and the simplest ones that make it fail are shown:
+#   test "twice reversed" (xs i32[])            numbers, texts, bool, and arrays and structs of them; 100 cases: ail test --cases 5000
+#     assert reverse(reverse(xs)) == xs
+#   end
+#   pick(10)  pick_between(5, 9)  pick_one(["a", "b"])       more choices inside of such a test; what comes first counts as simpler
+# All states that something can reach, for doors, queues, games, orders:
+#   r = explore(Lock(false, false), next, text, good)      next(s) gives the states after s, text(s) its name, good(s) what must always hold
+#   assert r.ok                                            r.path are the names on the shortest way to a bad state, r.count how many states
+#   r.whole is false if there were more than `most` states (100000): then nothing is proved
+use "std/map"
+
+# 0 to n - 1.
+fn pick(n) i32 = test_choice(n)
+
+fn pick_between(a, b) i32 = a + test_choice(b - a + 1)
+
+fn pick_one<T>(xs T[]) T = xs[test_choice(len(xs))]
+
+struct Explored
+  ok bool
+  count i32
+  path str[]
+  whole bool
+end
+
+fn explore<T>(first T, next fn(T) T[], name fn(T) str, good fn(T) bool, most = 100000) Explored
+  states = [first]
+  names = [name(first)]
+  from = [-1]
+  let seen = new Map<str, bool>
+  map_set(seen, names[0], true)
+  at = 0
+  while at < len(states)
+    if not good(states[at])
+      path = new str[0]
+      back = at
+      while back >= 0
+        push(path, names[back])
+        back = from[back]
+      end
+      for i in len(path) / 2
+        other = path[i]
+        path[i] = path[len(path) - 1 - i]
+        path[len(path) - 1 - i] = other
+      end
+      ret Explored(false, len(states), path, false)
+    end
+    for s in next(states[at])
+      word = name(s)
+      if map_has(seen, word): continue
+      if len(states) >= most: ret Explored(true, len(states), new str[0], false)
+      map_set(seen, word, true)
+      push(states, s)
+      push(names, word)
+      push(from, at)
+    end
+    at += 1
+  end
+  ret Explored(true, len(states), new str[0], true)
+end

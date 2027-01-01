@@ -1,0 +1,2102 @@
+# The C library that most programs for Windows use (msvcrt.dll, ucrtbase.dll, vcruntime140.dll), answered by the system. See win.ail.
+use "std/text" "std/map" "std/math" "std/os" "cpu" "disk" "desk" "console" "win" "real"
+
+# --- text out of numbers: printf ---
+struct Values                                    # where the arguments come from
+  c Call
+  at i64                                         # 0: the arguments of the call, from `i` on; else a list in memory
+  i i32
+end
+
+fn values_next(v Values) i64
+  if v.at == 0
+    v.i += 1
+    ret v.c.a(v.i - 1)
+  end
+  v.at += 8
+  ret get64(pointer(v.at - 8))
+end
+
+fn digits_of(v_ i64, base, big bool) str         # without a sign, as if it had none
+  let v = v_
+  if v == 0: ret "0"
+  let b bytes[70]
+  n = 70
+  while v != 0
+    let d = i64(0)
+    if base == 10
+      if v < 0                                   # more than half of the range
+        half = (v >> 1 & 0x7FFFFFFFFFFFFFFF) / 5
+        d = v - half * 10
+        v = half
+      else
+        d = v % 10
+        v = v / 10
+      end
+    elif base == 16
+      d = v & 15
+      v = v >> 4 & 0x0FFFFFFFFFFFFFFF
+    else
+      d = v & 7
+      v = v >> 3 & 0x1FFFFFFFFFFFFFFF
+    end
+    n -= 1
+    b[n] = int(d) + ('0' if d < 10 else 'A' - 10 if big else 'a' - 10)
+  end
+  ret str_from(b + n, 70 - n)
+end
+
+fn number_text(x_ f64, how, digits_, alt bool, java = false) str     # without a sign; how: 'f' 'e' 'g' and the big ones
+  x = abs(x_)
+  big = how < 'a'
+  small = how if not big else how + 32
+  if x != x: ret "NAN" if big else "nan"
+  if x > 1.7976931348623157e308: ret "INF" if big else "inf"
+  digits = 6 if digits_ < 0 else digits_
+  mark = "E" if big else "e"
+  r = shortest_of(x, false) if java else exact_of(x)
+  way = "HALF_UP" if java else "HALF_EVEN"       # Java rounds the digits it shows, C the number itself
+  if small == 'f': ret plain_digits(rounded_digits(r, r.point + digits, way, false), digits)
+  if small == 'e': ret power_digits(rounded_digits(r, digits + 1, way, false), digits, mark)
+  if digits == 0: digits = 1
+  r = rounded_digits(r, digits, way, false)
+  e = r.point - 1 if len(r.s) > 0 else 0
+  if e < -4 or e >= digits
+    out = power_digits(r, digits - 1, mark)
+    if not alt and not java and find(out, ".") >= 0
+      at = find(out, mark)
+      tail = out[at:]
+      out = out[:at]
+      while ends(out, "0"): out = out[:len(out) - 1]
+      if ends(out, "."): out = out[:len(out) - 1]
+      out = out + tail
+    end
+    ret out
+  end
+  out = plain_digits(r, max(digits - 1 - e, 0))
+  if not alt and not java and find(out, ".") >= 0
+    while ends(out, "0"): out = out[:len(out) - 1]
+    if ends(out, "."): out = out[:len(out) - 1]
+  end
+  ret out
+end
+
+fn made_text(form str, v Values, wide_ bool) str                      # `wide_`: %s means wide letters, as in wprintf
+  t = new_text()
+  i = 0
+  from = 0
+  n = len(form)
+  while i < n
+    if form[i] != '%'
+      i += 1
+      continue
+    end
+    if i > from: t.add(form[from:i])
+    start = i
+    i += 1
+    left = false
+    plus = false
+    space = false
+    zero = false
+    alt = false
+    while i < n
+      b = int(form[i])
+      if b == '-': left = true
+      elif b == '+': plus = true
+      elif b == ' ': space = true
+      elif b == '0': zero = true
+      elif b == '#': alt = true
+      else: break
+      i += 1
+    end
+    width = 0
+    if i < n and form[i] == '*'
+      width = int(v.next())
+      if width < 0
+        left = true
+        width = -width
+      end
+      i += 1
+    else
+      while i < n and form[i] >= '0' and form[i] <= '9'
+        width = width * 10 + form[i] - '0'
+        i += 1
+      end
+    end
+    digits = -1
+    if i < n and form[i] == '.'
+      i += 1
+      digits = 0
+      if i < n and form[i] == '*'
+        digits = int(v.next())
+        i += 1
+      else
+        while i < n and form[i] >= '0' and form[i] <= '9'
+          digits = digits * 10 + form[i] - '0'
+          i += 1
+        end
+      end
+    end
+    size = 4
+    long_text = false
+    short_text = false
+    while i < n
+      b = int(form[i])
+      if b == 'l'
+        long_text = true
+        if i + 1 < n and form[i + 1] == 'l'
+          size = 8
+          i += 1
+        end
+      elif b == 'h'
+        short_text = true
+        size = 1 if size == 2 else 2
+      elif b == 'I'
+        if form[i:i + 3] == "I64"
+          size = 8
+          i += 2
+        elif form[i:i + 3] == "I32": i += 2
+        else: size = 8
+      elif b == 'z' or b == 'j' or b == 't': size = 8
+      elif b == 'w': long_text = true
+      elif b == 'L' or b == 'q': size = 8
+      else: break
+      i += 1
+    end
+    if i >= n: break
+    k = int(form[i])
+    i += 1
+    from = i
+    sign = ""
+    body = ""
+    number = true
+    switch k
+      case 'd', 'i':
+        let x i64 = v.next()
+        if size == 4: x = i64(int(x))
+        elif size == 2: x = i64(int(x) << 16 >> 16)
+        elif size == 1: x = i64(int(x) << 24 >> 24)
+        sign = "-" if x < 0 else "+" if plus else " " if space else ""
+        body = digits_of(-x if x < 0 else x, 10, false)
+        if digits == 0 and x == 0: body = ""
+      case 'u', 'x', 'X', 'o':
+        let x i64 = v.next()
+        if size == 4: x = x & 0xFFFFFFFF
+        elif size == 2: x = x & 0xFFFF
+        elif size == 1: x = x & 255
+        body = digits_of(x, 10 if k == 'u' else 8 if k == 'o' else 16, k == 'X')
+        if alt and x != 0 and k != 'u': sign = "0" if k == 'o' else "0" + chr(k)
+        if digits == 0 and x == 0: body = ""
+      case 'p':
+        body = digits_of(v.next(), 16, true)
+        body = times("0", 16 - len(body)) + body
+      case 'c', 'C':
+        number = false
+        let x i32 = int(v.next())
+        if (k == 'c' and (wide_ != short_text and not short_text or long_text)) or (k == 'C' and not wide_): body = letter_text(x & 0xFFFF)
+        else: body = letter_text(x & 255) if x & 255 < 128 else chr(x & 255)
+      case 's', 'S':
+        number = false
+        p = pointer(v.next())
+        w = (wide_ if k == 's' else not wide_)
+        if long_text: w = true
+        if short_text: w = false
+        if p == null: body = "(null)"
+        elif w
+          m = 0
+          while (digits < 0 or m < digits) and get16(p + m * 2) != 0: m += 1
+          body = from_wide_part(p, m)
+        else
+          m = 0
+          while (digits < 0 or m < digits) and p[m] != 0: m += 1
+          body = str_from(p, m)
+        end
+      case 'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A':
+        x = real_of(v.next())
+        sign = "-" if x < 0 else "+" if plus else " " if space else ""
+        body = number_text(x, k, digits, alt)
+        digits = -1
+      case 'n':
+        p = pointer(v.next())
+        store(p, len(t.text_str()))
+        continue
+      case '%':
+        t.add("%")
+        continue
+      else
+        t.add(form[start:i])
+        continue
+    end
+    if number
+      if digits > len(body): body = times("0", digits - len(body)) + body
+      if zero and not left and digits < 0 and len(sign) + len(body) < width: body = times("0", width - len(sign) - len(body)) + body
+      body = sign + body
+    end
+    room = width - (len(body) if number else len(letters(body)))
+    if room > 0 and not left: t.add(times(" ", room))
+    t.add(body)
+    if room > 0 and left: t.add(times(" ", room))
+  end
+  if n > from: t.add(form[from:])
+  ret t.text_str()
+end
+
+fn listed(c Call, at i64) Values = Values(c, at, 0)                    # va_list
+fn after(c Call, i) Values = Values(c, 0, i)                           # the arguments from the i-th on
+
+# --- numbers out of text ---
+fn _is_space(b) bool = b == ' ' or b >= 9 and b <= 13
+
+fn _digit(b) i32
+  if b >= '0' and b <= '9': ret b - '0'
+  if b >= 'a' and b <= 'z': ret b - 'a' + 10
+  if b >= 'A' and b <= 'Z': ret b - 'A' + 10
+  ret 99
+end
+
+global _used = 0                                 # how many letters the last number took
+
+fn whole_from(s str, base_) i64
+  base = base_
+  i = 0
+  while i < len(s) and _is_space(s[i]): i += 1
+  minus = false
+  if i < len(s) and (s[i] == '-' or s[i] == '+')
+    minus = s[i] == '-'
+    i += 1
+  end
+  if (base == 0 or base == 16) and i + 2 < len(s) and s[i] == '0' and (s[i + 1] == 'x' or s[i + 1] == 'X') and _digit(s[i + 2]) < 16
+    i += 2
+    base = 16
+  elif base == 0: base = 8 if i < len(s) and s[i] == '0' else 10
+  from = i
+  let v = i64(0)
+  while i < len(s) and _digit(s[i]) < base
+    v = v * base + _digit(s[i])
+    i += 1
+  end
+  _used = i if i > from else 0
+  ret -v if minus else v
+end
+
+fn real_from(s str) f64
+  i = 0
+  while i < len(s) and _is_space(s[i]): i += 1
+  from = i
+  if i < len(s) and (s[i] == '-' or s[i] == '+'): i += 1
+  word = lower(s[i:i + 3])
+  if word == "inf" or word == "nan"
+    _used = i + 3
+    x = 1e308 * 10.0 if word == "inf" else 0.0 / 0.0
+    ret -x if s[from] == '-' else x
+  end
+  seen = false
+  while i < len(s) and s[i] >= '0' and s[i] <= '9'
+    i += 1
+    seen = true
+  end
+  if i < len(s) and s[i] == '.'
+    i += 1
+    while i < len(s) and s[i] >= '0' and s[i] <= '9'
+      i += 1
+      seen = true
+    end
+  end
+  if not seen
+    _used = 0
+    ret 0.0
+  end
+  if i < len(s) and (s[i] == 'e' or s[i] == 'E')
+    j = i + 1
+    if j < len(s) and (s[j] == '-' or s[j] == '+'): j += 1
+    if j < len(s) and s[j] >= '0' and s[j] <= '9'
+      while j < len(s) and s[j] >= '0' and s[j] <= '9': j += 1
+      i = j
+    end
+  end
+  _used = i
+  ret real_from_text(s[from:i])
+end
+
+fn _whole(c Call, wide_ bool, base) i64          # strtol(text, end, base)
+  s = c.w(0) if wide_ else c.s(0)
+  v = whole_from(s, base)
+  if c.a(1) != 0: put64(c.p(1), c.a(0) + _used * (2 if wide_ else 1))
+  ret v
+end
+
+fn _limited(v i64) i64 = 0x7FFFFFFF if v > 0x7FFFFFFF else i64(-2147483647) - 1 if v < i64(-2147483647) - 1 else v
+
+fn _real(c Call, wide_ bool) i64
+  x = real_from(c.w(0) if wide_ else c.s(0))
+  if c.a(1) != 0: put64(c.p(1), c.a(0) + _used * (2 if wide_ else 1))
+  ret c.give(x)
+end
+
+# scanf: `read` gives the next letter or -1, `back` puts it back
+struct Source
+  c Call
+  text str
+  at i32
+  f CFile                                        # or a file
+end
+
+fn _next_letter(s Source) i32
+  if s.f != null: ret get_letter(s.c.win, s.f)
+  if s.at >= len(s.text)
+    s.at += 1
+    ret -1
+  end
+  s.at += 1
+  ret int(s.text[s.at - 1])
+end
+
+fn _put_back(s Source, b)
+  if s.f != null: s.f.back = b
+  else: s.at -= 1
+end
+
+fn scanned(s Source, form str, v Values, wide_ bool) i64
+  done = 0
+  i = 0
+  count = 0
+  while i < len(form)
+    b = int(form[i])
+    if _is_space(b)
+      i += 1
+      k = _next_letter(s)
+      while _is_space(k): k = _next_letter(s)
+      _put_back(s, k)
+      continue
+    end
+    if b != '%'
+      k = _next_letter(s)
+      if k != b
+        _put_back(s, k)
+        ret done if done > 0 or k >= 0 else -1
+      end
+      i += 1
+      continue
+    end
+    i += 1
+    skip = false
+    if form[i] == '*'
+      skip = true
+      i += 1
+    end
+    most = 0
+    while form[i] >= '0' and form[i] <= '9'
+      most = most * 10 + form[i] - '0'
+      i += 1
+    end
+    size = 4
+    long_ = wide_
+    while true
+      if form[i] == 'l'
+        size = 8 if form[i + 1] == 'l' else 5     # 5: long, for numbers with a point 8 bytes
+        long_ = true
+        if form[i + 1] == 'l': i += 1
+      elif form[i] == 'h': size = 1 if size == 2 else 2
+      elif form[i:i + 3] == "I64"
+        size = 8
+        i += 2
+      elif form[i] == 'z' or form[i] == 'j' or form[i] == 'L': size = 8
+      else: break
+      i += 1
+    end
+    k = int(form[i])
+    i += 1
+    if k == '%'
+      if _next_letter(s) != '%': ret done
+      continue
+    end
+    if k == 'n'
+      store(pointer(v.next()), s.at)
+      continue
+    end
+    if k != 'c' and k != '['
+      x = _next_letter(s)
+      while _is_space(x): x = _next_letter(s)
+      _put_back(s, x)
+      if x < 0: ret done if done > 0 else -1
+    end
+    t = new_text()
+    n = 0
+    if most == 0: most = 1 if k == 'c' else 0x7FFFFFFF
+    set_ = ""
+    not_in = false
+    if k == '['
+      if form[i] == '^'
+        not_in = true
+        i += 1
+      end
+      from = i
+      if form[i] == ']': i += 1
+      while form[i] != ']': i += 1
+      set_ = form[from:i]
+      i += 1
+    end
+    while n < most
+      x = _next_letter(s)
+      good = x >= 0
+      if good
+        switch k
+          case 's': good = not _is_space(x)
+          case 'c': good = true
+          case '[': good = _in_set(set_, x) != not_in
+          case 'd', 'u': good = x >= '0' and x <= '9' or (x == '-' or x == '+') and n == 0
+          case 'i', 'x', 'X', 'p': good = _digit(x) < 16 or (x == '-' or x == '+') and n == 0 or (x == 'x' or x == 'X') and n <= 2
+          case 'o': good = x >= '0' and x <= '7'
+          else: good = x >= '0' and x <= '9' or x == '.' or x == '-' or x == '+' or x == 'e' or x == 'E'
+        end
+      end
+      if not good
+        _put_back(s, x)
+        break
+      end
+      t.add_byte(x)
+      n += 1
+    end
+    if n == 0: ret done if done > 0 or k == '[' else 0
+    if skip: continue
+    text_ = t.text_str()
+    p = pointer(v.next())
+    switch k
+      case 's', '[': put_wide(p, text_, 0x7FFFFFFF) if long_ else put_text(p, text_, 0x7FFFFFFF)
+      case 'c': copy_bytes(p, text_, i64(n))
+      case 'd', 'u', 'i', 'x', 'X', 'o', 'p':
+        x = whole_from(text_, 0 if k == 'i' else 8 if k == 'o' else 10 if k == 'd' or k == 'u' else 16)
+        if size == 8 or k == 'p': put64(p, x)
+        elif size == 2: put16(p, int(x))
+        elif size == 1: p[0] = int(x)
+        else: store(p, int(x))
+      else
+        if size >= 5: put_real(p, real_from(text_))
+        else: put_short(p, real_from(text_))
+    end
+    done += 1
+  end
+  ret done
+end
+
+fn _in_set(s str, x) bool
+  i = 0
+  while i < len(s)
+    if i + 2 < len(s) and s[i + 1] == '-'
+      if x >= s[i] and x <= s[i + 2]: ret true
+      i += 3
+    else
+      if s[i] == x: ret true
+      i += 1
+    end
+  end
+  ret false
+end
+
+# --- files as FILE * ---
+fn file_of(p Win, at i64) CFile
+  for f in p.files
+    if f.at == at: ret f
+  end
+  iob = data_of(p, "_iob")
+  i = int((at - iob) / 48)
+  if at >= iob and i < 3 and (at - iob) % 48 == 0
+    f = CFile(at, p.in_ if i == 0 else p.out if i == 1 else p.err, false, false, -1, null, true, false)
+    push(p.files, f)
+    ret f
+  end
+  ret null
+end
+
+fn _stream(p Win, i) CFile = file_of(p, data_of(p, "_iob") + i * 48)
+
+fn flush_file(p Win, f CFile)
+  if f.out == null: ret
+  s = f.out.text_str()
+  f.out = null
+  if len(s) > 0
+    if write_thing(p, f.thing, s, i64(len(s))) < 0: f.bad = true
+  end
+end
+
+fn flush_all(p Win)
+  for f in p.files: flush_file(p, f)
+end
+
+fn write_text(p Win, f CFile, s str)
+  if f == null: ret
+  if f.out == null: f.out = new_text()
+  screen = f.thing != null and f.thing.kind == "output"
+  if f.plain and not screen and find(s, "\n") >= 0: f.out.add(replace(s, "\n", "\r\n"))
+  else: f.out.add(s)
+  if screen and (find(s, "\n") >= 0 or f.at == data_of(p, "_iob") + 96) or f.out.size > 0x8000: flush_file(p, f)
+end
+
+fn get_letter(p Win, f CFile) i32
+  if f.back >= 0
+    b = f.back
+    f.back = -1
+    ret b
+  end
+  let b bytes[4]
+  while true
+    if f.out != null: flush_file(p, f)
+    if read_thing(p, f.thing, b, 1) <= 0
+      f.end_ = true
+      ret -1
+    end
+    if f.plain and b[0] == 13
+      if f.thing.kind != "file": continue
+      if read_thing(p, f.thing, b, 1) == 1
+        if b[0] == 10: ret 10
+        f.thing.at -= 1
+      end
+      ret 13
+    end
+    if f.plain and b[0] == 26 and f.thing.kind == "file"
+      f.end_ = true
+      ret -1
+    end
+    ret int(b[0])
+  end
+  ret -1
+end
+
+fn _open(c Call, name str, mode str) i64
+  how = 3 if mode[:1] == "r" else 2 if mode[:1] == "w" else 4
+  plus = find(mode, "+") >= 0
+  t = open_file(c.win, name, 0x40000000 if mode[:1] != "r" or plus else 0, how, mode[:1] == "a")
+  if t == null
+    store(pointer(_errno(c)), open_error)
+    ret 0
+  end
+  at = give_memory(c.win, 48, true)
+  push(c.win.files, CFile(at, t, false, false, -1, null, find(mode, "b") < 0, true))
+  ret at
+end
+
+fn _errno(c Call) i64
+  at = c.win.data.get("errno", 0)
+  if at == 0
+    at = give_memory(c.win, 16, true)
+    c.win.data.set("errno", at)
+  end
+  ret at
+end
+
+fn _close(c Call) i64
+  f = file_of(c.win, c.a(0))
+  if f == null: ret -1
+  flush_file(c.win, f)
+  for i, x in c.win.files
+    if x == f
+      c.win.files = c.win.files[:i] + c.win.files[i + 1:]
+      break
+    end
+  end
+  if f.own
+    close_thing(c.win, f.thing.h)
+    take_memory(c.win, f.at)
+  end
+  ret 0
+end
+
+fn _read(c Call) i64                             # fread(to, size, count, file)
+  f = file_of(c.win, c.a(3))
+  all_ = c.a(1) * c.a(2)
+  if f == null or all_ <= 0: ret 0
+  to = c.p(0)
+  done = i64(0)
+  if f.plain or f.back >= 0
+    while done < all_
+      b = get_letter(c.win, f)
+      if b < 0: break
+      to[int(done)] = b
+      done += 1
+    end
+  else
+    flush_file(c.win, f)
+    while done < all_
+      n = read_thing(c.win, f.thing, to + int(done), all_ - done)
+      if n <= 0
+        f.end_ = true
+        break
+      end
+      done += n
+    end
+  end
+  ret done / c.a(1)
+end
+
+fn _write(c Call) i64
+  f = file_of(c.win, c.a(3))
+  all_ = c.a(1) * c.a(2)
+  if f == null or all_ <= 0: ret 0
+  write_text(c.win, f, str_from(c.p(0), int(all_)))
+  ret c.a(2)
+end
+
+fn _get_line(c Call, wide_ bool) i64             # fgets(to, room, file)
+  f = file_of(c.win, c.a(2))
+  t = new_text()
+  n = 0
+  while n < c.i(1) - 1
+    b = get_letter(c.win, f)
+    if b < 0: break
+    t.add_byte(b)
+    n += 1
+    if b == 10: break
+  end
+  if n == 0: ret 0
+  if wide_: put_wide(c.p(0), t.text_str(), c.i(1))
+  else: put_text(c.p(0), t.text_str(), c.i(1))
+  ret c.a(0)
+end
+
+fn _get_whole_line(c Call) i64                   # gets(to)
+  f = _stream(c.win, 0)
+  t = new_text()
+  any_ = false
+  while true
+    b = get_letter(c.win, f)
+    if b < 0 or b == 10
+      if b == 10: any_ = true
+      break
+    end
+    any_ = true
+    t.add_byte(b)
+  end
+  if not any_: ret 0
+  put_text(c.p(0), t.text_str(), 0x7FFFFFFF)
+  ret c.a(0)
+end
+
+fn _seek(c Call) i64
+  f = file_of(c.win, c.a(0))
+  if f == null or f.thing.kind != "file": ret -1
+  flush_file(c.win, f)
+  f.back = -1
+  f.end_ = false
+  to = c.a(1) if c.name != "fseek" else i64(c.i(1))
+  switch c.i(2)
+    case 0: f.thing.at = to
+    case 1: f.thing.at += to
+    else: f.thing.at = f.thing.stream.stream_size() + to
+  end
+  ret 0
+end
+
+fn _tell(c Call) i64
+  f = file_of(c.win, c.a(0))
+  if f == null or f.thing.kind != "file": ret -1
+  flush_file(c.win, f)
+  ret f.thing.at - (1 if f.back >= 0 else 0)
+end
+
+fn _print(c Call, f CFile, form str, v Values, wide_ bool) i64
+  t = made_text(form, v, wide_)
+  write_text(c.win, f, t)
+  ret len(t)
+end
+
+fn _print_into(c Call, room, form str, v Values, wide_ bool, exact bool) i64            # snprintf; exact: _snprintf gives -1 if it is too long
+  t = made_text(form, v, wide_)
+  n = wide_size(wide(t)) if wide_ else len(t)
+  if c.a(0) != 0 and room > 0
+    if wide_: put_wide(c.p(0), t, room)
+    else: put_text(c.p(0), t, room)
+  end
+  if exact and n >= room: ret -1
+  ret n
+end
+
+fn _write_letter(c Call, b, at) i64
+  f = file_of(c.win, c.a(at)) if at >= 0 else _stream(c.win, 1)
+  write_text(c.win, f, chr(b & 255))
+  ret b & 255
+end
+
+fn _write_wide_letter(c Call, b, at) i64
+  f = file_of(c.win, c.a(at)) if at >= 0 else _stream(c.win, 1)
+  write_text(c.win, f, letter_text(b & 0xFFFF))
+  ret b & 0xFFFF
+end
+
+fn _puts(c Call, s str) i64
+  write_text(c.win, _stream(c.win, 1), s + "\n")
+  ret 0
+end
+
+fn _fputs(c Call, s str) i64
+  write_text(c.win, file_of(c.win, c.a(1)), s)
+  ret 0
+end
+
+fn _unget(c Call) i64
+  f = file_of(c.win, c.a(1))
+  if f == null or c.i(0) < 0: ret -1
+  f.back = c.i(0) & 255
+  f.end_ = false
+  ret c.i(0)
+end
+
+fn _flush(c Call) i64
+  if c.a(0) == 0: flush_all(c.win)
+  else
+    f = file_of(c.win, c.a(0))
+    if f != null: flush_file(c.win, f)
+  end
+  ret 0
+end
+
+fn _reopen(c Call) i64
+  f = file_of(c.win, c.a(2))
+  t = open_file(c.win, c.s(0), 0x40000000 if c.s(1)[0] != 'r' else 0, 3 if c.s(1)[0] == 'r' else 2, false)
+  if t == null or f == null: ret 0
+  flush_file(c.win, f)
+  f.thing = t
+  ret c.a(2)
+end
+
+# files by number: _open, _read, _write
+fn _by_number(p Win, n) Thing
+  if n < 3: ret [p.in_, p.out, p.err][max(n, 0)]
+  ret thing_of(p, 0x100 + i64(n - 3) * 4)
+end
+
+fn _open_number(c Call, wide_ bool) i64
+  mode = c.i(1)
+  how = 5 if mode & 0x200 != 0 and mode & 0x100 == 0 else 2 if mode & 0x300 == 0x300 else 4 if mode & 0x100 != 0 else 3
+  if mode & 0x500 == 0x500: how = 1
+  t = open_file(c.win, c.w(0) if wide_ else c.s(0), 0x40000000 if mode & 3 != 0 else 0, how, mode & 8 != 0)
+  if t == null
+    store(pointer(_errno(c)), 2)
+    ret -1
+  end
+  ret (t.h - 0x100) / 4 + 3
+end
+
+fn _read_number(c Call) i64
+  flush_all(c.win)
+  ret read_thing(c.win, _by_number(c.win, c.i(0)), c.p(1), c.a(2) & 0xFFFFFFFF)
+end
+
+fn _write_number(c Call) i64
+  flush_all(c.win)
+  ret write_thing(c.win, _by_number(c.win, c.i(0)), c.p(1), c.a(2) & 0xFFFFFFFF)
+end
+
+fn _seek_number(c Call) i64
+  t = _by_number(c.win, c.i(0))
+  if t == null or t.kind != "file": ret -1
+  to = c.a(1) if c.name == "_lseeki64" else i64(c.i(1))
+  t.at = to if c.i(2) == 0 else t.at + to if c.i(2) == 1 else t.stream.stream_size() + to
+  ret t.at
+end
+
+fn _stat(c Call, wide_ bool, long_ bool) i64
+  f = file_info(whole_path(c.win, c.w(0) if wide_ else c.s(0)))
+  if f == null
+    store(pointer(_errno(c)), 2)
+    ret -1
+  end
+  b = c.p(1)
+  clear_bytes(b, 56 if long_ else 48)
+  put16(b + 6, 0x41FF if f.folder else 0x81FF)
+  put16(b + 8, 1)
+  t = (time_of_file(f) - _ZONE) / 10000000 - 11644473600
+  put64(b + 24, f.size)
+  if not long_: store(b + 20, int(f.size))
+  for i in 3: put64(b + 32 + i * 8, t)
+  ret 0
+end
+
+const _ZONE = 180000000000
+
+# --- memory and text ---
+fn _find_text(c Call, wide_ bool) i64
+  if wide_
+    a = c.p(0)
+    b = c.p(1)
+    n = wide_size(b)
+    m = wide_size(a)
+    for i in m - n + 1
+      k = 0
+      while k < n and get16(a + (i + k) * 2) == get16(b + k * 2): k += 1
+      if k == n: ret c.a(0) + i * 2
+    end
+    ret 0
+  end
+  at = find(c.s(0), c.s(1)) if c.s(1) != "" else 0
+  ret c.a(0) + at if at >= 0 else i64(0)
+end
+
+fn _find_letter(c Call, wide_ bool, last bool) i64
+  p = c.p(0)
+  v = c.i(1) & (0xFFFF if wide_ else 255)
+  let found = i64(0)
+  i = 0
+  while true
+    b = get16(p + i * 2) if wide_ else int(p[i])
+    if b == v
+      found = c.a(0) + i * (2 if wide_ else 1)
+      if not last: ret found
+    end
+    if b == 0: ret found
+    i += 1
+  end
+  ret 0
+end
+
+fn _find_byte(c Call) i64
+  p = c.p(0)
+  for i in c.i(2)
+    if p[i] == c.i(1) & 255: ret c.a(0) + i
+  end
+  ret 0
+end
+
+fn _compare_part(c Call, wide_ bool, small bool, n) i64
+  a = c.p(0)
+  b = c.p(1)
+  for i in n
+    x = get16(a + i * 2) if wide_ else int(a[i])
+    y = get16(b + i * 2) if wide_ else int(b[i])
+    if small
+      x = letter_case(x, false) if wide_ or x < 128 else x
+      y = letter_case(y, false) if wide_ or y < 128 else y
+    end
+    if x != y: ret x - y
+    if x == 0: ret 0
+  end
+  ret 0
+end
+
+fn _copy_part(c Call, wide_ bool) i64            # strncpy: fills up with zeros
+  a = c.p(0)
+  b = c.p(1)
+  over = false
+  for i in c.i(2)
+    v = 0
+    if not over: v = get16(b + i * 2) if wide_ else int(b[i])
+    if v == 0: over = true
+    if wide_: put16(a + i * 2, v)
+    else: a[i] = v
+  end
+  ret c.a(0)
+end
+
+fn _append(c Call, wide_ bool, most) i64
+  if wide_: put_wide(c.p(0) + wide_size(c.p(0)) * 2, from_wide_part(c.p(1), min(wide_size(c.p(1)), most)), 0x7FFFFFFF)
+  else: put_text(c.p(0) + text_size(c.p(0)), str_from(c.p(1), min(text_size(c.p(1)), most)), 0x7FFFFFFF)
+  ret c.a(0)
+end
+
+fn _safe_copy(c Call, wide_ bool, add bool, most) i64                 # strcpy_s(to, room, from), strcat_s, strncpy_s
+  if c.a(0) == 0: ret 22
+  if c.a(2) == 0
+    c.p(0)[0] = 0
+    ret 22
+  end
+  start = (wide_size(c.p(0)) if wide_ else text_size(c.p(0))) if add else 0
+  room = c.i(1) - start
+  if wide_
+    s = c.p(2)
+    n = min(wide_size(s), most)
+    if n >= room: ret 34
+    copy_bytes(c.p(0) + start * 2, s, i64(n) * 2)
+    put16(c.p(0) + (start + n) * 2, 0)
+  else
+    s = c.p(2)
+    n = min(text_size(s), most)
+    if n >= room: ret 34
+    copy_bytes(c.p(0) + start, s, i64(n))
+    q = c.p(0) + start
+    q[n] = 0
+  end
+  ret 0
+end
+
+fn _change_case(c Call, wide_ bool, up bool) i64
+  p = c.p(0)
+  i = 0
+  while true
+    if wide_
+      v = get16(p + i * 2)
+      if v == 0: break
+      put16(p + i * 2, letter_case(v, up))
+    else
+      if p[i] == 0: break
+      if p[i] < 128: p[i] = letter_case(p[i], up)
+    end
+    i += 1
+  end
+  ret c.a(0)
+end
+
+fn _cut(c Call, wide_ bool, keep i64) i64        # strtok; `keep`: where the place of the rest lies
+  let at = c.a(0)
+  if at == 0: at = get64(pointer(keep))
+  if at == 0: ret 0
+  step = 2 if wide_ else 1
+  set_ = c.p(1)
+  while _letter(at, wide_) != 0 and _is_one_of(_letter(at, wide_), set_, wide_): at += step
+  if _letter(at, wide_) == 0
+    put64(pointer(keep), 0)
+    ret 0
+  end
+  from = at
+  while _letter(at, wide_) != 0 and not _is_one_of(_letter(at, wide_), set_, wide_): at += step
+  if _letter(at, wide_) == 0: put64(pointer(keep), 0)
+  else
+    if wide_: put16(pointer(at), 0)
+    else
+      q = pointer(at)
+      q[0] = 0
+    end
+    put64(pointer(keep), at + step)
+  end
+  ret from
+end
+
+fn _letter(at i64, wide_ bool) i32
+  p = pointer(at)
+  ret get16(p) if wide_ else int(p[0])
+end
+
+fn _is_one_of(v, set_ ptr, wide_ bool) bool
+  i = 0
+  while true
+    b = get16(set_ + i * 2) if wide_ else int(set_[i])
+    if b == 0: ret false
+    if b == v: ret true
+    i += 1
+  end
+  ret false
+end
+
+fn _span(c Call, wide_ bool, in_ bool) i64
+  i = 0
+  while true
+    v = _letter(c.a(0) + i * (2 if wide_ else 1), wide_)
+    if v == 0 or _is_one_of(v, c.p(1), wide_) != in_: ret i
+    i += 1
+  end
+  ret 0
+end
+
+fn _first_of(c Call, wide_ bool) i64             # strpbrk
+  step = 2 if wide_ else 1
+  at = c.a(0) + _span(c, wide_, false) * step
+  ret at if _letter(at, wide_) != 0 else i64(0)
+end
+
+fn _reverse(c Call) i64
+  p = c.p(0)
+  s = c.s(0)
+  for i in len(s): p[len(s) - 1 - i] = s[i]
+  ret c.a(0)
+end
+
+fn _number_into(c Call, v i64, to, base, wide_ bool, signed bool) i64
+  s = "-" + digits_of(-v, base, false) if signed and v < 0 and base == 10 else digits_of(v, base, false)
+  if wide_: put_wide(c.p(to), s, 100)
+  else: put_text(c.p(to), s, 100)
+  ret c.a(to)
+end
+
+fn _swap(a ptr, b ptr, n)
+  for i in n
+    v = int(a[i])
+    a[i] = b[i]
+    b[i] = v
+  end
+end
+
+fn _sort(c Call) i64                             # qsort(place, count, size, compare): merge sort of an index
+  n = c.i(1)
+  size = c.i(2)
+  if n < 2: ret 0
+  base = c.a(0)
+  all_ = pixels(n * size)
+  copy_bytes(all_, pointer(base), i64(n) * size)
+  room = give_memory(c.win, i64(n) * size)       # the program compares things in its own memory
+  copy_bytes(pointer(room), pointer(base), i64(n) * size)
+  let order i32[] = new i32[n]
+  let other i32[] = new i32[n]
+  for i in n: order[i] = i
+  wide_ = 1
+  while wide_ < n
+    at = 0
+    while at < n
+      a = at
+      b = min(at + wide_, n)
+      a_end = b
+      b_end = min(at + wide_ * 2, n)
+      k = at
+      while a < a_end or b < b_end
+        first = b >= b_end
+        if not first and a < a_end: first = int(call_user(c.a(3), room + i64(order[a]) * size, room + i64(order[b]) * size, 0, 0)) <= 0
+        if first
+          other[k] = order[a]
+          a += 1
+        else
+          other[k] = order[b]
+          b += 1
+        end
+        k += 1
+      end
+      at += wide_ * 2
+    end
+    order, other = other, order
+    wide_ = wide_ * 2
+  end
+  for i in n: copy_bytes(pointer(base + i64(i) * size), all_ + order[i] * size, i64(size))
+  take_memory(c.win, room)
+  ret 0
+end
+
+fn _search(c Call) i64                           # bsearch(key, place, count, size, compare)
+  low = 0
+  high = c.i(2) - 1
+  while low <= high
+    m = (low + high) / 2
+    at = c.a(1) + i64(m) * c.a(3)
+    r = int(call_user(c.a(4), c.a(0), at, 0, 0))
+    if r == 0: ret at
+    if r < 0: high = m - 1
+    else: low = m + 1
+  end
+  ret 0
+end
+
+fn _run_list(c Call, from i64, to i64, stop bool) i64                 # _initterm
+  at = from
+  while at < to
+    f = get64(pointer(at))
+    if f != 0
+      r = call_user(f, 0, 0, 0, 0)
+      if stop and int(r) != 0: ret int(r)
+    end
+    at += 8
+  end
+  ret 0
+end
+
+fn _main_arguments(c Call, wide_ bool) i64
+  store(c.p(0), len(arguments_of(c.win)))
+  put64(c.p(1), get64(pointer(data_of(c.win, "__wargv" if wide_ else "__argv"))))
+  put64(c.p(2), get64(pointer(data_of(c.win, "_wenviron" if wide_ else "_environ"))))
+  ret 0
+end
+
+fn _exit(c Call, quick bool) i64
+  if not quick
+    while len(c.win.exits) > 0
+      f = pop(c.win.exits)
+      call_user(f, 0, 0, 0, 0)
+    end
+  end
+  flush_all(c.win)
+  end_program(c.win, c.i(0))
+  ret 0
+end
+
+fn _abort(c Call) i64
+  flush_all(c.win)
+  toast(c.win.name + " тоқтатылды", "Бағдарлама өзі тоқтады (abort).")
+  end_program(c.win, 3)
+  ret 0
+end
+
+fn _at_exit(c Call) i64
+  push(c.win.exits, c.a(0))
+  ret c.a(0) if c.name == "_onexit" else i64(0)
+end
+
+fn _system(c Call, line str) i64
+  if line == null: ret 1
+  flush_all(c.win)
+  parts = cut_words(line)
+  if len(parts) == 0: ret 0
+  if lower(parts[0]) == "cmd" and len(parts) > 2: parts = parts[2:]
+  k = c.win.console
+  switch lower(parts[0])
+    case "cls": if k != null: clear_console(k)
+    case "pause":
+      if k != null
+        k.put_out("Жалғастыру үшін кез келген пернені басыңыз . . . ")
+        k.raw = true
+        read_key_of(k)
+        k.raw = c.win.mode_in & 2 == 0
+        k.put_out("\n")
+      end
+    case "color":
+      if k != null and len(parts) > 1
+        t = parts[1]
+        k.color = _digit(t[len(t) - 1]) & 15 | (_digit(t[0]) & 15 if len(t) > 1 else 0) << 4
+        for i in len(k.colors): k.colors[i] = k.color
+        k.redraw()
+      end
+    case "title", "chcp", "mode": ret 0
+    case "echo": if k != null: k.put_out(join(parts[1:], " ") + "\n")
+    else
+      child = run_command(c.win, parts[0], line, c.win.place)
+      if child == null: ret 1
+      while not child.over: wait_things([child.thing], false, 200)
+      ret child.code
+  end
+  ret 0
+end
+
+# --- time ---
+fn _unix_time() i64 = (now_time() - _ZONE) / 10000000 - 11644473600
+
+fn _give_seconds(c Call, wide_ bool) i64
+  t = _unix_time()
+  if c.a(0) != 0
+    if wide_: put64(c.p(0), t)
+    else: store(c.p(0), int(t))
+  end
+  ret t
+end
+
+fn _parts_into(p Win, name str, t i64, to_ i64) i64                   # struct tm
+  let to = to_
+  if to == 0
+    to = p.data.get(name, 0)
+    if to == 0
+      to = give_memory(p, 40, true)
+      p.data.set(name, to)
+    end
+  end
+  q = pointer(to)
+  x = time_parts((t + 11644473600) * 10000000)
+  for i, v in [x[6], x[5], x[4], x[3], x[1] - 1, x[0] - 1900, x[2], x[8], 0]: store(q + i * 4, v)
+  ret to
+end
+
+fn _parts_from(q ptr) i64 = file_time(load(q + 20) + 1900 + load(q + 16) / 12, load(q + 16) % 12 + 1, load(q + 12), load(q + 8), load(q + 4), load(q)) / 10000000 - 11644473600
+
+global _DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+global _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn time_line(form str, q ptr) str                # strftime
+  t = new_text()
+  i = 0
+  while i < len(form)
+    if form[i] != '%' or i + 1 >= len(form)
+      t.add_byte(form[i])
+      i += 1
+      continue
+    end
+    k = int(form[i + 1])
+    if k == '#' and i + 2 < len(form)
+      i += 1
+      k = int(form[i + 1])
+    end
+    i += 2
+    hour = load(q + 8)
+    switch k
+      case 'Y': t.add(str(load(q + 20) + 1900))
+      case 'y': t.add(f"{load(q + 20) % 100:02}")
+      case 'm': t.add(f"{load(q + 16) + 1:02}")
+      case 'd': t.add(f"{load(q + 12):02}")
+      case 'e': t.add(pad_left(str(load(q + 12)), 2))
+      case 'H': t.add(f"{hour:02}")
+      case 'I': t.add(f"{(hour + 11) % 12 + 1:02}")
+      case 'M': t.add(f"{load(q + 4):02}")
+      case 'S': t.add(f"{load(q):02}")
+      case 'p': t.add("AM" if hour < 12 else "PM")
+      case 'j': t.add(f"{load(q + 28) + 1:03}")
+      case 'a': t.add(_DAYS[load(q + 24) % 7][:3])
+      case 'A': t.add(_DAYS[load(q + 24) % 7])
+      case 'b', 'h': t.add(_MONTHS[load(q + 16) % 12][:3])
+      case 'B': t.add(_MONTHS[load(q + 16) % 12])
+      case 'w': t.add(str(load(q + 24)))
+      case 'c': t.add(time_line("%a %b %e %H:%M:%S %Y", q))
+      case 'x', 'D': t.add(time_line("%m/%d/%y", q))
+      case 'X', 'T': t.add(time_line("%H:%M:%S", q))
+      case 'R': t.add(time_line("%H:%M", q))
+      case 'F': t.add(time_line("%Y-%m-%d", q))
+      case 'Z': t.add("+05")
+      case 'z': t.add("+0500")
+      case 'n': t.add("\n")
+      case 't': t.add("\t")
+      case '%': t.add("%")
+    end
+  end
+  ret t.text_str()
+end
+
+fn _write_time(c Call) i64                       # strftime(to, room, form, tm)
+  s = time_line(c.s(2), c.p(3))
+  if len(s) >= c.i(1): ret 0
+  ret put_text(c.p(0), s, c.i(1))
+end
+
+fn _time_text(c Call, q ptr) i64                 # asctime
+  at = c.win.data.get("asctime", 0)
+  if at == 0
+    at = give_memory(c.win, 64)
+    c.win.data.set("asctime", at)
+  end
+  put_text(pointer(at), time_line("%a %b %d %H:%M:%S %Y\n", q), 64)
+  ret at
+end
+
+fn _place_named(c Call, name str, size) i64
+  at = c.win.data.get(name, 0)
+  if at == 0
+    at = give_memory(c.win, size, true)
+    c.win.data.set(name, at)
+  end
+  ret at
+end
+
+fn _error_text(c Call, code) i64
+  at = _place_named(c, "strerror", 128)
+  put_text(pointer(at), ["No error", "Operation not permitted", "No such file or directory", "No such process", "Interrupted function call", "Input/output error"][min(code, 5)] if code >= 0 and code < 6 else f"Error {code}", 128)
+  ret at
+end
+
+fn _general(c Call, to) i64                      # _gcvt(x, digits, to)
+  x = c.f(0)
+  t = ("-" if x < 0 else "") + number_text(x, 'g', c.i(1), false)
+  if find(t, ".") < 0 and find(t, "e") < 0 and find(t, "n") < 0: t = t + "."
+  at = find(t, "e")
+  if at > 0
+    head = t[:at]
+    if find(head, ".") < 0: head = head + "."
+    n = int(t[at + 2:])
+    t = head + t[at:at + 2] + ("00" if n < 10 else "0" if n < 100 else "") + str(n)
+  end
+  put_text(c.p(to), t, 0x7FFFFFFF)
+  ret c.a(to)
+end
+
+fn _perror(c Call) i64
+  flush_all(c.win)
+  write_text(c.win, _stream(c.win, 2), c.s(0) + ": " + text_at(pointer(_error_text(c, load(pointer(_errno(c)))))) + "\n")
+  ret 0
+end
+
+fn _locale_facts(c Call) i64                     # localeconv
+  at = _place_named(c, "localeconv", 160)
+  if get64(pointer(at)) == 0
+    e = keep_text(c.win, "")
+    for i in 10: put64(pointer(at) + i * 8, e)
+    put64(pointer(at), keep_text(c.win, "."))
+    for i in range(80, 160, 8): put64(pointer(at) + i, e)
+    for i in 8
+      q = pointer(at + 80)
+      q[i] = 127
+    end
+  end
+  ret at
+end
+
+# --- numbers ---
+fn _split_number(c Call) i64                     # frexp(x, int *)
+  let x = c.f(0)
+  e = 0
+  if x != 0 and x == x and abs(x) < 1e308
+    while abs(x) >= 1.0
+      x = x / 2.0
+      e += 1
+    end
+    while abs(x) < 0.5
+      x = x * 2.0
+      e -= 1
+    end
+  end
+  store(c.p(1), e)
+  ret c.give(x)
+end
+
+fn _split_whole(c Call) i64                      # modf(x, double *)
+  x = c.f(0)
+  w = floor(x) if x >= 0 else ceil(x)
+  put_real(c.p(1), w)
+  ret c.give(x - w)
+end
+
+fn _rest(x f64, y f64) f64
+  if y == 0: ret 0.0 / 0.0
+  ret x % y
+end
+
+fn ln(x f64) f64 = log2(x) * 0.6931471805599453
+fn asin_of(x f64) f64 = atan2(x, sqrt(max(1.0 - x * x, 0.0)))
+fn acos_of(x f64) f64 = atan2(sqrt(max(1.0 - x * x, 0.0)), x)
+fn _nearest(x f64) f64 = floor(x + 0.5) if x >= 0 else ceil(x - 0.5)
+fn _even(x f64) f64                              # half goes to the even one
+  r = floor(x + 0.5)
+  if r - x == 0.5 and r % 2.0 != 0: ret r - 1.0
+  ret r
+end
+
+fn _maths(name str, f fn(f64) f64)               # sin and sinf
+  if _functions == null: _functions = new Map<str, fn(f64) f64>
+  _functions.set(name, f)
+  _functions.set(name + "f", f)
+  api(name, c => _calculated(c, false))
+  api(name + "f", c => _calculated(c, true))
+end
+
+global _functions Map<str, fn(f64) f64>
+
+fn _calculated(c Call, short_ bool) i64
+  f = _functions[c.name]
+  if short_: ret c.give4(f(c.f4(0)))
+  ret c.give(f(c.f(0)))
+end
+
+fn _random(c Call) i64
+  c.win.seed = c.win.seed * 214013 + 2531011
+  ret c.win.seed >> 16 & 0x7FFF
+end
+
+fn _seed(c Call) i64
+  c.win.seed = c.i(0)
+  ret 0
+end
+
+fn _new_thread(c Call, at, ex bool) i64          # _beginthreadex(security, stack, f, argument, flags, id), _beginthread(f, stack, argument)
+  t = new_thread(c.win, c.a(2) if ex else c.a(0), c.a(3) if ex else c.a(2), c.a(1) & 0xFFFFFFFF, c.win.name)
+  if ex and c.i(4) & 4 != 0: t.held = 1
+  if ex and c.a(5) != 0: store(c.p(5), t.id)
+  ret t.thing.h
+end
+
+fn _find_files(c Call, wide_ bool) i64           # _findfirst(form, data)
+  path = whole_path(c.win, c.w(0) if wide_ else c.s(0))
+  list = new Found[0]
+  all_ = list_folder(path_folder(path))
+  if all_ == null: ret -1
+  for f in all_
+    if name_fits(f.name, path_name(path)): push(list, f)
+  end
+  if len(list) == 0
+    store(pointer(_errno(c)), 2)
+    ret -1
+  end
+  t = new_thing(c.win, "find")
+  t.list = list
+  t.next = 0
+  _next_file(c, t, wide_)
+  ret t.h
+end
+
+fn _next_file(c Call, t Thing, wide_ bool) i64
+  if t.next >= len(t.list): ret -1
+  f = t.list[t.next]
+  t.next += 1
+  b = c.p(1)
+  clear_bytes(b, 40)
+  store(b, 16 if f.folder else 32)
+  s = (time_of_file(f) - _ZONE) / 10000000 - 11644473600
+  for i in 3: put64(b + 8 + i * 8, s)
+  long_ = find(c.name, "i64") >= 0 or find(c.name, "64") >= 0 and find(c.name, "32") < 0
+  if long_: put64(b + 32, f.size)
+  else: store(b + 32, int(f.size))
+  q = b + (40 if long_ else 36)
+  if wide_: put_wide(q, f.name, 260)
+  else: put_text(q, f.name, 260)
+  ret 0
+end
+
+fn _console_letter(c Call, show_ bool) i64       # _getch
+  k = c.win.console
+  if k == null: ret -1
+  flush_all(c.win)
+  if c.win.seed == -77: ret 0
+  held_ = c.win.data.get("getch", 0)
+  if held_ != 0
+    c.win.data.set("getch", 0)
+    ret held_
+  end
+  k.raw = true
+  v = read_key_of(k)
+  k.raw = c.win.mode_in & 2 == 0
+  if v < 0: ret -1
+  if v >= 0x10000                                # arrows come as 224 and a number
+    code = {37: 75, 38: 72, 39: 77, 40: 80, 36: 71, 35: 79, 33: 73, 34: 81, 45: 82, 46: 83}.get(v & 0xFFFF, 0)
+    if v & 0xFFFF >= 112 and v & 0xFFFF <= 121: code = v & 0xFFFF - 53
+    c.win.data.set("getch", i64(code))
+    ret 224
+  end
+  if show_: k.put_out(letter_text(v))
+  ret v
+end
+
+fn _console_waiting(c Call) i64                  # _kbhit
+  k = c.win.console
+  if k == null: ret 0
+  flush_all(c.win)
+  if c.win.data.get("getch", 0) != 0: ret 1
+  k.raw = true
+  take_console_events(k)
+  ret yes(len(k.keys) > 0)
+end
+
+fn _path_parts(c Call, wide_ bool) i64           # _splitpath(path, drive, folder, name, end)
+  s = c.w(0) if wide_ else c.s(0)
+  drive = s[:2] if len(s) > 1 and s[1] == ':' else ""
+  rest = s[len(drive):]
+  at = max(find_last(rest, "\\"), find_last(rest, "/")) + 1
+  name = rest[at:]
+  dot_ = find_last(name, ".")
+  if dot_ < 0: dot_ = len(name)
+  for i, t in [drive, rest[:at], name[:dot_], name[dot_:]]
+    if c.a(i + 1) != 0
+      if wide_: put_wide(c.p(i + 1), t, 256)
+      else: put_text(c.p(i + 1), t, 256)
+    end
+  end
+  ret 0
+end
+
+fn _full_path(c Call, wide_ bool) i64            # _fullpath(to, name, room)
+  t = whole_path(c.win, c.w(1) if wide_ else c.s(1))
+  if c.a(0) == 0: ret keep_wide(c.win, t) if wide_ else keep_text(c.win, t)
+  if wide_: put_wide(c.p(0), t, c.i(2))
+  else: put_text(c.p(0), t, c.i(2))
+  ret c.a(0)
+end
+
+fn _where(c Call, wide_ bool) i64                # _getcwd(to, room)
+  if c.a(0) == 0: ret keep_wide(c.win, c.win.place) if wide_ else keep_text(c.win, c.win.place)
+  if wide_: put_wide(c.p(0), c.win.place, c.i(1))
+  else: put_text(c.p(0), c.win.place, c.i(1))
+  ret c.a(0)
+end
+
+fn _go(c Call, wide_ bool) i64
+  path = whole_path(c.win, c.w(0) if wide_ else c.s(0))
+  f = file_info(path)
+  if f == null or not f.folder: ret -1
+  c.win.place = path
+  ret 0
+end
+
+fn _environment(c Call, wide_ bool) i64          # getenv
+  name = c.w(0) if wide_ else c.s(0)
+  v = environment_value(c.win, name)
+  if v == null: ret 0
+  key_ = "getenv " + name + ("w" if wide_ else "")
+  at = c.win.data.get(key_, 0)
+  if at == 0
+    at = keep_wide(c.win, v) if wide_ else keep_text(c.win, v)
+    c.win.data.set(key_, at)
+  end
+  ret at
+end
+
+fn _set_environment(c Call) i64                  # _putenv("NAME=value")
+  s = c.s(0)
+  at = find(s, "=")
+  if at > 0: c.win.environment.set(s[:at], s[at + 1:])
+  ret 0
+end
+
+fn _file_result(good bool) i64 = 0 if good else -1
+
+fn _wide_from(c Call) i64                        # mbstowcs(to, from, count)
+  w = wide(c.s(1))
+  n = wide_size(w)
+  if c.a(0) == 0: ret n
+  m = min(n, c.i(2))
+  copy_bytes(c.p(0), w, i64(m) * 2)
+  if m < c.i(2): put16(c.p(0) + m * 2, 0)
+  ret m
+end
+
+fn _narrow_from(c Call) i64                      # wcstombs
+  s = c.w(1)
+  if c.a(0) == 0: ret len(s)
+  m = min(len(s), c.i(2))
+  copy_bytes(c.p(0), s, i64(m))
+  if m < c.i(2)
+    q = c.p(0)
+    q[m] = 0
+  end
+  ret m
+end
+
+fn _one_wide(c Call) i64                         # mbtowc(to, from, count)
+  if c.a(1) == 0: ret 0
+  s = str_from(c.p(1), min(text_size(c.p(1)), 4))
+  if s == ""
+    if c.a(0) != 0: put16(c.p(0), 0)
+    ret 0
+  end
+  if c.a(0) != 0: put16(c.p(0), letter_from(s + "   ", 0))
+  else: letter_from(s + "   ", 0)
+  ret letter_long()
+end
+
+fn _one_narrow(c Call) i64                       # wctomb(to, letter)
+  if c.a(0) == 0: ret 0
+  s = letter_text(c.i(1) & 0xFFFF)
+  copy_bytes(c.p(0), s, i64(len(s)))
+  ret len(s)
+end
+
+fn _ucrt_print(c Call, wide_ bool) i64           # __stdio_common_vfprintf(options, file, form, locale, list)
+  ret _print(c, file_of(c.win, c.a(1)), c.w(2) if wide_ else c.s(2), listed(c, c.a(4)), wide_ and c.a(0) & 4 == 0)
+end
+
+fn _ucrt_into(c Call, wide_ bool, safe bool) i64 # __stdio_common_vsprintf(options, to, room, form, locale, list); _s has one number more
+  k = 1 if safe and find(c.name, "snprintf") >= 0 or safe and find(c.name, "nwprintf") >= 0 else 0
+  form = c.w(3 + k) if wide_ else c.s(3 + k)
+  t = made_text(form, listed(c, c.a(5 + k)), wide_ and c.a(0) & 4 == 0)
+  n = wide_size(wide(t)) if wide_ else len(t)
+  room = c.i(2) if c.a(2) >= 0 and c.a(2) < 0x7FFFFFFF else 0x7FFFFFFF
+  if c.a(1) != 0 and room > 0
+    if wide_: put_wide(c.p(1), t, room)
+    else: put_text(c.p(1), t, room)
+  end
+  if n >= room and c.a(0) & 2 == 0 and c.a(1) != 0: ret -1
+  ret n
+end
+
+fn _ucrt_scan(c Call, wide_ bool) i64            # __stdio_common_vsscanf(options, text, count, form, locale, list)
+  ret scanned(Source(c, c.w(1) if wide_ else c.s(1), 0, null), c.w(3) if wide_ else c.s(3), listed(c, c.a(5)), wide_)
+end
+
+fn _give_open(c Call, r i64) i64                 # fopen_s
+  put64(c.p(0), r)
+  ret 0 if r != 0 else 2
+end
+
+fn _by_name(c Call, wide_ bool) bool = wide_
+
+fn start_winc()
+  on_flush = flush_all
+  # printf
+  api("printf", c => _print(c, _stream(c.win, 1), c.s(0), after(c, 1), false))
+  api("vprintf", c => _print(c, _stream(c.win, 1), c.s(0), listed(c, c.a(1)), false))
+  api("fprintf", c => _print(c, file_of(c.win, c.a(0)), c.s(1), after(c, 2), false))
+  api("vfprintf", c => _print(c, file_of(c.win, c.a(0)), c.s(1), listed(c, c.a(2)), false))
+  api("wprintf", c => _print(c, _stream(c.win, 1), c.w(0), after(c, 1), true))
+  api("vwprintf", c => _print(c, _stream(c.win, 1), c.w(0), listed(c, c.a(1)), true))
+  api("fwprintf", c => _print(c, file_of(c.win, c.a(0)), c.w(1), after(c, 2), true))
+  api("vfwprintf", c => _print(c, file_of(c.win, c.a(0)), c.w(1), listed(c, c.a(2)), true))
+  api("_cprintf", c => _print(c, _stream(c.win, 1), c.s(0), after(c, 1), false))
+  apis_of("sprintf wsprintfA", c => _print_into(c, 0x7FFFFFFF, c.s(1), after(c, 2), false, false))
+  apis_of("vsprintf wvsprintfA", c => _print_into(c, 0x7FFFFFFF, c.s(1), listed(c, c.a(2)), false, false))
+  api("wsprintfW", c => _print_into(c, 0x7FFFFFFF, c.w(1), after(c, 2), true, false))
+  api("wvsprintfW", c => _print_into(c, 0x7FFFFFFF, c.w(1), listed(c, c.a(2)), true, false))
+  api("snprintf", c => _print_into(c, c.i(1), c.s(2), after(c, 3), false, false))
+  api("sprintf_s", c => _print_into(c, c.i(1), c.s(2), after(c, 3), false, false))
+  api("_snprintf", c => _print_into(c, c.i(1), c.s(2), after(c, 3), false, true))
+  api("vsnprintf", c => _print_into(c, c.i(1), c.s(2), listed(c, c.a(3)), false, false))
+  api("vsprintf_s", c => _print_into(c, c.i(1), c.s(2), listed(c, c.a(3)), false, false))
+  api("_vsnprintf", c => _print_into(c, c.i(1), c.s(2), listed(c, c.a(3)), false, true))
+  apis_of("_snwprintf swprintf swprintf_s", c => _print_into(c, c.i(1), c.w(2), after(c, 3), true, false))
+  apis_of("_vsnwprintf vswprintf vswprintf_s", c => _print_into(c, c.i(1), c.w(2), listed(c, c.a(3)), true, false))
+  api("_scprintf", c => i64(len(made_text(c.s(0), after(c, 1), false))))
+  api("_vscprintf", c => i64(len(made_text(c.s(0), listed(c, c.a(1)), false))))
+  api("_vscwprintf", c => i64(wide_size(wide(made_text(c.w(0), listed(c, c.a(1)), true)))))
+  api("__stdio_common_vfprintf", c => _ucrt_print(c, false))
+  api("__stdio_common_vfwprintf", c => _ucrt_print(c, true))
+  api("__stdio_common_vfprintf_s", c => _ucrt_print(c, false))
+  api("__stdio_common_vsprintf", c => _ucrt_into(c, false, false))
+  api("__stdio_common_vswprintf", c => _ucrt_into(c, true, false))
+  apis_of("__stdio_common_vsprintf_s __stdio_common_vsnprintf_s", c => _ucrt_into(c, false, true))
+  apis_of("__stdio_common_vswprintf_s __stdio_common_vsnwprintf_s", c => _ucrt_into(c, true, true))
+  api("__stdio_common_vsscanf", c => _ucrt_scan(c, false))
+  api("__stdio_common_vswscanf", c => _ucrt_scan(c, true))
+  api("__stdio_common_vfscanf", c => scanned(Source(c, null, 0, file_of(c.win, c.a(1))), c.s(2), listed(c, c.a(4)), false))
+  apis_of("scanf scanf_s", c => scanned(Source(c, null, 0, _stream(c.win, 0)), c.s(0), after(c, 1), false))
+  apis_of("fscanf fscanf_s", c => scanned(Source(c, null, 0, file_of(c.win, c.a(0))), c.s(1), after(c, 2), false))
+  apis_of("sscanf sscanf_s", c => scanned(Source(c, c.s(0), 0, null), c.s(1), after(c, 2), false))
+  api("swscanf", c => scanned(Source(c, c.w(0), 0, null), c.w(1), after(c, 2), true))
+
+  # files
+  api("puts", c => _puts(c, c.s(0)))
+  api("_putws", c => _puts(c, c.w(0)))
+  api("fputs", c => _fputs(c, c.s(0)))
+  api("fputws", c => _fputs(c, c.w(0)))
+  api("putchar", c => _write_letter(c, c.i(0), -1))
+  api("putwchar", c => _write_wide_letter(c, c.i(0), -1))
+  api("_putch", c => _write_letter(c, c.i(0), -1))
+  apis_of("fputc putc", c => _write_letter(c, c.i(0), 1))
+  apis_of("fputwc putwc", c => _write_wide_letter(c, c.i(0), 1))
+  api("_cputs", c => _fputs_console(c))
+  api("getchar", c => i64(get_letter(c.win, _stream(c.win, 0))))
+  apis_of("fgetc getc", c => i64(get_letter(c.win, file_of(c.win, c.a(0)))))
+  apis_of("getwchar", c => i64(get_letter(c.win, _stream(c.win, 0))) & 0xFFFF)
+  api("fgetwc", c => i64(get_letter(c.win, file_of(c.win, c.a(0)))) & 0xFFFF)
+  api("ungetc", _unget)
+  api("fgets", c => _get_line(c, false))
+  api("fgetws", c => _get_line(c, true))
+  apis_of("gets gets_s", _get_whole_line)
+  api("fopen", c => _open(c, c.s(0), c.s(1)))
+  api("_fsopen", c => _open(c, c.s(0), c.s(1)))
+  api("_wfopen", c => _open(c, c.w(0), c.w(1)))
+  api("fopen_s", c => _give_open(c, _open(c, c.s(1), c.s(2))))
+  api("_wfopen_s", c => _give_open(c, _open(c, c.w(1), c.w(2))))
+  api("freopen", _reopen)
+  api("fclose", _close)
+  api("fread", _read)
+  api("fwrite", _write)
+  apis_of("fseek _fseeki64 _fseeki64_nolock", _seek)
+  apis_of("ftell _ftelli64", _tell)
+  api("rewind", c => _rewind(c))
+  api("fgetpos", c => _get_place(c))
+  api("fsetpos", c => _set_place(c))
+  api("feof", c => yes(file_of(c.win, c.a(0)).end_))
+  api("ferror", c => yes(file_of(c.win, c.a(0)).bad))
+  api("clearerr", c => _forgive(c))
+  api("fflush", _flush)
+  same_result("setvbuf setbuf _setmode _set_fmode _lock_file _unlock_file _lock _unlock _configthreadlocale _set_new_mode _controlfp_s _set_invalid_parameter_handler _set_invalid_parameter_handler_ __set_app_type _set_app_type __setusermatherr _set_error_mode _setmaxstdio signal_ _fpreset _set_abort_behavior _crt_atexit_ _configure_wide_argv_ _seh_filter_exe _seh_filter_dll _register_thread_local_exe_atexit_callback _initialize_onexit_table __vcrt_InitializeCriticalSectionEx _CrtSetReportMode _CrtSetDbgFlag signal raise_ _XcptFilter __current_exception_ _c_exit_ _amsg_exit_ __DestructExceptionObject", 0)
+  api("_fileno", c => i64((c.a(0) - data_of(c.win, "_iob")) / 48) if file_of(c.win, c.a(0)) != null and not file_of(c.win, c.a(0)).own else (file_of(c.win, c.a(0)).thing.h - 0x100) / 4 + 3)
+  api("__iob_func", c => data_of(c.win, "_iob"))
+  api("__acrt_iob_func", c => data_of(c.win, "_iob") + c.i(0) * 48)
+  apis_of("remove _unlink unlink", c => _file_result(delete_path(whole_path(c.win, c.s(0)))))
+  apis_of("_wremove _wunlink", c => _file_result(delete_path(whole_path(c.win, c.w(0)))))
+  api("rename", c => _file_result(move_file(c.win, c.s(0), c.s(1), false) == 0))
+  api("_wrename", c => _file_result(move_file(c.win, c.w(0), c.w(1), false) == 0))
+  apis_of("_open open _sopen", c => _open_number(c, false))
+  api("_wopen", c => _open_number(c, true))
+  apis_of("_read read", _read_number)
+  apis_of("_write write", _write_number)
+  apis_of("_close close", c => _file_result(close_thing(c.win, 0x100 + (c.a(0) - 3) * 4)))
+  apis_of("_lseek _lseeki64 lseek", _seek_number)
+  api("_get_osfhandle", c => _by_number(c.win, c.i(0)).h if _by_number(c.win, c.i(0)) != null else i64(-1))
+  apis_of("_isatty isatty", c => yes(_by_number(c.win, c.i(0)) != null and (_by_number(c.win, c.i(0)).kind == "output" or _by_number(c.win, c.i(0)).kind == "input")))
+  apis_of("_access access _access_s", c => _file_result(file_info(whole_path(c.win, c.s(0))) != null))
+  api("_waccess", c => _file_result(file_info(whole_path(c.win, c.w(0))) != null))
+  apis_of("_stat64 _stat64i32 stat _stat _stati64", c => _stat(c, false, c.name == "_stat64"))
+  apis_of("_wstat64 _wstat64i32 _wstat", c => _stat(c, true, c.name == "_wstat64"))
+  apis_of("_mkdir mkdir", c => _file_result(make_folder(whole_path(c.win, c.s(0)))))
+  api("_wmkdir", c => _file_result(make_folder(whole_path(c.win, c.w(0)))))
+  apis_of("_rmdir rmdir", c => _file_result(delete_path(whole_path(c.win, c.s(0)))))
+  apis_of("_getcwd getcwd", c => _where(c, false))
+  api("_wgetcwd", c => _where(c, true))
+  apis_of("_chdir chdir", c => _go(c, false))
+  api("_wchdir", c => _go(c, true))
+  api("_fullpath", c => _full_path(c, false))
+  api("_wfullpath", c => _full_path(c, true))
+  api("_splitpath", c => _path_parts(c, false))
+  api("_wsplitpath", c => _path_parts(c, true))
+  apis_of("_findfirst _findfirst64 _findfirst64i32 _findfirsti64", c => _find_files(c, false))
+  apis_of("_wfindfirst _wfindfirst64 _wfindfirst64i32", c => _find_files(c, true))
+  apis_of("_findnext _findnext64 _findnext64i32 _findnexti64", c => _next_file(c, thing_of(c.win, c.a(0)), false))
+  apis_of("_wfindnext _wfindnext64 _wfindnext64i32", c => _next_file(c, thing_of(c.win, c.a(0)), true))
+  api("_findclose", c => _file_result(close_thing(c.win, c.a(0))))
+  apis_of("_getch getch _getwch", c => _console_letter(c, false))
+  api("_getche", c => _console_letter(c, true))
+  apis_of("_kbhit kbhit", _console_waiting)
+
+  # memory
+  apis_of("malloc ??2@YAPEAX_K@Z ??_U@YAPEAX_K@Z", c => give_memory(c.win, c.a(0)))
+  apis_of("free ??3@YAXPEAX@Z ??_V@YAXPEAX@Z ??3@YAXPEAX_K@Z _aligned_free_", c => _free_memory(c))
+  apis_of("calloc _calloc_base", c => give_memory(c.win, c.a(0) * c.a(1), true))
+  apis_of("realloc _realloc_base", c => new_size(c.win, c.a(0), c.a(1)))
+  api("_recalloc", c => new_size(c.win, c.a(0), c.a(1) * c.a(2), true))
+  api("_msize", c => memory_size(c.a(0)))
+  api("_aligned_malloc", c => _aligned(c))
+  api("_aligned_free", c => _free_aligned(c))
+  apis_of("memchr", _find_byte)
+  api("memcpy_s", c => _checked_copy(c))
+  api("memmove_s", c => _checked_copy(c))
+  api("_memicmp", c => _compare_part(c, false, true, c.i(2)))
+
+  # text
+  api("strncpy", c => _copy_part(c, false))
+  api("wcsncpy", c => _copy_part(c, true))
+  api("strcat", c => _append(c, false, 0x7FFFFFFF))
+  api("wcscat", c => _append(c, true, 0x7FFFFFFF))
+  api("strncat", c => _append(c, false, c.i(2)))
+  api("wcsncat", c => _append(c, true, c.i(2)))
+  api("strcpy_s", c => _safe_copy(c, false, false, 0x7FFFFFFF))
+  api("wcscpy_s", c => _safe_copy(c, true, false, 0x7FFFFFFF))
+  api("strcat_s", c => _safe_copy(c, false, true, 0x7FFFFFFF))
+  api("wcscat_s", c => _safe_copy(c, true, true, 0x7FFFFFFF))
+  api("strncpy_s", c => _safe_copy(c, false, false, c.i(3) if c.a(3) >= 0 else c.i(1) - 1))
+  api("wcsncpy_s", c => _safe_copy(c, true, false, c.i(3) if c.a(3) >= 0 else c.i(1) - 1))
+  api("strncmp", c => _compare_part(c, false, false, c.i(2)))
+  api("wcsncmp", c => _compare_part(c, true, false, c.i(2)))
+  apis_of("_stricmp stricmp _strcmpi _stricoll", c => _compare_part(c, false, true, 0x7FFFFFFF))
+  apis_of("_wcsicmp wcsicmp _wcsicoll", c => _compare_part(c, true, true, 0x7FFFFFFF))
+  apis_of("_strnicmp strnicmp", c => _compare_part(c, false, true, c.i(2)))
+  api("_wcsnicmp", c => _compare_part(c, true, true, c.i(2)))
+  api("strcoll", c => _compare_part(c, false, false, 0x7FFFFFFF))
+  api("wcscoll", c => _compare_part(c, true, false, 0x7FFFFFFF))
+  api("strchr", c => _find_letter(c, false, false))
+  api("wcschr", c => _find_letter(c, true, false))
+  api("strrchr", c => _find_letter(c, false, true))
+  api("wcsrchr", c => _find_letter(c, true, true))
+  api("strstr", c => _find_text(c, false))
+  api("wcsstr", c => _find_text(c, true))
+  api("strtok", c => _cut(c, false, _place_named(c, "strtok", 16)))
+  api("strtok_s", c => _cut(c, false, c.a(2)))
+  api("wcstok_s", c => _cut(c, true, c.a(2)))
+  api("wcstok", c => _cut(c, true, c.a(2) if c.a(2) != 0 else _place_named(c, "wcstok", 16)))
+  api("strspn", c => _span(c, false, true))
+  api("strcspn", c => _span(c, false, false))
+  api("wcsspn", c => _span(c, true, true))
+  api("wcscspn", c => _span(c, true, false))
+  api("strpbrk", c => _first_of(c, false))
+  api("wcspbrk", c => _first_of(c, true))
+  api("strnlen", c => i64(min(text_size(c.p(0)), c.i(1))))
+  api("wcsnlen", c => i64(min(wide_size(c.p(0)), c.i(1))))
+  apis_of("_strdup strdup", c => keep_text(c.win, c.s(0)))
+  apis_of("_wcsdup wcsdup", c => keep_wide(c.win, c.w(0)))
+  apis_of("_strlwr strlwr", c => _change_case(c, false, false))
+  apis_of("_strupr strupr", c => _change_case(c, false, true))
+  api("_wcslwr", c => _change_case(c, true, false))
+  api("_wcsupr", c => _change_case(c, true, true))
+  apis_of("CharUpperW", c => i64(letter_case(c.i(0), true)) if c.a(0) & -65536 == 0 else _change_case(c, true, true))
+  apis_of("CharLowerW", c => i64(letter_case(c.i(0), false)) if c.a(0) & -65536 == 0 else _change_case(c, true, false))
+  api("CharUpperA", c => i64(letter_case(c.i(0), true)) if c.a(0) & -65536 == 0 else _change_case(c, false, true))
+  api("CharLowerA", c => i64(letter_case(c.i(0), false)) if c.a(0) & -65536 == 0 else _change_case(c, false, false))
+  api("CharUpperBuffW", c => _change_part(c, true))
+  api("CharLowerBuffW", c => _change_part(c, false))
+  api("CharNextW", c => c.a(0) + (2 if get16(c.p(0)) != 0 else 0))
+  api("CharNextA", c => c.a(0) + (1 if c.p(0)[0] != 0 else 0))
+  api("CharPrevW", c => max(c.a(1) - 2, c.a(0)))
+  api("_strrev", _reverse)
+  api("strerror", c => _error_text(c, c.i(0)))
+  api("perror", _perror)
+  api("mbstowcs", _wide_from)
+  api("wcstombs", _narrow_from)
+  apis_of("mbtowc", _one_wide)
+  apis_of("wctomb", _one_narrow)
+
+  # letters
+  for name in ["isalpha", "iswalpha"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 0x100 != 0 and (c.i(0) & 0xFFFF < 128 or c.name[2] == 'w')))
+  for name in ["isdigit", "iswdigit"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 4 != 0))
+  for name in ["isalnum", "iswalnum"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 0x104 != 0 and (c.i(0) & 0xFFFF < 128 or c.name[2] == 'w')))
+  for name in ["isspace", "iswspace"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 8 != 0))
+  for name in ["isupper", "iswupper"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 1 != 0 and (c.i(0) & 0xFFFF < 128 or c.name[2] == 'w')))
+  for name in ["islower", "iswlower"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 2 != 0 and (c.i(0) & 0xFFFF < 128 or c.name[2] == 'w')))
+  for name in ["ispunct", "iswpunct"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 16 != 0))
+  for name in ["iscntrl", "iswcntrl"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 32 != 0))
+  for name in ["isxdigit", "iswxdigit"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 128 != 0))
+  for name in ["isprint", "iswprint"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 32 == 0 and (c.i(0) & 0xFFFF < 127 or c.name[2] == 'w')))
+  for name in ["isgraph", "iswgraph"]: api(name, c => yes(letter_kind(c.i(0) & 0xFFFF) & 0x68 == 0 and (c.i(0) & 0xFFFF < 127 or c.name[2] == 'w')))
+  api("_isctype", c => yes(letter_kind(c.i(0) & 0xFFFF) & c.i(1) != 0))
+  api("iswctype", c => yes(letter_kind(c.i(0) & 0xFFFF) & c.i(1) != 0))
+  api("toupper", c => i64(letter_case(c.i(0), true) if c.i(0) < 128 else c.i(0)))
+  api("tolower", c => i64(letter_case(c.i(0), false) if c.i(0) < 128 else c.i(0)))
+  api("towupper", c => i64(letter_case(c.i(0) & 0xFFFF, true)))
+  api("towlower", c => i64(letter_case(c.i(0) & 0xFFFF, false)))
+  both("IsCharAlpha", c => yes(letter_kind(c.i(0) & 0xFFFF) & 0x100 != 0))
+  both("IsCharAlphaNumeric", c => yes(letter_kind(c.i(0) & 0xFFFF) & 0x104 != 0))
+  api("isleadbyte", c => i64(0))
+
+  # numbers
+  api("atoi", c => _limited(whole_from(c.s(0), 10)))
+  api("atol", c => _limited(whole_from(c.s(0), 10)))
+  apis_of("atoll _atoi64", c => whole_from(c.s(0), 10))
+  apis_of("_wtoi _wtol", c => _limited(whole_from(c.w(0), 10)))
+  api("_wtoi64", c => whole_from(c.w(0), 10))
+  api("atof", c => c.give(real_from(c.s(0))))
+  api("_wtof", c => c.give(real_from(c.w(0))))
+  api("strtol", c => _limited(_whole(c, false, c.i(2))))
+  api("wcstol", c => _limited(_whole(c, true, c.i(2))))
+  api("strtoul", c => _whole(c, false, c.i(2)) & 0xFFFFFFFF)
+  api("wcstoul", c => _whole(c, true, c.i(2)) & 0xFFFFFFFF)
+  apis_of("strtoll _strtoi64 strtoull _strtoui64 strtoimax", c => _whole(c, false, c.i(2)))
+  apis_of("wcstoll _wcstoi64 wcstoull _wcstoui64", c => _whole(c, true, c.i(2)))
+  api("strtod", c => _real(c, false))
+  api("wcstod", c => _real(c, true))
+  api("strtof", c => _real4(c))
+  apis_of("_itoa itoa _ltoa", c => _number_into(c, i64(c.i(0)), 1, c.i(2), false, true))
+  apis_of("_itow _ltow", c => _number_into(c, i64(c.i(0)), 1, c.i(2), true, true))
+  apis_of("_ultoa", c => _number_into(c, c.a(0) & 0xFFFFFFFF, 1, c.i(2), false, false))
+  apis_of("_i64toa", c => _number_into(c, c.a(0), 1, c.i(2), false, true))
+  apis_of("_ui64toa", c => _number_into(c, c.a(0), 1, c.i(2), false, false))
+  apis_of("_i64tow", c => _number_into(c, c.a(0), 1, c.i(2), true, true))
+  apis_of("_itoa_s", c => _number_into(c, i64(c.i(0)), 1, c.i(3), false, true) * 0)
+  apis_of("_itow_s", c => _number_into(c, i64(c.i(0)), 1, c.i(3), true, true) * 0)
+  api("abs", c => i64(abs(c.i(0))))
+  api("labs", c => i64(abs(c.i(0))))
+  apis_of("llabs _abs64", c => abs(c.a(0)))
+  api("rand", _random)
+  api("srand", _seed)
+  api("rand_s", c => _random_whole(c))
+  api("qsort", _sort)
+  api("bsearch", _search)
+  _maths("sin", x => sin(x))
+  _maths("cos", x => cos(x))
+  _maths("tan", x => tan(x))
+  _maths("asin", asin_of)
+  _maths("acos", acos_of)
+  _maths("atan", x => atan2(x, 1.0))
+  _maths("sinh", x => (exp(x) - exp(-x)) / 2.0)
+  _maths("cosh", x => (exp(x) + exp(-x)) / 2.0)
+  _maths("tanh", x => 1.0 if x > 20.0 else -1.0 if x < -20.0 else (exp(x) - exp(-x)) / (exp(x) + exp(-x)))
+  _maths("exp", x => exp(x))
+  _maths("exp2", x => pow(2.0, x))
+  _maths("log", x => ln(x) if x > 0.0 else 0.0 / 0.0 if x < 0.0 else -1e308 * 10.0)
+  _maths("log10", x => log10(x))
+  _maths("log2", x => log2(x))
+  _maths("log1p", x => ln(1.0 + x))
+  _maths("expm1", x => exp(x) - 1.0)
+  _maths("sqrt", x => sqrt(x) if x >= 0.0 else 0.0 / 0.0)
+  _maths("cbrt", x => cbrt(x))
+  _maths("ceil", x => ceil(x))
+  _maths("floor", x => floor(x))
+  _maths("fabs", x => abs(x))
+  _maths("round", _nearest)
+  _maths("trunc", x => floor(x) if x >= 0.0 else ceil(x))
+  _maths("rint", _even)
+  _maths("nearbyint", _even)
+  api("pow", c => c.give(_power(c.f(0), c.f(1))))
+  api("powf", c => c.give4(_power(c.f4(0), c.f4(1))))
+  api("atan2", c => c.give(atan2(c.f(0), c.f(1))))
+  api("atan2f", c => c.give4(atan2(c.f4(0), c.f4(1))))
+  api("fmod", c => c.give(_rest(c.f(0), c.f(1))))
+  api("fmodf", c => c.give4(_rest(c.f4(0), c.f4(1))))
+  apis_of("hypot _hypot", c => c.give(hypot(c.f(0), c.f(1))))
+  apis_of("hypotf _hypotf", c => c.give4(hypot(c.f4(0), c.f4(1))))
+  api("fmax", c => c.give(max(c.f(0), c.f(1))))
+  api("fmin", c => c.give(min(c.f(0), c.f(1))))
+  api("fmaxf", c => c.give4(max(c.f4(0), c.f4(1))))
+  api("fminf", c => c.give4(min(c.f4(0), c.f4(1))))
+  api("copysign", c => c.give(copysign(c.f(0), c.f(1))))
+  api("_copysign", c => c.give(copysign(c.f(0), c.f(1))))
+  apis_of("lround lrint llround llrint", c => i64(int(_nearest(c.f(0)))))
+  apis_of("lroundf lrintf", c => i64(int(_nearest(c.f4(0)))))
+  apis_of("ldexp scalbn", c => c.give(c.f(0) * pow(2.0, float(c.i(1)))))
+  api("frexp", _split_number)
+  api("modf", _split_whole)
+  apis_of("_gcvt gcvt", c => _general(c, 2))
+  api("_isnan", c => yes(c.f(0) != c.f(0)))
+  api("_finite", c => yes(abs(c.f(0)) <= 1.7976931348623157e308))
+  api("_fdclass", c => _number_class(c.f4(0)))
+  api("_dclass", c => _number_class(c.f(0)))
+  api("_controlfp", c => i64(0x9001F))
+  api("_clearfp", c => i64(0))
+  api("_statusfp", c => i64(0))
+  api("_control87", c => i64(0x9001F))
+
+  # the program itself
+  api("exit", c => _exit(c, false))
+  apis_of("_exit _Exit quick_exit", c => _exit(c, true))
+  apis_of("_cexit _c_exit", c => _run_exits(c))
+  api("abort", _abort)
+  apis_of("?terminate@@YAXXZ terminate __std_terminate _amsg_exit _invoke_watson _purecall raise", _abort)
+  apis_of("_invalid_parameter_noinfo _invalid_parameter_noinfo_noreturn", _abort)
+  apis_of("atexit _crt_atexit _onexit _crt_at_quick_exit", _at_exit)
+  api("__dllonexit", c => c.a(0))
+  api("_register_onexit_function", c => _table_exit(c))
+  api("_execute_onexit_table", c => i64(0))
+  api("_initterm", c => _run_list(c, c.a(0), c.a(1), false))
+  api("_initterm_e", c => _run_list(c, c.a(0), c.a(1), true))
+  apis_of("__getmainargs", c => _main_arguments(c, false))
+  apis_of("__wgetmainargs", c => _main_arguments(c, true))
+  same_result("_configure_narrow_argv _configure_wide_argv _initialize_narrow_environment _initialize_wide_environment", 0)
+  api("_get_initial_narrow_environment", c => get64(pointer(data_of(c.win, "_environ"))))
+  api("_get_initial_wide_environment", c => get64(pointer(data_of(c.win, "_wenviron"))))
+  for name in ["_fmode", "_commode", "__argc", "__argv", "__wargv", "_acmdln", "_wcmdln", "_environ", "_wenviron", "__initenv", "_iob", "_pgmptr", "_wpgmptr"]: api("__p_" + name, c => data_of(c.win, c.name[4:]))
+  api("_get_wide_winmain_command_line", c => _command_rest(c, true))
+  api("_get_narrow_winmain_command_line", c => _command_rest(c, false))
+  api("_get_pgmptr", c => _put_program(c, false))
+  api("_errno", _errno)
+  api("__doserrno", _errno)
+  api("_set_errno", c => _put_error(c))
+  api("_get_errno", c => _give_error(c))
+  api("system", c => _system(c, c.s(0) if c.a(0) != 0 else null))
+  api("_wsystem", c => _system(c, c.w(0) if c.a(0) != 0 else null))
+  api("getenv", c => _environment(c, false))
+  api("_wgetenv", c => _environment(c, true))
+  apis_of("_putenv putenv", _set_environment)
+  api("setlocale", c => _set_locale(c, false))
+  api("_wsetlocale", c => _set_locale(c, true))
+  api("localeconv", _locale_facts)
+  api("___lc_codepage_func", c => i64(65001))
+  api("___mb_cur_max_func", c => i64(4))
+  api("_beginthreadex", c => _new_thread(c, 0, true))
+  api("_beginthread", c => _new_thread(c, 0, false))
+  apis_of("_endthreadex _endthread", c => _end_thread(c))
+  apis_of("_getpid getpid", c => i64(1000))
+  api("__current_exception", c => _place_named(c, "exception", 16))
+  api("__current_exception_context", c => _place_named(c, "exception context", 16))
+
+  # time
+  apis_of("time _time64", c => _give_seconds(c, true))
+  api("_time32", c => _give_seconds(c, false))
+  api("clock", c => clock_ms() - c.win.started)
+  apis_of("localtime _localtime64", c => _parts_into(c.win, "localtime", get64(c.p(0)) + 18000, 0))
+  apis_of("gmtime _gmtime64", c => _parts_into(c.win, "localtime", get64(c.p(0)), 0))
+  api("_localtime32", c => _parts_into(c.win, "localtime", i64(load(c.p(0))) + 18000, 0))
+  apis_of("localtime_s _localtime64_s", c => _parts_into(c.win, "", get64(c.p(1)) + 18000, c.a(0)) * 0)
+  apis_of("gmtime_s _gmtime64_s", c => _parts_into(c.win, "", get64(c.p(1)), c.a(0)) * 0)
+  apis_of("mktime _mktime64", c => _parts_from(c.p(0)) - 18000)
+  apis_of("_mkgmtime _mkgmtime64", c => _parts_from(c.p(0)))
+  apis_of("difftime _difftime64", c => c.give(float(c.a(0) - c.a(1))))
+  api("strftime", _write_time)
+  api("wcsftime", c => i64(put_wide(c.p(0), time_line(c.w(2), c.p(3)), c.i(1))))
+  api("asctime", c => _time_text(c, c.p(0)))
+  apis_of("ctime _ctime64", c => _time_text(c, pointer(_parts_into(c.win, "localtime", get64(c.p(0)) + 18000, 0))))
+  api("_tzset", c => i64(0))
+  apis_of("_ftime64 _ftime", c => _time_and_ms(c))
+end
+
+fn _fputs_console(c Call) i64
+  write_text(c.win, _stream(c.win, 1), c.s(0))
+  flush_all(c.win)
+  ret 0
+end
+
+fn _rewind(c Call) i64
+  f = file_of(c.win, c.a(0))
+  flush_file(c.win, f)
+  f.back = -1
+  f.end_ = false
+  f.bad = false
+  f.thing.at = 0
+  ret 0
+end
+
+fn _get_place(c Call) i64
+  put64(c.p(1), _tell(c))
+  ret 0
+end
+
+fn _set_place(c Call) i64
+  f = file_of(c.win, c.a(0))
+  flush_file(c.win, f)
+  f.back = -1
+  f.end_ = false
+  f.thing.at = get64(c.p(1))
+  ret 0
+end
+
+fn _forgive(c Call) i64
+  f = file_of(c.win, c.a(0))
+  f.end_ = false
+  f.bad = false
+  ret 0
+end
+
+fn _free_memory(c Call) i64
+  take_memory(c.win, c.a(0))
+  ret 0
+end
+
+fn _aligned(c Call) i64
+  step = max(c.a(1), i64(16))
+  at = give_memory(c.win, c.a(0) + step + 8)
+  to = at + 8 + step - 1 & -step
+  put64(pointer(to - 8), at)
+  ret to
+end
+
+fn _free_aligned(c Call) i64
+  if c.a(0) != 0: take_memory(c.win, get64(pointer(c.a(0) - 8)))
+  ret 0
+end
+
+fn _checked_copy(c Call) i64
+  if c.a(3) > c.a(1): ret 34
+  copy_bytes(c.p(0), c.p(2), c.a(3))
+  ret 0
+end
+
+fn _change_part(c Call, up bool) i64
+  for i in c.i(1): put16(c.p(0) + i * 2, letter_case(get16(c.p(0) + i * 2), up))
+  ret c.i(1)
+end
+
+fn _real4(c Call) i64
+  x = real_from(c.s(0))
+  if c.a(1) != 0: put64(c.p(1), c.a(0) + _used)
+  ret c.give4(x)
+end
+
+fn _random_whole(c Call) i64
+  store(c.p(0), random(0x7FFFFFFF) * 2 + random(2))
+  ret 0
+end
+
+fn _power(x f64, y f64) f64
+  if y == 0.0: ret 1.0
+  if y == 1.0: ret x
+  if y == 2.0: ret x * x
+  if x < 0.0
+    if y != floor(y): ret 0.0 / 0.0
+    r = pow(-x, y)
+    ret r if y % 2.0 == 0.0 else -r
+  end
+  if x == 0.0: ret 0.0 if y > 0.0 else 1e308 * 10.0
+  r = pow(x, y)
+  if x == floor(x) and y == floor(y) and y > 0.0 and r < 9e15: ret floor(r + 0.5)      # whole powers stay whole
+  ret r
+end
+
+fn _number_class(x f64) i64
+  if x != x: ret 2
+  if abs(x) > 1.7976931348623157e308: ret 1
+  if x == 0.0: ret 0
+  ret -1
+end
+
+fn _run_exits(c Call) i64
+  while len(c.win.exits) > 0
+    f = pop(c.win.exits)
+    call_user(f, 0, 0, 0, 0)
+  end
+  flush_all(c.win)
+  ret 0
+end
+
+fn _table_exit(c Call) i64
+  push(c.win.exits, c.a(1))
+  ret 0
+end
+
+fn _command_rest(c Call, wide_ bool) i64         # without the name of the program
+  s = c.win.arguments
+  i = 0
+  if s[:1] == "\""
+    i = 1
+    while i < len(s) and s[i] != '"': i += 1
+    i += 1
+  else
+    while i < len(s) and s[i] != ' ': i += 1
+  end
+  rest = trim_left(s[min(i, len(s)):])
+  ret keep_wide(c.win, rest) if wide_ else keep_text(c.win, rest)
+end
+
+fn _put_program(c Call, wide_ bool) i64
+  put64(c.p(0), get64(pointer(data_of(c.win, "_pgmptr"))))
+  ret 0
+end
+
+fn _put_error(c Call) i64
+  store(pointer(_errno(c)), c.i(0))
+  ret 0
+end
+
+fn _give_error(c Call) i64
+  store(c.p(0), load(pointer(_errno(c))))
+  ret 0
+end
+
+fn _set_locale(c Call, wide_ bool) i64
+  at = _place_named(c, "setlocalew" if wide_ else "setlocale", 32)
+  if wide_: put_wide(pointer(at), "C", 16)
+  else: put_text(pointer(at), "C", 16)
+  ret at
+end
+
+fn _end_thread(c Call) i64
+  end_thread(c.me, c.i(0))
+  ret 0
+end
+
+fn _time_and_ms(c Call) i64
+  put64(c.p(0), _unix_time())
+  put16(c.p(0) + 8, int(now_time() / 10000 % 1000))
+  put16(c.p(0) + 10, -300)
+  put16(c.p(0) + 12, 0)
+  ret 0
+end

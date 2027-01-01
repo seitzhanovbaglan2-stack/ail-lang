@@ -1,0 +1,122 @@
+# Shangyraq, an operating system written in AIL: a desktop like that of Windows, and programs made for Windows, Android, Linux and iOS.
+# Try it and build it with os/make/build.py; README.md tells how it works.
+use "std/os" "std/map" "cpu" "gfx" "icons" "input" "mice" "disk" "desk" "shell" "apps" "extra" "open" "win"
+
+fn _order(what str)
+  if what == "off": shutdown()
+  elif what == "restart": restart()
+end
+
+fn _broken(why str)
+  while look == null: rest()                     # it had not even begun
+  toast("Жүйеде қате болды", why, icon("error", 24))
+  while true: desk_round()
+end
+
+fn _message(t Task, why str)                     # a program of the system failed
+  close_windows_of(t)
+  toast(t.name + " тоқтатылды", why, icon("error", 24))
+end
+
+# What this computer has, in C:\System\devices.txt: if something does not work on it, the file tells why.
+global _told_at i64
+global _told = 0
+global _ready_at i64
+global _helped = false
+
+global _all_told = ""                            # from the start on; kept in two files by turns, so that one is whole when the power goes
+global _file_took i64
+
+fn _tell_devices()
+  _told_at = clock_ms()
+  _told += 1
+  mice_changed = false
+  c = clock()
+  table = firmware()
+  text_ = ""
+  if _told == 1
+    text_ = f"{SYSTEM_NAME} {VERSION}\nfirmware: {from_wide(pointer(get64(table + 24)))} {load(table + 32)}, UEFI {get16(table + 10)}.{get16(table + 8)}\n"
+    text_ += f"screen: {desk_width} x {desk_height}, offered:{modes_text}\n{ps2_text}\n{disks_text()}"
+  end
+  text_ += f"\n--- {c.year}-{pad_zeros(str(c.month), 2)}-{pad_zeros(str(c.day), 2)} {pad_zeros(str(c.hour), 2)}:{pad_zeros(str(c.minute), 2)}:{pad_zeros(str(c.second), 2)}"
+  text_ += f", {clock_ms() - _ready_at} ms after the start; the last file took {_file_took} ms\n{measured_text()}"
+  text_ += f"keys: {keys_told}, at the firmware {keys_heard}:{keys_trace}\nmouse moved: {mice_moved}\n{mice_text()}"
+  log(text_)
+  _all_told += text_
+  from = cycles()
+  make_folder("C:\\System")
+  write_all("C:\\System\\devices.txt" if _told % 2 == 1 else "C:\\System\\devices2.txt", _all_told)
+  took(6, from)
+  _file_took = clock_ms() - _told_at
+end
+
+# As long as no mouse moves, a line above the bar tells that the system lives, and what it hears.
+fn _note_devices(since i64)
+  if since < 5000 or mice_said() >= (20 if ami else 3) or mice_moved and mice_said() == 0
+    if desk_note != "": set_note("")
+    ret
+  end
+  key_ = "жоқ"
+  if last_key == 9: key_ = "Tab"
+  elif last_key == 13: key_ = "Enter"
+  elif last_key == 27: key_ = "Esc"
+  elif last_key >= 112 and last_key < 124: key_ = "F" + str(last_key - 111)
+  elif last_key >= 48 and last_key < 91: key_ = chr(last_key)
+  elif last_key > 0: key_ = "№" + str(last_key)
+  state = "табылмады"
+  for m in mice: if m.usb: state = f"{m.name}, {m.turns + 1}-тәсіл, хабар: {m.told}"
+  set_note(f"Тінтуірді іздеу: {state}  ·  соңғы перне: {key_} ({keys_told})  ·  {since / 1000} с")
+end
+
+fn _look_after_devices()
+  since = clock_ms() - _ready_at
+  if not _helped and since > 12000
+    _helped = true
+    if not mice_moved and not key_mouse: toast("Тінтуір қозғалмай ма?", "Tab, бағыт пернелері, Enter: тінтуірсіз жүру. F12: курсорды пернелермен жылжыту", icon("settings", 24))
+  end
+  if since / 1000 != _noted
+    _noted = since / 1000
+    _note_devices(since)
+  end
+  gap = 3000 + min(_file_took * 10, 60000)
+  if _told >= 24 or clock_ms() - _told_at < gap: ret
+  if _told == 0 and since > 5000 or mice_changed and _told > 0: _tell_devices()
+  elif _next_told < 4
+    if since > [20000, 40000, 70000, 120000][_next_told]
+      _next_told += 1
+      _tell_devices()
+    end
+  end
+end
+
+global _noted i64
+global _next_told = 0
+
+fn _key_mouse_changed()
+  if key_mouse: toast("Курсор пернелермен жүреді", "Бағыт пернелері: жылжыту. Enter: басу. Backspace: оң жақ. Esc: аяқтау", icon("settings", 24))
+  else: toast("Курсор пернелермен жүрмейді", "Қайта қосу: Win + M", icon("settings", 24))
+end
+
+start_cpu()
+start_drawing()
+start_disks()
+start_screen_of_desk()
+start_input(desk_width, desk_height)
+start_shell()
+
+on_order = _order
+on_key_mouse = _key_mouse_changed
+on_system_fault = _broken
+on_task_fault = _message
+start_apps()
+start_extra()
+start_openers()
+find_apps()
+use_look()
+log("READY")
+_ready_at = clock_ms()
+while true
+  desk_round()
+  set_clocks()
+  _look_after_devices()
+end

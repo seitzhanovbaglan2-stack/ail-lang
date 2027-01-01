@@ -788,15 +788,20 @@ class FunctionParser:
         start = self.pos
         at, t, name = self.next(), self.tok, 'test'
         after = t.type == 'str' and not t.nl and self.tokens[self.pos + 1]
+        given = []
+        if after and after.type == '(' and not after.nl:            # test "name" (n i32, s str): with many values
+            name = f'test "{self.next().value}"'
+            self.next()
+            given = self.parse_params(')')[0]
         if after and (after.nl or after.type == ':'):
             name = f'test "{self.next().value}"'
         if t.nl or name != 'test':
-            body = self.parse_body(at, name)
+            body = [Node('let', p, name=n, type=type_, value=Node('draw', p, of=type_, name=n)) for n, type_, p in given] + self.parse_body(at, name)
         else:
             body = [self.finish_assert(at)]
         if not self.tok.nl:
             self.error(f"Unexpected '{self.tok.value}'")
-        return Node('test', at, tree=Node('fn', at, name=name, params=[], ret='void', body=body, is_test=True, loose=(), first={},
+        return Node('test', at, tree=Node('fn', at, name=name + ' ' * bool(given), params=[], ret='void', body=body, is_test=True, loose=(), first={},
                                           source=(self.tokens, start, 'test', self.indented)))
 
     def finish_assert(self, at):
@@ -1897,7 +1902,7 @@ class FunctionParser:
                     values.append(value_of())
                     if not (self.accept(',') or self.accept('|') or self.accept('or')):
                         break
-                if self.tok.type == 'if':
+                if self.tok.type == 'if' and not self.tok.nl:       # on the next line it is the first statement
                     self.error("A case has no condition", "use if and elif", self.tok)
                 if len(values) == 1 and values[0].kind == 'var' and values[0].name == '_':
                     values = []

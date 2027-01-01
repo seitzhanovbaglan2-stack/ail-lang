@@ -1,0 +1,173 @@
+int over = -2147483648
+div = -3 -1 -4 1
+shift = -5 15 2 8589934592 15
+casts = -56 4464 2147483647 0 -1 Қ 122
+doubles = 0.30000000000000004 0.3333333333333333 1.0E21 1.0E-5 100.0 1.23456789125E8 Infinity -0.0
+floats = 0.3 0.33333334 1.0E10 Infinity 1.6777216E7
+double more = 1.7976931348623157E308 4.9E-324 3.141592653589793 2.718281828459045 434.99999999999994 1.2100000000000002
+round = 3 -2 1 2.0 -0.0 -2.0
+math = 5.0 1.4142135623730951 3.0 3.0 2.718281828459045 2.302585092994046 -1.0
+trig = 0.841470984808 -2.185039863262 2.677945044589
+exact = too much
+exact2 = too much
+bits = 8 -2147483648 64 31 10 3
+bases = 1010 ffffffff 100 fffffffffffffffe -ff -127 -1
+parse = threw java.lang.NumberFormatException: For input string: "12a"
+parse2 = 1500.0 8.0 -0.5
+parse3 = threw java.lang.NumberFormatException: For input string: ""
+parse4 = threw java.lang.NumberFormatException: For input string: "9223372036854775808"
+compare = -1 1 1 1 -2
+bits of = 4609434218613702656 -1073741824 3.1415927 4.9E-324
+char = true true Ғ true 7 false true
+format = |   42|42   |00042|+42|1,234,567|ff|FF|10|x|true|%|\n
+format2 = |3.14|   2.718|1.1     |1.234568e+04|0.000123450|null|        ab|ab        |abc|
+format3 = b a a A
+format4 = (5) -9223372036854775808 -0003.14 0xff  42
+format5 = threw java.util.IllegalFormatConversionException: d != java.lang.String
+format6 = 2024-01-05
+random = 30 234785527 0.6832234717598454 5694868678511409995 false 0.2669736057242196 0.45125717
+decimal = 3.14 2.000 1,234,567 ($5.50) 0.2 0.3
+number format = 1,234,567.891 26% 2
+text = World 2 4 [a, b, c] x|
+split = [a, b:c][a, b, c][, a][][a, b, , ]
+replace = bbbbbb a-b-c 1x2y f0o
+cases = ҚАЗАҚСТАН әңғүұқөһі STRASSE 5 а
+chars =  99 89 79xxxok a/bq-w
+builder = <>Hell1.5 4 9
+compare text = -1 -1 true true 4 true true 96354 true true
+bounds = threw java.lang.StringIndexOutOfBoundsException
+bounds2 = threw java.lang.StringIndexOutOfBoundsException
+emoji = 4 3 128512 b😀a 6 2 😁
+strip = a b|a |2 240 1 true 1-z
+utf16 = 049a044b e9 қ 2
+regex = a1@0-3;bb22@5-10;
+regex2 = 2 true 05.01.2024 \Qa.b\E [a, b, c]
+regex3 = true aa null false 2 false
+regex4 = a2b44c
+regex bad = Unclosed group 2
+tokens = 3abc
+scanner = 12abc3.5|line two|7false
+message = a it's 12 {x} a
+intern = true
+join = [x, y] none
+base64 = 0KHTmdC70LXQvCE= hi __79_A
+url = a+b%26%D2%A3%3D1 a b&
+uri = https host.kz 8080 /a/b q=1&r=2 top user https://user@host.kz:8080/a/c
+list = [3, 77, 5] 2 true 77 35066 true
+list bad = threw java.lang.IndexOutOfBoundsException
+list of = threw java.lang.UnsupportedOperationException: null
+as list = 9 [9, 2]
+sub list = [1, 4, 5]
+fixed view = [4] 1true
+iterator = [1, 8, 0]
+concurrent change = threw java.util.ConcurrentModificationException: null
+concurrent change map = threw java.util.ConcurrentModificationException: null
+removeIf = [10, 7, 8, 20] true[10, 7]
+sorts = [Әли:25, Дана:30, Bob:30][Bob:30, Дана:30, Әли:25]
+nulls = [null, a, b]
+collections = [2, 5, 1, 4, 3] 1[z, z]-3true
+shuffle = [4, 1, 2, 3, 6, 5]
+deque = [0, 1, 2] 02011
+queue = 9 4 2
+stack = bb[a]1false
+arrays = [2, 5, 8][5, 2, 8, 0, 0]1true3187615[[1], [2, 3]][2, 8, 0]
+arrays2 = [8, 5, 2]ehllo[true, true][0, 1, 4]
+array clone = 9 3 [[I String[]
+store = threw java.lang.ArrayStoreException
+negative = threw java.lang.NegativeArraySizeException
+bitset = {1, 7, 9} 3 10 2
+map = {be=2, not=1, or=1, to=2} -1true[be, not, or, to][2, 1, 1, 2]
+linked = {3=z, 5=v5} z
+lru = {1=1, 3=3}
+tree = 1 5 9=c null {1=a}{5=b, 9=c}{9=c, 5=b, 1=a}1=ac{5=b}
+tree set = 1 9 19[1][5, 9][9, 5, 1]1[5, 9]
+set ops = [2, 3] true[2, 3, 4]true[3, 4]truetrue
+entries = {b=21} 119 true
+key view = {1=1}
+own keys = 1 2
+enum map = {RED=2, BLUE=1} [GREEN, BLUE] [RED, GREEN]
+tree null = threw java.lang.NullPointerException
+stream = [9, 25, 64]
+int stream = 15 2.0 3 [0, 1, 2, 3] IntSummaryStatistics{count=10, sum=45, min=0, average=4.500000, max=9}
+joining = <a, b, c> {x=1, yy=2, zz=2}
+grouping = {1=1, 2=2, 3=1} {false=[1, 3], true=[2, 4]}
+grouping2 = {1=B, 2=AA+CC}
+reduce = 6 Optional[6] Optional.empty truefalsetrue
+flat = 123 [1, 2, 4, 8, 16, 32] 2 3
+peek = 3
+take = [1, 2][3, 1][b, a]a
+to array = [a, b][2, 3]6 4.0 2.0
+twice = threw java.lang.IllegalStateException: stream has already been operated upon or closed
+optional = Optional[6] 9 Optional.empty falseOptionalInt[3]
+optional bad = threw java.util.NoSuchElementException: No value present
+functions = 8 7 trues9ki
+big = 123456789013333333223222222211 -123456789011358024579246913569 121932631246761163237311385323609205901126352690 124999998748 432099904777777782 -124999998748 555554417209876539 -432099904777777782
+big fact = 8320987112741390144276341183223364380754172606361245952449277696409600000000000000 273 9tshp0ovh8ef526ig6vhpt5lifzshl6l1nzutj400000000000000 832098711274139014427634118322336438075417 91219444817107882594696857529818207676198
+big div = [5192296858534827628811971305930750, 5192296858534827627686071399088131] 1
+big mod = 726773632119384109 2753 true 101
+big bits = 977686729185319515436 -2378086987788651217 -980064816173108166653 12345678901234567889 -12056327051986883 -14575205062865268097443949312730317455360 64 true ff54ab567314e0f52e 80 0080 -256 65280
+big values = 350287150 6101065172474983726 -1.2345678901234567E19 -1 -1 true 1
+big zero = threw java.lang.ArithmeticException: BigInteger divide by zero
+big bad = threw java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+dec = 13.25 7.25 30.75 3.41667 20.5 1.25 -10.2 1076.890625 3.416667 3.41
+dec text = 1E+3 1000 1E-7 0.000001 1E+2 1.2 2.5 123.5 0.5 24 1250
+dec round = -32 -21 -22 -31 -31 -21 -21 
+dec compare = false 0 2 1234.5678 -7 31.4 0.00314
+local date = 2024-01-31 2024-02-29 2024-03-01 TUESDAY true 2024-01-01 31 31 JANUARY true 336 19753
+date time = 2024-02-29T00:00:15 28.02.2024 23:59 2024-02-28 23:59:30 2024-02-28T10:15 2023-03-05 05:05 PT1H30M 62
+instant = 2023-11-14T22:13:20Z 1970-01-01T00:00:00Z TUESDAY FEBRUARY -1 1969-12-31
+simple = Thursday, 29 February 2024 at 1:05 PM UTC
+calendar = 2025-1-28 13:5 6 20241 31
+parse date = 1709201100000
+parse date bad = threw java.text.ParseException: Unparseable date: "x"
+units = 7200000 5 1440 180
+digests = 16441a88616c67cadcccfadb16f49007 c45d01b195decd87a0bf097784fba6734005b8ea e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+mac = f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+crc = cbf43926 11e60398
+gzip = true true
+zip = a.txt5 d/b.txt1000 
+data = 36 -5әй1099511627776 1.5true-244q2.50
+eof = threw java.io.EOFException: null
+readers = a|b||c|
+writers = 5-x\n1.5c
+streams = d29b417a330a 5
+buffer = 27 1-2 1.59я2.25false 1 java.nio.ByteBuffer[pos=0 lim=32 cap=32] 16909060
+buffer bad = threw java.nio.BufferUnderflowException: null
+object stream = [a, 5, 2.5] 7
+properties = {a=b, empty=, k=v, long=one two, x=y}d
+uuid = 123e4567-e89b-12d3-a456-426614174000 0cc175b9-c0f1-36a8-b1c3-99e269772661 36 00000000-0000-0001-0000-000000000002
+executor = 2470 truetruetrue
+rejected = yes
+in task = java.lang.IllegalStateException: oops | java.lang.IllegalStateException: oops
+latch = 15
+sync = 2000
+wait notify = 15
+interrupt = woken falsefalse
+queue threads = 3 null
+future = r5
+future wrong = null java.util.concurrent.CompletionException: java.lang.RuntimeException: bad
+future wrong2 = null? null
+future all = 10
+local = 6 5
+atomic = 5 7true110104ab-3
+scheduled = true
+enum = 7 [RED, GREEN, BLUE] 2 -2 Color
+enum bad = threw java.lang.IllegalArgumentException: No enum constant kz.ail.check.Sums.Color.PINK
+generic = acmqx
+resources = +a+b!-b-ax
+finally = 1 BCA?3null
+npe = threw java.lang.NullPointerException
+cast bad = threw java.lang.ClassCastException
+index bad = 5
+overflow = deep
+cause = in0java.lang.RuntimeException: out
+suppressed = java.io.IOException: bjava.io.IOException: c
+instanceof = NSN?0AL
+inner = 6L
+ternary box = 1.0 true false 33759 dnull true
+require = threw java.lang.NullPointerException
+labels = 9
+long math = -5513532491462092657 -5513629885909220634 1 18446744073709551615 4294967295 2147483647 11 -8
+compound = -128 15 392 c 12 3.5 2
+reflection = [r] int String class [I java.lang.Integer true true true
+hash = 994 96 1231 1073217536 2 0 97 105 992

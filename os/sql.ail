@@ -1,0 +1,2444 @@
+# A small SQL engine. A base is kept in memory; on the disk it is a file of SQLite 3, so bases made elsewhere open too.
+use "std/text" "std/map" "std/math" "disk" "vec" "dex" "java"
+
+#   b = open_base(path)             reads the file if there is one
+#   r = b.query("SELECT ...", args) null: b.error says why. r.names, r.rows[i].v[j]
+#   save_base(b)
+
+struct SVal
+  kind i32                                       # 0 nothing, 1 whole, 2 real, 3 text, 4 bytes
+  n i64
+  r f64
+  s str
+end
+struct SRow
+  id i64
+  v SVal[]
+end
+struct SResult
+  names str[]
+  rows SRow[]
+  count i32                                      # how many rows were changed
+end
+struct SCol
+  name str
+  kind str                                       # as it is written: VARCHAR(20)
+  like_ i32                                      # what values become: 0 as they are, 1 whole, 2 real, 3 text, 5 any number
+  must bool
+  first SExpr                                    # DEFAULT
+  plain bool                                     # COLLATE NOCASE
+end
+struct STable
+  name str
+  sql str
+  cols SCol[]
+  rows SRow[]                                    # in the order of their id
+  key i32                                        # the column that is the id, or -1
+  most i64                                       # the greatest id there was
+  counts bool                                    # AUTOINCREMENT
+  one_only i32[][]                             # columns that are different in every row
+  from_ SSelect                                  # of a view
+end
+struct SIndex
+  name str
+  table str
+  sql str
+  one_only bool
+  cols i32[]
+end
+struct SBase
+  path str
+  tables STable[]
+  indexes SIndex[]
+  version i32
+  error str
+  strict_ bool                                   # the error is a broken rule (UNIQUE, NOT NULL)
+  changed bool
+  last_id i64
+  changes i32
+  kept str[]                                     # what the base was when transactions began
+  open bool
+end
+
+struct SExpr
+  op str
+  kids SExpr[]
+  known SVal
+  name str
+  table str
+  sub SSelect
+  no bool                                        # NOT IN, IS NOT ...
+  at i32                                         # columns: which source (-1 not known yet), which place in it (-1: the id)
+  place i32
+  up i32
+end
+struct SFrom
+  name str
+  alias str
+  sub SSelect
+  on SExpr
+  left bool
+  using_ str[]
+  table STable
+end
+struct SSelect
+  distinct bool
+  cols SExpr[]
+  names str[]
+  from SFrom[]
+  where SExpr
+  group SExpr[]
+  having SExpr
+  order SExpr[]
+  down bool[]
+  limit SExpr
+  skip SExpr
+  next SSelect
+  how str                                        # union, union all, except, intersect: with the next
+  values_ SExpr[]                                # VALUES (...), as rows: op "row"
+  open_ bool                                     # the stars were opened
+end
+
+struct SRun                                      # a SELECT at work
+  base SBase
+  args SVal[]
+  from SFrom[]
+  now SRow[]
+  many SCombo[]                                  # the rows of a group, or null
+  up SRun
+  names str[]
+  cols SExpr[]
+end
+struct SCombo
+  rows SRow[]
+end
+
+fn sql_null() SVal = SVal(0, 0, 0.0, "")
+fn sql_int(n i64) SVal = SVal(1, n, 0.0, "")
+fn sql_real(r f64) SVal = SVal(2, 0, r, "")
+fn sql_text(s str) SVal = SVal(3, 0, 0.0, s) if s != null else sql_null()
+fn sql_bytes(s str) SVal = SVal(4, 0, 0.0, s)
+fn sql_bool(b bool) SVal = sql_int(1 if b else 0)
+
+fn val_text(v SVal) str
+  switch v.kind
+    case 0: ret ""
+    case 1: ret str(v.n)
+    case 2: ret double_text(v.r, false)
+  end
+  ret v.s
+end
+fn _number_like(s str) bool
+  t = trim(s)
+  i = 1 if t != "" and (t[0] == '-' or t[0] == '+') else 0
+  digits = 0
+  dots = 0
+  while i < len(t)
+    if t[i] >= '0' and t[i] <= '9': digits += 1
+    elif t[i] == '.' and dots == 0: dots = 1
+    elif (t[i] == 'e' or t[i] == 'E') and digits > 0 and i + 1 < len(t) and dots < 2
+      dots = 2
+      if t[i + 1] == '-' or t[i + 1] == '+': i += 1
+    else: ret false
+    i += 1
+  end
+  ret digits > 0
+end
+fn _whole_text(s str) i64
+  t = trim(s)
+  let v i64 = 0
+  for i in len(t)
+    if t[i] >= '0' and t[i] <= '9': v = v * 10 + t[i] - '0'
+    elif i > 0 or t[i] != '-' and t[i] != '+': break
+  end
+  ret -v if starts(t, "-") else v
+end
+fn to_number(v SVal) SVal
+  if v.kind == 1 or v.kind == 2 or v.kind == 0: ret v
+  t = trim(v.s)
+  k = 0
+  if t != "" and (t[0] == '-' or t[0] == '+'): k = 1
+  while k < len(t) and (t[k] >= '0' and t[k] <= '9' or t[k] == '.'): k += 1
+  if _number_like(t): k = len(t)
+  t = t[:k]
+  if find(t, ".") >= 0 or find(t, "e") >= 0 or find(t, "E") >= 0: ret sql_real(plain_number(t))
+  ret sql_int(_whole_text(t))
+end
+fn val_int(v SVal) i64
+  n = to_number(v)
+  ret n.n if n.kind != 2 else i64(n.r)
+end
+fn val_real(v SVal) f64
+  n = to_number(v)
+  ret n.r if n.kind == 2 else float(n.n)
+end
+fn _true(v SVal) bool = v.kind != 0 and val_real(v) != 0.0
+
+fn _fit(v SVal, like_) SVal                      # what a column makes of a value
+  if v.kind == 0 or v.kind == 4 or like_ == 0: ret v
+  if like_ == 3: ret v if v.kind == 3 else sql_text(val_text(v))
+  n = v
+  if v.kind == 3
+    if not _number_like(v.s): ret v
+    n = to_number(v)
+  end
+  if like_ == 2: ret sql_real(val_real(n))
+  if n.kind == 2 and n.r == floor(n.r) and abs(n.r) < 9.0e15: ret sql_int(i64(n.r))
+  ret n
+end
+fn _like_of(kind str) i32
+  s = upper(kind)
+  if find(s, "INT") >= 0: ret 1
+  if find(s, "CHAR") >= 0 or find(s, "CLOB") >= 0 or find(s, "TEXT") >= 0: ret 3
+  if find(s, "BLOB") >= 0 or s == "": ret 0
+  if find(s, "REAL") >= 0 or find(s, "FLOA") >= 0 or find(s, "DOUB") >= 0: ret 2
+  ret 5
+end
+
+fn compare_vals(a SVal, b SVal, plain bool) i32
+  ka = 0 if a.kind == 0 else 1 if a.kind < 3 else a.kind
+  kb = 0 if b.kind == 0 else 1 if b.kind < 3 else b.kind
+  if ka != kb: ret -1 if ka < kb else 1
+  if ka == 0: ret 0
+  if ka == 1
+    if a.kind == 1 and b.kind == 1: ret -1 if a.n < b.n else 1 if a.n > b.n else 0
+    x = val_real(a)
+    y = val_real(b)
+    ret -1 if x < y else 1 if x > y else 0
+  end
+  x = lower(a.s) if plain else a.s
+  y = lower(b.s) if plain else b.s
+  for i in min(len(x), len(y)): if x[i] != y[i]: ret x[i] - y[i]
+  ret len(x) - len(y)
+end
+
+# --- words ---
+struct STok
+  kind i32                                       # w word, q "name", s 'text', n number, b x'00', p parameter, o sign, 0 the end
+  s str
+  low str
+  from i32
+  to i32
+end
+fn _name_letter(c) bool = c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_' or c == '$' or c >= 128
+fn _words(s str) STok[]
+  out = new STok[0]
+  i = 0
+  n = len(s)
+  while i < n
+    c = s[i]
+    if c <= 32
+      i += 1
+      continue
+    end
+    if c == '-' and i + 1 < n and s[i + 1] == '-'
+      while i < n and s[i] != 10: i += 1
+      continue
+    end
+    if c == '/' and i + 1 < n and s[i + 1] == '*'
+      k = find(s[i + 2:], "*/")
+      i = n if k < 0 else i + k + 4
+      continue
+    end
+    from = i
+    if c == '\'' or c == '"' or c == '`' or c == '[' or (c == 'x' or c == 'X') and i + 1 < n and s[i + 1] == '\''
+      blob = c == 'x' or c == 'X'
+      if blob: i += 1
+      end_ = ']' if c == '[' else s[i]
+      i += 1
+      t = new_text()
+      while i < n
+        if s[i] == end_
+          if i + 1 < n and s[i + 1] == end_ and end_ != ']': i += 1
+          else: break
+        end
+        t.add_byte(s[i])
+        i += 1
+      end
+      i += 1
+      text = t.text_str()
+      if blob: text = _from_hex(text)
+      push(out, STok('b' if blob else 's' if c == '\'' else 'q', text, lower(text), from, i))
+    elif c >= '0' and c <= '9' or c == '.' and i + 1 < n and s[i + 1] >= '0' and s[i + 1] <= '9'
+      while i < n and (s[i] >= '0' and s[i] <= '9' or s[i] == '.' or s[i] | 32 == 'e' or (s[i] == '-' or s[i] == '+') and s[i - 1] | 32 == 'e'): i += 1
+      push(out, STok('n', s[from:i], s[from:i], from, i))
+    elif c == '?' or c == ':' or c == '@'
+      i += 1
+      while i < n and _name_letter(s[i]): i += 1
+      push(out, STok('p', s[from:i], s[from:i], from, i))
+    elif _name_letter(c)
+      while i < n and _name_letter(s[i]): i += 1
+      push(out, STok('w', s[from:i], lower(s[from:i]), from, i))
+    else
+      two = s[i:min(i + 2, n)]
+      i += 2 if two == "<=" or two == ">=" or two == "<>" or two == "!=" or two == "==" or two == "||" or two == "<<" or two == ">>" else 1
+      push(out, STok('o', s[from:i], s[from:i], from, i))
+    end
+  end
+  push(out, STok(0, "", "", n, n))
+  ret out
+end
+fn _from_hex(s str) str
+  t = new_text()
+  for i in len(s) / 2: t.add_byte(_hex_of(s[i * 2]) * 16 + _hex_of(s[i * 2 + 1]))
+  ret t.text_str()
+end
+fn _hex_of(c) i32 = c - '0' if c <= '9' else (c | 32) - 'a' + 10
+fn sql_hex(s str) str
+  t = new_text()
+  for i in len(s)
+    t.add_byte("0123456789ABCDEF"[s[i] >> 4])
+    t.add_byte("0123456789ABCDEF"[s[i] & 15])
+  end
+  ret t.text_str()
+end
+
+# --- reading what is asked ---
+struct SParse
+  toks STok[]
+  i i32
+  sql str
+  error str
+  used i32                                       # parameters
+  names str[]
+end
+fn _is(p SParse, w str) bool
+  t = p.toks[p.i]
+  ret (t.kind == 'w' or t.kind == 'o') and t.low == w
+end
+fn _next_is(p SParse, w str) bool = p.i + 1 < len(p.toks) and p.toks[p.i + 1].low == w and p.toks[p.i + 1].kind != 's'
+fn _take(p SParse, w str) bool
+  if not _is(p, w): ret false
+  p.i += 1
+  ret true
+end
+fn _need(p SParse, w str)
+  if not _take(p, w): _wrong(p)
+end
+fn _wrong(p SParse)
+  if p.error == "": p.error = "near \"" + p.toks[p.i].s + "\": syntax error"
+  p.i = len(p.toks) - 1
+end
+fn _name_from(p SParse) str
+  t = p.toks[p.i]
+  if t.kind != 'w' and t.kind != 'q' and t.kind != 's'
+    _wrong(p)
+    ret ""
+  end
+  p.i += 1
+  if _is(p, ".") and p.toks[p.i + 1].kind != 'o'        # main.table
+    if t.low == "main" or t.low == "temp"
+      p.i += 1
+      ret _name_from(p)
+    end
+  end
+  ret t.s
+end
+fn _node(op str, kids SExpr[]) SExpr = SExpr(op, kids, null, "", "", null, false, -1, -1, 0)
+
+fn _expr(p SParse) SExpr
+  a = _and(p)
+  while _take(p, "or"): a = _node("or", [a, _and(p)])
+  ret a
+end
+fn _and(p SParse) SExpr
+  a = _not(p)
+  while _take(p, "and"): a = _node("and", [a, _not(p)])
+  ret a
+end
+fn _not(p SParse) SExpr
+  if _is(p, "not") and not _next_is(p, "exists")
+    p.i += 1
+    ret _node("not", [_not(p)])
+  end
+  ret _equal(p)
+end
+fn _equal(p SParse) SExpr
+  a = _less(p)
+  while true
+    if _take(p, "=") or _take(p, "=="): a = _node("=", [a, _less(p)])
+    elif _take(p, "<>") or _take(p, "!="): a = _node("<>", [a, _less(p)])
+    elif _take(p, "isnull"): a = _node("isnull", [a])
+    elif _take(p, "notnull"): a = _node("not", [_node("isnull", [a])])
+    elif _take(p, "is")
+      no = _take(p, "not")
+      a = _node("is", [a, _less(p)])
+      a.no = no
+    else
+      no = _is(p, "not") and (_next_is(p, "in") or _next_is(p, "like") or _next_is(p, "between") or _next_is(p, "glob") or _next_is(p, "null") or _next_is(p, "regexp"))
+      if no: p.i += 1
+      if _take(p, "null"): a = _node("not", [_node("isnull", [a])])
+      elif _take(p, "between")
+        b = _less(p)
+        _need(p, "and")
+        a = _node("between", [a, b, _less(p)])
+        a.no = no
+      elif _take(p, "like") or _is(p, "glob")
+        a = _node("glob" if _take(p, "glob") else "like", [a, _less(p)])
+        if _take(p, "escape"): push(a.kids, _less(p))
+        a.no = no
+      elif _take(p, "in")
+        q = _node("in", [a])
+        q.no = no
+        if _take(p, "(")
+          if _is(p, "select"): q.sub = _select(p)
+          elif not _is(p, ")")
+            push(q.kids, _expr(p))
+            while _take(p, ","): push(q.kids, _expr(p))
+          end
+          _need(p, ")")
+        else
+          q.sub = _new_select()
+          q.sub.from = [SFrom(_name_from(p), "", null, null, false, new str[0], null)]
+          q.sub.cols = [_node("star", new SExpr[0])]
+          q.sub.names = [""]
+        end
+        a = q
+      else: ret a
+    end
+  end
+  ret a
+end
+fn _less(p SParse) SExpr
+  a = _bits_(p)
+  while true
+    op = p.toks[p.i].low
+    if p.toks[p.i].kind != 'o' or op != "<" and op != "<=" and op != ">" and op != ">=": ret a
+    p.i += 1
+    a = _node(op, [a, _bits_(p)])
+  end
+  ret a
+end
+fn _bits_(p SParse) SExpr
+  a = _sum(p)
+  while true
+    op = p.toks[p.i].low
+    if p.toks[p.i].kind != 'o' or op != "&" and op != "|" and op != "<<" and op != ">>": ret a
+    p.i += 1
+    a = _node(op, [a, _sum(p)])
+  end
+  ret a
+end
+fn _sum(p SParse) SExpr
+  a = _product(p)
+  while true
+    op = p.toks[p.i].low
+    if p.toks[p.i].kind != 'o' or op != "+" and op != "-": ret a
+    p.i += 1
+    a = _node(op, [a, _product(p)])
+  end
+  ret a
+end
+fn _product(p SParse) SExpr
+  a = _joined(p)
+  while true
+    op = p.toks[p.i].low
+    if p.toks[p.i].kind != 'o' or op != "*" and op != "/" and op != "%": ret a
+    p.i += 1
+    a = _node(op, [a, _joined(p)])
+  end
+  ret a
+end
+fn _joined(p SParse) SExpr
+  a = _single(p)
+  while true
+    if _take(p, "||"): a = _node("||", [a, _single(p)])
+    elif _take(p, "collate")
+      a = _node("collate", [a])
+      a.name = lower(_name_from(p))
+    else: ret a
+  end
+  ret a
+end
+fn _value(v SVal) SExpr
+  e = _node("val", new SExpr[0])
+  e.known = v
+  ret e
+end
+fn _single(p SParse) SExpr
+  t = p.toks[p.i]
+  if p.error != "": ret _value(sql_null())
+  p.i += 1
+  switch t.kind
+    case 'n': ret _value(to_number(sql_text(t.s)))
+    case 's': ret _value(sql_text(t.s))
+    case 'b': ret _value(sql_bytes(t.s))
+    case 'p'
+      e = _node("arg", new SExpr[0])
+      if len(t.s) > 1 and t.s[0] == '?': e.at = int(_whole_text(t.s[1:])) - 1
+      elif len(t.s) > 1
+        for i, x in p.names: if x == t.s: e.at = i
+        if e.at < 0
+          e.at = p.used
+          while len(p.names) <= p.used: push(p.names, "")
+          p.names[p.used] = t.s
+        end
+      else: e.at = p.used
+      p.used = max(p.used, e.at + 1)
+      ret e
+    case 'o'
+      if t.s == "("
+        if _is(p, "select")
+          e = _node("select", new SExpr[0])
+          e.sub = _select(p)
+          _need(p, ")")
+          ret e
+        end
+        e = _expr(p)
+        if _is(p, ",")
+          e = _node("row", [e])
+          while _take(p, ","): push(e.kids, _expr(p))
+        end
+        _need(p, ")")
+        ret e
+      end
+      if t.s == "-": ret _node("neg", [_single(p)])
+      if t.s == "+": ret _single(p)
+      if t.s == "~": ret _node("~", [_single(p)])
+      if t.s == "*": ret _node("star", new SExpr[0])
+      p.i -= 1
+      _wrong(p)
+      ret _value(sql_null())
+    case 0
+      p.i -= 1
+      _wrong(p)
+      ret _value(sql_null())
+  end
+  if t.kind == 'w'
+    switch t.low
+      case "null": ret _value(sql_null())
+      case "true": if not _is(p, "."): ret _value(sql_int(1))
+      case "false": if not _is(p, "."): ret _value(sql_int(0))
+      case "current_timestamp", "current_date", "current_time"
+        e = _node("call", [_value(sql_text("now"))])
+        e.name = "datetime" if t.low == "current_timestamp" else t.low[8:]
+        ret e
+      case "not"
+        _need(p, "exists")
+        _need(p, "(")
+        e = _node("exists", new SExpr[0])
+        e.no = true
+        e.sub = _select(p)
+        _need(p, ")")
+        ret e
+      case "exists"
+        _need(p, "(")
+        e = _node("exists", new SExpr[0])
+        e.sub = _select(p)
+        _need(p, ")")
+        ret e
+      case "case"
+        e = _node("case", new SExpr[0])          # what, (when, then)..., else
+        push(e.kids, _expr(p) if not _is(p, "when") else null)
+        while _take(p, "when")
+          push(e.kids, _expr(p))
+          _need(p, "then")
+          push(e.kids, _expr(p))
+        end
+        push(e.kids, _expr(p) if _take(p, "else") else _value(sql_null()))
+        _need(p, "end")
+        ret e
+      case "cast"
+        if _take(p, "(")
+          e = _node("cast", [_expr(p)])
+          _need(p, "as")
+          while p.toks[p.i].kind == 'w'
+            e.name = e.name + p.toks[p.i].s
+            p.i += 1
+          end
+          if _take(p, "("): while not _take(p, ")") and p.error == "": p.i += 1
+          _need(p, ")")
+          ret e
+        end
+    end
+    if _take(p, "(")
+      e = _node("call", new SExpr[0])
+      e.name = t.low
+      if _take(p, "distinct"): e.no = true
+      if not _is(p, ")")
+        push(e.kids, _expr(p))
+        while _take(p, ","): push(e.kids, _expr(p))
+      end
+      _need(p, ")")
+      ret e
+    end
+  end
+  e = _node("col", new SExpr[0])
+  e.name = t.low
+  e.no = t.kind == 'q'
+  e.known = sql_text(t.s)
+  while _take(p, ".")
+    e.table = e.name
+    if _take(p, "*")
+      e.op = "star"
+      ret e
+    end
+    q = p.toks[p.i]
+    p.i += 1
+    e.name = q.low
+    e.known = sql_text(q.s)
+  end
+  ret e
+end
+
+fn _new_select() SSelect = SSelect(false, new SExpr[0], new str[0], new SFrom[0], null, new SExpr[0], null, new SExpr[0], new bool[0], null, null, null, "", null, false)
+fn _is_after_name(w str) bool = w in ["on", "where", "join", "left", "inner", "cross", "natural", "group", "order", "limit", "union", "using", "having", "except", "intersect", "set", "values", "select", "outer", "offset", "right", "full", "when", "end"]
+fn _source(p SParse) SFrom
+  f = SFrom("", "", null, null, false, new str[0], null)
+  if _take(p, "(")
+    f.sub = _select(p)
+    _need(p, ")")
+  else: f.name = _name_from(p)
+  if _take(p, "as"): f.alias = lower(_name_from(p))
+  elif p.toks[p.i].kind == 'q' or p.toks[p.i].kind == 'w' and not _is_after_name(p.toks[p.i].low) and not _is(p, "indexed"): f.alias = lower(_name_from(p))
+  else: f.alias = lower(f.name)
+  if _take(p, "indexed")
+    _need(p, "by")
+    _name_from(p)
+  end
+  ret f
+end
+fn _select(p SParse) SSelect
+  first = _simple(p)
+  let last SSelect = first
+  while _is(p, "union") or _is(p, "except") or _is(p, "intersect")
+    last.how = p.toks[p.i].low
+    p.i += 1
+    if _take(p, "all"): last.how = "union all"
+    last.next = _simple(p)
+    last = last.next
+  end
+  if _take(p, "order")
+    _need(p, "by")
+    while true
+      push(first.order, _expr(p))
+      push(first.down, _take(p, "desc"))
+      _take(p, "asc")
+      if _take(p, "nulls"): p.i += 1
+      if not _take(p, ","): break
+    end
+  end
+  if _take(p, "limit")
+    first.limit = _expr(p)
+    if _take(p, "offset"): first.skip = _expr(p)
+    elif _take(p, ",")
+      first.skip = first.limit
+      first.limit = _expr(p)
+    end
+  end
+  ret first
+end
+fn _simple(p SParse) SSelect
+  s = _new_select()
+  if _take(p, "values")
+    s.values_ = new SExpr[0]
+    while true
+      _need(p, "(")
+      r = _node("row", new SExpr[0])
+      push(r.kids, _expr(p))
+      while _take(p, ","): push(r.kids, _expr(p))
+      _need(p, ")")
+      push(s.values_, r)
+      if not _take(p, ","): break
+    end
+    ret s
+  end
+  _need(p, "select")
+  s.distinct = _take(p, "distinct")
+  _take(p, "all")
+  while true
+    from = p.toks[p.i].from
+    e = _expr(p)
+    name = trim(p.sql[from:p.toks[p.i - 1].to]) if p.i > 0 and p.error == "" else ""
+    if _take(p, "as"): name = _name_from(p)
+    elif p.toks[p.i].kind == 'q' or p.toks[p.i].kind == 's' or p.toks[p.i].kind == 'w' and not _is(p, "from") and not _is_after_name(p.toks[p.i].low): name = _name_from(p)
+    elif e.op == "col": name = e.known.s
+    push(s.cols, e)
+    push(s.names, name)
+    if not _take(p, ","): break
+  end
+  if _take(p, "from")
+    push(s.from, _source(p))
+    while true
+      if _take(p, ",")
+        push(s.from, _source(p))
+        continue
+      end
+      left_ = false
+      natural = _take(p, "natural")
+      if _take(p, "left")
+        left_ = true
+        _take(p, "outer")
+      elif _take(p, "inner") or _take(p, "cross"): left_ = false
+      if not _take(p, "join"): break
+      f = _source(p)
+      f.left = left_
+      if natural: f.using_ = ["*"]
+      if _take(p, "on"): f.on = _expr(p)
+      elif _take(p, "using")
+        _need(p, "(")
+        push(f.using_, lower(_name_from(p)))
+        while _take(p, ","): push(f.using_, lower(_name_from(p)))
+        _need(p, ")")
+      end
+      push(s.from, f)
+    end
+  end
+  if _take(p, "where"): s.where = _expr(p)
+  if _take(p, "group")
+    _need(p, "by")
+    push(s.group, _expr(p))
+    while _take(p, ","): push(s.group, _expr(p))
+  end
+  if _take(p, "having"): s.having = _expr(p)
+  ret s
+end
+
+# --- values of expressions ---
+fn _find_table(b SBase, name str) STable
+  for t in b.tables: if lower(t.name) == lower(name): ret t
+  ret null
+end
+fn _place_in(t STable, name str) i32
+  for i, c in t.cols: if lower(c.name) == name: ret i
+  ret -1
+end
+fn _say(b SBase, s str)
+  if b.error == "": b.error = s
+end
+
+fn _resolve(r SRun, e SExpr) bool                # finds the source of a column
+  let q SRun = r
+  e.up = 0
+  while q != null
+    for i, f in q.from
+      if e.table != "" and e.table != f.alias and e.table != lower(f.name): continue
+      if f.table == null: continue
+      k = _place_in(f.table, e.name)
+      if k < 0 and (e.name == "rowid" or e.name == "_rowid_" or e.name == "oid"): k = -1
+      elif k < 0: continue
+      e.at = i
+      e.place = k
+      ret true
+    end
+    if e.table == "" and q.names != null
+      for i, n in q.names
+        if lower(n) == e.name and i < len(q.cols) and q.cols[i] != e and q.cols[i].op != "star"
+          e.at = -3
+          e.place = i
+          ret true
+        end
+      end
+    end
+    q = q.up
+    e.up += 1
+  end
+  ret false
+end
+fn _eval(r SRun, e SExpr) SVal
+  if r.base.error != "": ret sql_null()
+  switch e.op
+    case "val": ret e.known
+    case "col"
+      if e.at == -1
+        if not _resolve(r, e)
+          if e.no                                # "text" in the marks of a name
+            e.op = "val"
+            ret e.known
+          end
+          _say(r.base, "no such column: " + (e.table + "." if e.table != "" else "") + e.known.s)
+          ret sql_null()
+        end
+      end
+      let q SRun = r
+      for i in e.up: q = q.up
+      if e.at == -3: ret _eval(q, q.cols[e.place])
+      let row SRow = q.now[e.at] if q.now != null and e.at < len(q.now) else null
+      if row == null: ret sql_null()
+      if e.place < 0: ret sql_int(row.id)
+      ret row.v[e.place] if e.place < len(row.v) else sql_null()
+    case "arg": ret r.args[e.at] if e.at < len(r.args) else sql_null()
+    case "and"
+      a = _eval(r, e.kids[0])
+      if a.kind != 0 and not _true(a): ret sql_int(0)
+      b = _eval(r, e.kids[1])
+      if b.kind != 0 and not _true(b): ret sql_int(0)
+      ret sql_null() if a.kind == 0 or b.kind == 0 else sql_int(1)
+    case "or"
+      a = _eval(r, e.kids[0])
+      if _true(a): ret sql_int(1)
+      b = _eval(r, e.kids[1])
+      if _true(b): ret sql_int(1)
+      ret sql_null() if a.kind == 0 or b.kind == 0 else sql_int(0)
+    case "not"
+      a = _eval(r, e.kids[0])
+      ret a if a.kind == 0 else sql_bool(not _true(a))
+    case "neg"
+      a = to_number(_eval(r, e.kids[0]))
+      ret sql_int(-a.n) if a.kind == 1 else sql_real(-a.r) if a.kind == 2 else a
+    case "~": ret sql_int(val_int(_eval(r, e.kids[0])) ^ -1)
+    case "isnull": ret sql_bool(_eval(r, e.kids[0]).kind == 0)
+    case "=", "<>", "<", "<=", ">", ">=", "is"
+      a = _eval(r, e.kids[0])
+      b = _eval(r, e.kids[1])
+      if e.op == "is": ret sql_bool((_compared(r, e.kids[0], a, e.kids[1], b) == 0) != e.no)
+      if a.kind == 0 or b.kind == 0: ret sql_null()
+      ret sql_bool(_says(e.op, _compared(r, e.kids[0], a, e.kids[1], b)))
+    case "between"
+      a = _eval(r, e.kids[0])
+      b = _eval(r, e.kids[1])
+      c = _eval(r, e.kids[2])
+      if a.kind == 0 or b.kind == 0 or c.kind == 0: ret sql_null()
+      ret sql_bool((_compared(r, e.kids[0], a, e.kids[1], b) >= 0 and _compared(r, e.kids[0], a, e.kids[2], c) <= 0) != e.no)
+    case "like", "glob"
+      a = _eval(r, e.kids[0])
+      b = _eval(r, e.kids[1])
+      if a.kind == 0 or b.kind == 0: ret sql_null()
+      x = _eval(r, e.kids[2]).s if len(e.kids) > 2 else ""
+      if e.op == "glob": ret sql_bool(_glob(val_text(b), val_text(a), 0, 0) != e.no)
+      ret sql_bool(_alike(lower(val_text(b)), lower(val_text(a)), 0, 0, x[0] if x != "" else -1) != e.no)
+    case "in"
+      a = _eval(r, e.kids[0])
+      if a.kind == 0: ret a
+      empty = false
+      if e.sub != null
+        z = _run_select(r.base, e.sub, r.args, r)
+        if z == null: ret sql_null()
+        for x in z.rows
+          if x.v[0].kind == 0: empty = true
+          elif compare_vals(_fit(a, 5), _fit(x.v[0], 5), false) == 0: ret sql_bool(not e.no)
+        end
+      end
+      for i in 1..len(e.kids)
+        b = _eval(r, e.kids[i])
+        if b.kind == 0: empty = true
+        elif _compared(r, e.kids[0], a, e.kids[i], b) == 0: ret sql_bool(not e.no)
+      end
+      ret sql_null() if empty else sql_bool(e.no)
+    case "select"
+      z = _run_select(r.base, e.sub, r.args, r)
+      if z == null: ret sql_null()
+      ret z.rows[0].v[0] if len(z.rows) > 0 else sql_null()
+    case "exists"
+      z = _run_select(r.base, e.sub, r.args, r)
+      if z == null: ret sql_null()
+      ret sql_bool((len(z.rows) > 0) != e.no)
+    case "case"
+      n = len(e.kids)
+      what = _eval(r, e.kids[0]) if e.kids[0] != null else null
+      i = 1
+      while i < n - 1
+        c = _eval(r, e.kids[i])
+        if (_true(c) if what == null else what.kind != 0 and c.kind != 0 and compare_vals(what, c, false) == 0): ret _eval(r, e.kids[i + 1])
+        i += 2
+      end
+      ret _eval(r, e.kids[n - 1])
+    case "cast"
+      a = _eval(r, e.kids[0])
+      if a.kind == 0: ret a
+      switch _like_of(e.name)
+        case 1: ret sql_int(val_int(a))
+        case 2: ret sql_real(val_real(a))
+        case 3: ret sql_text(val_text(a))
+        case 0: ret sql_bytes(val_text(a))
+      end
+      ret to_number(a)
+    case "collate": ret _eval(r, e.kids[0])
+    case "||"
+      a = _eval(r, e.kids[0])
+      b = _eval(r, e.kids[1])
+      if a.kind == 0 or b.kind == 0: ret sql_null()
+      ret sql_text(val_text(a) + val_text(b))
+    case "call": ret _call_sql(r, e)
+    case "star", "row": ret sql_null()
+  end
+  a = to_number(_eval(r, e.kids[0]))
+  b = to_number(_eval(r, e.kids[1]))
+  if a.kind == 0 or b.kind == 0: ret sql_null()
+  real = a.kind == 2 or b.kind == 2
+  switch e.op
+    case "+": ret sql_real(val_real(a) + val_real(b)) if real else sql_int(a.n + b.n)
+    case "-": ret sql_real(val_real(a) - val_real(b)) if real else sql_int(a.n - b.n)
+    case "*": ret sql_real(val_real(a) * val_real(b)) if real else sql_int(a.n * b.n)
+    case "/"
+      if val_real(b) == 0.0: ret sql_null()
+      ret sql_real(val_real(a) / val_real(b)) if real else sql_int(a.n / b.n)
+    case "%"
+      if val_int(b) == 0: ret sql_null()
+      ret sql_int(val_int(a) % val_int(b))
+    case "&": ret sql_int(val_int(a) & val_int(b))
+    case "|": ret sql_int(val_int(a) | val_int(b))
+    case "<<": ret sql_int(val_int(a) << int(val_int(b)))
+    case ">>": ret sql_int(val_int(a) >> int(val_int(b)))
+  end
+  ret sql_null()
+end
+fn _says(op str, k) bool
+  switch op
+    case "=": ret k == 0
+    case "<>": ret k != 0
+    case "<": ret k < 0
+    case "<=": ret k <= 0
+    case ">": ret k > 0
+  end
+  ret k >= 0
+end
+fn _col_of(r SRun, e SExpr) SCol                 # the column that an expression is, or null
+  if e.op == "collate": ret _col_of(r, e.kids[0])
+  if e.op != "col" or e.at < 0: ret null
+  let q SRun = r
+  for i in e.up: q = q.up
+  if e.place < 0: ret null
+  ret q.from[e.at].table.cols[e.place]
+end
+fn _is_plain(r SRun, e SExpr) bool
+  if e.op == "collate": ret e.name == "nocase"
+  c = _col_of(r, e)
+  ret c != null and c.plain
+end
+fn _compared(r SRun, ea SExpr, a_ SVal, eb SExpr, b_ SVal) i32
+  a = a_
+  b = b_
+  ca = _col_of(r, ea)
+  cb = _col_of(r, eb)
+  la = ca.like_ if ca != null else 1 if ea.op == "col" and ea.place < 0 and ea.at >= 0 else -1
+  lb = cb.like_ if cb != null else 1 if eb.op == "col" and eb.place < 0 and eb.at >= 0 else -1
+  if (la == 1 or la == 2 or la == 5) and b.kind == 3: b = _fit(b, 5)
+  elif (lb == 1 or lb == 2 or lb == 5) and a.kind == 3: a = _fit(a, 5)
+  elif la == 3 and lb < 0: b = _fit(b, 3)
+  elif lb == 3 and la < 0: a = _fit(a, 3)
+  ret compare_vals(a, b, _is_plain(r, ea) or _is_plain(r, eb))
+end
+fn _alike(p str, s str, i_, j_, escape) bool     # LIKE
+  i = i_
+  j = j_
+  while i < len(p)
+    if p[i] == '%'
+      while i < len(p) and p[i] == '%': i += 1
+      if i == len(p): ret true
+      for k in j..len(s) + 1: if _alike(p, s, i, k, escape): ret true
+      ret false
+    end
+    if j >= len(s): ret false
+    if p[i] == '_'
+      j += 1
+      while j < len(s) and s[j] & 0xC0 == 0x80: j += 1
+      i += 1
+      continue
+    end
+    if p[i] == escape and i + 1 < len(p): i += 1
+    if p[i] != s[j]: ret false
+    i += 1
+    j += 1
+  end
+  ret j == len(s)
+end
+fn _glob(p str, s str, i_, j_) bool
+  i = i_
+  j = j_
+  while i < len(p)
+    if p[i] == '*'
+      for k in j..len(s) + 1: if _glob(p, s, i + 1, k): ret true
+      ret false
+    end
+    if j >= len(s): ret false
+    if p[i] != '?' and p[i] != s[j]: ret false
+    i += 1
+    j += 1
+  end
+  ret j == len(s)
+end
+
+fn _gathers(name str, n) bool = name == "count" or name == "sum" or name == "avg" or name == "total" or name == "group_concat" or (name == "min" or name == "max") and n == 1
+fn _has_gather(e SExpr) bool
+  if e == null: ret false
+  if e.op == "call" and _gathers(e.name, len(e.kids)): ret true
+  for k in e.kids: if _has_gather(k): ret true
+  ret false
+end
+fn _call_sql(r SRun, e SExpr) SVal
+  n = len(e.kids)
+  if _gathers(e.name, n)
+    if r.many == null
+      _say(r.base, "misuse of aggregate function " + upper(e.name) + "()")
+      ret sql_null()
+    end
+    keep = r.now
+    many = r.many
+    r.many = null
+    count = 0
+    let sum f64 = 0.0
+    let whole i64 = 0
+    real = false
+    best = sql_null()
+    all = new_text()
+    seen = new Map<str, bool>
+    for c in many
+      r.now = c.rows
+      if n == 0 or e.kids[0].op == "star"
+        count += 1
+        continue
+      end
+      v = _eval(r, e.kids[0])
+      if v.kind == 0: continue
+      if e.no
+        k = f"{v.kind}" + val_text(v)
+        if seen.get(k, false): continue
+        seen.set(k, true)
+      end
+      if e.name == "group_concat"
+        if count > 0: all.add(val_text(_eval(r, e.kids[1])) if n > 1 else ",")
+        all.add(val_text(v))
+      end
+      count += 1
+      if e.name == "min" or e.name == "max"
+        k = compare_vals(v, best, false) if best.kind != 0 else 0
+        if best.kind == 0 or (k < 0 if e.name == "min" else k > 0): best = v
+        continue
+      end
+      m = to_number(v)
+      if m.kind == 2: real = true
+      sum += val_real(m)
+      whole += val_int(m)
+    end
+    r.now = keep
+    r.many = many
+    switch e.name
+      case "count": ret sql_int(count)
+      case "min", "max": ret best
+      case "total": ret sql_real(sum)
+      case "group_concat": ret sql_text(all.text_str()) if count > 0 else sql_null()
+      case "avg": ret sql_real(sum / float(count)) if count > 0 else sql_null()
+    end
+    if count == 0: ret sql_null()
+    ret sql_real(sum) if real else sql_int(whole)
+  end
+  a = [_eval(r, k) for k in e.kids]
+  x = a[0] if n > 0 else sql_null()
+  switch e.name
+    case "coalesce", "ifnull"
+      for v in a: if v.kind != 0: ret v
+      ret sql_null()
+    case "nullif": ret sql_null() if compare_vals(x, a[1], false) == 0 else x
+    case "iif": ret a[1] if _true(x) else a[2]
+    case "min", "max"
+      let best SVal = x
+      for v in a
+        if v.kind == 0: ret v
+        k = compare_vals(v, best, false)
+        if (k < 0 if e.name == "min" else k > 0): best = v
+      end
+      ret best
+    case "random": ret sql_int(ms_1970() * 6364136223846793005 + 1442695040888963407 ^ r.base.last_id << 17)
+    case "last_insert_rowid": ret sql_int(r.base.last_id)
+    case "changes", "total_changes": ret sql_int(r.base.changes)
+    case "sqlite_version": ret sql_text("3.28.0")
+    case "typeof": ret sql_text(["null", "integer", "real", "text", "blob"][x.kind])
+    case "date", "time", "datetime", "strftime", "julianday": ret _sql_date(e.name, a)
+  end
+  if x.kind == 0 and e.name != "printf" and e.name != "quote" and e.name != "char": ret x
+  switch e.name
+    case "length": ret sql_int(len(x.s) if x.kind == 4 else _letters(val_text(x)))
+    case "lower": ret sql_text(lower(val_text(x)))
+    case "upper": ret sql_text(upper(val_text(x)))
+    case "abs"
+      m = to_number(x)
+      ret sql_int(-m.n if m.n < 0 else m.n) if m.kind == 1 else sql_real(abs(m.r))
+    case "round"
+      let k f64 = pow(10.0, val_real(a[1])) if n > 1 else 1.0
+      v = val_real(x)
+      ret sql_real((floor(v * k + 0.5) if v >= 0.0 else -floor(-v * k + 0.5)) / k)
+    case "substr", "substring"
+      s = val_text(x)
+      all = _letters(s)
+      from = int(val_int(a[1]))
+      count = int(val_int(a[2])) if n > 2 else all + 1
+      from = from - 1 if from > 0 else max(all + from, 0) if from < 0 else 0
+      if count < 0
+        from = max(from + count, 0)
+        count = -count
+      end
+      at = _letter_at(s, from)
+      ret sql_text(s[at:_letter_at(s, min(from + count, all))]) if from < all else sql_text("")
+    case "trim", "ltrim", "rtrim"
+      s = val_text(x)
+      cut = val_text(a[1]) if n > 1 else " "
+      i = 0
+      j = len(s)
+      if e.name != "rtrim": while i < j and find(cut, s[i:i + 1]) >= 0: i += 1
+      if e.name != "ltrim": while j > i and find(cut, s[j - 1:j]) >= 0: j -= 1
+      ret sql_text(s[i:j])
+    case "replace": ret sql_text(replace(val_text(x), val_text(a[1]), val_text(a[2]))) if val_text(a[1]) != "" else x
+    case "instr"
+      k = find(val_text(x), val_text(a[1]))
+      ret sql_int(_letters(val_text(x)[:k]) + 1 if k >= 0 else 0)
+    case "hex": ret sql_text(sql_hex(val_text(x)))
+    case "quote": ret sql_text("NULL" if x.kind == 0 else "'" + replace(x.s, "'", "''") + "'" if x.kind == 3 else "X'" + sql_hex(x.s) + "'" if x.kind == 4 else val_text(x))
+    case "char"
+      t = new_text()
+      for v in a: t.add_char(int(val_int(v)))
+      ret sql_text(t.text_str())
+    case "unicode": ret sql_int(val_text(x)[0]) if val_text(x) != "" else sql_null()
+    case "zeroblob"
+      t = new_text()
+      for i in int(val_int(x)): t.add_byte(0)
+      ret sql_bytes(t.text_str())
+    case "printf", "format": ret sql_text(_printed(val_text(x), a))
+    case "like": ret sql_bool(_alike(lower(val_text(x)), lower(val_text(a[1])), 0, 0, -1))
+    case "likely", "unlikely": ret x
+  end
+  _say(r.base, "no such function: " + upper(e.name))
+  ret sql_null()
+end
+fn _letters(s str) i32
+  n = 0
+  for i in len(s): if s[i] & 0xC0 != 0x80: n += 1
+  ret n
+end
+fn _letter_at(s str, k) i32                      # the byte where letter k begins
+  n = 0
+  for i in len(s)
+    if s[i] & 0xC0 == 0x80: continue
+    if n == k: ret i
+    n += 1
+  end
+  ret len(s)
+end
+fn _two(n) str = ("0" if n < 10 else "") + str(n)
+fn _printed(f str, a SVal[]) str
+  t = new_text()
+  k = 1
+  i = 0
+  while i < len(f)
+    if f[i] != '%' or i + 1 >= len(f)
+      t.add_byte(f[i])
+      i += 1
+      continue
+    end
+    i += 1
+    zero = false
+    wide = 0
+    part = -1
+    while i < len(f) and (f[i] >= '0' and f[i] <= '9' or f[i] == '.' or f[i] == '-' or f[i] == '+' or f[i] == ',')
+      if f[i] == '0' and wide == 0 and part < 0: zero = true
+      elif f[i] == '.': part = 0
+      elif f[i] >= '0' and f[i] <= '9'
+        if part >= 0: part = part * 10 + f[i] - '0'
+        else: wide = wide * 10 + f[i] - '0'
+      end
+      i += 1
+    end
+    c = f[i] if i < len(f) else 0
+    i += 1
+    if c == '%'
+      t.add_byte('%')
+      continue
+    end
+    v = a[k] if k < len(a) else sql_null()
+    k += 1
+    s = str(val_int(v)) if c == 'd' or c == 'i' or c == 'u' else pattern_number("0." + ("000000" if part < 0 else "0000000000"[:part]), val_real(v)) if c == 'f' else val_text(v)
+    if part == 0 and c == 'f': s = str(i64(floor(val_real(v) + 0.5)))
+    while len(s) < wide: s = ("0" if zero else " ") + s
+    t.add(s)
+  end
+  ret t.text_str()
+end
+fn _ms_of(v SVal) i64                            # -1: not a time
+  if v.kind == 1 or v.kind == 2 or _number_like(v.s): ret i64((val_real(v) - 2440587.5) * 86400000.0)
+  s = trim(v.s)
+  if lower(s) == "now": ret ms_1970()
+  if len(s) >= 10 and s[4] == '-'
+    p = [_part(s, 0, 4), _part(s, 5, 2) - 1, _part(s, 8, 2), 0, 0, 0, 0]
+    if len(s) >= 16
+      p[3] = _part(s, 11, 2)
+      p[4] = _part(s, 14, 2)
+    end
+    if len(s) >= 19: p[5] = _part(s, 17, 2)
+    ret ms_from(p)
+  end
+  if len(s) >= 5 and s[2] == ':': ret ms_from([2000, 0, 1, _part(s, 0, 2), _part(s, 3, 2), _part(s, 6, 2) if len(s) >= 8 else 0, 0])
+  ret -1
+end
+fn _part(s str, i, n) i32 = int(_whole_text(s[i:i + n]))
+fn _sql_date(name str, a SVal[]) SVal
+  k = 1 if name == "strftime" else 0
+  let ms i64 = _ms_of(a[k]) if len(a) > k else ms_1970()
+  if len(a) > k: if a[k].kind == 0: ret sql_null()
+  if ms == -1: ret sql_null()
+  for i in k + 1..len(a)
+    w = split(trim(lower(val_text(a[i]))), " ")
+    if w[0] == "unixepoch": ms = i64(val_real(a[k]) * 1000.0)
+    if len(w) == 3 and w[0] == "start"
+      p = date_parts(ms)
+      ms = ms_from([p[0], 0 if w[2] == "year" else p[1], p[2] if w[2] == "day" else 1, 0, 0, 0, 0])
+    end
+    if len(w) == 2 and _number_like(w[0])
+      let d f64 = plain_number(replace(w[0], "+", ""))
+      unit = w[1][:len(w[1]) - 1] if ends(w[1], "s") else w[1]
+      if unit == "month" or unit == "year"
+        p = date_parts(ms)
+        if unit == "month": p[1] += int(d)
+        else: p[0] += int(d)
+        ms = ms_from(p)
+      else: ms += i64(d * (86400000.0 if unit == "day" else 3600000.0 if unit == "hour" else 60000.0 if unit == "minute" else 1000.0))
+    end
+  end
+  p = date_parts(ms)
+  day = str(p[0]) + "-" + _two(p[1] + 1) + "-" + _two(p[2])
+  time_ = _two(p[3]) + ":" + _two(p[4]) + ":" + _two(p[5])
+  switch name
+    case "date": ret sql_text(day)
+    case "time": ret sql_text(time_)
+    case "datetime": ret sql_text(day + " " + time_)
+    case "julianday": ret sql_real(float(ms) / 86400000.0 + 2440587.5)
+  end
+  t = new_text()
+  f = val_text(a[0])
+  i = 0
+  while i < len(f)
+    if f[i] != '%' or i + 1 >= len(f)
+      t.add_byte(f[i])
+      i += 1
+      continue
+    end
+    switch f[i + 1]
+      case 'Y': t.add(str(p[0]))
+      case 'm': t.add(_two(p[1] + 1))
+      case 'd': t.add(_two(p[2]))
+      case 'H': t.add(_two(p[3]))
+      case 'M': t.add(_two(p[4]))
+      case 'S': t.add(_two(p[5]))
+      case 's': t.add(str(ms / 1000))
+      case 'w': t.add(str(p[7] - 1))
+      case 'f': t.add(_two(p[5]) + "." + pad_zeros(str(p[6]), 3))
+      case 'j': t.add(pad_zeros(str(int(ms / 86400000 - ms_from([p[0], 0, 1, 0, 0, 0, 0]) / 86400000) + 1), 3))
+      case 'J': t.add(double_text(float(ms) / 86400000.0 + 2440587.5, false))
+      case '%': t.add("%")
+    end
+    i += 2
+  end
+  ret sql_text(t.text_str())
+end
+
+# --- SELECT ---
+fn _open_sources(b SBase, s SSelect, r SRun) bool
+  for f in s.from
+    if f.sub != null
+      z = _run_select(b, f.sub, r.args, r.up)
+      if z == null: ret false
+      f.table = _made_table(z)
+      continue
+    end
+    if lower(f.name) == "sqlite_master" or lower(f.name) == "sqlite_schema"
+      f.table = _master(b)
+      continue
+    end
+    t = _find_table(b, f.name)
+    if t == null
+      _say(b, "no such table: " + f.name)
+      ret false
+    end
+    if t.from_ != null
+      z = _run_select(b, t.from_, r.args, null)
+      if z == null: ret false
+      t = _made_table(z)
+    end
+    f.table = t
+  end
+  ret true
+end
+fn _made_table(z SResult) STable
+  t = STable("", "", new SCol[0], z.rows, -1, 0, false, new (i32[])[0], null)
+  for n in z.names: push(t.cols, SCol(n, "", 0, false, null, false))
+  ret t
+end
+fn _master(b SBase) STable
+  z = SResult(["type", "name", "tbl_name", "rootpage", "sql"], new SRow[0], 0)
+  for t in b.tables: push(z.rows, SRow(len(z.rows) + 1, [sql_text("view" if t.from_ != null else "table"), sql_text(t.name), sql_text(t.name), sql_int(2), sql_text(t.sql)]))
+  for i in b.indexes: push(z.rows, SRow(len(z.rows) + 1, [sql_text("index"), sql_text(i.name), sql_text(i.table), sql_int(2), sql_text(i.sql)]))
+  ret _made_table(z)
+end
+
+fn _known_before(r SRun, e SExpr, k) bool        # can it be counted when only the sources before k are known?
+  if e.op == "col"
+    if e.at == -1: if not _resolve(r, e): ret false
+    ret e.up > 0 or e.at >= 0 and e.at < k
+  end
+  if e.sub != null: ret false
+  if e.op == "call" and _gathers(e.name, len(e.kids)): ret false
+  for x in e.kids: if x != null: if not _known_before(r, x, k): ret false
+  ret true
+end
+fn _key_asked(r SRun, e SExpr, k) SExpr          # what the id of source k must be equal to, or null
+  if e == null: ret null
+  if e.op == "and"
+    a = _key_asked(r, e.kids[0], k)
+    ret a if a != null else _key_asked(r, e.kids[1], k)
+  end
+  if e.op != "=": ret null
+  for i in 2
+    c = e.kids[i]
+    if c.op != "col": continue
+    if c.at == -1: if not _resolve(r, c): continue
+    if c.up != 0 or c.at != k or c.place != r.from[k].table.key and c.place != -1: continue
+    if _known_before(r, e.kids[1 - i], k): ret e.kids[1 - i]
+  end
+  ret null
+end
+fn row_at(t STable, id i64) i32                  # where the row with this id is, or -1 - where it would be
+  a = 0
+  b = len(t.rows)
+  while a < b
+    m = (a + b) / 2
+    if t.rows[m].id == id: ret m
+    if t.rows[m].id < id: a = m + 1
+    else: b = m
+  end
+  ret -1 - a
+end
+fn _rows_for(r SRun, k, where SExpr) SRow[]
+  f = r.from[k]
+  if f.table.name == "": ret f.table.rows
+  e = _key_asked(r, f.on, k)
+  if e == null and not f.left: e = _key_asked(r, where, k)
+  if e == null: ret f.table.rows
+  v = _fit(_eval(r, e), 1)
+  if v.kind != 1: ret new SRow[0]
+  i = row_at(f.table, v.n)
+  ret [f.table.rows[i]] if i >= 0 else new SRow[0]
+end
+fn _join(r SRun, s SSelect, k, out SCombo[])
+  if r.base.error != "": ret
+  if k == len(r.from)
+    if s.where != null: if not _true(_eval(r, s.where)): ret
+    push(out, SCombo(r.now[:]))
+    ret
+  end
+  f = r.from[k]
+  any = false
+  for row in _rows_for(r, k, s.where)
+    r.now[k] = row
+    if f.on != null: if not _true(_eval(r, f.on)): continue
+    same_ = true
+    for n in f.using_
+      a = _place_in(f.table, n)
+      for j in k
+        q = _place_in(r.from[j].table, n)
+        if q >= 0 and a >= 0 and r.now[j] != null
+          if compare_vals(row.v[a], r.now[j].v[q], false) != 0: same_ = false
+          break
+        end
+      end
+    end
+    if not same_: continue
+    any = true
+    _join(r, s, k + 1, out)
+  end
+  r.now[k] = null
+  if not any and f.left: _join(r, s, k + 1, out)
+end
+
+fn _open_stars(s SSelect)
+  if s.open_: ret
+  s.open_ = true
+  cols = new SExpr[0]
+  names = new str[0]
+  for i, e in s.cols
+    if e.op != "star"
+      push(cols, e)
+      push(names, s.names[i])
+      continue
+    end
+    for k, f in s.from
+      if e.table != "" and e.table != f.alias: continue
+      for j, c in f.table.cols
+        if len(f.using_) > 0 and (lower(c.name) in f.using_ or f.using_[0] == "*" and _place_in(s.from[0].table, lower(c.name)) >= 0): continue
+        q = _node("col", new SExpr[0])
+        q.name = lower(c.name)
+        q.known = sql_text(c.name)
+        q.at = k
+        q.place = j
+        push(cols, q)
+        push(names, c.name)
+      end
+    end
+  end
+  s.cols = cols
+  s.names = names
+end
+
+struct SOut
+  row SRow
+  keys SVal[]
+end
+fn _run_select(b SBase, s SSelect, args SVal[], up SRun) SResult
+  z = _run_one(b, s, args, up)
+  let q SSelect = s
+  while q.next != null and z != null
+    y = _run_one(b, q.next, args, up)
+    if y == null: ret null
+    if q.how == "union all": for x in y.rows: push(z.rows, x)
+    else
+      seen = new Map<str, bool>
+      there = new Map<str, bool>
+      for x in y.rows: there.set(_row_text(x), true)
+      list = new SRow[0]
+      all = z.rows[:]
+      if q.how == "union": for x in y.rows: push(all, x)
+      for x in all
+        k = _row_text(x)
+        if seen.get(k, false): continue
+        if q.how == "except" and there.get(k, false) or q.how == "intersect" and not there.get(k, false): continue
+        seen.set(k, true)
+        push(list, x)
+      end
+      z.rows = list
+    end
+    q = q.next
+  end
+  if z == null: ret null
+  if s.next != null and len(s.order) > 0         # by the names or the numbers of the columns
+    t = _made_table(z)
+    r = SRun(b, args, [SFrom("", "", null, null, false, new str[0], t)], [null], null, up, null, null)
+    outs = new SOut[0]
+    for x in z.rows
+      r.now[0] = x
+      push(outs, SOut(x, [_order_key(r, e, x) for e in s.order]))
+    end
+    z.rows = _ordered(outs, s.down, [false for e in s.order])
+  end
+  if s.limit != null or s.skip != null
+    r = SRun(b, args, new SFrom[0], new SRow[0], null, up, null, null)
+    from = int(max(val_int(_eval(r, s.skip)), i64(0))) if s.skip != null else 0
+    most = val_int(_eval(r, s.limit))
+    n = len(z.rows)
+    from = min(from, n)
+    to = n if most < 0 or most > n - from else from + int(most)
+    z.rows = z.rows[from:to]
+  end
+  ret z if b.error == "" else null
+end
+fn _row_text(x SRow) str
+  t = new_text()
+  for v in x.v
+    s = val_text(v)
+    t.add(f"{1 if v.kind == 2 and v.r == floor(v.r) else v.kind},{len(s)}:")
+    t.add(s if v.kind != 2 or v.r != floor(v.r) else str(i64(v.r)))
+  end
+  ret t.text_str()
+end
+fn _order_key(r SRun, e SExpr, x SRow) SVal
+  if e.op == "val" and e.known.kind == 1 and e.known.n >= 1 and e.known.n <= len(x.v): ret x.v[int(e.known.n) - 1]
+  ret _eval(r, e)
+end
+fn _before(a SOut, b SOut, down bool[], plain bool[]) bool
+  for i in len(a.keys)
+    k = compare_vals(a.keys[i], b.keys[i], plain[i])
+    if k != 0: ret k > 0 if down[i] else k < 0
+  end
+  ret false
+end
+fn _ordered(x_ SOut[], down bool[], plain bool[]) SRow[]     # equal ones stay as they were
+  x = x_
+  n = len(x)
+  y = x[:]
+  w = 1
+  while w < n
+    i = 0
+    while i < n
+      a = i
+      m = min(i + w, n)
+      b = m
+      e = min(i + w * 2, n)
+      for k in i..e
+        if a < m and (b >= e or not _before(x[b], x[a], down, plain))
+          y[k] = x[a]
+          a += 1
+        else
+          y[k] = x[b]
+          b += 1
+        end
+      end
+      i += w * 2
+    end
+    keep = x
+    x = y
+    y = keep
+    w = w * 2
+  end
+  ret [o.row for o in x]
+end
+fn _run_one(b SBase, s SSelect, args SVal[], up SRun) SResult
+  r = SRun(b, args, s.from, new SRow[0], null, up, null, null)
+  if s.values_ != null
+    z = SResult(new str[0], new SRow[0], 0)
+    for e in s.values_: push(z.rows, SRow(0, [_eval(r, k) for k in e.kids]))
+    for i in len(s.values_[0].kids): push(z.names, f"column{i + 1}")
+    ret z if b.error == "" else null
+  end
+  if not _open_sources(b, s, r): ret null
+  _open_stars(s)
+  r.names = s.names
+  r.cols = s.cols
+  for f in s.from: push(r.now, null)
+  list = new SCombo[0]
+  _join(r, s, 0, list)
+  if b.error != "": ret null
+  gather = len(s.group) > 0 or _has_gather(s.having)
+  for e in s.cols: if _has_gather(e): gather = true
+  if s.next == null: for e in s.order: if _has_gather(e): gather = true
+  groups = new SGroup[0]
+  if gather
+    where_ = new Map<str, i32>
+    for c in list
+      r.now = c.rows
+      key = _row_text(SRow(0, [_group_key(r, s, e) for e in s.group]))
+      k = where_.get(key, -1)
+      if k < 0
+        k = len(groups)
+        where_.set(key, k)
+        push(groups, SGroup(c.rows, new SCombo[0]))
+      end
+      push(groups[k].all, c)
+    end
+    if len(groups) == 0 and len(s.group) == 0: push(groups, SGroup([null for f in s.from], new SCombo[0]))
+  else: for c in list: push(groups, SGroup(c.rows, null))
+  outs = new SOut[0]
+  seen = new Map<str, bool>
+  for g in groups
+    r.now = g.rows
+    r.many = g.all
+    if s.having != null: if not _true(_eval(r, s.having)): continue
+    row = SRow(0, [_eval(r, e) for e in s.cols])
+    if s.distinct
+      k = _row_text(row)
+      if seen.get(k, false): continue
+      seen.set(k, true)
+    end
+    push(outs, SOut(row, [_order_key(r, e, row) for e in s.order] if s.next == null else new SVal[0]))
+    if b.error != "": ret null
+  end
+  rows = _ordered(outs, s.down, [_is_plain(r, e) for e in s.order]) if len(s.order) > 0 and s.next == null else [o.row for o in outs]
+  ret SResult(s.names, rows, 0)
+end
+struct SGroup
+  rows SRow[]
+  all SCombo[]
+end
+fn _group_key(r SRun, s SSelect, e SExpr) SVal
+  if e.op == "val" and e.known.kind == 1 and e.known.n >= 1 and e.known.n <= len(s.cols): ret _eval(r, s.cols[int(e.known.n) - 1])
+  ret _eval(r, e)
+end
+
+# --- the other orders ---
+fn query(b SBase, sql str, args SVal[]) SResult  # one statement
+  b.error = ""
+  b.strict_ = false
+  p = SParse(_words(sql), 0, sql, "", 0, new str[0])
+  nothing = SResult(new str[0], new SRow[0], 0)
+  while _take(p, ";"): p.error = ""
+  w = p.toks[p.i].low
+  if p.toks[p.i].kind == 0: ret nothing
+  if w == "explain"
+    p.i += 1
+    ret nothing
+  end
+  let z SResult = null
+  switch w
+    case "select", "values"
+      s = _select(p)
+      _to_end(p)
+      if p.error != "": ret _bad(b, p)
+      ret _run_select(b, s, args, null)
+    case "insert", "replace": z = _insert(b, p, args)
+    case "update": z = _update(b, p, args)
+    case "delete": z = _delete(b, p, args)
+    case "create": z = _create(b, p)
+    case "drop": z = _drop(b, p)
+    case "alter": z = _alter(b, p)
+    case "begin", "savepoint"
+      begin_base(b)
+      ret nothing
+    case "commit", "end", "release"
+      end_base(b, true)
+      ret nothing
+    case "rollback"
+      end_base(b, false)
+      ret nothing
+    case "pragma": ret _pragma(b, p)
+    case "vacuum", "analyze", "reindex", "attach", "detach": ret nothing
+    else: _wrong(p)
+  end
+  if p.error != "": ret _bad(b, p)
+  if b.error != "": ret null
+  b.changed = true
+  ret z
+end
+fn _bad(b SBase, p SParse) SResult
+  b.error = p.error + " (code 1 SQLITE_ERROR): , while compiling: " + p.sql
+  ret null
+end
+fn _to_end(p SParse)
+  while _take(p, ";"): p.used += 0
+  if p.toks[p.i].kind != 0: _wrong(p)
+end
+
+fn begin_base(b SBase): push(b.kept, base_bytes(b))
+fn end_base(b SBase, good bool)
+  if len(b.kept) == 0: ret
+  s = pop(b.kept)
+  if good: ret
+  _read_base(b, s)
+  b.changed = true
+end
+
+fn _pragma(b SBase, p SParse) SResult
+  p.i += 1
+  name = lower(_name_from(p))
+  z = SResult([name], new SRow[0], 0)
+  let v SVal = null
+  if _take(p, "=") or _take(p, "("): v = _word_value(p).known
+  switch name
+    case "user_version"
+      if v != null
+        b.version = int(val_int(v))
+        b.changed = true
+      else: push(z.rows, SRow(0, [sql_int(b.version)]))
+    case "table_info"
+      z.names = ["cid", "name", "type", "notnull", "dflt_value", "pk"]
+      t = _find_table(b, v.s)
+      if t != null: for i, c in t.cols: push(z.rows, SRow(0, [sql_int(i), sql_text(c.name), sql_text(c.kind), sql_bool(c.must), c.first.known if c.first != null and c.first.op == "val" else sql_null(), sql_bool(i == t.key)]))
+    case "journal_mode": push(z.rows, SRow(0, [sql_text("delete")]))
+    case "integrity_check", "quick_check": push(z.rows, SRow(0, [sql_text("ok")]))
+    case "foreign_keys", "synchronous", "page_size", "cache_size", "encoding": if v == null: push(z.rows, SRow(0, [sql_int(0) if name != "encoding" else sql_text("UTF-8")]))
+  end
+  ret z
+end
+fn _word_value(p SParse) SExpr
+  t = p.toks[p.i]
+  if t.kind == 'w'
+    p.i += 1
+    ret _value(sql_text(t.s))
+  end
+  ret _single(p)
+end
+
+fn _create(b SBase, p SParse) SResult
+  p.i += 1
+  ret_ = SResult(new str[0], new SRow[0], 0)
+  _take(p, "temp")
+  _take(p, "temporary")
+  unique = _take(p, "unique")
+  kind = p.toks[p.i].low
+  p.i += 1
+  calm = false
+  if _take(p, "if")
+    _need(p, "not")
+    _need(p, "exists")
+    calm = true
+  end
+  if kind == "virtual"
+    _say(b, "no such module")
+    ret null
+  end
+  name = _name_from(p)
+  if kind == "trigger": ret ret_
+  if kind == "index"
+    for x in b.indexes
+      if lower(x.name) == lower(name)
+        if not calm: _say(b, "index " + name + " already exists")
+        ret ret_
+      end
+    end
+    _need(p, "on")
+    x = SIndex(name, _name_from(p), "", unique, new i32[0])
+    t = _find_table(b, x.table)
+    if t == null
+      _say(b, "no such table: " + x.table)
+      ret null
+    end
+    _need(p, "(")
+    while p.error == ""
+      e = _expr(p)
+      if e.op == "collate": e = e.kids[0]
+      push(x.cols, _place_in(t, e.name))
+      if not _take(p, "asc"): _take(p, "desc")
+      if not _take(p, ","): break
+    end
+    _need(p, ")")
+    x.sql = trim(p.sql)
+    if ends(x.sql, ";"): x.sql = x.sql[:len(x.sql) - 1]
+    push(b.indexes, x)
+    if unique: push(t.one_only, x.cols)
+    ret ret_
+  end
+  if _find_table(b, name) != null
+    if not calm: _say(b, kind + " " + name + " already exists")
+    ret ret_
+  end
+  t = STable(name, "", new SCol[0], new SRow[0], -1, 0, false, new (i32[])[0], null)
+  t.sql = trim(p.sql)
+  if ends(t.sql, ";"): t.sql = trim(t.sql[:len(t.sql) - 1])
+  if kind == "view"
+    _need(p, "as")
+    t.from_ = _select(p)
+    if p.error == "": push(b.tables, t)
+    ret ret_
+  end
+  if _take(p, "as")
+    s = _select(p)
+    if p.error != "": ret null
+    z = _run_select(b, s, new SVal[0], null)
+    if z == null: ret null
+    m = _made_table(z)
+    t.cols = m.cols
+    for i, x in z.rows: push(t.rows, SRow(i + 1, x.v))
+    t.most = len(t.rows)
+    t.sql = "CREATE TABLE " + name + "(" + join([c.name for c in t.cols], ",") + ")"
+  else: _columns(p, t)
+  if p.error == "": push(b.tables, t)
+  ret ret_
+end
+fn _inside(p SParse)                             # skips ( ... )
+  if not _take(p, "("): ret
+  deep = 1
+  while deep > 0 and p.toks[p.i].kind != 0
+    if _is(p, "("): deep += 1
+    if _is(p, ")"): deep -= 1
+    p.i += 1
+  end
+end
+fn _columns(p SParse, t STable)
+  _need(p, "(")
+  while p.error == ""
+    if _is(p, "primary") or _is(p, "unique") or _is(p, "check") or _is(p, "foreign") or _is(p, "constraint")
+      if _take(p, "constraint"): _name_from(p)
+      if _take(p, "primary") or _is(p, "unique")
+        first = not _take(p, "unique")
+        if first: _need(p, "key")
+        list = new i32[0]
+        _need(p, "(")
+        while p.error == ""
+          push(list, _place_in(t, lower(_name_from(p))))
+          if _take(p, "collate"): _name_from(p)
+          if not _take(p, "asc"): _take(p, "desc")
+          if _take(p, "autoincrement"): t.counts = true
+          if not _take(p, ","): break
+        end
+        _need(p, ")")
+        if first and len(list) == 1 and list[0] >= 0 and upper(t.cols[list[0]].kind) == "INTEGER": t.key = list[0]
+        else: push(t.one_only, list)
+        if _take(p, "on")
+          _need(p, "conflict")
+          p.i += 1
+        end
+      else
+        while not _is(p, ",") and not _is(p, ")") and p.toks[p.i].kind != 0
+          if _is(p, "("): _inside(p)
+          else: p.i += 1
+        end
+      end
+    else: _column(p, t)
+    if not _take(p, ","): break
+  end
+  _need(p, ")")
+  if _take(p, "without"): p.i += 1
+end
+fn _column(p SParse, t STable)
+  c = SCol(_name_from(p), "", 0, false, null, false)
+  k = len(t.cols)
+  push(t.cols, c)
+  while p.toks[p.i].kind == 'w' and not (p.toks[p.i].low in ["primary", "not", "null", "unique", "default", "check", "collate", "references", "constraint", "generated", "as"])
+    c.kind = c.kind + (" " if c.kind != "" else "") + p.toks[p.i].s
+    p.i += 1
+  end
+  if _is(p, "(")
+    from = p.toks[p.i].from
+    _inside(p)
+    c.kind = c.kind + p.sql[from:p.toks[p.i - 1].to]
+  end
+  c.like_ = _like_of(c.kind)
+  while p.error == "" and not _is(p, ",") and not _is(p, ")") and p.toks[p.i].kind != 0
+    if _take(p, "constraint"): _name_from(p)
+    elif _take(p, "primary")
+      _need(p, "key")
+      if not _take(p, "asc"): _take(p, "desc")
+      if _take(p, "autoincrement"): t.counts = true
+      if upper(c.kind) == "INTEGER": t.key = k
+      else: push(t.one_only, [k])
+    elif _take(p, "not")
+      _need(p, "null")
+      c.must = true
+    elif _take(p, "null"): c.must = false
+    elif _take(p, "unique"): push(t.one_only, [k])
+    elif _take(p, "default")
+      if _take(p, "(")
+        c.first = _expr(p)
+        _need(p, ")")
+      else: c.first = _word_value(p) if not starts(p.toks[p.i].low, "current_") and not (p.toks[p.i].low in ["null", "true", "false"]) else _single(p)
+    elif _take(p, "collate"): c.plain = lower(_name_from(p)) == "nocase"
+    elif _is(p, "check")
+      p.i += 1
+      _inside(p)
+    elif _take(p, "references")
+      _name_from(p)
+      _inside(p)
+    elif _take(p, "on")                          # ON DELETE CASCADE, ON CONFLICT REPLACE
+      p.i += 1
+      if _take(p, "set") or _take(p, "no"): p.i += 1
+      else: p.i += 1
+    else: p.i += 1
+  end
+end
+fn _drop(b SBase, p SParse) SResult
+  p.i += 1
+  kind = p.toks[p.i].low
+  p.i += 1
+  calm = false
+  if _take(p, "if")
+    _need(p, "exists")
+    calm = true
+  end
+  name = lower(_name_from(p))
+  if p.error != "": ret null
+  if kind == "index"
+    b.indexes = [x for x in b.indexes if lower(x.name) != name]
+  elif kind != "trigger"
+    if _find_table(b, name) == null and not calm
+      _say(b, "no such table: " + name)
+      ret null
+    end
+    b.tables = [t for t in b.tables if lower(t.name) != name]
+    b.indexes = [x for x in b.indexes if lower(x.table) != name]
+  end
+  ret SResult(new str[0], new SRow[0], 0)
+end
+fn _alter(b SBase, p SParse) SResult
+  p.i += 1
+  _need(p, "table")
+  name = _name_from(p)
+  t = _find_table(b, name)
+  if t == null
+    _say(b, "no such table: " + name)
+    ret null
+  end
+  if _take(p, "rename")
+    if _take(p, "to")
+      new_ = _name_from(p)
+      for x in b.indexes: if lower(x.table) == lower(t.name): x.table = new_
+      t.name = new_
+      t.sql = "CREATE TABLE \"" + new_ + "\" " + t.sql[max(find(t.sql, "("), 0):]
+      ret SResult(new str[0], new SRow[0], 0)
+    end
+    _take(p, "column")
+    old = _name_from(p)
+    _need(p, "to")
+    k = _place_in(t, lower(old))
+    if k >= 0
+      new_ = _name_from(p)
+      t.cols[k].name = new_
+      t.sql = replace(t.sql, old, new_)
+    end
+    ret SResult(new str[0], new SRow[0], 0)
+  end
+  _need(p, "add")
+  _take(p, "column")
+  from = p.toks[p.i].from
+  for c in t.cols: if lower(c.name) == p.toks[p.i].low
+    _say(b, "duplicate column name: " + c.name)
+    ret null
+  end
+  _column(p, t)
+  text = trim(p.sql[from:])
+  if ends(text, ";"): text = text[:len(text) - 1]
+  c = t.cols[len(t.cols) - 1]
+  v = c.first.known if c.first != null and c.first.known != null else sql_null()
+  for x in t.rows: push(x.v, _fit(v, c.like_))
+  cut = find_last(t.sql, ")")
+  t.sql = t.sql[:cut] + ", " + text + t.sql[cut:]
+  ret SResult(new str[0], new SRow[0], 0)
+end
+
+fn _conflict(p SParse) str
+  if _take(p, "or")
+    w = p.toks[p.i].low
+    p.i += 1
+    ret w
+  end
+  ret "abort"
+end
+fn _same_row(t STable, row SRow, but SRow) i32   # a row that has the same where all must differ, or -1
+  if len(t.one_only) == 0: ret -1
+  for list in t.one_only
+    for i, x in t.rows
+      if x == but: continue
+      all = len(list) > 0
+      for k in list
+        if k < 0: all = false
+        elif row.v[k].kind == 0 or compare_vals(x.v[k], row.v[k], t.cols[k].plain) != 0: all = false
+        if not all: break
+      end
+      if all: ret i
+    end
+  end
+  ret -1
+end
+fn _broken(b SBase, s str)
+  _say(b, s)
+  b.strict_ = true
+end
+fn _checked(b SBase, t STable, row SRow, how str, old SRow) i32     # 0 may not be, 1 may, 2 leave it out
+  for i, c in t.cols
+    row.v[i] = _fit(row.v[i], c.like_)
+    if c.must and row.v[i].kind == 0 and i != t.key
+      if how == "ignore": ret 2
+      _broken(b, "NOT NULL constraint failed: " + t.name + "." + c.name + " (code 1299 SQLITE_CONSTRAINT_NOTNULL)")
+      ret 0
+    end
+  end
+  while true
+    k = _same_row(t, row, old)
+    if k < 0: ret 1
+    if how == "ignore": ret 2
+    if how != "replace"
+      _broken(b, "UNIQUE constraint failed: " + t.name + " (code 2067 SQLITE_CONSTRAINT_UNIQUE)")
+      ret 0
+    end
+    t.rows = t.rows[:k] + t.rows[k + 1:]
+  end
+  ret 1
+end
+fn put_row(b SBase, t STable, v SVal[], id_ i64, how str) bool           # id_ -1: a new one
+  id = id_
+  row = SRow(0, v)
+  if t.key >= 0
+    x = _fit(v[t.key], 1)
+    if x.kind == 1: id = x.n
+    elif x.kind != 0
+      _broken(b, "datatype mismatch (code 20 SQLITE_MISMATCH)")
+      ret false
+    end
+  end
+  k = _checked(b, t, row, how, null)
+  if k != 1: ret false
+  if id == -1
+    id = t.most + 1 if t.counts or len(t.rows) == 0 and t.counts else (t.rows[len(t.rows) - 1].id + 1 if len(t.rows) > 0 else i64(1))
+  end
+  row.id = id
+  if t.key >= 0: v[t.key] = sql_int(id)
+  i = row_at(t, id)
+  if i >= 0
+    if how == "ignore": ret false
+    if how != "replace"
+      _broken(b, "UNIQUE constraint failed: " + t.name + "." + (t.cols[t.key].name if t.key >= 0 else "rowid") + " (code 1555 SQLITE_CONSTRAINT_PRIMARYKEY)")
+      ret false
+    end
+    t.rows[i] = row
+  elif -1 - i == len(t.rows): push(t.rows, row)
+  else: t.rows = t.rows[:-1 - i] + [row] + t.rows[-1 - i:]
+  t.most = max(t.most, id)
+  b.last_id = id
+  ret true
+end
+fn _insert(b SBase, p SParse, args SVal[]) SResult
+  how = "replace" if _is(p, "replace") else ""
+  p.i += 1
+  if how == "": how = _conflict(p)
+  _need(p, "into")
+  name = _name_from(p)
+  t = _find_table(b, name)
+  if t == null
+    if p.error == "": _say(b, "no such table: " + name)
+    ret null
+  end
+  if _take(p, "as"): _name_from(p)
+  places = new i32[0]
+  if _take(p, "(")
+    while p.error == ""
+      n = _name_from(p)
+      k = _place_in(t, lower(n))
+      if k < 0 and lower(n) != "rowid"
+        _say(b, "table " + t.name + " has no column named " + n)
+        ret null
+      end
+      push(places, k)
+      if not _take(p, ","): break
+    end
+    _need(p, ")")
+  else: for i in len(t.cols): push(places, i)
+  r = SRun(b, args, new SFrom[0], new SRow[0], null, null, null, null)
+  rows = new SRow[0]
+  if _take(p, "default")
+    _need(p, "values")
+    places = new i32[0]
+    push(rows, SRow(0, new SVal[0]))
+  else
+    s = _select(p)
+    if p.error != "": ret null
+    z = _run_select(b, s, args, null)
+    if z == null: ret null
+    rows = z.rows
+  end
+  if _take(p, "on")                              # ON CONFLICT ... DO NOTHING | UPDATE: the whole row is put anew
+    _need(p, "conflict")
+    _inside(p)
+    _need(p, "do")
+    how = "ignore" if _take(p, "nothing") else "replace"
+    p.i = len(p.toks) - 1
+  end
+  _to_end(p)
+  if p.error != "": ret null
+  n = 0
+  for x in rows
+    if len(x.v) != len(places)
+      _say(b, f"table {t.name} has {len(t.cols)} columns but {len(x.v)} values were supplied")
+      ret null
+    end
+    v = [sql_null() for c in t.cols]
+    for i, c in t.cols: if c.first != null: v[i] = _eval(r, c.first)
+    let id i64 = -1
+    for i, k in places
+      if k >= 0: v[k] = x.v[i]
+      elif x.v[i].kind != 0: id = val_int(x.v[i])
+    end
+    if put_row(b, t, v, id, how): n += 1
+    if b.error != "": ret null
+  end
+  b.changes = n
+  ret SResult(new str[0], new SRow[0], n)
+end
+fn _update(b SBase, p SParse, args SVal[]) SResult
+  p.i += 1
+  how = _conflict(p)
+  f = _source(p)
+  t = _find_table(b, f.name)
+  if t == null
+    if p.error == "": _say(b, "no such table: " + f.name)
+    ret null
+  end
+  f.table = t
+  _need(p, "set")
+  places = new i32[0]
+  what = new SExpr[0]
+  while p.error == ""
+    n = _name_from(p)
+    k = _place_in(t, lower(n))
+    if k < 0
+      _say(b, "no such column: " + n)
+      ret null
+    end
+    _need(p, "=")
+    push(places, k)
+    push(what, _expr(p))
+    if not _take(p, ","): break
+  end
+  where = _expr(p) if _take(p, "where") else null
+  _to_end(p)
+  if p.error != "": ret null
+  r = SRun(b, args, [f], [null], null, null, null, null)
+  count = 0
+  for x in _rows_for(r, 0, where)[:]
+    r.now[0] = x
+    if where != null: if not _true(_eval(r, where)): continue
+    v = x.v[:]
+    for i, k in places: v[k] = _eval(r, what[i])
+    if b.error != "": ret null
+    q = SRow(x.id, v)
+    k = _checked(b, t, q, how, x)
+    if k == 0: ret null
+    if k == 2: continue
+    count += 1
+    if t.key >= 0 and v[t.key].kind == 1 and v[t.key].n != x.id
+      i = row_at(t, x.id)
+      t.rows = t.rows[:i] + t.rows[i + 1:]
+      if not put_row(b, t, v, -1, how) and b.error != "": ret null
+      continue
+    end
+    x.v = v
+  end
+  if b.error != "": ret null
+  b.changes = count
+  ret SResult(new str[0], new SRow[0], count)
+end
+fn _delete(b SBase, p SParse, args SVal[]) SResult
+  p.i += 1
+  _need(p, "from")
+  f = _source(p)
+  t = _find_table(b, f.name)
+  if t == null
+    if p.error == "": _say(b, "no such table: " + f.name)
+    ret null
+  end
+  f.table = t
+  where = _expr(p) if _take(p, "where") else null
+  _to_end(p)
+  if p.error != "": ret null
+  r = SRun(b, args, [f], [null], null, null, null, null)
+  count = 0
+  gone = _rows_for(r, 0, where)
+  if len(gone) == 1 and len(t.rows) > 1
+    r.now[0] = gone[0]
+    if where != null: if not _true(_eval(r, where)): gone = new SRow[0]
+    if b.error != "": ret null
+    if len(gone) == 1
+      i = row_at(t, gone[0].id)
+      t.rows = t.rows[:i] + t.rows[i + 1:]
+      count = 1
+    end
+  elif len(gone) > 0
+    left_ = new SRow[0]
+    for x in t.rows
+      r.now[0] = x
+      if where == null: count += 1
+      elif _true(_eval(r, where)): count += 1
+      else: push(left_, x)
+      if b.error != "": ret null
+    end
+    t.rows = left_
+  end
+  if b.error != "": ret null
+  b.changes = count
+  ret SResult(new str[0], new SRow[0], count)
+end
+
+# --- the file: SQLite 3 ---
+global _page = 4096
+fn _be16(d str, i) i32 = d[i] << 8 | d[i + 1]
+fn _be32(d str, i) i32 = d[i] << 24 | d[i + 1] << 16 | d[i + 2] << 8 | d[i + 3]
+global _vi = 0                                   # where the last varint ended
+fn _varint(d str, i) i64
+  let v i64 = 0
+  k = i
+  for n in 9
+    if k >= len(d): break
+    c = d[k]
+    k += 1
+    if n == 8
+      v = v << 8 | c
+      break
+    end
+    v = v << 7 | c & 127
+    if c < 128: break
+  end
+  _vi = k
+  ret v
+end
+fn _record(d str) SVal[]
+  out = new SVal[0]
+  head = int(_varint(d, 0))
+  i = _vi
+  at = head
+  while i < head and i < len(d)
+    kind = int(_varint(d, i))
+    i = _vi
+    if kind == 0: push(out, sql_null())
+    elif kind == 8 or kind == 9: push(out, sql_int(kind - 8))
+    elif kind <= 7
+      n = [0, 1, 2, 3, 4, 6, 8, 8][kind]
+      let v i64 = d[at] << 24 >> 24
+      for k in 1..n: v = v << 8 | d[at + k]
+      push(out, sql_real(bits_double(v)) if kind == 7 else sql_int(v))
+      at += n
+    else
+      n = (kind - 12) / 2
+      s = d[at:min(at + n, len(d))]
+      push(out, sql_text(s) if kind & 1 == 1 else sql_bytes(s))
+      at += n
+    end
+  end
+  ret out
+end
+fn _walk(d str, page, out SRow[], deep)          # all rows of the table that begins at a page
+  if page < 1 or page * _page > len(d) + _page - 1 or deep > 30: ret
+  from = (page - 1) * _page
+  h = from + (100 if page == 1 else 0)
+  kind = d[h]
+  n = _be16(d, h + 3)
+  if kind == 5
+    for i in n
+      c = from + _be16(d, h + 12 + i * 2)
+      _walk(d, _be32(d, c), out, deep + 1)
+    end
+    _walk(d, _be32(d, h + 8), out, deep + 1)
+    ret
+  end
+  if kind != 13: ret
+  for i in n
+    c = from + _be16(d, h + 8 + i * 2)
+    size = int(_varint(d, c))
+    let id i64 = _varint(d, _vi)
+    at = _vi
+    most = _page - 35
+    if size <= most: push(out, SRow(id, _record(d[at:at + size])))
+    else                                         # the rest is on other pages
+      least = (_page - 12) * 32 / 255 - 23
+      here = least + (size - least) % (_page - 4)
+      if here > most: here = least
+      t = new_text()
+      t.add(d[at:at + here])
+      next = _be32(d, at + here)
+      while next != 0 and t.size < size
+        q = (next - 1) * _page
+        t.add(d[q + 4:q + 4 + min(size - t.size, _page - 4)])
+        next = _be32(d, q)
+      end
+      push(out, SRow(id, _record(t.text_str())))
+    end
+  end
+end
+fn _read_base(b SBase, d str) bool
+  b.tables = new STable[0]
+  b.indexes = new SIndex[0]
+  if d == null or len(d) < 512: ret d == null or len(d) == 0
+  if not starts(d, "SQLite format 3"): ret false
+  _page = _be16(d, 16)
+  if _page == 1: _page = 65536
+  b.version = _be32(d, 60)
+  list = new SRow[0]
+  _walk(d, 1, list, 0)
+  counts = new SRow[0]
+  for x in list
+    kind = x.v[0].s
+    if x.v[1].s == "sqlite_sequence": _walk(d, int(x.v[3].n), counts, 0)
+    if kind == "index" and x.v[4].kind == 0 or starts(x.v[1].s, "sqlite_"): continue
+    p = SParse(_words(x.v[4].s), 0, x.v[4].s, "", 0, new str[0])
+    _create(b, p)
+    b.error = ""
+    if kind == "table"
+      t = _find_table(b, x.v[1].s)
+      if t == null: continue
+      _walk(d, int(x.v[3].n), t.rows, 0)
+      for r in t.rows
+        while len(r.v) < len(t.cols)             # columns that were added later
+          c = t.cols[len(r.v)]
+          push(r.v, c.first.known if c.first != null and c.first.known != null else sql_null())
+        end
+        if t.key >= 0: r.v[t.key] = sql_int(r.id)
+        for i, c in t.cols: if c.like_ == 2 and r.v[i].kind == 1: r.v[i] = sql_real(float(r.v[i].n))
+      end
+      if len(t.rows) > 0: t.most = t.rows[len(t.rows) - 1].id
+    end
+  end
+  for x in counts
+    t = _find_table(b, x.v[0].s)
+    if t != null: t.most = max(t.most, val_int(x.v[1]))
+  end
+  ret true
+end
+fn open_base(path str) SBase
+  b = SBase(path, new STable[0], new SIndex[0], 0, "", false, false, 0, 0, new str[0], true)
+  d = read_all(path) if path != "" else null
+  if not _read_base(b, d): b.error = "file is not a database (code 26 SQLITE_NOTADB)"
+  ret b
+end
+
+fn _put_varint(t Text, v i64)
+  if v < 0 or v >= 72057594037927936             # nine bytes
+    for i in 8: t.add_byte(int(v >> 8 + (7 - i) * 7 & 127) | 128)
+    t.add_byte(int(v & 255))
+    ret
+  end
+  n = 1
+  while v >> n * 7 != 0: n += 1
+  for i in n: t.add_byte(int(v >> (n - 1 - i) * 7 & 127) | (128 if i < n - 1 else 0))
+end
+fn _put_be(t Text, v i64, n): for i in n: t.add_byte(int(v >> (n - 1 - i) * 8 & 255))
+fn _written(v SVal[]) str                        # a record
+  head = new_text()
+  body = new_text()
+  for x in v
+    switch x.kind
+      case 0: head.add_byte(0)
+      case 1
+        n = x.n
+        if n == 0 or n == 1: head.add_byte(8 + int(n))
+        else
+          size = 1 if n >= -128 and n < 128 else 2 if n >= -32768 and n < 32768 else 4 if n >= -2147483648 and n < 2147483648 else 8
+          head.add_byte(6 if size == 8 else size)
+          _put_be(body, n, size)
+        end
+      case 2
+        head.add_byte(7)
+        _put_be(body, double_bits(x.r), 8)
+      else
+        _put_varint(head, i64(len(x.s)) * 2 + (13 if x.kind == 3 else 12))
+        body.add(x.s)
+    end
+  end
+  out = new_text()
+  n = head.size + 1
+  if n > 127: n += 1
+  _put_varint(out, n)
+  out.add(head.text_str())
+  out.add(body.text_str())
+  ret out.text_str()
+end
+struct SPages
+  list str[]                                     # page 1 is list[0]
+end
+fn _page_from(kind, cells str[], last, first bool) str       # one page of a tree
+  t = new_text()
+  head = (100 if first else 0) + (8 if kind != 5 else 12)
+  if first: for i in 100: t.add_byte(0)
+  total = 0
+  for c in cells: total += len(c)
+  t.add_byte(kind)
+  _put_be(t, 0, 2)
+  _put_be(t, len(cells), 2)
+  _put_be(t, 4096 - total, 2)
+  t.add_byte(0)
+  if kind == 5: _put_be(t, last, 4)
+  at = 4096
+  for c in cells
+    at -= len(c)
+    _put_be(t, at, 2)
+  end
+  while t.size < 4096 - total: t.add_byte(0)
+  for i in len(cells): t.add(cells[len(cells) - 1 - i])
+  ret t.text_str()
+end
+fn _tree(g SPages, rows SRow[], first bool) i32  # the page where it begins; first: it must be page 1
+  cells = new str[0]
+  size = 0
+  pages = new i32[0]
+  ids = new i64[0]
+  room = 4096 - 8
+  groups = new (str[])[0]
+  lasts = new i64[0]
+  for r in rows
+    d = _written(r.v)
+    t = new_text()
+    _put_varint(t, len(d))
+    _put_varint(t, r.id)
+    if len(d) <= 4061: t.add(d)
+    else
+      least = 4084 * 32 / 255 - 23
+      here = least + (len(d) - least) % 4092
+      if here > 4061: here = least
+      t.add(d[:here])
+      rest = d[here:]
+      _put_be(t, len(g.list) + 1, 4)
+      while rest != ""
+        q = new_text()
+        part = rest[:min(len(rest), 4092)]
+        rest = rest[len(part):]
+        _put_be(q, len(g.list) + 2 if rest != "" else 0, 4)
+        q.add(part)
+        while q.size < 4096: q.add_byte(0)
+        push(g.list, q.text_str())
+      end
+    end
+    c = t.text_str()
+    if size + len(c) + 2 > room - (100 if first else 0)
+      push(groups, cells)
+      push(lasts, ids[len(ids) - 1])
+      cells = new str[0]
+      size = 0
+    end
+    push(cells, c)
+    push(ids, r.id)
+    size += len(c) + 2
+  end
+  if len(groups) == 0                            # all on one page
+    page = _page_from(13, cells, 0, first)
+    if first
+      g.list[0] = page
+      ret 1
+    end
+    push(g.list, page)
+    ret len(g.list)
+  end
+  push(groups, cells)
+  push(lasts, ids[len(ids) - 1])
+  for c in groups
+    push(g.list, _page_from(13, c, 0, false))
+    push(pages, len(g.list))
+  end
+  while true                                     # the pages above, until one is enough
+    up = new i32[0]
+    up_last = new i64[0]
+    i = 0
+    n = len(pages)
+    most = 300
+    while i < n
+      k = min(most, n - i)
+      if n - i - k == 1: k -= 1
+      cells = new str[0]
+      for j in k - 1
+        t = new_text()
+        _put_be(t, pages[i + j], 4)
+        _put_varint(t, lasts[i + j])
+        push(cells, t.text_str())
+      end
+      top = first and n <= most
+      page = _page_from(5, cells, pages[i + k - 1], top)
+      if top
+        g.list[0] = page
+        ret 1
+      end
+      push(g.list, page)
+      push(up, len(g.list))
+      push(up_last, lasts[i + k - 1])
+      i += k
+    end
+    if len(up) == 1 and not first: ret up[0]
+    pages = up
+    lasts = up_last
+  end
+  ret 0
+end
+fn base_bytes(b SBase) str
+  g = SPages([""])
+  list = new SRow[0]
+  counts = new SRow[0]
+  for t in b.tables
+    root = 0
+    if t.from_ == null
+      rows = t.rows
+      if t.key >= 0                              # the id is not written twice
+        rows = new SRow[0]
+        for r in t.rows
+          v = r.v[:]
+          v[t.key] = sql_null()
+          push(rows, SRow(r.id, v))
+        end
+      end
+      root = _tree(g, rows, false)
+      if t.counts: push(counts, SRow(len(counts) + 1, [sql_text(t.name), sql_int(t.most)]))
+    end
+    push(list, SRow(len(list) + 1, [sql_text("view" if t.from_ != null else "table"), sql_text(t.name), sql_text(t.name), sql_int(root), sql_text(t.sql)]))
+  end
+  if len(counts) > 0: push(list, SRow(len(list) + 1, [sql_text("table"), sql_text("sqlite_sequence"), sql_text("sqlite_sequence"), sql_int(_tree(g, counts, false)), sql_text("CREATE TABLE sqlite_sequence(name,seq)")]))
+  for x in b.indexes
+    push(g.list, _page_from(10, new str[0], 0, false))
+    push(list, SRow(len(list) + 1, [sql_text("index"), sql_text(x.name), sql_text(x.table), sql_int(len(g.list)), sql_text(x.sql)]))
+  end
+  _tree(g, list, true)
+  t = new_text()
+  t.add("SQLite format 3")
+  t.add_byte(0)
+  _put_be(t, 4096, 2)
+  for c in [1, 1, 0, 64, 32, 32]: t.add_byte(c)
+  _put_be(t, 1, 4)
+  _put_be(t, len(g.list), 4)
+  _put_be(t, 0, 8)
+  _put_be(t, 1, 4)                               # the schema
+  _put_be(t, 4, 4)
+  _put_be(t, 0, 8)
+  _put_be(t, 1, 4)                               # UTF-8
+  _put_be(t, b.version, 4)
+  _put_be(t, 0, 24)
+  while t.size < 92: t.add_byte(0)
+  _put_be(t, 1, 4)
+  _put_be(t, 3028000, 4)
+  out = new_text()
+  out.add(t.text_str())
+  out.add(g.list[0][100:])
+  for i in 1..len(g.list): out.add(g.list[i])
+  ret out.text_str()
+end
+fn save_base(b SBase)
+  if not b.changed or b.path == "": ret
+  b.changed = false
+  write_all(b.path, base_bytes(b))
+end

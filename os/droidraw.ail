@@ -1,0 +1,1864 @@
+# android.graphics: Canvas, Paint, Path, Bitmap, Matrix, rectangles and the drawables. The drawing itself is done by vec.ail.
+use "std/text" "std/map" "std/math" "std/png" "cpu" "gfx" "vec" "image" "disk" "desk" "dex" "java" "apk"
+
+struct DTouch
+  action i32                                     # 0 down, 1 up, 2 move, 3 stopped, 8 wheel
+  x f64
+  y f64
+  raw_x f64
+  raw_y f64
+  time i64
+  down i64
+  o JObj                                         # the MotionEvent
+end
+
+struct DApp                                      # a running Android program
+  vm Machine
+  apk Apk
+  path str
+  window Window
+  board Board
+  main JThread
+  loop DLooper
+  context JObj
+  screens DScreen[]
+  layers DLayer[]                                # dialogs, menus, messages over the screen
+  focus JObj
+  drawn bool                                     # nothing has to be drawn
+  laid bool
+  moving DAnim[]
+  places str                                     # C:\Android\data\...
+  services Map<str, JObj>
+  bases JObj[]                                   # SQLiteDatabase that are open
+  bases_wait bool                                # they will be written soon
+  marks_ i32[]                                   # of transactions: 1 all went well
+  receivers JObj[]
+  prefs Map<str, JObj>
+  target JObj                                    # what the finger touches
+  over bool
+  dark bool
+  theme Theme
+  resources JObj
+  caret bool
+  held i64                                       # when the finger will have stayed long enough
+  hold JObj                                      # and on what
+  skip bool                                      # what the finger does from here on is no click
+  touch DTouch                                   # it is down
+  notes i32
+  icon Picture
+  loopers DLooper[]
+  looper DLooper                                 # of the main thread
+  filters JObj[]                                 # beside receivers
+  words_ str[]                                   # short messages, one after another
+  words_until i64
+  answered Map<str, i32>
+  caret_at i64
+  board_ JObj
+  low i32                                        # how high the program's part of the window is
+end
+struct DLooper
+  list DMsg[]
+  thread JThread
+  over bool
+  me JObj
+  count i64
+end
+struct DMsg
+  at i64
+  number i64
+  handler JObj
+  message JObj
+  run JObj
+  act fn(DApp, JObj)                             # of the system itself
+  who JObj
+end
+struct DScreen                                   # an Activity
+  o JObj
+  root JObj                                      # what it shows
+  title str
+  sub str
+  intent JObj
+  theme Theme
+  menu JObj
+  bar bool
+  up bool
+  over bool
+  code i32                                       # asked for with this number by the one below
+  result i32
+  answer JObj
+  state i32                                      # 1 made, 2 seen
+  bar_color i32
+  bar_text i32
+end
+struct DLayer
+  o JObj                                         # the Dialog or PopupWindow; null: a message
+  root JObj
+  x i32
+  y i32
+  w i32
+  h i32
+  dim bool
+  outside bool                                   # a touch beside it closes it
+  until i64
+  on_close fn(DApp, DLayer)
+  gravity i32
+end
+struct DAnim
+  o JObj                                         # ValueAnimator, Animation, ...
+  who JObj
+  start i64
+  time i64
+  turns i32
+  back bool
+  round i32
+  how JObj
+  tick fn(DApp, DAnim, f64)                      # 0..1
+  done fn(DApp, DAnim)
+  over bool
+  from f64[]
+  to f64[]
+  began bool
+end
+
+fn droid(t JThread) DApp
+  let a DApp = view(t.vm.data)
+  ret a
+end
+fn give_real(x f64) i64 = float_bits(x)
+
+fn field_place(c_ JClass, name str) i32
+  let c JClass = c_
+  while c != null
+    s = c.fields.get(name, -1)
+    if s >= 0: ret s
+    c = c.parent
+  end
+  ret -1
+end
+fn field(o JObj, name str) i64
+  i = field_place(o.cls, name)
+  ret slot(o.f, i) if i >= 0 else 0
+end
+fn put_field(o JObj, name str, v i64)
+  i = field_place(o.cls, name)
+  if i >= 0: put_slot(o.f, i, v)
+end
+fn field_real(o JObj, name str) f64 = bits_float(field(o, name))
+fn constant(t JThread, name str, which str) JObj # the one object that is Paint.Style.FILL
+  c = native_class(t, name)
+  q = c.places.get(which, null)
+  if q == null
+    o = new_object(c)
+    o.s = which
+    q = alloc(8)
+    put64(q, address(o))
+    c.places.set(which, q)
+  end
+  ret obj_of(get64(q))
+end
+
+# --- rectangles and places ---
+fn new_rect(t JThread, x1, y1, x2, y2) JObj
+  o = new_native(t, "android/graphics/Rect")
+  put_slot(o.f, 0, x1)
+  put_slot(o.f, 1, y1)
+  put_slot(o.f, 2, x2)
+  put_slot(o.f, 3, y2)
+  ret o
+end
+fn rect_of(o JObj) f64[]                         # left, top, right, bottom of a Rect or RectF
+  if o == null: ret [0.0, 0.0, 0.0, 0.0]
+  if is_named(o, "android/graphics/RectF"): ret [float_at(o.f, 0), float_at(o.f, 1), float_at(o.f, 2), float_at(o.f, 3)]
+  ret [float(int_at(o.f, 0)), float(int_at(o.f, 1)), float(int_at(o.f, 2)), float(int_at(o.f, 3))]
+end
+
+fn _rect(t JThread, a ptr) i64                   # Rect and RectF
+  o = obj_at(a, 0)
+  soft = t.m.owner.name == "Landroid/graphics/RectF;" or o != null and o.cls.name == "Landroid/graphics/RectF;"
+  r = rect_of(o) if t.m.flags & 8 == 0 else null
+  short = t.m.short
+  n = len(short)
+  p = new f64[n + 1]
+  for i in n: p[i] = float_at(a, i + 1) if short[i] == 'F' else float(int_at(a, i + 1)) if short[i] == 'I' else 0.0
+  other = rect_of(obj_at(a, 1)) if n == 1 and short[0] == 'L' and slot(a, 1) != 0 and t.name != "equals" else null
+  let out f64[] = null
+  switch t.name
+    case "<init>", "set"
+      if n == 4: out = p
+      elif other != null: out = other
+      else: out = [0.0, 0.0, 0.0, 0.0]
+    case "setEmpty": out = [0.0, 0.0, 0.0, 0.0]
+    case "width": ret give_real(r[2] - r[0]) if soft else int(r[2] - r[0])
+    case "height": ret give_real(r[3] - r[1]) if soft else int(r[3] - r[1])
+    case "centerX": ret give_real((r[0] + r[2]) / 2.0) if soft else int(r[0] + r[2]) >> 1
+    case "centerY": ret give_real((r[1] + r[3]) / 2.0) if soft else int(r[1] + r[3]) >> 1
+    case "exactCenterX": ret give_real((r[0] + r[2]) / 2.0)
+    case "exactCenterY": ret give_real((r[1] + r[3]) / 2.0)
+    case "isEmpty": ret yes(r[0] >= r[2] or r[1] >= r[3])
+    case "contains"
+      if n == 2: ret yes(r[0] < r[2] and r[1] < r[3] and p[0] >= r[0] and p[0] < r[2] and p[1] >= r[1] and p[1] < r[3])
+      q = other if other != null else p
+      ret yes(r[0] < r[2] and r[1] < r[3] and q[0] >= r[0] and q[1] >= r[1] and q[2] <= r[2] and q[3] <= r[3])
+    case "intersects", "intersect"
+      q = p
+      z = r
+      if t.m.flags & 8 != 0
+        z = rect_of(o)
+        q = rect_of(obj_at(a, 1))
+      elif other != null: q = other
+      if not (z[0] < q[2] and q[0] < z[2] and z[1] < q[3] and q[1] < z[3]): ret 0
+      if t.name == "intersects": ret 1
+      _put_rect(o, [max(z[0], q[0]), max(z[1], q[1]), min(z[2], q[2]), min(z[3], q[3])], soft)
+      ret 1
+    case "union"
+      q = other if other != null else p if n == 4 else [p[0], p[1], p[0], p[1]]
+      if q[0] < q[2] or n == 2
+        out = q if r[0] >= r[2] or r[1] >= r[3] else [min(r[0], q[0]), min(r[1], q[1]), max(r[2], q[2]), max(r[3], q[3])]
+      else: ret 0
+    case "offset": out = [r[0] + p[0], r[1] + p[1], r[2] + p[0], r[3] + p[1]]
+    case "offsetTo": out = [p[0], p[1], p[0] + r[2] - r[0], p[1] + r[3] - r[1]]
+    case "inset": out = [r[0] + p[0], r[1] + p[1], r[2] - p[0], r[3] - p[1]]
+    case "round", "roundOut"
+      q = obj_at(a, 1)
+      _put_rect(q, [floor(r[0] + 0.5), floor(r[1] + 0.5), floor(r[2] + 0.5), floor(r[3] + 0.5)] if t.name == "round" else [floor(r[0]), floor(r[1]), ceil(r[2]), ceil(r[3])], false)
+      ret 0
+    case "sort": out = [min(r[0], r[2]), min(r[1], r[3]), max(r[0], r[2]), max(r[1], r[3])]
+    case "equals"
+      b = obj_at(a, 1)
+      if b == null: ret 0
+      if b.cls != o.cls: ret 0
+      q = rect_of(b)
+      ret yes(q[0] == r[0] and q[1] == r[1] and q[2] == r[2] and q[3] == r[3])
+    case "hashCode": ret int(((r[0] * 31.0 + r[1]) * 31.0 + r[2]) * 31.0 + r[3])
+    case "toString": ret give(t, f"Rect({int(r[0])}, {int(r[1])} - {int(r[2])}, {int(r[3])})" if not soft else "RectF(" + double_text(r[0], true) + ", " + double_text(r[1], true) + ", " + double_text(r[2], true) + ", " + double_text(r[3], true) + ")")
+    else: ret miss(t)
+  end
+  _put_rect(o, out, soft)
+  ret 0
+end
+fn _put_rect(o JObj, v f64[], soft bool)
+  for i in 4: put_slot(o.f, i, float_bits(v[i]) if soft else i64(int(v[i])))
+end
+
+fn _point(t JThread, a ptr) i64                  # Point, PointF
+  o = obj_at(a, 0)
+  soft = o != null and is_named(o, "android/graphics/PointF")
+  switch t.name
+    case "<init>", "set"
+      if len(t.m.short) == 1 and slot(a, 1) != 0
+        put_slot(o.f, 0, slot(obj_at(a, 1).f, 0))
+        put_slot(o.f, 1, slot(obj_at(a, 1).f, 1))
+      elif len(t.m.short) == 2
+        put_slot(o.f, 0, slot(a, 1))
+        put_slot(o.f, 1, slot(a, 2))
+      end
+      ret 0
+    case "offset"
+      for i in 2: put_slot(o.f, i, float_bits(float_at(o.f, i) + float_at(a, i + 1)) if soft else i64(int_at(o.f, i) + int_at(a, i + 1)))
+      ret 0
+    case "length": ret give_real(sqrt(float_at(o.f, 0) * float_at(o.f, 0) + float_at(o.f, 1) * float_at(o.f, 1)))
+    case "equals"
+      b = obj_at(a, 1)
+      if b == null: ret 0
+      ret yes(b.cls == o.cls and slot(b.f, 0) == slot(o.f, 0) and slot(b.f, 1) == slot(o.f, 1))
+    case "hashCode": ret int(slot(o.f, 0) * 31 + slot(o.f, 1))
+    case "toString": ret give(t, f"Point({int_at(o.f, 0)}, {int_at(o.f, 1)})")
+  end
+  ret miss(t)
+end
+
+# --- colors ---
+fn hsv_color(h_ f64, s f64, v f64) i32
+  h = h_ - floor(h_ / 360.0) * 360.0
+  c = v * s
+  k = h / 60.0
+  x = c * (1.0 - abs(k - floor(k / 2.0) * 2.0 - 1.0))
+  m = v - c
+  p = [c, x, 0.0] if k < 1.0 else [x, c, 0.0] if k < 2.0 else [0.0, c, x] if k < 3.0 else [0.0, x, c] if k < 4.0 else [x, 0.0, c] if k < 5.0 else [c, 0.0, x]
+  ret int((p[0] + m) * 255.0 + 0.5) << 16 | int((p[1] + m) * 255.0 + 0.5) << 8 | int((p[2] + m) * 255.0 + 0.5)
+end
+fn _color(t JThread, a ptr) i64
+  switch t.name
+    case "parseColor"
+      c = color_text(text_at_(a, 0))
+      if c == 0 and text_at_(a, 0) != "#00000000" and text_at_(a, 0) != "#0000": throw_new(t, "java/lang/IllegalArgumentException", "Unknown color")
+      ret c
+    case "rgb"
+      if t.m.short[0] == 'F': ret int(0xFF000000) | int(float_at(a, 0) * 255.0) << 16 | int(float_at(a, 1) * 255.0) << 8 | int(float_at(a, 2) * 255.0)
+      ret int(0xFF000000) | int_at(a, 0) << 16 | int_at(a, 1) << 8 | int_at(a, 2)
+    case "argb": ret int_at(a, 0) << 24 | int_at(a, 1) << 16 | int_at(a, 2) << 8 | int_at(a, 3)
+    case "alpha": ret int_at(a, 0) >> 24 & 255
+    case "red": ret int_at(a, 0) >> 16 & 255
+    case "green": ret int_at(a, 0) >> 8 & 255
+    case "blue": ret int_at(a, 0) & 255
+    case "HSVToColor"
+      k = 1 if t.m.short[0] == 'I' else 0
+      p = obj_at(a, k).f
+      let q SlotOfNumber = view(p)
+      let r SlotOfNumber = view(p + 4)
+      let s SlotOfNumber = view(p + 8)
+      ret (int_at(a, 0) if k == 1 else 255) << 24 | hsv_color(q.v, r.v, s.v)
+    case "colorToHSV", "RGBToHSV"
+      k = 0 if t.name == "colorToHSV" else 2
+      r = float(int_at(a, 0) >> 16 & 255 if k == 0 else int_at(a, 0)) / 255.0
+      g = float(int_at(a, 0) >> 8 & 255 if k == 0 else int_at(a, 1)) / 255.0
+      b = float(int_at(a, 0) & 255 if k == 0 else int_at(a, 2)) / 255.0
+      p = obj_at(a, k + 1).f
+      top_ = max(max(r, g), b)
+      d = top_ - min(min(r, g), b)
+      h = 0.0 if d == 0.0 else (g - b) / d * 60.0 if top_ == r else (b - r) / d * 60.0 + 120.0 if top_ == g else (r - g) / d * 60.0 + 240.0
+      store(p, int(float_bits(h + 360.0 if h < 0.0 else h)))
+      store(p + 4, int(float_bits(0.0 if top_ == 0.0 else d / top_)))
+      store(p + 8, int(float_bits(top_)))
+      ret 0
+    case "luminance": ret give_real((0.2126 * float(int_at(a, 0) >> 16 & 255) + 0.7152 * float(int_at(a, 0) >> 8 & 255) + 0.0722 * float(int_at(a, 0) & 255)) / 255.0)
+  end
+  ret miss(t)
+end
+
+# --- the matrix: all 9 numbers are reduced to the 6 that matter ---
+fn matrix_of(o JObj) f64[]
+  if o == null: ret [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+  if o.x == null: set_matrix(o, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+  let h DMatrix = view(o.x)
+  ret h.m
+end
+struct DMatrix
+  m f64[]
+end
+fn set_matrix(o JObj, m f64[])
+  h = DMatrix(m)
+  let p ptr = h
+  o.x = p
+end
+fn _matrix(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  m = matrix_of(o)
+  n = len(t.m.short)
+  what = t.name
+  pre = starts(what, "pre")
+  post = starts(what, "post")
+  if pre: what = what[3:]
+  elif post: what = what[4:]
+  elif starts(what, "set"): what = what[3:]
+  let k f64[] = null
+  x = float_at(a, 1)
+  y = float_at(a, 2)
+  switch what
+    case "<init>", ""
+      set_matrix(o, matrix_of(obj_at(a, 1))[:] if n > 0 else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+      ret 0
+    case "Translate": k = [1.0, 0.0, 0.0, 1.0, x, y]
+    case "Scale": k = [x, 0.0, 0.0, y, 0.0, 0.0] if n == 2 else [x, 0.0, 0.0, y, float_at(a, 3) * (1.0 - x), float_at(a, 4) * (1.0 - y)]
+    case "Rotate"
+      k = turned(x)
+      if n == 3: k = both(both([1.0, 0.0, 0.0, 1.0, -y, -float_at(a, 3)], k), [1.0, 0.0, 0.0, 1.0, y, float_at(a, 3)])
+    case "Skew": k = [1.0, y, x, 1.0, 0.0, 0.0]
+    case "Concat"
+      k = matrix_of(obj_at(a, 1))
+      if n == 2: k = both(matrix_of(obj_at(a, 2)), k)
+    case "reset"
+      set_matrix(o, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+      ret 0
+    case "invert"
+      if abs(m[0] * m[3] - m[1] * m[2]) < 0.0000001: ret 0
+      set_matrix(obj_at(a, 1), back_from(m))
+      ret 1
+    case "isIdentity": ret yes(straight(m) and m[0] == 1.0 and m[3] == 1.0 and m[4] == 0.0 and m[5] == 0.0)
+    case "mapPoints"
+      q = obj_at(a, 1)
+      e = obj_at(a, 2) if n == 2 else q
+      at = placed(m, [bits_float(load(e.f + i * 4)) for i in 0..e.n / 2 * 2])
+      for i, v in at: store(q.f + i * 4, int(float_bits(v)))
+      ret 0
+    case "mapRect"
+      q = obj_at(a, 1)
+      r = rect_of(obj_at(a, n))
+      _put_rect(q, bounds_of(placed(m, box_path(r[0], r[1], r[2] - r[0], r[3] - r[1]))), true)
+      ret 1
+    case "getValues", "Values"
+      q = obj_at(a, 1)
+      if what == "Values"
+        v = [bits_float(load(q.f + i * 4)) for i in 0..9]
+        set_matrix(o, [v[0], v[3], v[1], v[4], v[2], v[5]])
+        ret 0
+      end
+      for i, v in [m[0], m[2], m[4], m[1], m[3], m[5], 0.0, 0.0, 1.0]: store(q.f + i * 4, int(float_bits(v)))
+      ret 0
+    case "RectToRect"
+      p = rect_of(obj_at(a, 1))
+      q = rect_of(obj_at(a, 2))
+      sx = (q[2] - q[0]) / max(p[2] - p[0], 0.001)
+      sy = (q[3] - q[1]) / max(p[3] - p[1], 0.001)
+      how = obj_at(a, 3)
+      if how.s != "FILL"
+        sx = min(sx, sy)
+        sy = sx
+      end
+      dx = (q[2] - q[0] - (p[2] - p[0]) * sx) * (0.5 if how.s == "CENTER" else 1.0 if how.s == "END" else 0.0)
+      dy = (q[3] - q[1] - (p[3] - p[1]) * sy) * (0.5 if how.s == "CENTER" else 1.0 if how.s == "END" else 0.0)
+      set_matrix(o, [sx, 0.0, 0.0, sy, q[0] - p[0] * sx + dx, q[1] - p[1] * sy + dy])
+      ret 1
+    else: ret miss(t)
+  end
+  set_matrix(o, both(k, m) if pre else both(m, k) if post else k)
+  ret 1
+end
+
+# --- paint ---
+struct DPaint
+  color i32
+  size f64
+  wide f64
+  style i32                                      # 0 inside, 1 the line, 2 both
+  cap i32
+  align i32
+  bold bool
+  mono bool
+  brush Brush
+  tint i32
+  tinted bool
+  mode str
+  dash f64[]
+  under bool
+  through bool
+  shader JObj
+  face JObj
+  glow f64
+  glow_x f64
+  glow_y f64
+  glow_color i32
+end
+fn paint_of(o JObj) DPaint
+  if o == null: ret DPaint(0xFF000000, 12.0, 0.0, 0, 0, 0, false, false, null, 0, false, "", null, false, false, null, null, 0.0, 0.0, 0.0, 0)
+  if o.x == null
+    n = DPaint(0xFF000000, 12.0, 0.0, 0, 0, 0, false, false, null, 0, false, "", null, false, false, null, null, 0.0, 0.0, 0.0, 0)
+    let p ptr = n
+    o.x = p
+  end
+  let q DPaint = view(o.x)
+  ret q
+end
+fn brush_of(p DPaint) Brush
+  if p.brush != null
+    a = p.color >> 24 & 255
+    if a == 255: ret p.brush
+    b = p.brush
+    ret Brush(b.kind, b.color, [faded(c, a) for c in b.colors] if b.colors != null else null, b.steps, b.x1, b.y1, b.x2, b.y2, b.tile, b.image, b.m)
+  end
+  if p.tinted: ret solid_brush(faded(p.tint, p.color >> 24 & 255))
+  ret solid_brush(p.color)
+end
+fn bold_face(o JObj) bool = o != null and (find(o.s, "BOLD") >= 0)
+fn mono_face(o JObj) bool = o != null and find(o.s, "MONO") >= 0
+
+fn _paint(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  p = paint_of(o)
+  x = obj_at(a, 1) if len(t.m.short) > 0 and t.m.short[0] == 'L' else null
+  switch t.name
+    case "<init>", "set"
+      if x != null
+        q = paint_of(x)
+        n = DPaint(q.color, q.size, q.wide, q.style, q.cap, q.align, q.bold, q.mono, q.brush, q.tint, q.tinted, q.mode, q.dash, q.under, q.through, q.shader, q.face, q.glow, q.glow_x, q.glow_y, q.glow_color)
+        let e ptr = n
+        o.x = e
+      end
+      ret 0
+    case "setColor": p.color = int_at(a, 1)
+    case "getColor": ret p.color
+    case "setARGB": p.color = int_at(a, 1) << 24 | int_at(a, 2) << 16 | int_at(a, 3) << 8 | int_at(a, 4)
+    case "setAlpha": p.color = int_at(a, 1) << 24 | p.color & 0xFFFFFF
+    case "getAlpha": ret p.color >> 24 & 255
+    case "setStyle": p.style = 1 if x.s == "STROKE" else 2 if x.s == "FILL_AND_STROKE" else 0
+    case "getStyle": ret ref(constant(t, "android/graphics/Paint$Style", ["FILL", "STROKE", "FILL_AND_STROKE"][p.style]))
+    case "setStrokeWidth": p.wide = float_at(a, 1)
+    case "getStrokeWidth": ret give_real(p.wide)
+    case "setStrokeCap": p.cap = 1 if x.s == "ROUND" else 2 if x.s == "SQUARE" else 0
+    case "setTextSize": p.size = float_at(a, 1)
+    case "getTextSize": ret give_real(p.size)
+    case "setTextAlign": p.align = 1 if x.s == "CENTER" else 2 if x.s == "RIGHT" else 0
+    case "setFakeBoldText": p.bold = int_at(a, 1) != 0
+    case "setUnderlineText": p.under = int_at(a, 1) != 0
+    case "setStrikeThruText": p.through = int_at(a, 1) != 0
+    case "setTypeface"
+      p.face = x
+      p.bold = bold_face(x)
+      p.mono = mono_face(x)
+      ret ref(x)
+    case "getTypeface": ret ref(p.face)
+    case "setShader"
+      p.shader = x
+      p.brush = null
+      if x != null: p.brush = view(x.x)
+      ret ref(x)
+    case "getShader": ret ref(p.shader)
+    case "setColorFilter"
+      p.tinted = x != null
+      if x != null: p.tint = int_at(x.f, 0)
+      ret ref(x)
+    case "setXfermode"
+      p.mode = x.s if x != null else ""
+      ret ref(x)
+    case "setPathEffect"
+      p.dash = null
+      if x != null and x.x != null
+        let h DMatrix = view(x.x)
+        p.dash = h.m
+      end
+      ret ref(x)
+    case "setShadowLayer"
+      p.glow = float_at(a, 1)
+      p.glow_x = float_at(a, 2)
+      p.glow_y = float_at(a, 3)
+      p.glow_color = int_at(a, 4) if t.m.short[3] == 'I' else int(slot(a, 4))
+    case "clearShadowLayer": p.glow = 0.0
+    case "reset"
+      o.x = null
+      paint_of(o)
+    case "setAntiAlias", "setDither", "setFilterBitmap", "setStrokeJoin", "setFlags", "setSubpixelText", "setLinearText", "setLetterSpacing", "setTextScaleX", "setStrokeMiter", "setHinting", "setTextLocale", "setMaskFilter", "setElegantTextHeight", "setBlendMode": ret 0
+    case "getFlags": ret 1
+    case "isAntiAlias": ret 1
+    case "measureText"
+      s = x.s
+      if len(t.m.short) == 3
+        s = any_text(t, x) if x.cls.name != "[C" else units_text(x.f + int_at(a, 2) * 2, int_at(a, 3))
+        if x.cls.name != "[C": s = part_of(new_string(t.vm, s), int_at(a, 2), int_at(a, 3))
+      end
+      ret give_real(wide_of_text(s, p.size, p.bold, p.mono))
+    case "getTextBounds"
+      s = part_of(new_string(t.vm, any_text(t, x)), int_at(a, 2), int_at(a, 3)) if x.cls.name != "[C" else units_text(x.f + int_at(a, 2) * 2, int_at(a, 3))
+      f = font_for(p.size, p.bold, p.mono)
+      high = int(p.size * 0.73)
+      low = 0
+      for c in ["g", "j", "p", "q", "y", ",", "р", "у", "ц", "щ", "ү", "ұ", "қ"]: if find(s, c) >= 0: low = int(p.size * 0.21)
+      _put_rect(obj_at(a, 4), [0.0, float(-high), float(text_wide(f, s)), float(low)], false)
+      ret 0
+    case "ascent": ret give_real(p.size * -0.93)
+    case "descent": ret give_real(p.size * 0.24)
+    case "getFontSpacing": ret give_real(p.size * 1.17)
+    case "getFontMetrics", "getFontMetricsInt"
+      q = x if x != null else new_native(t, "android/graphics/Paint$FontMetrics" if t.name == "getFontMetrics" else "android/graphics/Paint$FontMetricsInt")
+      for i, v in [-1.06, -0.93, 0.24, 0.27, 0.0]: put_slot(q.f, i, float_bits(v * p.size) if t.name == "getFontMetrics" else i64(int(floor(v * p.size + 0.5))))
+      ret ref(q) if x == null else give_real(p.size * 1.17)
+    case "breakText": ret long_of(new_string(t.vm, x.s[:text_fits(font_for(p.size, p.bold, p.mono), x.s, int(float_at(a, 3)))]))
+    case "getTextAlign": ret ref(constant(t, "android/graphics/Paint$Align", ["LEFT", "CENTER", "RIGHT"][p.align]))
+    else: ret miss(t)
+  end
+  ret 0
+end
+
+fn _typeface(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "create"
+      n = new_native(t, "android/graphics/Typeface")
+      base = o.s if o != null else ""
+      n.s = ("MONO" if find(lower(base), "mono") >= 0 else "") + ("BOLD" if int_at(a, 1) & 1 != 0 or int_at(a, 1) >= 600 or find(base, "BOLD") >= 0 and int_at(a, 1) != 0 or find(base, "medium") >= 0 else "")
+      ret ref(n)
+    case "defaultFromStyle": ret ref(constant(t, "android/graphics/Typeface", "DEFAULT_BOLD" if int_at(a, 0) & 1 != 0 else "DEFAULT"))
+    case "createFromAsset", "createFromFile": ret ref(constant(t, "android/graphics/Typeface", "DEFAULT"))
+    case "isBold": ret yes(bold_face(o))
+    case "getStyle": ret yes(bold_face(o))
+  end
+  ret miss(t)
+end
+
+fn _shader(t JThread, a ptr) i64                 # LinearGradient, RadialGradient, SweepGradient, BitmapShader; DashPathEffect; ColorFilters
+  o = obj_at(a, 0)
+  short = t.m.short
+  if t.name == "setLocalMatrix"
+    let b Brush = view(o.x)
+    b.m = matrix_of(obj_at(a, 1))[:]
+    ret 0
+  end
+  if t.name != "<init>": ret miss(t)
+  switch o.cls.name
+    case "Landroid/graphics/DashPathEffect;"
+      q = obj_at(a, 1)
+      set_matrix(o, [bits_float(load(q.f + i * 4)) for i in 0..q.n])
+      ret 0
+    case "Landroid/graphics/PorterDuffColorFilter;"
+      put_slot(o.f, 0, slot(a, 1))
+      ret 0
+    case "Landroid/graphics/LightingColorFilter;", "Landroid/graphics/ColorMatrixColorFilter;": ret 0
+    case "Landroid/graphics/PorterDuffXfermode;"
+      o.s = obj_at(a, 1).s
+      ret 0
+  end
+  b = solid_brush(0)
+  n = 4 if o.cls.name == "Landroid/graphics/LinearGradient;" else 3 if o.cls.name == "Landroid/graphics/RadialGradient;" else 2 if o.cls.name == "Landroid/graphics/SweepGradient;" else 0
+  if n == 0
+    b.kind = 4
+    b.image = picture_of(obj_at(a, 1))
+    b.tile = 1 if obj_at(a, 2).s == "REPEAT" else 2 if obj_at(a, 2).s == "MIRROR" else 0
+  else
+    b.kind = 5 - n
+    b.x1 = float_at(a, 1)
+    b.y1 = float_at(a, 2)
+    if n > 2: b.x2 = float_at(a, 3)
+    if n > 3: b.y2 = float_at(a, 4)
+    if short[n] == 'I': b.colors = [int_at(a, n + 1), int_at(a, n + 2)]
+    else: b.colors = [load(obj_at(a, n + 1).f + i * 4) for i in 0..obj_at(a, n + 1).n]
+    b.steps = even_steps(len(b.colors))
+    if short[n] == 'L' and slot(a, n + 2) != 0: b.steps = [bits_float(load(obj_at(a, n + 2).f + i * 4)) for i in 0..obj_at(a, n + 2).n]
+    if n > 2: b.tile = 1 if obj_at(a, n + 3).s == "REPEAT" else 2 if obj_at(a, n + 3).s == "MIRROR" else 0
+  end
+  let p ptr = b
+  o.x = p
+  ret 0
+end
+
+# --- paths ---
+fn way_of(o JObj) DMatrix
+  if o.x == null: set_matrix(o, new f64[0])
+  let h DMatrix = view(o.x)
+  ret h
+end
+fn _more(h DMatrix, at f64[], joined bool)
+  if len(h.m) > 0 and not joined
+    push(h.m, GAP)
+    push(h.m, GAP)
+  end
+  for v in at: push(h.m, v)
+end
+fn _path(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  h = way_of(o)
+  at = h.m
+  n = len(at)
+  x = float_at(a, 1)
+  y = float_at(a, 2)
+  short = t.m.short
+  px = at[n - 2] if n >= 2 else 0.0
+  py = at[n - 1] if n >= 2 else 0.0
+  if n == 0 and (t.name == "lineTo" or t.name == "quadTo" or t.name == "cubicTo" or t.name == "rLineTo" or t.name == "rQuadTo" or t.name == "rCubicTo")
+    push(at, 0.0)
+    push(at, 0.0)
+  end
+  switch t.name
+    case "<init>", "set": h.m = way_of(obj_at(a, 1)).m[:] if len(short) > 0 and slot(a, 1) != 0 else new f64[0]
+    case "reset", "rewind": h.m = new f64[0]
+    case "moveTo", "rMoveTo": _more(h, [x, y] if t.name == "moveTo" else [px + x, py + y], false)
+    case "lineTo", "rLineTo": _more(h, [x, y] if t.name == "lineTo" else [px + x, py + y], true)
+    case "quadTo": bow_to(at, x, y, float_at(a, 3), float_at(a, 4))
+    case "rQuadTo": bow_to(at, px + x, py + y, px + float_at(a, 3), py + float_at(a, 4))
+    case "cubicTo": curve_to(at, x, y, float_at(a, 3), float_at(a, 4), float_at(a, 5), float_at(a, 6))
+    case "rCubicTo": curve_to(at, px + x, py + y, px + float_at(a, 3), py + float_at(a, 4), px + float_at(a, 5), py + float_at(a, 6))
+    case "close"
+      k = n - 2
+      while k > 0 and at[max(k - 2, 0)] != GAP: k -= 2
+      if n >= 2: _more(h, [at[k], at[k + 1]], true)
+    case "arcTo", "addArc"
+      k = 1 if short[0] == 'L' else 4
+      r = rect_of(obj_at(a, 1)) if k == 1 else [x, y, float_at(a, 3), float_at(a, 4)]
+      new_ = t.name == "addArc" or len(short) == k + 3 and int_at(a, k + 3) != 0
+      _more(h, arc_path(r[0], r[1], r[2] - r[0], r[3] - r[1], float_at(a, k + 1), float_at(a, k + 2)), not new_)
+    case "addRect", "addOval", "addRoundRect"
+      k = 1 if short[0] == 'L' else 4
+      r = rect_of(obj_at(a, 1)) if k == 1 else [x, y, float_at(a, 3), float_at(a, 4)]
+      w = r[2] - r[0]
+      high = r[3] - r[1]
+      p = box_path(r[0], r[1], w, high) if t.name == "addRect" else oval_path(r[0], r[1], w, high)
+      if t.name == "addRoundRect" and short[k] == 'F': p = round_path(r[0], r[1], w, high, float_at(a, k + 1), float_at(a, k + 2))
+      elif t.name == "addRoundRect": p = corners_path(r[0], r[1], w, high, [bits_float(load(obj_at(a, k + 1).f + i * 4)) for i in 0..8])
+      _more(h, p + [p[0], p[1]], false)
+    case "addCircle"
+      r = float_at(a, 3)
+      p = oval_path(x - r, y - r, r * 2.0, r * 2.0)
+      _more(h, p + [p[0], p[1]], false)
+    case "addPath"
+      p = way_of(obj_at(a, 1)).m
+      if len(short) == 3: p = placed([1.0, 0.0, 0.0, 1.0, float_at(a, 2), float_at(a, 3)], p)
+      elif len(short) == 2: p = placed(matrix_of(obj_at(a, 2)), p)
+      if len(p) > 0: _more(h, p, false)
+    case "offset", "transform"
+      q = way_of(obj_at(a, len(short))) if len(short) > (2 if t.name == "offset" else 1) and slot(a, len(short)) != 0 else h
+      q.m = placed([1.0, 0.0, 0.0, 1.0, x, y] if t.name == "offset" else matrix_of(obj_at(a, 1)), at)
+    case "computeBounds": _put_rect(obj_at(a, 1), bounds_of(at), true)
+    case "isEmpty": ret yes(n == 0)
+    case "setFillType", "getFillType", "incReserve", "toggleInverseFillType": ret 0
+    case "setLastPoint"
+      if n >= 2
+        at[n - 2] = x
+        at[n - 1] = y
+      end
+    case "op": _more(h, way_of(obj_at(a, 1)).m, false)
+    else: ret miss(t)
+  end
+  ret 0
+end
+struct DMeasure
+  at f64[]
+  long_ f64
+end
+fn _path_measure(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  if t.name == "<init>" or t.name == "setPath"
+    at = way_of(obj_at(a, 1)).m if len(t.m.short) > 0 and slot(a, 1) != 0 else new f64[0]
+    k = 0
+    while k < len(at) and at[min(k, len(at) - 1)] != GAP: k += 2
+    m = DMeasure(at[:k], 0.0)
+    for i in range(2, k, 2): m.long_ += sqrt((at[i] - at[i - 2]) * (at[i] - at[i - 2]) + (at[i + 1] - at[i - 1]) * (at[i + 1] - at[i - 1]))
+    let p ptr = m
+    o.x = p
+    ret 0
+  end
+  let m DMeasure = view(o.x)
+  if t.name == "getLength": ret give_real(m.long_)
+  if t.name == "getPosTan" or t.name == "getSegment"
+    from = 0.0 if t.name == "getPosTan" else float_at(a, 1)
+    to = float_at(a, 1) if t.name == "getPosTan" else float_at(a, 2)
+    done = 0.0
+    out = new f64[0]
+    for i in range(2, len(m.at), 2)
+      dx = m.at[i] - m.at[i - 2]
+      dy = m.at[i + 1] - m.at[i - 1]
+      l = sqrt(dx * dx + dy * dy)
+      if l > 0.0 and done + l >= from and done <= to
+        u = max((from - done) / l, 0.0)
+        v = min((to - done) / l, 1.0)
+        if len(out) == 0
+          push(out, m.at[i - 2] + dx * u)
+          push(out, m.at[i - 1] + dy * u)
+        end
+        push(out, m.at[i - 2] + dx * v)
+        push(out, m.at[i - 1] + dy * v)
+        if t.name == "getPosTan" and done + l >= to
+          if slot(a, 2) != 0
+            store(obj_at(a, 2).f, int(float_bits(m.at[i - 2] + dx * v)))
+            store(obj_at(a, 2).f + 4, int(float_bits(m.at[i - 1] + dy * v)))
+          end
+          if slot(a, 3) != 0
+            store(obj_at(a, 3).f, int(float_bits(dx / l)))
+            store(obj_at(a, 3).f + 4, int(float_bits(dy / l)))
+          end
+          ret 1
+        end
+      end
+      done += l
+    end
+    if t.name == "getSegment" and len(out) > 0: _more(way_of(obj_at(a, 3)), out, false)
+    ret 1
+  end
+  ret miss(t)
+end
+
+# --- bitmaps ---
+fn picture_of(o JObj) Picture
+  if o == null or o.x == null: ret null
+  let p Picture = view(o.x)
+  ret p
+end
+fn new_bitmap_of(t JThread, s Picture) JObj
+  if s == null: ret null
+  o = new_native(t, "android/graphics/Bitmap")
+  let p ptr = s
+  o.x = p
+  ret o
+end
+fn _clear_copy(s Picture) Picture
+  p = new_picture(s.width, s.height, true)
+  for i, v in s.points: p.points[i] = v if s.clear else v | -0x1000000
+  ret p
+end
+fn _bitmap(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  s = picture_of(o) if t.m.flags & 8 == 0 else null
+  short = t.m.short
+  switch t.name
+    case "getWidth": ret s.width
+    case "getHeight": ret s.height
+    case "getPixel"
+      if int_at(a, 1) < 0 or int_at(a, 2) < 0 or int_at(a, 1) >= s.width or int_at(a, 2) >= s.height
+        throw_new(t, "java/lang/IllegalArgumentException", "x must be < bitmap.width()")
+        ret 0
+      end
+      v = s.points[int_at(a, 2) * s.width + int_at(a, 1)]
+      ret v if s.clear else v | -0x1000000
+    case "setPixel": s.points[int_at(a, 2) * s.width + int_at(a, 1)] = int_at(a, 3)
+    case "getPixels", "setPixels"                # (points, from, step, x, y, w, h)
+      q = obj_at(a, 1)
+      for y in int_at(a, 7)
+        for x in int_at(a, 6)
+          at = q.f + (int_at(a, 2) + y * int_at(a, 3) + x) * 4
+          k = (int_at(a, 5) + y) * s.width + int_at(a, 4) + x
+          if t.name == "setPixels": s.points[k] = load(at)
+          else: store(at, s.points[k] if s.clear else s.points[k] | -0x1000000)
+        end
+      end
+    case "eraseColor": for i in len(s.points): s.points[i] = int_at(a, 1)
+    case "recycle", "prepareToDraw", "setHasAlpha", "setDensity": ret 0
+    case "isRecycled": ret 0
+    case "isMutable": ret 1
+    case "hasAlpha": ret yes(s.clear)
+    case "getByteCount", "getAllocationByteCount": ret s.width * s.height * 4
+    case "getRowBytes": ret s.width * 4
+    case "getDensity": ret 160
+    case "getConfig": ret ref(constant(t, "android/graphics/Bitmap$Config", "ARGB_8888"))
+    case "copy": ret ref(new_bitmap_of(t, _clear_copy(s)))
+    case "extractAlpha": ret ref(new_bitmap_of(t, recolored(s, 0xFF000000)))
+    case "compress"
+      p = _clear_copy(s)
+      let points ptr = p.points
+      data = png(points, p.width, p.height, true, false)
+      call_named(t, obj_at(a, 3), "write", "([B)V", [ref(new_bytes_of(t.vm, data))])
+      ret 1
+    case "sameAs": ret yes(o == obj_at(a, 1))
+    case "createScaledBitmap": ret ref(new_bitmap_of(t, picture_of(o).sized(max(int_at(a, 1), 1), max(int_at(a, 2), 1))))
+    case "createBitmap"
+      if short[0] == 'I' or short[0] == 'L' and len(short) > 1 and short[1] == 'I' and o != null and o.cls.name == "[I"
+        if short[0] == 'I'
+          if int_at(a, 0) <= 0 or int_at(a, 1) <= 0
+            throw_new(t, "java/lang/IllegalArgumentException", "width and height must be > 0")
+            ret 0
+          end
+          ret ref(new_bitmap_of(t, new_picture(int_at(a, 0), int_at(a, 1), true)))
+        end
+        k = 0 if len(short) == 4 else 2          # (points, w, h, config), (points, from, step, w, h, config)
+        w = int_at(a, 1 + k)
+        h = int_at(a, 2 + k)
+        p = new_picture(w, h, true)
+        for y in h: for x in w: p.points[y * w + x] = load(o.f + ((int_at(a, 1) if k > 0 else 0) + y * (int_at(a, 2) if k > 0 else w) + x) * 4)
+        ret ref(new_bitmap_of(t, p))
+      end
+      p = picture_of(o)
+      if len(short) >= 5
+        p = part_of_image(p, int_at(a, 1), int_at(a, 2), int_at(a, 3), int_at(a, 4))
+        if len(short) >= 6 and slot(a, 5) != 0
+          m = matrix_of(obj_at(a, 5))
+          box = bounds_of(placed(m, box_path(0.0, 0.0, float(p.width), float(p.height))))
+          q = new_picture(int(ceil(box[2] - box[0] - 0.01)), int(ceil(box[3] - box[1] - 0.01)), true)
+          b = new_board(q)
+          b.move_by(-box[0], -box[1])
+          b.use_matrix(m)
+          b.put_image(p, 0, 0, p.width, p.height, 0.0, 0.0, float(p.width), float(p.height))
+          p = q
+        end
+      end
+      ret ref(new_bitmap_of(t, _clear_copy(p)))
+    else: ret miss(t)
+  end
+  ret 0
+end
+
+fn _bitmaps(t JThread, a ptr) i64                # BitmapFactory
+  let p Picture = null
+  short = t.m.short
+  g = droid(t)
+  k = 1
+  switch t.name
+    case "decodeResource"
+      v = settled(g.apk, g.theme, RVal(1, int_at(a, 1), null))
+      if v != null and v.kind == 3
+        if ends(v.text, ".xml"): ret 0
+        p = picture_at(g.apk, v.text, v.data)
+      end
+      k = 2
+    case "decodeFile"
+      d = read_all(disk_path(text_at_(a, 0)))
+      if d != null: p = read_picture(d)
+    case "decodeStream"
+      if slot(a, 0) != 0: p = read_picture(all_of_stream(t, obj_at(a, 0)))
+      k = 2
+    case "decodeByteArray"
+      p = read_picture(str_from(obj_at(a, 0).f + int_at(a, 1), int_at(a, 2)))
+      k = 3
+    else: ret miss(t)
+  end
+  if len(short) > k and slot(a, k) != 0          # Options
+    o = obj_at(a, k)
+    if p != null
+      step = max(int_at(o.f, 0), 1)
+      put_field(o, "outWidth", p.width / step)
+      put_field(o, "outHeight", p.height / step)
+      if step > 1: p = p.sized(max(p.width / step, 1), max(p.height / step, 1))
+    else: put_field(o, "outWidth", -1)
+    if field(o, "inJustDecodeBounds") != 0: ret 0
+  end
+  ret ref(new_bitmap_of(t, p))
+end
+
+# --- canvas ---
+fn board_of(o JObj) Board
+  let b Board = view(o.x)
+  ret b
+end
+fn new_canvas(t JThread, b Board) JObj
+  o = new_native(t, "android/graphics/Canvas")
+  let p ptr = b
+  o.x = p
+  ret o
+end
+
+fn _paint_path(b Board, at f64[], p DPaint, closed bool)
+  if p.mode != "" and p.mode != "SRC_OVER"
+    b.begin_layer(255)
+    if p.style != 1: b.fill_path(at, brush_of(p))
+    if p.style != 0: b.stroke_path(at, p.wide, brush_of(p), closed, p.cap, p.dash)
+    b.end_with_mode(p.mode)
+    ret
+  end
+  if p.glow > 0.0 and p.style != 1
+    q = bounds_of(at)
+    b.shadow_box(q[0] + p.glow_x, q[1] + p.glow_y, q[2] - q[0], q[3] - q[1], min(q[2] - q[0], q[3] - q[1]) / 6.0, p.glow, p.glow_color)
+  end
+  if p.style != 1: b.fill_path(at, brush_of(p))
+  if p.style != 0: b.stroke_path(at, p.wide, brush_of(p), closed, p.cap, p.dash)
+end
+
+fn paint_text(b Board, s str, x_ f64, y f64, p DPaint)
+  x = x_
+  w = 0.0
+  if p.align != 0 or p.under or p.through: w = wide_of_text(s, p.size, p.bold, p.mono)
+  if p.align > 0: x -= w / 2.0 if p.align == 1 else w
+  mode = p.mode != "" and p.mode != "SRC_OVER"
+  if mode: b.begin_layer(255)
+  if p.glow > 0.0: b.put_text(s, x + p.glow_x, y + p.glow_y, p.size, p.bold, p.mono, faded(p.glow_color, 150))
+  c = brush_of(p)
+  color = c.color if c.kind == 0 else c.colors[0] if c.colors != null else p.color
+  b.put_text(s, x, y, p.size, p.bold, p.mono, color)
+  if p.under: b.fill_path(box_path(x, y + p.size * 0.1, w, max(p.size / 16.0, 1.0)), solid_brush(color))
+  if p.through: b.fill_path(box_path(x, y - p.size * 0.28, w, max(p.size / 16.0, 1.0)), solid_brush(color))
+  if mode: b.end_with_mode(p.mode)
+end
+
+fn _canvas(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  short = t.m.short
+  n = len(short)
+  if t.name == "<init>" or t.name == "setBitmap"
+    b = new_board(picture_of(obj_at(a, 1)) if n > 0 and slot(a, 1) != 0 else new_picture(1, 1, true))
+    let p ptr = b
+    o.x = p
+    ret 0
+  end
+  b = board_of(o)
+  x = float_at(a, 1)
+  y = float_at(a, 2)
+  switch t.name
+    case "drawRect", "drawOval", "drawRoundRect", "drawArc"
+      k = 1 if short[0] == 'L' else 4
+      r = rect_of(obj_at(a, 1)) if k == 1 else [x, y, float_at(a, 3), float_at(a, 4)]
+      w = r[2] - r[0]
+      h = r[3] - r[1]
+      p = paint_of(obj_at(a, n))
+      if t.name == "drawRect": _paint_path(b, box_path(min(r[0], r[2]), min(r[1], r[3]), abs(w), abs(h)), p, true)
+      elif t.name == "drawOval": _paint_path(b, oval_path(r[0], r[1], w, h), p, true)
+      elif t.name == "drawRoundRect": _paint_path(b, round_path(r[0], r[1], w, h, float_at(a, k + 1), float_at(a, k + 2)), p, true)
+      else
+        at = arc_path(r[0], r[1], w, h, float_at(a, k + 1), float_at(a, k + 2))
+        whole = abs(float_at(a, k + 2)) >= 360.0
+        if int_at(a, k + 3) != 0 and not whole: at = at + [r[0] + w / 2.0, r[1] + h / 2.0]
+        _paint_path(b, at, p, int_at(a, k + 3) != 0 or whole)
+      end
+    case "drawCircle"
+      r = float_at(a, 3)
+      if r > 0.0: _paint_path(b, oval_path(x - r, y - r, r * 2.0, r * 2.0), paint_of(obj_at(a, 4)), true)
+    case "drawLine"
+      p = paint_of(obj_at(a, 5))
+      b.stroke_path([x, y, float_at(a, 3), float_at(a, 4)], p.wide, brush_of(p), false, p.cap, p.dash)
+    case "drawLines", "drawPoints", "drawPoint"
+      p = paint_of(obj_at(a, n))
+      at = [x, y] if t.name == "drawPoint" else [bits_float(load(obj_at(a, 1).f + i * 4)) for i in 0..obj_at(a, 1).n]
+      if n == 4: at = at[int_at(a, 2):int_at(a, 2) + int_at(a, 3)]
+      if t.name == "drawLines"
+        for i in range(0, len(at) - 3, 4): b.stroke_path(at[i:i + 4], p.wide, brush_of(p), false, p.cap, p.dash)
+      else
+        w = max(p.wide, 1.0)
+        for i in range(0, len(at) - 1, 2): b.fill_path(oval_path(at[i] - w / 2.0, at[i + 1] - w / 2.0, w, w) if p.cap == 1 else box_path(at[i] - w / 2.0, at[i + 1] - w / 2.0, w, w), brush_of(p))
+      end
+    case "drawPath": _paint_path(b, way_of(obj_at(a, 1)).m, paint_of(obj_at(a, 2)), false)
+    case "drawColor", "drawARGB", "drawRGB", "drawPaint"
+      c = int_at(a, 1) if t.name == "drawColor" else int_at(a, 1) << 24 | int_at(a, 2) << 16 | int_at(a, 3) << 8 | int_at(a, 4) if t.name == "drawARGB" else int(0xFF000000) | int_at(a, 1) << 16 | int_at(a, 2) << 8 | int_at(a, 3)
+      q = b.m
+      b.m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+      mode = obj_at(a, 2).s if t.name == "drawColor" and n == 2 and short[1] == 'L' and slot(a, 2) != 0 else ""
+      all = box_path(0.0, 0.0, float(b.s.width), float(b.s.height))
+      if mode == "CLEAR" or mode == "SRC"
+        for j in b.s.top..b.s.bottom: for i in b.s.left..b.s.right: b.s.points[j * b.s.width + i] = c if mode == "SRC" else 0
+      elif t.name == "drawPaint": _paint_path(b, all, paint_of(obj_at(a, 1)), true)
+      else: b.fill_path(all, solid_brush(c))
+      b.m = q
+    case "drawText"
+      s = obj_at(a, 1)
+      if s == null: ret 0
+      k = 2
+      let line str = null
+      if s.cls.name == "[C"
+        line = units_text(s.f + int_at(a, 2) * 2, int_at(a, 3))
+        k = 4
+      else
+        line = any_text(t, s)
+        if n == 6
+          line = part_of(new_string(t.vm, line), int_at(a, 2), int_at(a, 3))
+          k = 4
+        end
+      end
+      paint_text(b, line, float_at(a, k), float_at(a, k + 1), paint_of(obj_at(a, k + 2)))
+    case "drawTextRun": paint_text(b, any_text(t, obj_at(a, 1)), float_at(a, 6), float_at(a, 7), paint_of(obj_at(a, 9)))
+    case "drawBitmap"
+      s = picture_of(obj_at(a, 1))
+      if s == null: ret 0
+      p = paint_of(obj_at(a, n)) if slot(a, n) != 0 else null
+      solid = p.color >> 24 & 255 if p != null else 255
+      if p != null and p.tinted: s = recolored(s, p.tint)
+      mode = p != null and p.mode != "" and p.mode != "SRC_OVER"
+      if mode: b.begin_layer(255)
+      if short[1] == 'F': b.put_image(s, 0, 0, s.width, s.height, float_at(a, 2), float_at(a, 3), float(s.width), float(s.height), solid)
+      elif n == 4                                # (bitmap, from, to, paint)
+        q = rect_of(obj_at(a, 2)) if slot(a, 2) != 0 else [0.0, 0.0, float(s.width), float(s.height)]
+        r = rect_of(obj_at(a, 3))
+        b.put_image(s, int(q[0]), int(q[1]), int(q[2] - q[0]), int(q[3] - q[1]), r[0], r[1], r[2] - r[0], r[3] - r[1], solid)
+      else
+        b.save()
+        b.use_matrix(matrix_of(obj_at(a, 2)))
+        b.put_image(s, 0, 0, s.width, s.height, 0.0, 0.0, float(s.width), float(s.height), solid)
+        b.restore()
+      end
+      if mode: b.end_with_mode(p.mode)
+    case "save": ret b.save() + 1
+    case "saveLayer", "saveLayerAlpha"
+      k = b.save()
+      q = obj_at(a, n) if t.name == "saveLayer" and short[n - 1] == 'L' else obj_at(a, n - 1) if t.name == "saveLayer" else null
+      b.begin_layer(int_at(a, n if short[0] == 'F' and n == 5 or n == 2 else n - 1) if t.name == "saveLayerAlpha" else paint_of(q).color >> 24 & 255 if q != null else 255)
+      ret k + 1
+    case "restore": b.restore()
+    case "restoreToCount": b.restore_to(int_at(a, 1) - 1)
+    case "getSaveCount": ret len(b.kept) + 1
+    case "translate": b.move_by(x, y)
+    case "scale"
+      if n == 4: b.move_by(float_at(a, 3), float_at(a, 4))
+      b.stretch(x, y)
+      if n == 4: b.move_by(-float_at(a, 3), -float_at(a, 4))
+    case "rotate"
+      if n == 3: b.move_by(y, float_at(a, 3))
+      b.turn_by(x)
+      if n == 3: b.move_by(-y, -float_at(a, 3))
+    case "skew": b.use_matrix([1.0, y, x, 1.0, 0.0, 0.0])
+    case "concat": b.use_matrix(matrix_of(obj_at(a, 1)))
+    case "setMatrix": b.m = matrix_of(obj_at(a, 1))[:]
+    case "getMatrix"
+      if n == 0
+        q = new_native(t, "android/graphics/Matrix")
+        set_matrix(q, b.m[:])
+        ret ref(q)
+      end
+      set_matrix(obj_at(a, 1), b.m[:])
+    case "clipRect"
+      r = rect_of(obj_at(a, 1)) if short[0] == 'L' else [x, y, float_at(a, 3), float_at(a, 4)] if short[0] == 'F' else [float(int_at(a, 1)), float(int_at(a, 2)), float(int_at(a, 3)), float(int_at(a, 4))]
+      ret yes(b.clip_box(r[0], r[1], r[2] - r[0], r[3] - r[1]))
+    case "clipPath"
+      b.clip_path(way_of(obj_at(a, 1)).m, n == 2 and slot(a, 2) != 0 and obj_at(a, 2).s == "DIFFERENCE")
+      ret 1
+    case "clipOutPath", "clipOutRect"
+      r = rect_of(obj_at(a, 1)) if t.name == "clipOutRect" and short[0] == 'L' else null
+      b.clip_path(way_of(obj_at(a, 1)).m if t.name == "clipOutPath" else box_path(r[0], r[1], r[2] - r[0], r[3] - r[1]) if r != null else box_path(x, y, float_at(a, 3) - x, float_at(a, 4) - y), true)
+      ret 1
+    case "quickReject": ret 0
+    case "getClipBounds"
+      s = b.s
+      q = bounds_of(placed(back_from(b.m), box_path(float(s.left), float(s.top), float(s.right - s.left), float(s.bottom - s.top))))
+      r = new_rect(t, int(floor(q[0])), int(floor(q[1])), int(ceil(q[2])), int(ceil(q[3])))
+      if n == 0: ret ref(r)
+      copy_bytes(obj_at(a, 1).f, r.f, 32)
+      ret 1
+    case "getWidth": ret b.s.width
+    case "getHeight": ret b.s.height
+    case "isHardwareAccelerated": ret 0
+    case "getDensity": ret 160
+    case "setDensity", "setDrawFilter", "enableZ", "disableZ": ret 0
+    else: ret miss(t)
+  end
+  ret 0
+end
+
+# --- drawables ---
+const COLOR = 0
+const IMAGE = 1
+const SHAPE = 2
+const STATES = 3
+const LAYERS = 4
+const VECTOR = 5
+const INSET = 6
+const OWN = 7                                    # the program draws it
+const SIGN = 8                                   # one of the pictures of the system, by its name in path
+const LEVELS = 9
+const TURNED = 10
+
+struct Draw
+  kind i32
+  shades Shades
+  image Picture
+  path str
+  form i32                                       # 0 box, 1 oval, 2 line, 3 ring
+  radii f64[]
+  wide f64                                       # its edge
+  edge Shades
+  dash f64[]
+  colors i32[]                                   # from one to another
+  angle i32
+  kind2 i32                                      # 0 along a line, 1 round, 2 around
+  round_ f64
+  w i32
+  h i32
+  items JObj[]
+  on i32[]
+  off i32[]
+  insets f64[]                                   # 4 for every item
+  box i32[]
+  solid i32
+  tint Shades
+  state i32
+  level i32
+  tag Tag
+  gravity i32
+  frames i32[]
+  start i64
+  who JObj                                       # the view it belongs to
+end
+fn blank_draw(kind) Draw = Draw(kind, null, null, "", 0, null, 0.0, null, null, null, 0, 0, 0.0, -1, -1, new JObj[0], new i32[0], new i32[0], new f64[0], [0, 0, 0, 0], 255, null, ENABLED, 0, null, 119, null, 0, null)
+fn drawable(t JThread, name str, d Draw) JObj
+  o = new_native(t, "android/graphics/drawable/" + name)
+  let p ptr = d
+  o.x = p
+  ret o
+end
+fn draw_of(o JObj) Draw
+  if o.x == null
+    d = blank_draw(OWN)
+    if is_named(o, "android/graphics/drawable/GradientDrawable") or is_named(o, "android/graphics/drawable/ShapeDrawable"): d.kind = SHAPE
+    elif is_named(o, "android/graphics/drawable/StateListDrawable"): d.kind = STATES
+    elif is_named(o, "android/graphics/drawable/LayerDrawable"): d.kind = LAYERS
+    elif is_named(o, "android/graphics/drawable/BitmapDrawable"): d.kind = IMAGE
+    elif is_named(o, "android/graphics/drawable/ColorDrawable")
+      d.kind = COLOR
+      d.shades = one_shade(0)
+    end
+    let p ptr = d
+    o.x = p
+  end
+  let q Draw = view(o.x)
+  ret q
+end
+fn one_shade(c) Shades = Shades([0], [0], [c])
+fn color_drawable(t JThread, c) JObj
+  d = blank_draw(COLOR)
+  d.shades = one_shade(c)
+  ret drawable(t, "ColorDrawable", d)
+end
+fn image_drawable(t JThread, s Picture) JObj
+  if s == null: ret null
+  d = blank_draw(IMAGE)
+  d.image = s
+  ret drawable(t, "BitmapDrawable", d)
+end
+fn round_drawable(t JThread, c Shades, r f64) JObj
+  d = blank_draw(SHAPE)
+  d.shades = c
+  d.radii = [r, r, r, r, r, r, r, r]
+  ret drawable(t, "GradientDrawable", d)
+end
+
+fn drawable_from(t JThread, m Theme, v_ RVal) JObj            # of a reference, a color, a file
+  g = droid(t)
+  v = v_
+  if v != null and v.kind == 1 and v.data >> 24 & 255 == 1
+    n = system_name(v.data)
+    if starts(n, "drawable/")
+      d = blank_draw(SIGN)
+      d.path = n[9:]
+      d.w = 24
+      d.h = 24
+      ret drawable(t, "BitmapDrawable", d)
+    end
+  end
+  v = settled(g.apk, m, v)
+  if v == null: ret null
+  if is_color(v): ret color_drawable(t, v.data)
+  if v.kind != 3: ret null
+  if starts(v.text, "#"): ret color_drawable(t, color_text(v.text))
+  if ends(v.text, ".xml")
+    x = g.apk.xml_of(v.text)
+    if x == null: ret null
+    if x.name == "selector" and len(x.kids) > 0
+      if attr(x.kids[0], "color") != null and attr(x.kids[0], "drawable") == null
+        d = blank_draw(COLOR)
+        d.shades = shades_of(g.apk, m, v)
+        ret drawable(t, "ColorDrawable", d)
+      end
+    end
+    ret drawable_of_tag(t, m, x)
+  end
+  o = image_drawable(t, picture_at(g.apk, v.text, v.data))
+  if o != null: draw_of(o).path = v.text
+  ret o
+end
+
+fn _size_attr(g DApp, m Theme, x Tag, name str, other = 0.0) f64
+  v = settled(g.apk, m, attr(x, name))
+  ret size_from(v) if v != null else other
+end
+fn _number_attr(g DApp, m Theme, x Tag, name str, other = 0.0) f64
+  v = settled(g.apk, m, attr(x, name))
+  ret number_in(v) if v != null else other
+end
+
+fn drawable_of_tag(t JThread, m Theme, x Tag) JObj
+  g = droid(t)
+  k = g.apk
+  switch x.name
+    case "shape"
+      d = blank_draw(SHAPE)
+      v = attr(x, "shape")
+      if v != null: d.form = v.data
+      for q in x.kids
+        switch q.name
+          case "solid": d.shades = shades_of(k, m, attr(q, "color"))
+          case "corners"
+            r = _size_attr(g, m, q, "radius")
+            a = _size_attr(g, m, q, "topLeftRadius", r)
+            b = _size_attr(g, m, q, "topRightRadius", r)
+            c = _size_attr(g, m, q, "bottomRightRadius", r)
+            e = _size_attr(g, m, q, "bottomLeftRadius", r)
+            d.radii = [a, a, b, b, c, c, e, e]
+          case "stroke"
+            d.wide = _size_attr(g, m, q, "width")
+            d.edge = shades_of(k, m, attr(q, "color"))
+            if _size_attr(g, m, q, "dashWidth") > 0.0: d.dash = [_size_attr(g, m, q, "dashWidth"), _size_attr(g, m, q, "dashGap")]
+          case "size"
+            d.w = int(_size_attr(g, m, q, "width", -1.0))
+            d.h = int(_size_attr(g, m, q, "height", -1.0))
+          case "padding": d.insets = [_size_attr(g, m, q, "left"), _size_attr(g, m, q, "top"), _size_attr(g, m, q, "right"), _size_attr(g, m, q, "bottom")]
+          case "gradient"
+            d.colors = [color_of(k, m, attr(q, "startColor"))]
+            if attr(q, "centerColor") != null: push(d.colors, color_of(k, m, attr(q, "centerColor")))
+            push(d.colors, color_of(k, m, attr(q, "endColor")))
+            d.angle = int(_number_attr(g, m, q, "angle"))
+            v = attr(q, "type")
+            d.kind2 = v.data if v != null else 0
+            d.round_ = _size_attr(g, m, q, "gradientRadius")
+        end
+      end
+      ret drawable(t, "GradientDrawable", d)
+    case "selector", "layer-list", "level-list", "transition", "ripple", "animation-list", "adaptive-icon", "animated-selector"
+      d = blank_draw(STATES if x.name == "selector" or x.name == "animated-selector" else LEVELS if x.name == "level-list" or x.name == "animation-list" else LAYERS)
+      if x.name == "animation-list"
+        d.frames = new i32[0]
+        d.start = -1
+      end
+      for q in x.kids
+        if x.name == "ripple" and attr_id(q) == 0x0102002E: continue     # only the mask
+        let one JObj = null
+        if attr(q, "drawable") != null: one = drawable_from(t, m, attr(q, "drawable"))
+        elif attr(q, "color") != null: one = drawable_from(t, m, attr(q, "color"))
+        elif len(q.kids) > 0: one = drawable_of_tag(t, m, q.kids[0])
+        elif q.name == "shape" or q.name == "color": one = drawable_of_tag(t, m, q)
+        if one == null and d.kind != STATES: continue
+        on = 0
+        off = 0
+        for i, n in q.names
+          if starts(n, "state_")
+            if q.vals[i].data != 0: on = on | state_bit(n)
+            else: off = off | state_bit(n)
+          end
+        end
+        push(d.items, one)
+        push(d.on, on if d.kind != LEVELS else int(_number_attr(g, m, q, "minLevel")))
+        push(d.off, off if d.kind != LEVELS else int(_number_attr(g, m, q, "maxLevel")))
+        for n in ["left", "top", "right", "bottom"]: push(d.insets, _size_attr(g, m, q, n))
+        if d.frames != null: push(d.frames, int(_number_attr(g, m, q, "duration", 100.0)))
+      end
+      ret drawable(t, "StateListDrawable" if d.kind == STATES else "AnimationDrawable" if d.frames != null else "RippleDrawable" if x.name == "ripple" else "LayerDrawable", d)
+    case "inset"
+      d = blank_draw(INSET)
+      push(d.items, drawable_from(t, m, attr(x, "drawable")) if attr(x, "drawable") != null else drawable_of_tag(t, m, x.kids[0]) if len(x.kids) > 0 else null)
+      r = _size_attr(g, m, x, "inset")
+      d.insets = [_size_attr(g, m, x, "insetLeft", r), _size_attr(g, m, x, "insetTop", r), _size_attr(g, m, x, "insetRight", r), _size_attr(g, m, x, "insetBottom", r)]
+      ret drawable(t, "InsetDrawable", d)
+    case "rotate", "clip", "scale"
+      d = blank_draw(TURNED if x.name == "rotate" else INSET)
+      push(d.items, drawable_from(t, m, attr(x, "drawable")) if attr(x, "drawable") != null else drawable_of_tag(t, m, x.kids[0]) if len(x.kids) > 0 else null)
+      d.insets = [0.0, 0.0, 0.0, 0.0]
+      d.angle = int(_number_attr(g, m, x, "fromDegrees"))
+      ret drawable(t, "LayerDrawable", d)
+    case "bitmap", "nine-patch"
+      o = drawable_from(t, m, attr(x, "src"))
+      if o != null
+        if attr(x, "tint") != null: draw_of(o).tint = shades_of(k, m, attr(x, "tint"))
+        if attr(x, "gravity") != null: draw_of(o).gravity = attr(x, "gravity").data
+      end
+      ret o
+    case "color": ret color_drawable(t, color_of(k, m, attr(x, "color")))
+    case "vector", "animated-vector"
+      v = x
+      if x.name == "animated-vector"
+        q = settled(k, m, attr(x, "drawable"))
+        if q == null: ret null
+        v = k.xml_of(q.text)
+        if v == null: ret null
+      end
+      d = blank_draw(VECTOR)
+      d.tag = v
+      d.w = int(_size_attr(g, m, v, "width", 24.0))
+      d.h = int(_size_attr(g, m, v, "height", 24.0))
+      if attr(v, "tint") != null: d.tint = shades_of(k, m, attr(v, "tint"))
+      a = attr(v, "alpha")
+      if a != null: d.solid = int(number_in(settled(k, m, a)) * 255.0)
+      ret drawable(t, "VectorDrawable", d)
+  end
+  log("android: no drawable <" + x.name + ">")
+  ret null
+end
+fn attr_id(x Tag) i32
+  v = attr(x, "id")
+  ret v.data if v != null else 0
+end
+
+fn _draw_vector(t JThread, b Board, d Draw, x Tag, w f64, h f64)
+  g = droid(t)
+  k = g.apk
+  m = g.theme
+  let tint Brush = null
+  if d.tint != null: tint = solid_brush(shade_in(d.tint, d.state))
+  if x.name == "vector"
+    vw = _number_attr(g, m, x, "viewportWidth", 24.0)
+    vh = _number_attr(g, m, x, "viewportHeight", 24.0)
+    b.stretch(w / vw, h / vh)
+  end
+  for q in x.kids
+    if q.name == "group"
+      b.save()
+      px = _number_attr(g, m, q, "pivotX")
+      py = _number_attr(g, m, q, "pivotY")
+      b.move_by(_number_attr(g, m, q, "translateX") + px, _number_attr(g, m, q, "translateY") + py)
+      b.turn_by(_number_attr(g, m, q, "rotation"))
+      b.stretch(_number_attr(g, m, q, "scaleX", 1.0), _number_attr(g, m, q, "scaleY", 1.0))
+      b.move_by(-px, -py)
+      _draw_vector(t, b, d, q, 0.0, 0.0)
+      b.restore()
+    elif q.name == "clip-path": b.clip_path(read_path(text_from(k, m, attr(q, "pathData"))))
+    elif q.name == "path"
+      s = text_from(k, m, attr(q, "pathData"))
+      if s == null: continue
+      at = read_path(s)
+      f = settled(k, m, attr(q, "fillColor"))
+      if f != null
+        c = brush_of_value(g, m, f)
+        if c != null
+          a = _number_attr(g, m, q, "fillAlpha", 1.0)
+          if c.kind == 0: c = solid_brush(faded(c.color, int(a * 255.0)))
+          b.fill_path(at, Brush(0, faded(tint.color, c.color >> 24 & 255), null, null, 0.0, 0.0, 0.0, 0.0, 0, null, null) if tint != null and c.kind == 0 else c)
+        end
+      end
+      f = settled(k, m, attr(q, "strokeColor"))
+      if f != null and _number_attr(g, m, q, "strokeWidth") > 0.0
+        c = brush_of_value(g, m, f)
+        cap = attr(q, "strokeLineCap")
+        if c != null: b.stroke_path(at, _number_attr(g, m, q, "strokeWidth"), tint if tint != null else c, false, cap.data if cap != null else 0)
+      end
+    end
+  end
+end
+fn brush_of_value(g DApp, m Theme, v RVal) Brush # a color or a file with <gradient>
+  if is_color(v): ret solid_brush(v.data)
+  if v.kind != 3 or not ends(v.text, ".xml"): ret null
+  x = g.apk.xml_of(v.text)
+  if x == null: ret null
+  if x.name != "gradient": ret solid_brush(color_of(g.apk, m, v))
+  b = solid_brush(0)
+  kind = attr(x, "type")
+  b.kind = kind.data + 1 if kind != null else 1
+  if b.kind == 1
+    b.x1 = _number_attr(g, m, x, "startX")
+    b.y1 = _number_attr(g, m, x, "startY")
+    b.x2 = _number_attr(g, m, x, "endX")
+    b.y2 = _number_attr(g, m, x, "endY")
+  else
+    b.x1 = _number_attr(g, m, x, "centerX")
+    b.y1 = _number_attr(g, m, x, "centerY")
+    b.x2 = _number_attr(g, m, x, "gradientRadius")
+  end
+  b.colors = new i32[0]
+  b.steps = new f64[0]
+  for i in x.kids
+    push(b.colors, color_of(g.apk, m, attr(i, "color")))
+    push(b.steps, _number_attr(g, m, i, "offset"))
+  end
+  if len(b.colors) == 0
+    b.colors = [color_of(g.apk, m, attr(x, "startColor")), color_of(g.apk, m, attr(x, "endColor"))]
+    if attr(x, "centerColor") != null: b.colors = [b.colors[0], color_of(g.apk, m, attr(x, "centerColor")), b.colors[1]]
+    b.steps = even_steps(len(b.colors))
+  end
+  ret b
+end
+
+# Signs of the system, in 24 x 24, drawn for this system.
+fn sign_path(name str) str
+  for w in ["add", "delete", "edit", "search", "share", "save", "camera", "info", "alert", "close", "send", "call", "map", "help", "view", "gallery", "play", "pause", "next", "previous", "star", "preferences", "manage", "revert", "rotate", "email", "agenda", "day", "month", "today", "week", "more", "compass", "mylocation", "upload", "set_as", "recent", "sort", "lock", "zoom", "crop", "stop", "ff", "rew"]
+    if find(name, w) >= 0
+      switch w
+        case "add": ret "M10 4h4v6h6v4h-6v6h-4v-6h-6v-4h6z"
+        case "delete": ret "M6 8h12l-1 13h-10zM4 5h5l1-2h4l1 2h5v2h-16z"
+        case "edit", "set_as": ret "M4 17v3h3l10-10-3-3zM15.5 5.5l3 3 1.5-1.5-3-3z"
+        case "search", "zoom", "view": ret "M10 3a7 7 0 1 0 4.2 12.6l5.1 5.1 1.4-1.4-5.1-5.1a7 7 0 0 0-5.6-11.2zM10 5a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"
+        case "share", "send": ret "M3 20l18-8-18-8v6l12 2-12 2z"
+        case "save": ret "M4 3h13l4 4v14h-17zM7 5v5h9v-5zM12 13a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
+        case "camera": ret "M9 4h6l2 3h4v13h-18v-13h4zM12 9a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z"
+        case "info": ret "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM11 6h2v2h-2zM11 10h2v8h-2z"
+        case "help": ret "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM11 17h2v2h-2zM8 9a4 4 0 1 1 5 4v2h-2v-3.5a2 2 0 1 0-1-2.5z"
+        case "alert": ret "M12 3l11 18h-22zM11 9h2v6h-2zM11 17h2v2h-2z"
+        case "close": ret "M5 6.4l1.4-1.4 5.6 5.6 5.6-5.6 1.4 1.4-5.6 5.6 5.6 5.6-1.4 1.4-5.6-5.6-5.6 5.6-1.4-1.4 5.6-5.6z"
+        case "call": ret "M4 3h5l1 5-2.5 2a13 13 0 0 0 6.500 6.500l2-2.500 5 1v5a17 17 0 0 1-17-17z"
+        case "map", "mylocation", "compass": ret "M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7zM12 6.500a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5z"
+        case "gallery", "crop": ret "M3 4h18v16h-18zM5 17h14l-4.500-6-3.500 4.500-2-2.500z"
+        case "play": ret "M7 4l13 8-13 8z"
+        case "pause": ret "M6 4h4v16h-4zM14 4h4v16h-4z"
+        case "stop": ret "M5 5h14v14h-14z"
+        case "next", "ff": ret "M5 4l10 8-10 8zM16 4h3v16h-3z"
+        case "previous", "rew": ret "M19 4l-10 8 10 8zM5 4h3v16h-3z"
+        case "star": ret "M12 2l3 7 7.500 0.700-5.700 5 1.700 7.300-6.500-3.900-6.500 3.900 1.700-7.300-5.700-5 7.500-0.700z"
+        case "preferences", "manage": ret "M10 2h4l0.500 3 2 1 3-1 2 3.500-2.500 2v3l2.500 2-2 3.500-3-1-2 1-0.500 3h-4l-0.500-3-2-1-3 1-2-3.500 2.500-2v-3l-2.500-2 2-3.500 3 1 2-1zM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z"
+        case "revert", "rotate", "recent": ret "M12 5v-4l-6 5 6 5v-4a6 6 0 1 1-6 6h-2a8 8 0 1 0 8-8z"
+        case "email": ret "M2 5h20v14h-20zM4 7.500l8 5 8-5v-0.500h-16z"
+        case "agenda", "day", "month", "today", "week": ret "M4 4h3v-2h2v2h6v-2h2v2h3v17h-16zM6 9v10h12v-10z"
+        case "lock": ret "M6 10v-3a6 6 0 0 1 12 0v3h1v11h-14v-11zM8 10h8v-3a4 4 0 0 0-8 0z"
+        case "upload": ret "M12 3l7 7h-4v6h-6v-6h-4zM4 18h16v3h-16z"
+      end
+    end
+  end
+  ret "M5 6h14v2h-14zM5 11h14v2h-14zM5 16h14v2h-14z"
+end
+
+fn draw_drawable(t JThread, b Board, o JObj, x f64, y f64, w f64, h f64, state)
+  if o == null or w <= 0.0 or h <= 0.0: ret
+  d = draw_of(o)
+  if d.solid == 0: ret
+  if d.solid < 255
+    keep = b.solid
+    b.solid = b.solid * d.solid / 255
+    d.solid = 255
+    a = b.solid
+    draw_drawable(t, b, o, x, y, w, h, state)
+    d.solid = a * 255 / max(keep, 1)
+    b.solid = keep
+    ret
+  end
+  if o.cls.dex != null and has_own(o, "draw(Landroid/graphics/Canvas;)V")
+    d.box = [int(x), int(y), int(x + w), int(y + h)]
+    call_named(t, o, "draw", "(Landroid/graphics/Canvas;)V", [ref(new_canvas(t, b))])
+    ret
+  end
+  tinted = d.tint != null
+  tint = shade_in(d.tint, state) if tinted else 0
+  switch d.kind
+    case COLOR
+      c = shade_in(d.shades, state)
+      if tinted: c = faded(tint, c >> 24 & 255)
+      if c >> 24 & 255 != 0: b.fill_path(box_path(x, y, w, h), solid_brush(c))
+    case IMAGE
+      s = d.image
+      if s == null: ret
+      if tinted: s = recolored(s, tint)
+      if ends(d.path, ".9.png"): _draw_nine(t, b, d, s, x, y, w, h)
+      elif d.gravity == 17
+        b.put_image(s, 0, 0, s.width, s.height, floor(x + (w - float(s.width)) / 2.0), floor(y + (h - float(s.height)) / 2.0), float(s.width), float(s.height))
+      else: b.put_image(s, 0, 0, s.width, s.height, x, y, w, h)
+    case SHAPE
+      at = box_path(x, y, w, h)
+      k = d.wide / 2.0
+      if d.form == 0 and d.radii != null
+        r = d.radii[0]
+        even_ = true
+        for v in d.radii: if v != r: even_ = false
+        at = round_path(x + k, y + k, w - k * 2.0, h - k * 2.0, r, r) if even_ else corners_path(x + k, y + k, w - k * 2.0, h - k * 2.0, d.radii)
+      elif d.form == 0 and k > 0.0: at = box_path(x + k, y + k, w - k * 2.0, h - k * 2.0)
+      elif d.form == 1: at = oval_path(x + k, y + k, w - k * 2.0, h - k * 2.0)
+      elif d.form == 2
+        if d.edge != null: b.stroke_path([x, y + h / 2.0, x + w, y + h / 2.0], d.wide, solid_brush(shade_in(d.edge, state)), false, 0, d.dash)
+        ret
+      elif d.form == 3
+        z = min(w, h) / 9.0
+        at = oval_path(x, y, w, h) + [GAP, GAP] + oval_path(x + z, y + z, w - z * 2.0, h - z * 2.0)
+      end
+      if d.colors != null and len(d.colors) > 1
+        q = Brush(1 + d.kind2, 0, d.colors, even_steps(len(d.colors)), x, y, x + w, y + h, 0, null, null)
+        if d.kind2 == 0
+          a = (d.angle % 360 + 360) % 360
+          if a % 90 == 0
+            q.x1 = x + w if a == 180 else x
+            q.x2 = x if a == 180 else x + w if a == 0 else x
+            q.y1 = y + h if a == 90 else y
+            q.y2 = y if a == 90 else y + h if a == 270 else y
+          else
+            q.x1 = x if a == 45 or a == 315 else x + w
+            q.x2 = x + w if a == 45 or a == 315 else x
+            q.y1 = y + h if a < 180 else y
+            q.y2 = y if a < 180 else y + h
+          end
+        else
+          q.x1 = x + w / 2.0
+          q.y1 = y + h / 2.0
+          q.x2 = d.round_ if d.round_ > 0.0 else max(w, h) / 2.0
+        end
+        b.fill_path(at, q)
+      elif d.shades != null
+        c = shade_in(d.shades, state)
+        if tinted: c = faded(tint, c >> 24 & 255)
+        if c >> 24 & 255 != 0: b.fill_path(at, solid_brush(c))
+      elif tinted: b.fill_path(at, solid_brush(tint))
+      if d.edge != null and d.wide > 0.0: b.stroke_path(at, d.wide, solid_brush(shade_in(d.edge, state)), true, 0, d.dash)
+    case STATES
+      i = _item_in(d, state)
+      if i >= 0
+        q = d.items[i]
+        if q != null and tinted: draw_of(q).tint = d.tint
+        draw_drawable(t, b, q, x, y, w, h, state)
+      end
+    case LAYERS
+      for i, q in d.items
+        l = d.insets[i * 4]
+        u = d.insets[i * 4 + 1]
+        if q != null and tinted: draw_of(q).tint = d.tint
+        draw_drawable(t, b, q, x + l, y + u, w - l - d.insets[i * 4 + 2], h - u - d.insets[i * 4 + 3], state)
+      end
+      if find(o.cls.name, "Ripple") >= 0 and state & PRESSED != 0: b.fill_path(box_path(x, y, w, h), solid_brush(0x18000000))
+    case LEVELS
+      i = 0
+      if d.frames != null and len(d.items) > 0
+        all = 0
+        for v in d.frames: all += max(v, 10)
+        if d.start >= 0
+          left_ = int((clock_ms() - d.start) % all)
+          while i < len(d.items) - 1 and left_ >= d.frames[i]
+            left_ -= max(d.frames[i], 10)
+            i += 1
+          end
+          droid(t).drawn = false
+        end
+      else
+        for j in len(d.items): if d.level >= d.on[j] and d.level <= d.off[j]: i = j
+      end
+      if i < len(d.items): draw_drawable(t, b, d.items[i], x, y, w, h, state)
+    case INSET: draw_drawable(t, b, d.items[0], x + d.insets[0], y + d.insets[1], w - d.insets[0] - d.insets[2], h - d.insets[1] - d.insets[3], state)
+    case TURNED
+      b.save()
+      b.move_by(x + w / 2.0, y + h / 2.0)
+      b.turn_by(float(d.angle))
+      draw_drawable(t, b, d.items[0], -w / 2.0, -h / 2.0, w, h, state)
+      b.restore()
+    case VECTOR
+      b.save()
+      b.move_by(x, y)
+      b.clip_box(0.0, 0.0, w, h)
+      d.state = state
+      _draw_vector(t, b, d, d.tag, w, h)
+      b.restore()
+    case SIGN
+      b.save()
+      b.move_by(x, y)
+      b.stretch(w / 24.0, h / 24.0)
+      b.fill_path(read_path(sign_path(d.path)), solid_brush(tint if tinted else 0xFF757575 if find(d.path, "alert") < 0 else 0xFFF9A825))
+      b.restore()
+  end
+end
+fn _item_in(d Draw, state) i32
+  for i in len(d.items): if state & d.on[i] == d.on[i] and state & d.off[i] == 0: ret i
+  ret -1
+end
+
+fn _draw_nine(t JThread, b Board, d Draw, s Picture, x f64, y f64, w f64, h f64)
+  k = droid(t).apk
+  e = k.pictures.get("borders " + d.path, null)
+  if e == null
+    b.put_image(s, 0, 0, s.width, s.height, x, y, w, h)
+    ret
+  end
+  z = k.pictures.get("scale " + d.path, null)
+  scale = 160.0 / float(z.width) if z != null else 1.0
+  n = e.points[0] >> 16 & 255
+  x1 = e.points[8]
+  x2 = e.points[8 + n - 1]
+  y1 = e.points[8 + n]
+  y2 = e.points[8 + n + (e.points[0] >> 8 & 255) - 1]
+  l = floor(float(x1) * scale + 0.5)
+  r = floor(float(s.width - x2) * scale + 0.5)
+  u = floor(float(y1) * scale + 0.5)
+  v = floor(float(s.height - y2) * scale + 0.5)
+  xs = [0, x1, x2, s.width]
+  ys = [0, y1, y2, s.height]
+  px = [x, x + l, x + w - r, x + w]
+  py = [y, y + u, y + h - v, y + h]
+  for j in 3: for i in 3: if px[i + 1] > px[i] and py[j + 1] > py[j]: b.put_image(s, xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j], px[i], py[j], px[i + 1] - px[i], py[j + 1] - py[j])
+end
+
+fn drawable_size(t JThread, o JObj) i32[]        # -1: none of its own
+  if o == null: ret [-1, -1]
+  if o.cls.dex != null and has_own(o, "getIntrinsicWidth()I"): ret [int(call_named(t, o, "getIntrinsicWidth", "()I", new i64[0])), int(call_named(t, o, "getIntrinsicHeight", "()I", new i64[0]))]
+  d = draw_of(o)
+  if d.kind == IMAGE and d.image != null
+    if ends(d.path, ".9.png") and droid(t).apk.pictures.get("scale " + d.path, null) != null
+      z = droid(t).apk.pictures.get("scale " + d.path, null)
+      ret [d.image.width * 160 / z.width, d.image.height * 160 / z.width]
+    end
+    ret [d.image.width, d.image.height]
+  end
+  if d.kind == VECTOR or d.kind == SIGN or d.kind == SHAPE: ret [d.w, d.h]
+  if len(d.items) > 0
+    w = -1
+    h = -1
+    for i, q in d.items
+      z = drawable_size(t, q)
+      k = 0 if d.kind == STATES or d.kind == LEVELS else int(d.insets[i * 4] + d.insets[i * 4 + 2])
+      v = 0 if d.kind == STATES or d.kind == LEVELS else int(d.insets[i * 4 + 1] + d.insets[i * 4 + 3])
+      if z[0] >= 0: w = max(w, z[0] + k)
+      if z[1] >= 0: h = max(h, z[1] + v)
+    end
+    ret [w, h]
+  end
+  ret [-1, -1]
+end
+fn drawable_padding(t JThread, o JObj) f64[]     # null: it asks for none
+  if o == null: ret null
+  d = draw_of(o)
+  if d.kind == SHAPE and len(d.insets) == 4: ret d.insets
+  if d.kind == IMAGE and ends(d.path, ".9.png")
+    e = droid(t).apk.pictures.get("borders " + d.path, null)
+    z = droid(t).apk.pictures.get("scale " + d.path, null)
+    k = 160.0 / float(z.width) if z != null else 1.0
+    if e != null: ret [float(e.points[3]) * k, float(e.points[5]) * k, float(e.points[4]) * k, float(e.points[6]) * k]
+  end
+  if (d.kind == STATES or d.kind == LAYERS or d.kind == LEVELS) and len(d.items) > 0: ret drawable_padding(t, d.items[len(d.items) - 1 if d.kind == STATES else 0])
+  if d.kind == INSET
+    p = drawable_padding(t, d.items[0])
+    if p != null: ret [p[0] + d.insets[0], p[1] + d.insets[1], p[2] + d.insets[2], p[3] + d.insets[3]]
+  end
+  ret null
+end
+
+fn _drawable(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  short = t.m.short
+  n = len(short)
+  g = droid(t)
+  if t.m.flags & 8 != 0
+    if t.name == "createFromPath"
+      d = read_all(disk_path(text_at_(a, 0)))
+      ret ref(image_drawable(t, read_picture(d))) if d != null else 0
+    end
+    if t.name == "createFromStream": ret ref(image_drawable(t, read_picture(all_of_stream(t, o))))
+    ret miss(t)
+  end
+  d = draw_of(o)
+  x = obj_at(a, 1) if n > 0 and short[0] == 'L' else null
+  switch t.name
+    case "<init>"
+      switch o.cls.name
+        case "Landroid/graphics/drawable/ColorDrawable;": if n > 0: d.shades = one_shade(int_at(a, 1))
+        case "Landroid/graphics/drawable/BitmapDrawable;"
+          q = obj_at(a, n) if n > 0 else null
+          if q != null and is_named(q, "android/graphics/Bitmap"): d.image = picture_of(q)
+          elif q != null: d.image = read_picture(all_of_stream(t, q))
+        case "Landroid/graphics/drawable/GradientDrawable;"
+          if n == 2
+            _set_direction(d, x)
+            d.colors = [load(obj_at(a, 2).f + i * 4) for i in 0..obj_at(a, 2).n]
+          end
+        case "Landroid/graphics/drawable/ShapeDrawable;"
+          d.shades = one_shade(0xFF000000)
+          if x != null: d.form = 1 if is_named(x, "android/graphics/drawable/shapes/OvalShape") else 0
+          if x != null and x.x != null: d.radii = matrix_of(x)
+        case "Landroid/graphics/drawable/LayerDrawable;", "Landroid/graphics/drawable/TransitionDrawable;"
+          d.items = items_of(t, x)
+          for i in len(d.items) * 4: push(d.insets, 0.0)
+        case "Landroid/graphics/drawable/InsetDrawable;"
+          d.kind = INSET
+          d.items = [x]
+          k = n >= 5
+          d.insets = [float(int_at(a, 2)), float(int_at(a, 3 if k else 2)), float(int_at(a, 4 if k else 2)), float(int_at(a, 5 if k else 2))]
+        case "Landroid/graphics/drawable/RippleDrawable;"
+          d.kind = LAYERS
+          if slot(a, 2) != 0
+            d.items = [obj_at(a, 2)]
+            d.insets = [0.0, 0.0, 0.0, 0.0]
+          end
+      end
+    case "setBounds": d.box = [int_at(a, 1), int_at(a, 2), int_at(a, 3), int_at(a, 4)] if n == 4 else [int(v) for v in rect_of(x)]
+    case "getBounds": ret ref(new_rect(t, d.box[0], d.box[1], d.box[2], d.box[3]))
+    case "copyBounds": _put_rect(x, [float(v) for v in d.box], false)
+    case "draw": draw_drawable(t, board_of(x), o, float(d.box[0]), float(d.box[1]), float(d.box[2] - d.box[0]), float(d.box[3] - d.box[1]), d.state)
+    case "getIntrinsicWidth", "getMinimumWidth": ret drawable_size(t, o)[0] if t.name[3] == 'I' else max(drawable_size(t, o)[0], 0)
+    case "getIntrinsicHeight", "getMinimumHeight": ret drawable_size(t, o)[1] if t.name[3] == 'I' else max(drawable_size(t, o)[1], 0)
+    case "setAlpha": d.solid = int_at(a, 1)
+    case "getAlpha": ret d.solid
+    case "setTint": d.tint = one_shade(int_at(a, 1))
+    case "setTintList": d.tint = colors_of(x)
+    case "setColorFilter": d.tint = one_shade(int_at(a, 1)) if short[0] == 'I' else null if x == null else one_shade(int_at(x.f, 0))
+    case "clearColorFilter": d.tint = null
+    case "mutate", "getConstantState", "newDrawable", "getCurrent": ret ref(o)
+    case "setState"
+      d.state = 0
+      for v in [load(x.f + i * 4) for i in 0..x.n]: d.state = d.state | state_bit(system_name(v))
+      ret 1
+    case "setLevel"
+      d.level = int_at(a, 1)
+      ret 1
+    case "getLevel": ret d.level
+    case "setTintMode", "setCallback", "setDither", "setFilterBitmap", "setAntiAlias", "setTargetDensity", "jumpToCurrentState", "setTileModeX", "setTileModeXY", "setUseLevel", "setAutoMirrored", "setHotspot", "setEnterFadeDuration", "setExitFadeDuration", "setOneShot", "addLevel": ret 0
+    case "isStateful": ret yes(d.kind == STATES)
+    case "getOpacity": ret -3
+    case "invalidateSelf": g.drawn = false
+    case "setVisible": ret 1
+    case "getBitmap": ret ref(new_bitmap_of(t, d.image))
+    case "getPaint"
+      q = new_native(t, "android/graphics/Paint")
+      if d.shades != null: paint_of(q).color = d.shades.colors[0]
+      ret ref(q)
+    case "getColor": ret d.shades.colors[0] if d.shades != null else 0
+    case "setColor": d.shades = one_shade(int_at(a, 1)) if short[0] == 'I' else colors_of(x)
+    case "setShape": d.form = int_at(a, 1) if short[0] == 'I' else 1 if is_named(x, "android/graphics/drawable/shapes/OvalShape") else 0
+    case "setCornerRadius": d.radii = [float_at(a, 1) for i in 0..8]
+    case "setCornerRadii": d.radii = [bits_float(load(x.f + i * 4)) for i in 0..8]
+    case "setStroke"
+      d.wide = float(int_at(a, 1))
+      d.edge = one_shade(int_at(a, 2)) if short[1] == 'I' else colors_of(obj_at(a, 2))
+      if n == 4 and float_at(a, 3) > 0.0: d.dash = [float_at(a, 3), float_at(a, 4)]
+    case "setSize"
+      d.w = int_at(a, 1)
+      d.h = int_at(a, 2)
+    case "setIntrinsicWidth": d.w = int_at(a, 1)
+    case "setIntrinsicHeight": d.h = int_at(a, 1)
+    case "setOrientation": _set_direction(d, x)
+    case "setColors": d.colors = [load(x.f + i * 4) for i in 0..x.n]
+    case "setGradientType": d.kind2 = int_at(a, 1)
+    case "setGradientRadius": d.round_ = float_at(a, 1)
+    case "setGradientCenter": ret 0
+    case "setGravity": d.gravity = int_at(a, 1)
+    case "addState"
+      on = 0
+      off = 0
+      for i in x.n
+        v = load(x.f + i * 4)
+        if v > 0: on = on | state_bit(system_name(v))
+        elif v < 0: off = off | state_bit(system_name(-v))
+      end
+      push(d.items, obj_at(a, 2))
+      push(d.on, on)
+      push(d.off, off)
+    case "getDrawable", "findDrawableByLayerId": ret ref(d.items[int_at(a, 1) if t.name == "getDrawable" else 0]) if len(d.items) > 0 else 0
+    case "getNumberOfLayers", "getNumberOfFrames": ret len(d.items)
+    case "setLayerInset": for i in 4: d.insets[int_at(a, 1) * 4 + i] = float(int_at(a, 2 + i))
+    case "setDrawableByLayerId", "startTransition", "reverseTransition": ret 1
+    case "addFrame"
+      if d.frames == null
+        d.frames = new i32[0]
+        d.kind = LEVELS
+        d.start = -1
+      end
+      push(d.items, x)
+      push(d.on, 0)
+      push(d.off, 0)
+      push(d.frames, int_at(a, 2))
+    case "start"
+      d.start = clock_ms()
+      g.drawn = false
+    case "stop": d.start = -1
+    case "isRunning": ret yes(d.start >= 0)
+    case "getPadding"
+      p = drawable_padding(t, o)
+      _put_rect(x, p if p != null else [0.0, 0.0, 0.0, 0.0], false)
+      ret yes(p != null)
+    else: ret miss(t)
+  end
+  ret 0
+end
+fn _set_direction(d Draw, x JObj)
+  names = ["LEFT_RIGHT", "BL_TR", "BOTTOM_TOP", "BR_TL", "RIGHT_LEFT", "TR_BL", "TOP_BOTTOM", "TL_BR"]
+  for i, n in names: if x != null and x.s == n: d.angle = i * 45
+end
+
+fn colors_of(o JObj) Shades                      # a ColorStateList
+  if o == null or o.x == null: ret null
+  let s Shades = view(o.x)
+  ret s
+end
+fn new_colors(t JThread, s Shades) JObj
+  if s == null: ret null
+  o = new_native(t, "android/content/res/ColorStateList")
+  let p ptr = s
+  o.x = p
+  ret o
+end
+fn _color_list(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  switch t.name
+    case "valueOf": ret ref(new_colors(t, one_shade(int_at(a, 0))))
+    case "<init>"
+      s = Shades(new i32[0], new i32[0], new i32[0])
+      for i, x in items_of(t, obj_at(a, 1))
+        on = 0
+        off = 0
+        for j in x.n
+          v = load(x.f + j * 4)
+          if v > 0: on = on | state_bit(system_name(v))
+          elif v < 0: off = off | state_bit(system_name(-v))
+        end
+        push(s.on, on)
+        push(s.off, off)
+        push(s.colors, load(obj_at(a, 2).f + i * 4))
+      end
+      let p ptr = s
+      o.x = p
+      ret 0
+    case "getDefaultColor": ret shade_in(colors_of(o), ENABLED)
+    case "getColorForState"
+      state = 0
+      for j in obj_at(a, 1).n: state = state | state_bit(system_name(load(obj_at(a, 1).f + j * 4)))
+      ret shade_in(colors_of(o), state)
+    case "withAlpha": ret ref(new_colors(t, one_shade(faded(colors_of(o).colors[0] | -0x1000000, int_at(a, 1)))))
+    case "isStateful": ret yes(len(colors_of(o).colors) > 1)
+  end
+  ret miss(t)
+end
+
+fn _round_shape(t JThread, a ptr) i64
+  if t.name == "<init>" and len(t.m.short) == 3 and slot(a, 1) != 0: set_matrix(obj_at(a, 0), [bits_float(load(obj_at(a, 1).f + i * 4)) for i in 0..8])
+  ret 0
+end
+
+fn start_droidraw()
+  j = java_class
+  j("android/graphics/Rect", "java/lang/Object", "android/os/Parcelable", "left top right bottom", _rect)
+  j("android/graphics/RectF", "java/lang/Object", "android/os/Parcelable", "left top right bottom", _rect)
+  j("android/graphics/Point", "java/lang/Object", "", "x y", _point)
+  j("android/graphics/PointF", "java/lang/Object", "", "x y", _point)
+  j("android/graphics/Color", "java/lang/Object", "", "", _color)
+  j("android/graphics/Matrix", "java/lang/Object", "", "", _matrix)
+  j("android/graphics/Paint", "java/lang/Object", "", "", _paint)
+  j("android/text/TextPaint", "android/graphics/Paint", "", "", _paint)
+  for x in ["FontMetrics", "FontMetricsInt"]: j("android/graphics/Paint$" + x, "java/lang/Object", "", "top ascent descent bottom leading", null)
+  j("android/graphics/Typeface", "java/lang/Object", "", "", _typeface)
+  j("android/graphics/Shader", "java/lang/Object", "", "", _shader)
+  for x in ["LinearGradient", "RadialGradient", "SweepGradient", "BitmapShader"]: j("android/graphics/" + x, "android/graphics/Shader", "", "", _shader)
+  j("android/graphics/PathEffect", "java/lang/Object", "", "", null)
+  j("android/graphics/DashPathEffect", "android/graphics/PathEffect", "", "", _shader)
+  j("android/graphics/ColorFilter", "java/lang/Object", "", "color", null)
+  for x in ["PorterDuffColorFilter", "LightingColorFilter", "ColorMatrixColorFilter"]: j("android/graphics/" + x, "android/graphics/ColorFilter", "", "", _shader)
+  j("android/graphics/Xfermode", "java/lang/Object", "", "", null)
+  j("android/graphics/PorterDuffXfermode", "android/graphics/Xfermode", "", "", _shader)
+  j("android/graphics/Path", "java/lang/Object", "", "", _path)
+  j("android/graphics/PathMeasure", "java/lang/Object", "", "", _path_measure)
+  j("android/graphics/Bitmap", "java/lang/Object", "android/os/Parcelable", "", _bitmap)
+  j("android/graphics/BitmapFactory", "java/lang/Object", "", "", _bitmaps)
+  j("android/graphics/BitmapFactory$Options", "java/lang/Object", "", "inSampleSize outWidth outHeight inJustDecodeBounds inPreferredConfig inMutable inScaled inDensity inTargetDensity inBitmap outMimeType", null)
+  j("android/graphics/Canvas", "java/lang/Object", "", "", _canvas)
+  j("android/graphics/drawable/Drawable", "java/lang/Object", "", "", _drawable)
+  for x in ["ColorDrawable", "BitmapDrawable", "GradientDrawable", "ShapeDrawable", "StateListDrawable", "LayerDrawable", "InsetDrawable", "VectorDrawable"]: j("android/graphics/drawable/" + x, "android/graphics/drawable/Drawable", "", "", _drawable)
+  j("android/graphics/drawable/AnimationDrawable", "android/graphics/drawable/Drawable", "android/graphics/drawable/Animatable", "", _drawable)
+  for x in ["RippleDrawable", "TransitionDrawable"]: j("android/graphics/drawable/" + x, "android/graphics/drawable/LayerDrawable", "", "", _drawable)
+  j("android/graphics/drawable/shapes/Shape", "java/lang/Object", "", "", null)
+  j("android/graphics/drawable/shapes/RectShape", "android/graphics/drawable/shapes/Shape", "", "", null)
+  j("android/graphics/drawable/shapes/OvalShape", "android/graphics/drawable/shapes/RectShape", "", "", null)
+  j("android/graphics/drawable/shapes/RoundRectShape", "android/graphics/drawable/shapes/RectShape", "", "", _round_shape)
+  j("android/content/res/ColorStateList", "java/lang/Object", "android/os/Parcelable", "", _color_list)
+end

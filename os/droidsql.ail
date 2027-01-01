@@ -1,0 +1,477 @@
+# android.database.sqlite: SQLiteDatabase, SQLiteOpenHelper, Cursor over sql.ail.
+use "std/text" "std/map" "dex" "java" "disk" "sql" "apk" "droidraw" "droidview" "droid" "droidmore"
+
+fn _base_of(o JObj) SBase
+  let b SBase = view(o.x)
+  ret b
+end
+fn _sql_error(t JThread, b SBase): throw_new(t, "android/database/sqlite/SQLiteConstraintException" if b.strict_ else "android/database/sqlite/SQLiteException", b.error)
+
+fn _base_at(t JThread, path str) JObj            # path as the program says it; "" only in memory
+  g = droid(t)
+  for o in g.bases: if o.s == path and _base_of(o).open and path != "": ret o
+  o = new_native(t, "android/database/sqlite/SQLiteDatabase")
+  o.s = path
+  b = open_base(disk_path(path) if path != "" else "")
+  if b.error != ""
+    _sql_error(t, b)
+    ret null
+  end
+  let p ptr = b
+  o.x = p
+  push(g.bases, o)
+  ret o
+end
+fn save_bases(g DApp)                            # when there is time for it, and at the end
+  for o in g.bases
+    b = _base_of(o)
+    if b.changed and len(b.kept) == 0: save_base(b)
+  end
+end
+fn _soon(t JThread, b SBase)                     # the disk hears of it a little later: many small changes are written at once
+  if b.changed and b.path != ""
+    g = droid(t)
+    if g.bases_wait: ret
+    g.bases_wait = true
+    post_act(g, 300, _write_now, null)
+  end
+end
+fn _write_now(g DApp, o JObj)
+  g.bases_wait = false
+  save_bases(g)
+end
+
+fn _from_object(t JThread, x JObj) SVal
+  if x == null: ret sql_null()
+  if x.cls == t.vm.text: ret sql_text(x.s)
+  if x.cls.name == "[B": ret sql_bytes(str_from(x.f, x.n))
+  if is_box(x, "Double") or is_box(x, "Float"): ret sql_real(real_of_box(x))
+  if is_box(x, "Boolean"): ret sql_int(number_of(x) & 1)
+  if is_named(x, "java/lang/Number"): ret sql_int(number_of(x))
+  ret sql_text(any_text(t, x))
+end
+fn _args_from(t JThread, a JObj) SVal[] = [_from_object(t, x) for x in items_of(t, a)] if a != null else new SVal[0]
+
+fn _ask_base(t JThread, b SBase, sql str, args SVal[]) SResult
+  z = query(b, sql, args)
+  if z == null: _sql_error(t, b)
+  _soon(t, b)
+  ret z
+end
+fn _new_cursor(t JThread, z SResult) i64         # fields: place, closed, columns
+  if z == null: ret 0
+  o = new_native(t, "android/database/sqlite/SQLiteCursor")
+  let p ptr = z
+  o.x = p
+  put_slot(o.f, 0, -1)
+  ret ref(o)
+end
+
+fn _asked(t JThread, a ptr, k_, table str) str   # table, columns, where, args, group, having, order[, limit] as SELECT
+  k = k_
+  cols = obj_at(a, k)
+  s = "SELECT " + (join([any_text(t, x) for x in items_of(t, cols)], ", ") if cols != null and cols.n > 0 else "*") + " FROM " + table
+  words = [" WHERE ", "", " GROUP BY ", " HAVING ", " ORDER BY ", " LIMIT "]
+  for i in 6
+    if k + 1 + i > len(t.m.short): break
+    if i == 1: continue
+    x = obj_at(a, k + 1 + i)
+    if x == null: continue
+    if x.cls != t.vm.text: break
+    if x.s != "": s = s + words[i] + x.s
+  end
+  ret s
+end
+
+fn open_database_(t JThread, a ptr) i64          # of a Context
+  g = droid(t)
+  name = text_at_(a, 1) if len(t.m.short) > 0 else ""
+  path = name if starts(name, "/") else g.places + "/databases/" + name
+  switch t.name
+    case "openOrCreateDatabase"
+      _database_folder(t, path)
+      ret ref(_base_at(t, path))
+    case "deleteDatabase"
+      for o in g.bases: if o.s == path: _base_of(o).path = ""
+      ret yes(delete_path(disk_path(path)))
+    case "databaseList"
+      f = list_folder(disk_path(g.places + "/databases"))
+      ret ref(new_items(t.vm, [new_string(t.vm, y.name) for y in f] if f != null else new JObj[0], "Ljava/lang/String;"))
+  end
+  ret 0
+end
+fn _database_folder(t JThread, path str)
+  o = new_native(t, "java/io/File")
+  o.s = path[:max(find_last(path, "/"), 0)]
+  if o.s != "": call_named(t, o, "mkdirs", "()Z", new i64[0])
+end
+
+fn _database(t JThread, a ptr) i64
+  short = t.m.short
+  n = len(short)
+  if t.m.flags & 8 != 0
+    switch t.name
+      case "openDatabase", "openOrCreateDatabase"
+        x = obj_at(a, 0)
+        if t.name == "openDatabase" and n > 2 and int_at(a, 2) & 0x10000000 == 0 and read_all(disk_path(x.s)) == null
+          throw_new(t, "android/database/sqlite/SQLiteCantOpenDatabaseException", "unknown error (code 14): Could not open database")
+          ret 0
+        end
+        ret ref(_base_at(t, x.s))
+      case "create": ret ref(_base_at(t, ""))
+      case "deleteDatabase": ret yes(delete_path(disk_path(obj_at(a, 0).s)))
+      case "releaseMemory", "findEditTable": ret 0
+    end
+    ret miss(t)
+  end
+  o = obj_at(a, 0)
+  b = _base_of(o)
+  if not b.open and t.name != "close" and t.name != "isOpen"
+    throw_new(t, "java/lang/IllegalStateException", "attempt to re-open an already-closed object: SQLiteDatabase: " + o.s)
+    ret 0
+  end
+  switch t.name
+    case "execSQL"
+      _ask_base(t, b, text_at_(a, 1), _args_from(t, obj_at(a, 2)) if n > 1 else new SVal[0])
+      ret 0
+    case "rawQuery": ret _new_cursor(t, _ask_base(t, b, text_at_(a, 1), _args_from(t, obj_at(a, 2))))
+    case "query", "queryWithFactory"
+      k = 1
+      if t.name == "queryWithFactory": k += 1
+      one = short[k - 1] == 'Z'                  # distinct
+      if one: k += 1
+      s = _asked(t, a, k + 1, text_at_(a, k))
+      ret _new_cursor(t, _ask_base(t, b, "SELECT DISTINCT" + s[6:] if one else s, _args_from(t, obj_at(a, k + 3))))
+    case "insert", "insertOrThrow", "replace", "insertWithOnConflict", "replaceOrThrow"
+      how = int_at(a, 4) if t.name == "insertWithOnConflict" else 5 if starts(t.name, "replace") else 0
+      m = table_of(obj_at(a, 3)) if slot(a, 3) != 0 else new_table(false, null)
+      names = new str[0]
+      args = new SVal[0]
+      for i, k in m.keys
+        if not m.live[i]: continue
+        push(names, k.s)
+        push(args, _from_object(t, m.values[i]))
+      end
+      s = "INSERT" + ["", " OR ROLLBACK", " OR ABORT", " OR FAIL", " OR IGNORE", " OR REPLACE"][how] + " INTO " + text_at_(a, 1)
+      s = s + ("(" + join(names, ",") + ") VALUES (" + join(["?" for x in names], ",") + ")" if len(names) > 0 else " DEFAULT VALUES")
+      z = query(b, s, args)
+      _soon(t, b)
+      if z == null
+        if t.name == "insert" or t.name == "replace": log("android: " + b.error)
+        else: _sql_error(t, b)
+        ret -1
+      end
+      ret b.last_id if z.count > 0 else -1
+    case "update", "updateWithOnConflict"
+      m = table_of(obj_at(a, 2))
+      names = new str[0]
+      args = new SVal[0]
+      for i, k in m.keys
+        if not m.live[i]: continue
+        push(names, k.s + "=?")
+        push(args, _from_object(t, m.values[i]))
+      end
+      for x in _args_from(t, obj_at(a, 4)): push(args, x)
+      z = _ask_base(t, b, "UPDATE " + text_at_(a, 1) + " SET " + join(names, ",") + (" WHERE " + text_at_(a, 3) if slot(a, 3) != 0 and text_at_(a, 3) != "" else ""), args)
+      ret z.count if z != null else 0
+    case "delete"
+      z = _ask_base(t, b, "DELETE FROM " + text_at_(a, 1) + (" WHERE " + text_at_(a, 2) if slot(a, 2) != 0 and text_at_(a, 2) != "" else ""), _args_from(t, obj_at(a, 3)))
+      ret z.count if z != null else 0
+    case "beginTransaction", "beginTransactionNonExclusive", "beginTransactionWithListener"
+      begin_base(b)
+      push(droid(t).marks_, 0)
+      ret 0
+    case "setTransactionSuccessful"
+      q = droid(t).marks_
+      if len(q) > 0: q[len(q) - 1] = 1
+      ret 0
+    case "endTransaction"
+      q = droid(t).marks_
+      end_base(b, len(q) > 0 and q[len(q) - 1] == 1)
+      if len(q) > 0: pop(q)
+      _soon(t, b)
+      ret 0
+    case "inTransaction": ret yes(len(b.kept) > 0)
+    case "compileStatement"
+      q = new_native(t, "android/database/sqlite/SQLiteStatement")
+      put_slot(q.f, 0, ref(o))
+      q.s = text_at_(a, 1)
+      put_slot(q.f, 1, ref(new_native(t, "java/util/ArrayList")))
+      ret ref(q)
+    case "getVersion": ret b.version
+    case "setVersion"
+      b.version = int_at(a, 1)
+      b.changed = true
+      _soon(t, b)
+      ret 0
+    case "needUpgrade": ret yes(int_at(a, 1) > b.version)
+    case "isOpen": ret yes(b.open)
+    case "getPath": ret give(t, o.s)
+    case "close", "releaseReference"
+      if b.open and len(b.kept) == 0: save_base(b)
+      b.open = false
+      g = droid(t)
+      g.bases = [x for x in g.bases if x != o]
+      ret 0
+    case "isReadOnly", "isDbLockedByCurrentThread", "yieldIfContendedSafely", "setForeignKeyConstraintsEnabled", "enableWriteAheadLogging", "disableWriteAheadLogging", "isWriteAheadLoggingEnabled", "setLocale", "setMaxSqlCacheSize", "setLockingEnabled", "acquireReference", "getMaximumSize", "setMaximumSize": ret 0
+    case "getPageSize": ret 4096
+    case "isDatabaseIntegrityOk": ret 1
+  end
+  ret miss(t)
+end
+
+fn _statement(t JThread, a ptr) i64              # fields: base, what was bound
+  o = obj_at(a, 0)
+  l = list_of(obj_at(o.f, 1))
+  switch t.name
+    case "bindLong", "bindString", "bindDouble", "bindBlob", "bindNull"
+      k = int_at(a, 1) - 1
+      while len(l.items) <= k: push(l.items, null)
+      l.items[k] = null if t.name == "bindNull" else boxed(t, "Long", slot(a, 2)) if t.name == "bindLong" else boxed(t, "Double", slot(a, 2)) if t.name == "bindDouble" else obj_at(a, 2)
+      ret 0
+    case "bindAllArgsAsStrings"
+      l.items = items_of(t, obj_at(a, 1))
+      ret 0
+    case "clearBindings"
+      l.items = new JObj[0]
+      ret 0
+    case "close", "acquireReference", "releaseReference": ret 0
+    case "toString": ret give(t, "SQLiteProgram: " + o.s)
+    case "execute", "executeInsert", "executeUpdateDelete", "simpleQueryForLong", "simpleQueryForString"
+      what = t.name
+      b = _base_of(obj_at(o.f, 0))
+      z = _ask_base(t, b, o.s, [_from_object(t, x) for x in l.items])
+      if z == null: ret 0
+      if what == "executeInsert": ret b.last_id if z.count > 0 else -1
+      if what == "executeUpdateDelete": ret z.count
+      if starts(what, "simple")
+        if len(z.rows) == 0
+          throw_new(t, "android/database/sqlite/SQLiteDoneException", "not an error")
+          ret 0
+        end
+        ret val_int(z.rows[0].v[0]) if what == "simpleQueryForLong" else give(t, val_text(z.rows[0].v[0]))
+      end
+      ret 0
+  end
+  ret miss(t)
+end
+
+fn _helper(t JThread, a ptr) i64                 # SQLiteOpenHelper; fields: base version
+  o = obj_at(a, 0)
+  switch t.name
+    case "<init>"
+      x = obj_at(a, 2)
+      o.s = x.s if x != null else ""
+      for i in len(t.m.short): if t.m.short[i] == 'I'
+        put_slot(o.f, 1, slot(a, i + 1))
+        break
+      end
+      ret 0
+    case "getWritableDatabase", "getReadableDatabase"
+      q = obj_at(o.f, 0)
+      if q != null: if _base_of(q).open: ret ref(q)
+      g = droid(t)
+      path = "" if o.s == "" else o.s if starts(o.s, "/") else g.places + "/databases/" + o.s
+      if path != "": _database_folder(t, path)
+      q = _base_at(t, path)
+      if q == null: ret 0
+      put_slot(o.f, 0, ref(q))
+      b = _base_of(q)
+      new_ = int_at(o.f, 1)
+      old = b.version
+      call_named(t, o, "onConfigure", "(Landroid/database/sqlite/SQLiteDatabase;)V", [ref(q)])
+      if old != new_ and t.thrown == null
+        begin_base(b)
+        if old == 0: call_named(t, o, "onCreate", "(Landroid/database/sqlite/SQLiteDatabase;)V", [ref(q)])
+        else: call_named(t, o, "onUpgrade" if new_ > old else "onDowngrade", "(Landroid/database/sqlite/SQLiteDatabase;II)V", [ref(q), i64(old), i64(new_)])
+        end_base(b, t.thrown == null)
+        if t.thrown == null
+          b.version = new_
+          b.changed = true
+        end
+      end
+      if t.thrown == null: call_named(t, o, "onOpen", "(Landroid/database/sqlite/SQLiteDatabase;)V", [ref(q)])
+      _soon(t, b)
+      ret ref(q)
+    case "close"
+      q = obj_at(o.f, 0)
+      if q != null: call_named(t, q, "close", "()V", new i64[0])
+      put_slot(o.f, 0, 0)
+      ret 0
+    case "getDatabaseName": ret give(t, o.s) if o.s != "" else 0
+    case "onConfigure", "onOpen", "setWriteAheadLoggingEnabled": ret 0
+    case "onDowngrade"
+      throw_new(t, "android/database/sqlite/SQLiteException", f"Can't downgrade database from version {int_at(a, 2)} to {int_at(a, 3)}")
+      ret 0
+  end
+  ret miss(t)
+end
+
+fn _result_of(o JObj) SResult
+  let z SResult = view(o.x)
+  ret z
+end
+fn _cursor(t JThread, a ptr) i64
+  o = obj_at(a, 0)
+  if t.name == "<init>"                          # MatrixCursor(names)
+    z = SResult([any_text(t, x) for x in items_of(t, obj_at(a, 1))], new SRow[0], 0)
+    let p ptr = z
+    o.x = p
+    put_slot(o.f, 0, -1)
+    ret 0
+  end
+  z = _result_of(o)
+  at = int_at(o.f, 0)
+  n = len(z.rows)
+  switch t.name
+    case "getCount": ret n
+    case "getPosition": ret at
+    case "moveToNext", "moveToFirst", "moveToLast", "moveToPosition", "move", "moveToPrevious"
+      k = at + 1 if t.name == "moveToNext" else 0 if t.name == "moveToFirst" else n - 1 if t.name == "moveToLast" else int_at(a, 1) if t.name == "moveToPosition" else at + int_at(a, 1) if t.name == "move" else at - 1
+      put_slot(o.f, 0, max(min(k, n), -1))
+      ret yes(k >= 0 and k < n)
+    case "isAfterLast": ret yes(at >= n)
+    case "isBeforeFirst": ret yes(at < 0 or n == 0)
+    case "isFirst": ret yes(at == 0 and n > 0)
+    case "isLast": ret yes(at == n - 1 and n > 0)
+    case "getColumnCount": ret len(z.names)
+    case "getColumnNames": ret ref(new_items(t.vm, [new_string(t.vm, x) for x in z.names], "Ljava/lang/String;"))
+    case "getColumnName": ret give(t, z.names[int_at(a, 1)])
+    case "getColumnIndex", "getColumnIndexOrThrow"
+      name = lower(text_at_(a, 1))
+      name = name[find_last(name, ".") + 1:]
+      for i, x in z.names: if lower(x) == name: ret i
+      if t.name == "getColumnIndex": ret -1
+      throw_new(t, "java/lang/IllegalArgumentException", "column '" + text_at_(a, 1) + "' does not exist")
+      ret 0
+    case "close", "deactivate"
+      put_slot(o.f, 1, 1)
+      ret 0
+    case "isClosed": ret slot(o.f, 1)
+    case "requery": ret 1
+    case "registerContentObserver", "unregisterContentObserver", "registerDataSetObserver", "unregisterDataSetObserver", "setNotificationUri", "getNotificationUri", "getExtras", "respond", "getWantsAllOnMoveCalls": ret 0
+    case "addRow"
+      push(z.rows, SRow(0, [_from_object(t, x) for x in items_of(t, obj_at(a, 1))]))
+      ret 0
+    case "getString", "getInt", "getLong", "getShort", "getDouble", "getFloat", "getBlob", "isNull", "getType"
+      if at < 0 or at >= n
+        throw_new(t, "android/database/CursorIndexOutOfBoundsException", f"Index {at} requested, with a size of {n}")
+        ret 0
+      end
+      k = int_at(a, 1)
+      if k < 0 or k >= len(z.rows[at].v)
+        throw_new(t, "java/lang/IllegalStateException", f"Couldn't read row {at}, col {k} from CursorWindow.  Make sure the Cursor is initialized correctly before accessing data from it.")
+        ret 0
+      end
+      v = z.rows[at].v[k]
+      switch t.name
+        case "getString": ret give(t, val_text(v)) if v.kind != 0 else 0
+        case "getInt", "getShort": ret int(val_int(v))
+        case "getLong": ret val_int(v)
+        case "getDouble": ret double_bits(val_real(v))
+        case "getFloat": ret float_bits(val_real(v))
+        case "getBlob": ret ref(new_bytes_of(t.vm, v.s)) if v.kind != 0 else 0
+        case "isNull": ret yes(v.kind == 0)
+      end
+      ret v.kind
+  end
+  ret miss(t)
+end
+
+fn _database_utils(t JThread, a ptr) i64
+  switch t.name
+    case "queryNumEntries"
+      z = _ask_base(t, _base_of(obj_at(a, 0)), "SELECT COUNT(*) FROM " + text_at_(a, 1) + (" WHERE " + text_at_(a, 2) if len(t.m.short) > 2 and slot(a, 2) != 0 else ""), _args_from(t, obj_at(a, 3)) if len(t.m.short) > 3 else new SVal[0])
+      ret val_int(z.rows[0].v[0]) if z != null else 0
+    case "longForQuery", "stringForQuery"
+      long_ = t.name == "longForQuery"
+      z = _ask_base(t, _base_of(obj_at(a, 0)), text_at_(a, 1), _args_from(t, obj_at(a, 2)))
+      if z == null: ret 0
+      if len(z.rows) == 0: ret 0
+      ret val_int(z.rows[0].v[0]) if long_ else give(t, val_text(z.rows[0].v[0]))
+    case "sqlEscapeString": ret give(t, "'" + replace(text_at_(a, 0), "'", "''") + "'")
+    case "dumpCursorToString": ret give(t, "")
+  end
+  ret miss(t)
+end
+
+# --- lists over a cursor ---
+fn _cursor_adapter(t JThread, a ptr) i64         # fields: cursor layout from to context
+  o = obj_at(a, 0)
+  n = len(t.m.short)
+  c = obj_at(o.f, 0)
+  switch t.name
+    case "<init>"
+      simple = n >= 5
+      put_slot(o.f, 4, slot(a, 1))
+      put_slot(o.f, 0, slot(a, 3 if simple or n > 1 and t.m.short[1] == 'I' else 2))
+      if simple
+        put_slot(o.f, 1, slot(a, 2))
+        put_slot(o.f, 2, slot(a, 4))
+        put_slot(o.f, 3, slot(a, 5))
+      end
+      ret 0
+    case "getCursor": ret ref(c)
+    case "getCount": ret len(_result_of(c).rows) if c != null else 0
+    case "getItem"
+      if c != null: put_slot(c.f, 0, slot(a, 1))
+      ret ref(c)
+    case "getItemId"
+      if c == null: ret 0
+      z = _result_of(c)
+      for i, x in z.names: if lower(x) == "_id": ret val_int(z.rows[int_at(a, 1)].v[i])
+      ret slot(a, 1)
+    case "getView", "getDropDownView"
+      put_slot(c.f, 0, slot(a, 1))
+      let q i64 = slot(a, 2)
+      if q == 0: q = call_named(t, o, "newView", "(Landroid/content/Context;Landroid/database/Cursor;Landroid/view/ViewGroup;)Landroid/view/View;", [slot(o.f, 4), ref(c), slot(a, 3)])
+      if t.thrown == null: call_named(t, o, "bindView", "(Landroid/view/View;Landroid/content/Context;Landroid/database/Cursor;)V", [q, slot(o.f, 4), ref(c)])
+      ret q
+    case "newView": ret ref(inflate(t, int_at(o.f, 1), obj_at(a, 3), false))
+    case "bindView"
+      v = obj_at(a, 1)
+      from = items_of(t, obj_at(o.f, 2))
+      to = obj_at(o.f, 3)
+      z = _result_of(c)
+      row = z.rows[int_at(c.f, 0)]
+      for i, x in from
+        q = find_view(v, load(to.f + i * 4))
+        if q == null: continue
+        for k, y in z.names
+          if lower(y) != lower(x.s): continue
+          b = obj_at(o.f, 5)
+          if b != null: if call_named(t, b, "setViewValue", "(Landroid/view/View;Landroid/database/Cursor;I)Z", [ref(q), ref(c), i64(k)]) & 1 != 0: break
+          if is_named(q, "android/widget/ImageView"): call_named(t, q, "setImageResource", "(I)V", [val_int(row.v[k])])
+          else: call_named(t, q, "setText", "(Ljava/lang/CharSequence;)V", [give(t, val_text(row.v[k]))])
+          break
+        end
+      end
+      ret 0
+    case "setViewBinder"
+      put_slot(o.f, 5, slot(a, 1))
+      ret 0
+    case "changeCursor", "swapCursor"
+      put_slot(o.f, 0, slot(a, 1))
+      call_named(t, o, "notifyDataSetChanged", "()V", new i64[0])
+      ret ref(c)
+    case "hasStableIds": ret 1
+  end
+  ret miss(t)
+end
+
+fn start_droidsql()
+  j = java_class
+  j("android/database/SQLException", "java/lang/RuntimeException", "", "", null)
+  j("android/database/CursorIndexOutOfBoundsException", "java/lang/IndexOutOfBoundsException", "", "", null)
+  j("android/database/sqlite/SQLiteException", "android/database/SQLException", "", "", null)
+  for x in ["Constraint", "CantOpenDatabase", "Done", "Full", "DatabaseLocked", "DatabaseCorrupt"]: j("android/database/sqlite/SQLite" + x + "Exception", "android/database/sqlite/SQLiteException", "", "", null)
+  j("android/database/sqlite/SQLiteDatabase", "java/lang/Object", "java/io/Closeable", "", _database)
+  j("android/database/sqlite/SQLiteOpenHelper", "java/lang/Object", "", "base version", _helper)
+  j("android/database/sqlite/SQLiteStatement", "java/lang/Object", "java/io/Closeable", "base bound", _statement)
+  j("android/database/Cursor", "java/lang/Object", "java/io/Closeable", "", null)
+  j("android/database/sqlite/SQLiteCursor", "java/lang/Object", "android/database/Cursor", "at closed", _cursor)
+  j("android/database/MatrixCursor", "android/database/sqlite/SQLiteCursor", "", "", _cursor)
+  j("android/database/DatabaseUtils", "java/lang/Object", "", "", _database_utils)
+  j("android/widget/CursorAdapter", "android/widget/BaseAdapter", "", "cursor layout from to context binder", _cursor_adapter)
+  j("android/widget/SimpleCursorAdapter", "android/widget/CursorAdapter", "", "", _cursor_adapter)
+end

@@ -63,6 +63,55 @@ OF_WINDOWS = {'gdiplus.dll', 'opengl32.dll', 'glu32.dll', 'winhttp.dll', 'winine
               'setupapi.dll', 'd3d11.dll', 'd3d12.dll', 'dxgi.dll', 'xinput1_4.dll', 'dbghelp.dll', 'userenv.dll', 'secur32.dll', 'ucrtbase.dll'}
 
 
+def reached(entries, order, substitute):
+    """All functions that these lead to, in the order they are reached; `substitute` gives functions for some imports."""
+    order = list(order)
+    seen = set(order)
+    for name in order:  # grows while iterating
+        entries[name] = direct_calls(entries[name], substitute)
+        for _, kind, target, _ in entries[name][7]:
+            if kind == 'fn' and target not in seen:
+                seen.add(target)
+                order.append(target)
+    return order
+
+
+def lay_code(parts, places, base):
+    """Code of `parts`, (name, code, unwind data, fixups), one after another, then their constants.
+    Returns (bytes, [(begin, end, unwind data)], {name: begin}, fixups, where the constants begin, {constant: place among them})."""
+    image, functions, starts, fixups, strings, positions = bytearray(), [], {}, [], bytearray(), {}
+    for name, code, unwind, own in parts:
+        begin = starts[name] = len(image)
+        image += code
+        if places is not None:
+            places[name] = base + begin
+        if unwind:  # functions that never move RSP need no exception data
+            functions.append((begin, len(image), unwind))
+        for at, kind, target, tail in own:
+            if kind == 'data' and target not in positions:
+                found = strings.find(target) if len(strings) < 65536 else -1  # share text inside longer text
+                positions[target] = len(strings) if found < 0 else found
+                if found < 0:
+                    strings += target
+            fixups.append((begin + at, kind, target, tail))
+    strings_at = len(image)
+    return image + strings, functions, starts, fixups, strings_at, positions
+
+
+def lay_globals(fixups, storage, rank, at):
+    """Places for the global variables from `at` on: (initial bytes, size with the zeroed rest, {name: place})."""
+    data, data_size, variables = bytearray(), 0, {}
+    used = dict.fromkeys(target for _, kind, target, _ in fixups if kind == 'global')
+    for name in sorted(used, key=rank or (lambda n: not any(storage[n][1] + storage[n][2]))):
+        size, header, initial = storage[name]
+        data_size = align(data_size, 8)
+        if any(header + initial):
+            data = data.ljust(data_size, b'\0') + header + initial
+        variables[name] = at + data_size + len(header)
+        data_size += len(header) + size
+    return data, data_size, variables
+
+
 def link(entries, storage, main, places=None, rank=None, firmware=False, begin=None):
     """Return the bytes of an EXE.
 
@@ -83,33 +132,11 @@ def link(entries, storage, main, places=None, rank=None, firmware=False, begin=N
 
     order = [main, 'lib:__os_start', 'lib:__os_ExitProcess'] if firmware else [main]
     order += [begin] if begin else []
-    seen = set(order)
-    for name in order:  # grows while iterating
-        entries[name] = direct_calls(entries[name], substitute)
-        for _, kind, target, _ in entries[name][7]:
-            if kind == 'fn' and target not in seen:
-                seen.add(target)
-                order.append(target)
+    order = reached(entries, order, substitute)
     parts = [firmware_startup(main, begin) if firmware else startup(main, any(entries[name][4] for name in order), begin)]
     parts += [(name, *entries[name][5:8]) for name in order]
 
-    image, functions, starts, fixups, strings, positions = bytearray(), [], {}, [], bytearray(), {}
-    for name, code, unwind, own in parts:
-        begin = starts[name] = len(image)
-        image += code
-        if places is not None:
-            places[name] = SECTION_RVA + begin
-        if unwind:  # functions that never move RSP need no exception data
-            functions.append((begin, len(image), unwind))
-        for at, kind, target, tail in own:
-            if kind == 'data' and target not in positions:
-                found = strings.find(target) if len(strings) < 65536 else -1  # share text inside longer text
-                positions[target] = len(strings) if found < 0 else found
-                if found < 0:
-                    strings += target
-            fixups.append((begin + at, kind, target, tail))
-    strings_at = len(image)
-    image += strings
+    image, functions, starts, fixups, strings_at, positions = lay_code(parts, places, SECTION_RVA)
 
     def pad(n):
         image.extend(bytes(align(len(image), n) - len(image)))
@@ -161,15 +188,8 @@ def link(entries, storage, main, places=None, rank=None, firmware=False, begin=N
         image += struct.pack('<I74xH192x', 272, 0x800)      # IMAGE_LOAD_CONFIG_DIRECTORY64: DependentLoadFlags = only System32
 
     # Global variables. Those with initial values come first; the zeroed rest takes no room in the file.
-    data_rva, data, data_size, variables = SECTION_RVA + align(len(image), 0x1000), bytearray(), 0, {}
-    used = dict.fromkeys(target for _, kind, target, _ in fixups if kind == 'global')
-    for name in sorted(used, key=rank or (lambda n: not any(storage[n][1] + storage[n][2]))):
-        size, header, initial = storage[name]
-        data_size = align(data_size, 8)
-        if any(header + initial):
-            data = data.ljust(data_size, b'\0') + header + initial
-        variables[name] = data_rva - SECTION_RVA + data_size + len(header)
-        data_size += len(header) + size
+    data_rva = SECTION_RVA + align(len(image), 0x1000)
+    data, data_size, variables = lay_globals(fixups, storage, rank, data_rva - SECTION_RVA)
 
     for at, kind, target, tail in fixups:
         if kind == 'data':

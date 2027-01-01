@@ -1,0 +1,5 @@
+<resources>
+  <plurals name="days"><item quantity="one">%d day</item><item quantity="other">%d days</item></plurals>
+  <integer name="five">5</integer><bool name="yes">true</bool><dimen name="wide">10.5dp</dimen>
+  <integer-array name="nums"><item>3</item><item>4</item></integer-array>
+</resources>

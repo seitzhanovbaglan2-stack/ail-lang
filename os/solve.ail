@@ -1,0 +1,201 @@
+# Finds places that satisfy equations and inequalities, some of them only as well as possible: the Auto Layout of iOS.
+#   s = new_solver()   x = s.variable()   s.must([x, y], [1.0, -1.0], -20.0, EQUAL, 1000.0)      x - y - 20 = 0
+#   s.value_of(x)
+# The way of Cassowary: every row says what one variable is worth through others that are 0 or more.
+use "std/map" "std/math"
+
+const EQUAL = 0
+const AT_MOST = -1                               # the sum <= 0
+const AT_LEAST = 1
+
+const _FREE = 1                                  # kinds of variables: free, a rest of an inequality, a mistake, none
+const _REST = 2
+const _WRONG = 3
+const _NONE = 4
+
+struct Solver
+  rows Map<i32, SolveRow>                            # variable -> what it is worth
+  goal SolveRow                                      # the sum of all mistakes
+  other SolveRow
+  kinds i32[]
+  failed i32                                     # how many could not be satisfied
+  turns i32
+end
+struct SolveRow
+  c f64
+  cells Map<i32, f64>
+end
+
+fn new_solver() Solver = Solver(new Map<i32, SolveRow>, _row(0.0), null, [0], 0, 0)
+fn _row(c f64) SolveRow = SolveRow(c, new Map<i32, f64>)
+fn _new(s Solver, kind) i32
+  push(s.kinds, kind)
+  ret len(s.kinds) - 1
+end
+fn variable(s Solver) i32 = _new(s, _FREE)
+fn value_of(s Solver, x) f64
+  r = s.rows.get(x, null)
+  ret r.c if r != null else 0.0
+end
+
+fn _put(r SolveRow, x, k f64)
+  v = r.cells.get(x, 0.0) + k
+  if abs(v) < 0.00000001: r.cells.remove(x)
+  else: r.cells.set(x, v)
+end
+fn _put_row(r SolveRow, q SolveRow, k f64)
+  r.c += q.c * k
+  for x, v in q.cells: _put(r, x, v * k)
+end
+fn _solve_for(r SolveRow, x)                         # the row says 0 = ...; now it says x = ...
+  k = -1.0 / r.cells.get(x, 1.0)
+  r.cells.remove(x)
+  r.c = r.c * k
+  all = [y for y in r.cells.keys()]
+  for y in all: r.cells.set(y, r.cells.get(y, 0.0) * k)
+end
+fn _replace(r SolveRow, x, q SolveRow)
+  k = r.cells.get(x, 0.0)
+  if k == 0.0: ret
+  r.cells.remove(x)
+  _put_row(r, q, k)
+end
+fn _replace_all(s Solver, x, q SolveRow)
+  for y, r in s.rows: _replace(r, x, q)
+  _replace(s.goal, x, q)
+  if s.other != null: _replace(s.other, x, q)
+end
+
+# The sum of k * x, and c, is 0 / not more / not less. weight: 1 .. 999 is a wish, 1000 a must. false: it goes against what was said before.
+fn must(s Solver, xs i32[], ks f64[], c f64, how, weight f64) bool
+  r = _row(c)
+  for i, x in xs
+    q = s.rows.get(x, null)
+    if q != null: _put_row(r, q, ks[i])
+    else: _put(r, x, ks[i])
+  end
+  main_ = 0
+  second = 0
+  w = pow(1.015, weight)
+  if how != EQUAL
+    k = 1.0 if how == AT_MOST else -1.0
+    main_ = _new(s, _REST)
+    _put(r, main_, k)
+    if weight < 1000.0
+      second = _new(s, _WRONG)
+      _put(r, second, -k)
+      _put(s.goal, second, w)
+    end
+  elif weight < 1000.0
+    main_ = _new(s, _WRONG)
+    second = _new(s, _WRONG)
+    _put(r, main_, -1.0)
+    _put(r, second, 1.0)
+    _put(s.goal, main_, w)
+    _put(s.goal, second, w)
+  else
+    main_ = _new(s, _NONE)
+    _put(r, main_, 1.0)
+  end
+  if r.c < 0.0
+    r.c = -r.c
+    all = [y for y in r.cells.keys()]
+    for y in all: r.cells.set(y, -r.cells.get(y, 0.0))
+  end
+  x = 0
+  for y, v in r.cells
+    if s.kinds[y] == _FREE
+      x = y
+      break
+    end
+  end
+  if x == 0 and s.kinds[main_] != _NONE and r.cells.get(main_, 0.0) < 0.0: x = main_
+  if x == 0 and second != 0 and r.cells.get(second, 0.0) < 0.0: x = second
+  if x == 0
+    only = true
+    for y, v in r.cells: if s.kinds[y] != _NONE: only = false
+    if only
+      if abs(r.c) > 0.0001
+        s.failed += 1
+        ret false
+      end
+      if not (main_ in r.cells): ret true
+      x = main_
+    end
+  end
+  if x == 0
+    if not _with_helper(s, r)
+      s.failed += 1
+      ret false
+    end
+  else
+    _solve_for(r, x)
+    _replace_all(s, x, r)
+    s.rows.set(x, r)
+  end
+  _best(s, s.goal)
+  ret true
+end
+fn _copy_row(r SolveRow) SolveRow
+  q = _row(r.c)
+  for x, v in r.cells: q.cells.set(x, v)
+  ret q
+end
+fn _with_helper(s Solver, r SolveRow) bool
+  h = _new(s, _REST)
+  s.rows.set(h, _copy_row(r))
+  s.other = _copy_row(r)
+  _best(s, s.other)
+  let good bool = abs(s.other.c) < 0.0001
+  s.other = null
+  q = s.rows.get(h, null)
+  if q != null
+    s.rows.remove(h)
+    if len(q.cells) == 0: ret good
+    x = 0
+    for y, v in q.cells
+      if s.kinds[y] == _REST or s.kinds[y] == _WRONG
+        x = y
+        break
+      end
+    end
+    if x == 0: ret false
+    _put(q, h, -1.0)
+    _solve_for(q, x)
+    _replace_all(s, x, q)
+    s.rows.set(x, q)
+  end
+  for y, e in s.rows: e.cells.remove(h)
+  s.goal.cells.remove(h)
+  ret good
+end
+fn _best(s Solver, goal SolveRow)                    # as small as possible
+  for turn in 2000
+    x = 0
+    for y, v in goal.cells
+      if v < -0.0000001 and s.kinds[y] != _NONE
+        x = y
+        break
+      end
+    end
+    if x == 0: ret
+    out = 0
+    least = 1.0e300
+    for y, r in s.rows
+      if s.kinds[y] == _FREE: continue
+      k = r.cells.get(x, 0.0)
+      if k < 0.0 and -r.c / k < least
+        least = -r.c / k
+        out = y
+      end
+    end
+    if out == 0: ret
+    r = s.rows.get(out, null)
+    s.rows.remove(out)
+    _put(r, out, -1.0)
+    _solve_for(r, x)
+    _replace_all(s, x, r)
+    s.rows.set(x, r)
+    s.turns += 1
+  end
+end

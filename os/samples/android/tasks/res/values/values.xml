@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">Тапсырмалар</string>
+    <string name="task">Тапсырма</string>
+    <string name="draw">Сурет салу</string>
+    <string name="game">Доп ойыны</string>
+    <string name="hint">Жаңа тапсырма…</string>
+    <string name="add">Қосу</string>
+    <string name="done_of">%1$d / %2$d орындалды</string>
+    <string name="clear">Орындалғанын өшіру</string>
+    <string name="about">Бағдарлама туралы</string>
+    <string name="save">Сақтау</string>
+    <string name="important">Маңызды</string>
+    <string-array name="kinds">
+        <item>Үй</item>
+        <item>Жұмыс</item>
+        <item>Оқу</item>
+    </string-array>
+    <color name="main">#FF00796B</color>
+    <color name="dark">#FF004D40</color>
+    <color name="accent">#FFFF7043</color>
+    <color name="soft">#FFE0F2F1</color>
+    <dimen name="gap">12dp</dimen>
+    <style name="App" parent="@android:style/Theme.Material.Light.DarkActionBar">
+        <item name="android:colorPrimary">@color/main</item>
+        <item name="android:colorPrimaryDark">@color/dark</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+    <declare-styleable name="DrawView">
+        <attr name="penWidth" format="dimension" />
+        <attr name="penColor" format="color" />
+    </declare-styleable>
+</resources>

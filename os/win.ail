@@ -1,0 +1,3644 @@
+# Programs made for Windows (.exe, 64 bits): their file is put into memory, and every function of Windows they call is answered here, in
+# winc.ail (the C library), winui.ail (windows, controls) and wingdi.ail (drawing). Nothing of Windows itself is used.
+#   start_windows(path, args, console)      null as console: one of its own, if the program needs any
+#   api("Name", f)   both("Name", f)        how the functions are added: f gets a Call; both: for NameA and NameW
+#   c.i(0) c.a(0) c.p(0) c.t(0)             its arguments: i32, i64, ptr, text;   call_user(address, a, b, c, d) calls the program
+use "std/text" "std/map" "std/os" "cpu" "gfx" "icons" "input" "disk" "desk" "shell" "console" "image" "winc"
+
+struct Module
+  name str                                       # "kernel32.dll"
+  path str
+  at i64
+  size i32
+  entry i64
+  exports Map<str, i64>                          # null: one of ours
+  tls i64                                        # directory, 0 without
+  tls_number i32
+end
+
+struct Thing                                     # what a handle stands for
+  kind str                                       # file, event, mutex, semaphore, thread, process, input, output, find, pipe, timer, port, map, null
+  h i64
+  signaled bool
+  manual bool                                    # stays signaled until it is reset
+  count i32
+  owner Thread
+  waiters Task[]
+  stream Stream
+  at i64
+  path str
+  append bool
+  list Found[]
+  next i32
+  code i32
+  text str
+  other Thing
+  numbers i64[]
+  name str
+  users i32
+  due i64
+  program Win
+  thread Thread
+end
+
+struct Message
+  h i64
+  what i32
+  w i64
+  l i64
+  x i32
+  y i32
+  letter i32                                     # what the key writes
+end
+
+struct Thread
+  task Task
+  id i32
+  teb i64
+  p Win
+  frame ptr                                      # of the call that is answered now
+  low i64
+  high i64
+  thing Thing
+  queue Message[]
+  quit bool
+  quit_code i32
+  start i64
+  parameter i64
+  held i32                                       # suspended
+  box Mailbox
+  nest Level[]                                   # calls into the program that are not over
+  rooms i64[]                                    # memory for errors on their way: place, depth
+  area ptr                                       # registers of the processor
+end
+
+struct Level
+  frame ptr                                      # the call of the system that needed it
+  context ptr                                    # winthrow.ail: the frames in between are gone, go on with these registers
+  down i32
+  state i32
+  object i64                                     # caught now
+  info i64
+  base i64
+end
+
+struct Win
+  path str
+  folder str
+  name str
+  arguments str
+  place str                                      # current folder
+  space Space
+  main Module
+  modules Module[]
+  things Thing[]                                 # handle = 0x100 + 4 * index
+  threads Thread[]
+  thing Thing
+  over bool
+  code i32
+  console Console
+  host Task                                      # waits for the end
+  calls Api[]
+  stubs Map<str, i64>
+  stub_page i64
+  stub_next i64
+  stub_end i64
+  peb i64
+  free i64[]                                     # heap: per size the first free block
+  fresh i64
+  fresh_end i64
+  slots bool[]                                   # TLS
+  environment Map<str, str>
+  picture Picture
+  in_ Thing
+  out Thing
+  err Thing
+  mode_in i32
+  mode_out i32
+  command_a i64                                  # texts that stay
+  command_w i64
+  environment_w i64
+  filter i64
+  data Map<str, i64>                             # variables of the C library, and other places kept for a program
+  names Map<str, str>                            # registry
+  exits i64[]
+  files CFile[]
+  seed i32
+  tls_count i32
+  wide_c bool
+  started i64
+  clock i64                                      # the page with the time, where it really is
+  subsystem i32
+end
+
+struct CFile
+  at i64
+  thing Thing
+  end_ bool
+  bad bool
+  back i32                                       # -1, or a letter that was put back
+  out Text
+  plain bool                                     # as text: \r\n
+  own bool
+end
+
+struct Api
+  name str
+  run fn(Call) i64
+  wide bool
+  value i64                                      # for those that always answer the same
+end
+
+struct Call
+  frame ptr
+  me Thread
+  win Win
+  wide bool
+  name str
+  value i64
+end
+
+struct Real
+  v f64
+end
+struct Short_
+  v f32
+end
+
+global apis Map<str, Api>
+global programs Win[]
+global on_flush fn(Win)                          # what the C library still keeps to write
+global _native Map<str, str>                     # small functions that need no call to the system: machine code
+global _next_id = 1000
+global _zero_time i64                            # 100 ns since 1601 when the system started
+
+fn api(name str, f fn(Call) i64): apis.set(name, Api(name, f, false, 0))
+fn wide_api(name str, f fn(Call) i64): apis.set(name, Api(name, f, true, 0))
+
+fn both(name str, f fn(Call) i64)
+  apis.set(name + "A", Api(name, f, false, 0))
+  apis.set(name + "W", Api(name, f, true, 0))
+end
+
+fn apis_of(names str, f fn(Call) i64)            # several that do the same
+  for n in split(names, " "): api(n, f)
+end
+
+fn same_result(names str, r i64)
+  for n in split(names, " "): apis.set(n, Api(n, c => c.value, false, r))
+end
+
+# --- arguments and results ---
+fn call_a(c Call, i) i64
+  switch i
+    case 0: ret get64(c.frame + 160)
+    case 1: ret get64(c.frame + 168)
+    case 2: ret get64(c.frame + 152)
+    case 3: ret get64(c.frame + 144)
+  end
+  ret get64(pointer(get64(c.frame + 216) + i * 8 + 8))
+end
+
+fn call_i(c Call, i) i32 = int(call_a(c, i))
+fn call_p(c Call, i) ptr = pointer(call_a(c, i))
+fn call_s(c Call, i) str = text_at(call_p(c, i))
+fn call_w(c Call, i) str = from_wide(call_p(c, i)) if call_a(c, i) != 0 else null
+fn call_t(c Call, i) str = call_w(c, i) if c.wide else call_s(c, i)
+
+fn call_f(c Call, i) f64                         # a number with a fraction
+  let r Real = view(c.frame + i * 16 if i < 4 else pointer(get64(c.frame + 216) + i * 8 + 8))
+  ret r.v
+end
+
+fn call_f4(c Call, i) f64
+  let r Short_ = view(c.frame + i * 16 if i < 4 else pointer(get64(c.frame + 216) + i * 8 + 8))
+  ret r.v
+end
+
+fn call_give(c Call, x f64) i64
+  let r Real = view(c.frame)
+  r.v = x
+  ret 0
+end
+
+fn call_give4(c Call, x f64) i64
+  let r Short_ = view(c.frame)
+  r.v = x
+  ret 0
+end
+
+fn real_at(p ptr) f64
+  let r Real = view(p)
+  ret r.v
+end
+
+fn put_real(p ptr, x f64)
+  let r Real = view(p)
+  r.v = x
+end
+
+fn short_at(p ptr) f64
+  let r Short_ = view(p)
+  ret r.v
+end
+
+fn put_short(p ptr, x f64)
+  let r Short_ = view(p)
+  r.v = x
+end
+
+fn real_of(bits i64) f64
+  let b i64[1]
+  b[0] = bits
+  ret real_at(addr(b))
+end
+
+fn yes(b bool) i64 = 1 if b else 0
+
+fn call_error(c Call, code) i64                  # sets the last error, returns 0
+  store(pointer(c.me.teb + 0x68), code)
+  ret 0
+end
+
+fn call_done(c Call, good bool, code = 0) i64
+  if not good: store(pointer(c.me.teb + 0x68), code)
+  ret yes(good)
+end
+
+fn text_size(p ptr) i32
+  n = 0
+  while p[n] != 0: n += 1
+  ret n
+end
+
+fn wide_size(p ptr) i32
+  n = 0
+  while p[n * 2] != 0 or p[n * 2 + 1] != 0: n += 1
+  ret n
+end
+
+fn text_at(p ptr) str
+  if p == null: ret null
+  ret str_from(p, text_size(p))
+end
+
+fn from_wide_part(p ptr, n) str                  # n letters, without a zero at the end
+  if p == null or n <= 0: ret ""
+  b = pixels(n * 2 + 2)
+  copy_bytes(b, p, i64(n) * 2)
+  t = new_text()
+  from = 0
+  for i in n + 1                                 # zeros inside stay zeros
+    if i == n or b[i * 2] == 0 and b[i * 2 + 1] == 0
+      if i > from
+        b[i * 2] = 0
+        b[i * 2 + 1] = 0
+        t.add(from_wide(b + from * 2))
+      end
+      if i < n: t.add_byte(0)
+      from = i + 1
+    end
+  end
+  ret t.text_str()
+end
+
+fn put_text(to ptr, s str, room) i32             # with a zero at the end; how many bytes before it
+  n = min(len(s), room - 1)
+  if n < 0: ret 0
+  if n > 0: copy_bytes(to, s, i64(n))
+  to[n] = 0
+  ret n
+end
+
+fn put_wide(to ptr, s str, room) i32
+  if room <= 0: ret 0
+  w = wide(s)
+  n = min(wide_size(w), room - 1)
+  if n > 0: copy_bytes(to, w, i64(n) * 2)
+  put16(to + n * 2, 0)
+  ret n
+end
+
+fn call_out(c Call, i, s str, room) i32          # a text into the program's memory
+  if call_a(c, i) == 0 or room <= 0: ret 0
+  ret put_wide(call_p(c, i), s, room) if c.wide else put_text(call_p(c, i), s, room)
+end
+
+fn call_long(c Call, s str) i32 = wide_size(wide(s)) if c.wide else len(s)
+
+# --- memory of the program ---
+fn _class(size i64) i32
+  if size <= 1024: ret int((size + 15) / 16)
+  k = 65
+  let n = i64(2048)
+  while n < size
+    n = n * 2
+    k += 1
+  end
+  ret k
+end
+
+fn give_memory(p Win, size_ i64, zero = false) i64                    # malloc
+  size = max(size_, i64(1))
+  if size > 0x80000
+    at = new_memory(p.space, size + 16)
+    put64(pointer(at), size)
+    put64(pointer(at + 8), 1)
+    ret at + 16
+  end
+  k = _class(size)
+  whole = i64(k) * 16 if k <= 64 else i64(2048) << k - 65
+  at = p.free[k]
+  if at != 0
+    p.free[k] = get64(pointer(at))
+    put64(pointer(at - 16), size)
+    if zero: clear_bytes(pointer(at), whole)
+    ret at
+  end
+  if p.fresh + whole + 16 > p.fresh_end
+    p.fresh = new_memory(p.space, 0x400000)
+    p.fresh_end = p.fresh + 0x400000
+  end
+  at = p.fresh + 16
+  p.fresh += whole + 16
+  put64(pointer(at - 16), size)
+  put64(pointer(at - 8), 0)
+  ret at
+end
+
+fn memory_size(at i64) i64 = get64(pointer(at - 16))
+
+fn take_memory(p Win, at i64)                    # free
+  if at == 0: ret
+  size = memory_size(at)
+  if get64(pointer(at - 8)) == 1
+    cut_region(p.space, at - 16, at + size + 4095 & -4096, true)
+    ret
+  end
+  k = _class(size)
+  if k < 0 or k >= len(p.free): ret
+  put64(pointer(at), p.free[k])
+  p.free[k] = at
+end
+
+fn new_size(p Win, at i64, size i64, zero = false) i64                # realloc
+  if at == 0: ret give_memory(p, size, zero)
+  old = memory_size(at)
+  if size > 0 and get64(pointer(at - 8)) == 0 and size <= 0x80000 and _class(old) == _class(size)
+    put64(pointer(at - 16), size)
+    if zero and size > old: clear_bytes(pointer(at + old), size - old)
+    ret at
+  end
+  to = give_memory(p, size, zero)
+  copy_bytes(pointer(to), pointer(at), min(old, size))
+  take_memory(p, at)
+  ret to
+end
+
+fn keep_text(p Win, s str) i64
+  at = give_memory(p, len(s) + 1)
+  put_text(pointer(at), s, len(s) + 1)
+  ret at
+end
+
+fn keep_wide(p Win, s str) i64
+  w = wide(s)
+  n = wide_size(w)
+  at = give_memory(p, n * 2 + 2)
+  copy_bytes(pointer(at), w, i64(n) * 2 + 2)
+  ret at
+end
+
+# --- calls into the program ---
+fn call_user(place i64, a i64, b i64, c i64, d i64) i64
+  let t Thread = view(current.data)
+  before = t.frame
+  top_ = t.high - 512
+  if before != null: top_ = get64(before + 216) - 512
+  rsp = (top_ & -16) - 8
+  put64(pointer(rsp), t.p.stub_page)             # where it returns to: the first stub
+  push(t.nest, Level(before, null, 0, 0, 0, 0, 0))
+  r = enter_program(place, rsp, a, b, c, d)
+  pop(t.nest)
+  t.frame = before
+  ret r
+end
+
+fn call_user6(place i64, a i64, b i64, c i64, d i64, e i64, f i64) i64
+  let t Thread = view(current.data)
+  before = t.frame
+  top_ = t.high - 512
+  if before != null: top_ = get64(before + 216) - 512
+  rsp = (top_ & -16) - 8
+  put64(pointer(rsp), t.p.stub_page)
+  put64(pointer(rsp + 40), e)                    # after the return address and room for the first four
+  put64(pointer(rsp + 48), f)
+  push(t.nest, Level(before, null, 0, 0, 0, 0, 0))
+  r = enter_program(place, rsp, a, b, c, d)
+  pop(t.nest)
+  t.frame = before
+  ret r
+end
+
+fn _answer(frame ptr)
+  let t Thread = view(current.data)
+  before = t.frame
+  t.frame = frame
+  p = t.p
+  n = int(get64(frame + 192))
+  if n == 0: leave_program(get64(frame + 160))
+  if p.over: end_task()
+  if p.clock != 0: _set_clock(p.clock)
+  a = p.calls[n]
+  f = a.run
+  put64(frame + 192, f(Call(frame, t, p, a.wide, a.name, a.value)))
+  t.frame = before
+end
+
+fn _missing(c Call) i64
+  if not c.win.over
+    log("missing: " + c.name)
+    ask(c.win.name, f"Бағдарламаға жүйеде әлі жоқ функция керек: {c.name}. Ол тоқтатылады.", ["Жарайды"], "error")
+  end
+  end_program(c.win, 1)
+  ret 0
+end
+
+# The address that a program calls for this name.
+fn stub_of(p Win, name str) i64
+  old = p.stubs.get(name, 0)
+  if old != 0: ret old
+  code = _native.get(name, "")
+  if p.stub_next + 256 > p.stub_end
+    p.stub_next = new_memory(p.space, 65536)
+    p.stub_end = p.stub_next + 65536
+  end
+  at = p.stub_next
+  s = pointer(at)
+  if code != "": p.stub_next += put_code(s, code) + 15 & -16
+  else
+    a = apis.get(name, null)
+    if a == null: a = Api(name, _missing, false, 0)
+    put_code(s, "4989CAB8000000000F05C3")        # MOV R10, RCX   MOV EAX, number   SYSCALL   RET
+    store(s + 4, len(p.calls))
+    push(p.calls, a)
+    p.stub_next += 16
+  end
+  p.stubs.set(name, at)
+  ret at
+end
+
+fn _hex(c) i32 = c - '0' if c <= '9' else c - 'A' + 10
+
+fn put_code(to ptr, code str) i32
+  for i in len(code) / 2: to[i] = _hex(code[i * 2]) << 4 | _hex(code[i * 2 + 1])
+  ret len(code) / 2
+end
+
+# --- the file of a program ---
+fn _at(m Module, off) ptr = pointer(m.at + (off & 0xFFFFFFFF))
+
+const _OURS = " kernel32 kernelbase ntdll user32 gdi32 gdiplus msvcrt ucrtbase vcruntime140 vcruntime140_1 msvcp140 advapi32 shell32 ole32 oleaut32 comctl32 comdlg32 winmm ws2_32 version shlwapi bcrypt bcryptprimitives uxtheme dwmapi msimg32 imm32 powrprof opengl32 winhttp wininet setupapi userenv psapi crypt32 secur32 iphlpapi cabinet mpr netapi32 rpcrt4 dbghelp winspool "
+
+fn _is_ours(name str) bool                       # `name` without .dll
+  ret " " + name + " " in _OURS or starts(name, "api-ms-win-") or starts(name, "ext-ms-win-")
+end
+
+fn module_named(p Win, name_ str) Module         # null if it is not there and cannot be loaded
+  name = lower(path_name(name_))
+  if find(name, ".") < 0: name = name + ".dll"
+  if ends(name, "."): name = name[:len(name) - 1]
+  for m in p.modules
+    if m.name == name: ret m
+  end
+  short = name[:find_last(name, ".")]
+  if _is_ours(short)
+    at = new_memory(p.space, 4096)
+    put_code(pointer(at), "4D5A")
+    m = Module(name, "C:\\Windows\\System32\\" + name, at, 4096, 0, null, 0, 0)
+    push(p.modules, m)
+    ret m
+  end
+  for folder in ["", p.folder, p.place]
+    path = name_ if folder == "" else path_in(folder, path_name(name_))
+    if folder == "" and find(name_, "\\") < 0: continue
+    if path_end(path) == "": path = path + ".dll"
+    data = read_kept(path)
+    if data == null: continue
+    why = why_not(data)
+    if why != "": continue
+    ret load_module(p, data, name, path)
+  end
+  ret null
+end
+
+fn why_not(data str) str                         # "" if this is a program that can run
+  if len(data) < 256: ret "Бұл Windows бағдарламасы емес."
+  let d ptr = data
+  at = load(d + 60)
+  if at < 0 or at + 264 > len(data): ret "Бұл DOS бағдарламасы, ондайлар іске қосылмайды."
+  if load(d + at) != 0x4550: ret "Бұл DOS бағдарламасы, ондайлар іске қосылмайды."
+  machine = get16(d + at + 4)
+  if machine == 0x14C: ret "Бұл 32 биттік бағдарлама. Жүйе 64 биттік бағдарламаларды ғана ашады, 64 биттік нұсқасын алыңыз."
+  if machine != 0x8664: ret "Бұл бағдарлама басқа процессорға арналған."
+  if load(d + at + 24 + 112 + 14 * 8) != 0: ret "Бұл .NET бағдарламасы, оған .NET ортасы керек, ол жүйеде жоқ."
+  ret ""
+end
+
+fn load_module(p Win, data str, name str, path str) Module
+  let d ptr = data
+  head = d + load(d + 60)
+  count = get16(head + 6)
+  opt = head + 24
+  sections = opt + get16(head + 20)
+  size = load(opt + 56)
+  want = get64(opt + 24)
+  moved = load(opt + 112 + 5 * 8 + 4)
+  at = want
+  if moved != 0 or not is_free(p.space, want, want + size): at = room_for(p.space, i64(size))
+  elif want < 0x8000000000 and not own_low(want, i64(size) + 4095 & -4096): at = room_for(p.space, i64(size))
+  add_region(p.space, at, i64(size))
+  copy_bytes(pointer(at), d, i64(load(opt + 60)))
+  for i in count
+    s = sections + i * 40
+    n = min(load(s + 16), len(data) - load(s + 20))
+    if load(s + 8) != 0: n = min(n, load(s + 8))
+    if n > 0: copy_bytes(pointer(at + load(s + 12)), d + load(s + 20), i64(n))
+  end
+  m = Module(name, path, at, size, 0, new Map<str, i64>, 0, 0)
+  if load(opt + 16) != 0: m.entry = at + load(opt + 16)
+  push(p.modules, m)
+  if p.main == null
+    p.main = m
+    p.subsystem = get16(opt + 68)
+  end
+  difference = at - want
+  if difference != 0 and moved != 0
+    r = _at(m, load(opt + 112 + 5 * 8))
+    done = 0
+    while done < moved
+      page = _at(m, load(r))
+      n = load(r + 4)
+      if n < 8: break
+      for i in (n - 8) / 2
+        v = get16(r + 8 + i * 2)
+        if v >> 12 == 10: put64(page + (v & 4095), get64(page + (v & 4095)) + difference)
+        elif v >> 12 == 3: store(page + (v & 4095), load(page + (v & 4095)) + int(difference))
+      end
+      r = r + n
+      done += n
+    end
+  end
+  exports = load(opt + 112)
+  if exports != 0
+    e = _at(m, exports)
+    for i in load(e + 20)
+      off = load(_at(m, load(e + 28) + i * 4))
+      if off != 0 and not (off >= exports and off < exports + load(opt + 116)): m.exports.set("#" + str(load(e + 16) + i), at + off)
+    end
+    for i in load(e + 24)
+      n = text_at(_at(m, load(_at(m, load(e + 32) + i * 4))))
+      k = get16(_at(m, load(e + 36) + i * 2))
+      m.exports.set(n, m.exports.get("#" + str(load(e + 16) + k), 0))
+    end
+  end
+  if load(opt + 120) != 0: _bind(p, m, load(opt + 120), 20, 0, 12, 16)
+  if load(opt + 112 + 13 * 8) != 0: _bind(p, m, load(opt + 112 + 13 * 8), 32, 16, 4, 12)
+  if load(opt + 112 + 9 * 8) != 0
+    m.tls = address(_at(m, load(opt + 112 + 9 * 8)))
+    m.tls_number = p.tls_count
+    p.tls_count += 1
+    store(pointer(get64(pointer(m.tls + 16))), m.tls_number)
+    for t in p.threads: _thread_data(t, m)
+  end
+  ret m
+end
+
+fn _bind(p Win, m Module, off, step, names, name, places)             # what it needs from other files
+  e = _at(m, off)
+  while load(e + name) != 0
+    dll = text_at(_at(m, load(e + name)))
+    other = module_named(p, dll)
+    from = _at(m, load(e + names) if load(e + names) != 0 else load(e + places))
+    to = _at(m, load(e + places))
+    i = 0
+    while get64(from + i * 8) != 0
+      v = get64(from + i * 8)
+      what = "#" + str(int(v & 0xFFFF)) if v < 0 else text_at(_at(m, int(v)) + 2)
+      put64(to + i * 8, address_in(p, other, what, dll))
+      i += 1
+    end
+    e = e + step
+  end
+end
+
+global _NUMBERS = {"comctl32.dll#17": "InitCommonControls", "oleaut32.dll#2": "SysAllocString", "oleaut32.dll#4": "SysAllocStringLen", "oleaut32.dll#6": "SysFreeString",
+                  "oleaut32.dll#7": "SysStringLen", "oleaut32.dll#8": "VariantInit", "oleaut32.dll#9": "VariantClear", "oleaut32.dll#10": "VariantCopy",
+                  "oleaut32.dll#149": "SysStringByteLen", "oleaut32.dll#150": "SysAllocStringByteLen", "ws2_32.dll#111": "WSAGetLastError",
+                  "ws2_32.dll#115": "WSAStartup", "ws2_32.dll#116": "WSACleanup"}
+
+fn address_in(p Win, m Module, name_ str, dll str) i64
+  name = name_
+  if m != null and m.exports != null: ret m.exports.get(name, 0)
+  if name[0] == '#': name = _NUMBERS.get(lower(dll) + name, dll + name)
+  if starts(name, "_o_") and not known(name): name = name[3:]            # another name for the same function of the C library
+  place = data_of(p, name)
+  if place != 0: ret place
+  ret stub_of(p, name)
+end
+
+fn known(name str) bool = name in apis or name in _native
+
+# Variables that programs take from the C library.
+fn data_of(p Win, name str) i64
+  old = p.data.get(name, 0)
+  if old != 0: ret old
+  size = 0
+  switch name
+    case "_iob", "__iob": size = 48 * 20
+    case "??_7type_info@@6B@", "??_7exception@@6B@": size = 32
+    case "_fmode", "_commode", "__argc", "_adjust_fdiv", "__mb_cur_max", "_osver", "_winver", "_winmajor", "_winminor", "_daylight", "_timezone", "__globallocalestatus": size = 8
+    case "_acmdln", "_wcmdln", "__initenv", "__winitenv", "_environ", "_wenviron", "__argv", "__wargv", "_pgmptr", "_wpgmptr", "_HUGE", "_pctype", "_sys_nerr", "_tzname": size = 16
+    else: ret 0
+  end
+  at = give_memory(p, size, true)
+  p.data.set(name, at)
+  q = pointer(at)
+  switch name
+    case "??_7type_info@@6B@": put64(q, stub_of(p, "??1type_info@@UEAA@XZ"))
+    case "??_7exception@@6B@"
+      put64(q, stub_of(p, "??1exception@@UEAA@XZ"))
+      put64(q + 8, stub_of(p, "?what@exception@@UEBAPEBDXZ"))
+    case "_acmdln": put64(q, p.command_a)
+    case "_wcmdln": put64(q, p.command_w)
+    case "_pgmptr": put64(q, keep_text(p, p.path))
+    case "_wpgmptr": put64(q, keep_wide(p, p.path))
+    case "__mb_cur_max": store(q, 1)
+    case "_winmajor": store(q, 10)
+    case "_HUGE": put64(q, 0x7FF0000000000000)
+    case "__argc": store(q, len(arguments_of(p)))
+    case "__argv": put64(q, list_of_texts(p, arguments_of(p), false))
+    case "__wargv": put64(q, list_of_texts(p, arguments_of(p), true))
+    case "__initenv", "_environ": put64(q, list_of_texts(p, environment_of(p), false))
+    case "__winitenv", "_wenviron": put64(q, list_of_texts(p, environment_of(p), true))
+  end
+  ret at
+end
+
+fn list_of_texts(p Win, list str[], wide_ bool) i64
+  at = give_memory(p, len(list) * 8 + 8)
+  for i, s in list: put64(pointer(at) + i * 8, keep_wide(p, s) if wide_ else keep_text(p, s))
+  put64(pointer(at) + len(list) * 8, 0)
+  ret at
+end
+
+fn environment_of(p Win) str[]
+  out = new str[0]
+  for k, v in p.environment: push(out, k + "=" + v)
+  ret out
+end
+
+fn arguments_of(p Win) str[]                     # as the C library cuts them: "..." together, \" stays
+  out = new str[0]
+  t = new_text()
+  inside = false
+  any_ = false
+  s = p.arguments
+  i = 0
+  while i < len(s)
+    b = int(s[i])
+    if b == '\\'
+      n = 0
+      while i < len(s) and s[i] == '\\'
+        n += 1
+        i += 1
+      end
+      quote = i < len(s) and s[i] == '"'
+      for k in n / 2 if quote else n: t.add("\\")
+      if quote and n % 2 == 1
+        t.add("\"")
+        i += 1
+      end
+      any_ = true
+      continue
+    end
+    if b == '"'
+      inside = not inside
+      any_ = true
+    elif (b == ' ' or b == 9) and not inside
+      if any_: push(out, t.text_str())
+      t = new_text()
+      any_ = false
+    else
+      t.add_byte(b)
+      any_ = true
+    end
+    i += 1
+  end
+  if any_: push(out, t.text_str())
+  ret out
+end
+
+# --- what lies inside of a program: pictures, texts, dialogs ---
+fn _resource(m Module, folder, name i64, wide_name str) i32           # the entry in one folder of the tree; -1: none
+  root = _root_of(m)
+  if root == null: ret -1
+  f = root + folder
+  named = get16(f + 12)
+  for i in named + get16(f + 14)
+    e = f + 16 + i * 8
+    id = load(e)
+    if id < 0
+      if wide_name == null: continue
+      q = root + (id & 0x7FFFFFFF)
+      if upper(from_wide_part(q + 2, get16(q))) == upper(wide_name): ret load(e + 4)
+    elif wide_name == null and (i64(id) == name or name == -1): ret load(e + 4)
+  end
+  ret -1
+end
+
+fn _root_of(m Module) ptr
+  if m.exports == null: ret null
+  head = pointer(m.at) + load(pointer(m.at) + 60)
+  off = load(head + 24 + 112 + 16)
+  if off == 0: ret null
+  ret _at(m, off)
+end
+
+struct Resource
+  at ptr
+  size i32
+end
+
+fn resource_of(m Module, kind i64, kind_name str, name i64, name_text str, language = -1) Resource
+  if m == null: ret null
+  a = _resource(m, 0, kind, kind_name)
+  if a >= 0: ret null
+  if a == -1: ret null
+  b = _resource(m, a & 0x7FFFFFFF, name, name_text)
+  if b == -1: ret null
+  root = _root_of(m)
+  if b < 0
+    f = root + (b & 0x7FFFFFFF)
+    if get16(f + 12) + get16(f + 14) == 0: ret null
+    b = load(f + 20)
+  end
+  e = root + b
+  ret Resource(_at(m, load(e)), load(e + 4))
+end
+
+fn resource_at(m Module, kind, id i64, wide_ bool) Resource           # as programs give it: a number, or the place of a name ("#12" is a number too)
+  if id >= 0 and id < 65536: ret resource_of(m, kind, null, id, null)
+  name = from_wide(pointer(id)) if wide_ else text_at(pointer(id))
+  if name[:1] == "#": ret resource_of(m, kind, null, int(name[1:]), null)
+  ret resource_of(m, kind, null, 0, name)
+end
+
+fn text_resource(m Module, id) str               # of a table of texts
+  r = resource_of(m, 6, null, id / 16 + 1, null)
+  if r == null: ret null
+  p = r.at
+  for i in id % 16: p = p + get16(p) * 2 + 2
+  ret from_wide_part(p + 2, get16(p))
+end
+
+fn icon_resource(m Module, id i64, wide_ bool, size) Picture          # the best fitting one of its group
+  g = resource_at(m, 14, id, wide_)
+  if g == null: ret null
+  best = -1
+  score = 1000000
+  for i in get16(g.at + 4)
+    e = g.at + 6 + i * 14
+    w = int(e[0]) if e[0] != 0 else 256
+    k = abs(w - size) * 2 + (40 if w < size else 0) + (400 if get16(e + 6) < 8 else 0) + (100 if get16(e + 6) < 32 else 0)
+    if k < score
+      score = k
+      best = get16(e + 12)
+    end
+  end
+  if best < 0: ret null
+  r = resource_of(m, 3, null, best, null)
+  if r == null: ret null
+  if r.at[0] == 0x89: ret read_picture(str_from(r.at, r.size))
+  ret read_bitmap(r.at, 0, r.size, true)
+end
+
+fn picture_of_program(path str) Picture          # its icon, without starting it; null if it has none
+  data = read_kept(path)
+  if data == null: ret null
+  m = module_of_file(data, path)
+  ret _first_icon(m) if m != null else null
+end
+
+fn module_of_file(data str, path str) Module     # to read its resources without starting it
+  if why_not(data) != "": ret null
+  let d ptr = data                               # as if it were loaded: only the section with them
+  head = d + load(d + 60)
+  want = load(head + 24 + 112 + 16)
+  if want == 0: ret null
+  size = load(head + 24 + 56)
+  if size <= 0 or size > 0x4000000: ret null
+  room = pixels(size)
+  copy_bytes(room, d, i64(min(load(head + 24 + 60), len(data))))
+  sections = head + 24 + get16(head + 20)
+  for i in get16(head + 6)
+    s = sections + i * 40
+    if want >= load(s + 12) and want < load(s + 12) + max(load(s + 8), load(s + 16)): copy_bytes(room + load(s + 12), d + load(s + 20), i64(min(load(s + 16), len(data) - load(s + 20))))
+  end
+  ret Module("", path, address(room), size, 0, new Map<str, i64>, 0, 0)
+end
+
+fn _first_icon(m Module) Picture
+  root = _root_of(m)
+  if root == null: ret null
+  a = _resource(m, 0, 14, null)
+  if a >= 0 or a == -1: ret null
+  f = root + (a & 0x7FFFFFFF)
+  if get16(f + 12) > 0
+    q = root + (load(f + 16) & 0x7FFFFFFF)
+    ret icon_resource(m, address(wide(from_wide_part(q + 2, get16(q)))), true, 48)
+  end
+  if get16(f + 14) == 0: ret null
+  ret icon_resource(m, i64(load(f + 16)), true, 48)
+end
+
+# --- handles ---
+fn new_thing(p Win, kind str) Thing
+  _ready_time()
+  t = Thing(kind, 0, false, false, 0, null, new Task[0], null, 0, "", false, null, 0, 0, "", null, null, "", 1, 0, p, null)
+  for i in len(p.things)
+    if p.things[i] == null
+      p.things[i] = t
+      t.h = 0x100 + i * 4
+      ret t
+    end
+  end
+  push(p.things, t)
+  t.h = 0x100 + (len(p.things) - 1) * 4
+  ret t
+end
+
+fn thing_of(p Win, h i64) Thing
+  if h == -10 or h == 0xFFFFFFF6: ret p.in_
+  if h == -11 or h == 0xFFFFFFF5: ret p.out
+  if h == -12 or h == 0xFFFFFFF4: ret p.err
+  if h == -1 or h == 0xFFFFFFFF: ret p.thing
+  if h == -2
+    let t Thread = view(current.data)
+    ret t.thing
+  end
+  i = h - 0x100 >> 2
+  if i < 0 or i >= len(p.things): ret null
+  ret p.things[int(i)]
+end
+
+fn close_thing(p Win, h i64) bool
+  t = thing_of(p, h)
+  if t == null or h < 0: ret false
+  p.things[int(t.h - 0x100 >> 2)] = null
+  t.users -= 1
+  if t.users > 0: ret true
+  if t.kind == "file" and t.stream != null: t.stream.close_stream()
+  if t.kind == "pipe-out"
+    t.other.count -= 1
+    wake_all(t.other)
+  end
+  if t.kind == "mutex" and t.owner != null: t.owner = null
+  ret true
+end
+
+fn wake_all(t Thing)
+  for w in t.waiters: awake(w)
+  t.waiters = new Task[0]
+end
+
+fn _is_signaled(t Thing) bool
+  switch t.kind
+    case "mutex":
+      if t.owner == null: ret true
+      let me Thread = view(current.data)
+      ret t.owner == me or t.owner.task.over
+    case "semaphore": ret t.count > 0
+    case "timer":
+      if t.due != 0 and clock_ms() >= t.due
+        t.signaled = true
+        t.due = clock_ms() + t.count if t.count > 0 else i64(0)
+      end
+      ret t.signaled
+    case "input": ret t.program.console != null and len(t.program.console.waiting) + len(t.program.console.keys) > 0
+  end
+  ret t.signaled
+end
+
+fn _take(t Thing)
+  switch t.kind
+    case "mutex":
+      let me Thread = view(current.data)
+      if t.owner != me: t.count = 0
+      t.owner = me
+      t.count += 1
+    case "semaphore": t.count -= 1
+    case "event", "timer":
+      if not t.manual: t.signaled = false
+  end
+end
+
+# Waits for one of them, or all; returns which one, or -1 when the time is over. ms < 0: without end.
+fn wait_things(list Thing[], all_ bool, ms) i32
+  until = clock_ms() + ms
+  while true
+    good = 0
+    for i, t in list
+      if t == null: continue
+      if _is_signaled(t)
+        good += 1
+        if not all_
+          _take(t)
+          ret i
+        end
+      end
+    end
+    if all_ and good == len(list)
+      for t in list: _take(t)
+      ret 0
+    end
+    if ms == 0: ret -1
+    left = i64(0)
+    if ms > 0
+      left = until - clock_ms()
+      if left <= 0: ret -1
+    end
+    for t in list
+      if t == null: continue
+      if not current in t.waiters: push(t.waiters, current)
+      if t.kind == "timer" and t.due != 0
+        k = max(t.due - clock_ms(), 1)
+        if left == 0 or k < left: left = k
+      end
+      if t.kind == "input" and t.program.console != null
+        take_console_events(t.program.console)
+        if left == 0 or left > 20: left = 20
+      end
+    end
+    wait_awake(int(left))
+  end
+  ret -1
+end
+
+fn signal(t Thing)
+  t.signaled = true
+  wake_all(t)
+end
+
+# --- time ---
+fn _ready_time()
+  if _zero_time != 0: ret
+  t = clock()
+  _zero_time = file_time(t.year, t.month, t.day, t.hour, t.minute, t.second) - clock_ms() * 10000
+end
+
+fn days_since(year, month, day) i64              # 1 January 1601 is 0
+  y = year - (1 if month <= 2 else 0)
+  era = y / 400
+  yoe = y - era * 400
+  doy = (153 * (month + (-3 if month > 2 else 9)) + 2) / 5 + day - 1
+  ret i64(era) * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 584694 + 0
+end
+
+fn file_time(year, month, day, hour, minute, second) i64 = (days_since(year, month, day) * 86400 + hour * 3600 + minute * 60 + second) * 10000000
+
+fn now_time() i64
+  _ready_time()
+  ret _zero_time + clock_ms() * 10000
+end
+
+# year, month, day of the week (0 Sunday), day, hour, minute, second, ms, day of the year
+fn time_parts(t i64) i32[]
+  days = t / 864000000000
+  rest = t % 864000000000 / 10000
+  z = days + 584694
+  era = z / 146097
+  doe = int(z - era * 146097)
+  yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  mp = (5 * doy + 2) / 153
+  day = doy - (153 * mp + 2) / 5 + 1
+  month = mp + (3 if mp < 10 else -9)
+  year = yoe + int(era) * 400 + (1 if month <= 2 else 0)
+  s = int(rest / 1000)
+  ret [year, month, int((days + 1) % 7), day, s / 3600, s / 60 % 60, s % 60, int(rest % 1000), int(days - days_since(year, 1, 1))]
+end
+
+fn time_of_file(f Found) i64
+  w = f.when                                     # 2026-12-31 18:20
+  p = split(replace(replace(w, " ", "-"), ":", "-"), "-")
+  if len(p) < 5: ret now_time()
+  ret file_time(int(p[0]), int(p[1]), int(p[2]), int(p[3]), int(p[4]), 0)
+end
+
+# --- starting and ending ---
+fn _thread_data(t Thread, m Module)              # the variables that every thread has for itself
+  list = get64(pointer(t.teb + 0x58))
+  d = pointer(m.tls)
+  n = get64(d + 8) - get64(d)
+  at = give_memory(t.p, n + load(d + 32) + 16, true)
+  if n > 0: copy_bytes(pointer(at), pointer(get64(d)), n)
+  put64(pointer(list + m.tls_number * 8), at)
+end
+
+fn _call_modules(p Win, why)                     # tell them that a thread or the program begins or ends
+  for m in p.modules
+    if m.exports == null: continue
+    if m.tls != 0
+      f = get64(pointer(m.tls + 24))
+      while f != 0 and get64(pointer(f)) != 0
+        call_user(get64(pointer(f)), m.at, why, 0, 0)
+        f += 8
+      end
+    end
+    if m != p.main and m.entry != 0: call_user(m.entry, m.at, why, 0, 0)
+  end
+end
+
+fn new_thread(p Win, start i64, parameter i64, size i64, name str) Thread
+  _next_id += 4
+  th = new_thing(p, "thread")
+  t = Thread(null, _next_id, 0, p, null, 0, 0, th, new Message[0], false, 0, start, parameter, 0, null, new Level[0], new i64[0], null)
+  th.thread = t
+  stack_ = max(size, i64(0x100000)) + 0xFFFF & -65536
+  t.low = new_memory(p.space, stack_)
+  t.high = t.low + stack_
+  t.teb = new_memory(p.space, 0x4000)
+  e = pointer(t.teb)
+  put64(e, -1)
+  put64(e + 8, t.high)
+  put64(e + 16, t.low)
+  put64(e + 0x30, t.teb)
+  put64(e + 0x40, 1000)
+  put64(e + 0x48, t.id)
+  put64(e + 0x58, t.teb + 0x3000)
+  put64(e + 0x60, p.peb)
+  put64(e + 0x1478, t.low)
+  task = new_task(name, _thread_main)
+  t.task = task
+  task.space = p.space
+  p.space.users += 1
+  let data ptr = t
+  task.data = data
+  task.gs = t.teb
+  task.on_call = _answer
+  task.on_fault = _win_fault
+  task.on_end = _thread_over
+  t.box = Mailbox(new Event[0], task)
+  push(p.threads, t)
+  ret t
+end
+
+fn _thread_main()
+  let t Thread = view(current.data)
+  while t.held > 0: wait_ms(5)
+  p = t.p
+  for m in p.modules
+    if m.tls != 0: _thread_data(t, m)
+  end
+  first = p.threads[0] == t and p.main == null
+  if first
+    if not _load(p, t): end_program(p, 1)
+    p.threads[0].start = p.main.entry
+    _call_modules(p, 1)
+    if t.start == 0: end_program(p, 0)
+    code = call_user(t.start, p.peb, 0, 0, 0)
+    end_thread(t, int(code))
+  end
+  _call_modules(p, 2)
+  code = call_user(t.start, t.parameter, 0, 0, 0)
+  end_thread(t, int(code))
+end
+
+fn end_thread(t Thread, code)
+  t.thing.code = code
+  if len(t.p.threads) == 1: end_program(t.p, code)
+  end_task()
+end
+
+fn _thread_over(task Task)
+  let t Thread = view(task.data)
+  p = t.p
+  kept = new Thread[0]
+  for x in p.threads
+    if x != t: push(kept, x)
+  end
+  p.threads = kept
+  signal(t.thing)
+  for th in p.things
+    if th != null and th.kind == "mutex" and th.owner == t
+      th.owner = null
+      wake_all(th)
+    end
+  end
+  if len(kept) == 0 and not p.over: _finish(p, t.thing.code)
+end
+
+global on_program_end fn(Win)
+
+fn _finish(p Win, code)
+  if p.over: ret
+  p.over = true
+  p.code = code
+  flush_all(p)
+  f = on_program_end
+  if f != null: f(p)
+  for th in p.things
+    if th != null: close_thing(p, th.h)
+  end
+  p.thing.code = code
+  signal(p.thing)
+  if p.host != null: awake(p.host)
+  left = new Win[0]
+  for x in programs
+    if x != p: push(left, x)
+  end
+  programs = left
+end
+
+fn end_program(p Win, code)                      # does not return if this task belongs to it
+  _finish(p, code)
+  mine = false
+  for t in [x for x in p.threads]
+    if t.task == current: mine = true
+    else: stop_task(t.task)
+  end
+  if mine: end_task()
+end
+
+fn _win_fault(task Task, why str)
+  let t Thread = view(task.data)
+  p = t.p
+  if p.over: ret
+  place = get64(program_state() + 112)
+  where = ""
+  for m in p.modules
+    if place >= m.at and place < m.at + m.size: where = f" ({m.name}+{hex64(place - m.at)})"
+  end
+  if t.frame != null and get64(program_state() + 120) & 3 == 0: where = where + " " + p.calls[int(get64(t.frame + 192)) % len(p.calls)].name
+  log("program fault: " + p.name + where)
+  on_flush(p)
+  toast(p.name + " тоқтатылды", "Бағдарламада қате болды: " + why + where, icon("error", 24))
+  p.code = -1073741819
+  end_program(p, -1073741819)
+end
+
+fn _load(p Win, t Thread) bool
+  data = read_all(p.path)
+  why = "Файл оқылмады." if data == null else why_not(data)
+  if why != ""
+    ask(p.name, why, ["Жарайды"], "error")
+    ret false
+  end
+  p.stub_next = p.stub_page + 64
+  s = pointer(p.stub_page)
+  put_code(s, "4989C2" + "B800000000" + "0F05")                       # the end of call_user
+  put_code(s + 32, "4989C2" + "B801000000" + "0F05")                  # the end of a thread
+  p.command_a = keep_text(p, p.arguments)
+  p.command_w = keep_wide(p, p.arguments)
+  _clock_page(p)
+  e = pointer(p.peb)
+  put64(e + 0x30, p.peb + 0x800)
+  put64(e + 0x20, p.peb + 0x900)
+  store(e + 0xB8, 1)
+  store(e + 0x118, 10)
+  store(e + 0x11C, 0)
+  put16(e + 0x120, 19045)
+  store(e + 0x124, 2)
+  parameters = e + 0x900
+  put16(parameters + 0x70, wide_size(pointer(p.command_w)) * 2)
+  put16(parameters + 0x72, wide_size(pointer(p.command_w)) * 2 + 2)
+  put64(parameters + 0x78, p.command_w)
+  image_ = keep_wide(p, p.path)
+  put16(parameters + 0x60, wide_size(pointer(image_)) * 2)
+  put16(parameters + 0x62, wide_size(pointer(image_)) * 2 + 2)
+  put64(parameters + 0x68, image_)
+  m = load_module(p, data, lower(path_name(p.path)), p.path)
+  put64(e + 0x10, m.at)
+  p.picture = _first_icon(m)
+  if p.picture == null: p.picture = icon("windows", 48)
+  if p.subsystem == 3 and p.console == null: _own_console(p)
+  ret true
+end
+
+fn _own_console(p Win)
+  p.console = open_console(p.name, p.picture)
+  p.console.w.program = p.name
+  p.host = new_task(p.name + " (консоль)", _host)
+  let data ptr = p
+  p.host.data = data
+end
+
+fn _host()                                       # keeps the window of a console program alive
+  let p Win = view(current.data)
+  c = p.console
+  c.w.box.task = current
+  watch_program(p, c)
+  c.wait_closed("Бағдарлама аяқталды. Жабу үшін Enter басыңыз")
+end
+
+fn watch_program(p Win, c Console)               # until it ends; closing the window or Ctrl+C ends it
+  p.host = current
+  c.stop = _break_program
+  while not p.over
+    take_console_events(c)
+    wait_awake(100)
+  end
+  c.stop = null
+end
+
+fn _break_program(c Console)                      # Ctrl+C, or its window was closed
+  c.interrupted = false
+  for p in [x for x in programs]
+    if p.console == c: end_program(p, -1073741510)
+  end
+end
+
+fn start_windows(path str, arguments str, console Console) Win
+  space = new_space()
+  p = Win(path, path_folder(path), path_name(path), arguments, path_folder(path), space, null, new Module[0], new Thing[0], new Thread[0], null, false, 0, console, null,
+          new Api[0], new Map<str, i64>, 0, 0, 0, 0, new i64[90], 0, 0, new bool[1088], new Map<str, str>, null, null, null, null, 0x1F7, 7, 0, 0, 0, 0, new Map<str, i64>,
+          new Map<str, str>, new i64[0], new CFile[0], 1, 0, false, clock_ms(), 0, 0)
+  p.thing = new_thing(p, "process")
+  p.thing.program = p
+  p.in_ = new_thing(p, "input")
+  p.out = new_thing(p, "output")
+  p.err = new_thing(p, "output")
+  p.stub_page = new_memory(space, 65536)
+  p.stub_end = p.stub_page + 65536
+  p.peb = new_memory(space, 4096)
+  push(p.calls, Api("(end of a call)", c => i64(0), false, 0))
+  push(p.calls, Api("ExitThread", c => _exit_thread(c), false, 0))
+  for e in ["SystemRoot=C:\\Windows", "windir=C:\\Windows", "SystemDrive=C:", "PATH=C:\\Programs", "TEMP=C:\\Temp", "TMP=C:\\Temp", "USERPROFILE=C:\\", "HOMEDRIVE=C:", "HOMEPATH=\\",
+            "APPDATA=C:\\Documents", "LOCALAPPDATA=C:\\Documents", "ProgramFiles=C:\\Programs", "OS=Windows_NT", "PROCESSOR_ARCHITECTURE=AMD64", "NUMBER_OF_PROCESSORS=1",
+            "USERNAME=user", "COMPUTERNAME=SHANYRAQ", "COMSPEC=C:\\Windows\\System32\\cmd.exe", "PATHEXT=.COM;.EXE;.BAT;.CMD"]
+    at = find(e, "=")
+    p.environment.set(e[:at], e[at + 1:])
+  end
+  push(programs, p)
+  before = current.space
+  current.space = space                          # its memory can be written only from inside
+  switch_space()
+  t = new_thread(p, 0, 0, 0x200000, p.name)
+  current.space = before
+  switch_space()
+  space.users -= 1                               # its first thread has it
+  ret p
+end
+
+fn quoted(parts str[]) str                       # a command line out of words
+  out = new str[0]
+  for i, w in parts: push(out, "\"" + w + "\"" if i == 0 or find(w, " ") >= 0 or w == "" else w)
+  ret join(out, " ")
+end
+
+# --- kernel32: programs, threads, memory ---
+fn _exit_thread(c Call) i64
+  end_thread(c.me, c.i(0))
+  ret 0
+end
+
+fn _create_thread(c Call) i64
+  t = new_thread(c.win, c.a(2), c.a(3), c.a(1), c.win.name)
+  if c.i(4) & 4 != 0: t.held = 1
+  if c.a(5) != 0: store(c.p(5), t.id)
+  ret t.thing.h
+end
+
+fn _virtual_alloc(c Call) i64
+  at = c.a(0)
+  size = c.a(1) + 4095 & -4096
+  if size <= 0: ret c.error(87)
+  if at != 0
+    at = at & -4096
+    if can_use(c.win.space, at, size)
+      if c.i(2) & 0x1000 != 0 or c.i(2) & 0x2000 == 0: ret at
+      ret c.error(487)
+    end
+    if at < 0x8000000000 or firmware_shows(at, at + size) or not is_free(c.win.space, at, at + size): ret c.error(487)
+    add_region(c.win.space, at, size)
+    ret at
+  end
+  if size > 0x4000000000: ret c.error(8)
+  ret new_memory(c.win.space, size)
+end
+
+fn _virtual_free(c Call) i64
+  at = c.a(0)
+  r = region_at(c.win.space, at)
+  if r == null: ret c.error(487)
+  if c.i(2) & 0x8000 != 0: cut_region(c.win.space, r.from, r.to, true)
+  else: drop_pages(c.win.space, at & -4096, at + c.a(1) + 4095 & -4096)
+  ret 1
+end
+
+fn _virtual_query(c Call) i64
+  at = c.a(0) & -4096
+  b = c.p(1)
+  clear_bytes(b, 48)
+  put64(b, at)
+  r = region_at(c.win.space, at)
+  if r != null
+    put64(b + 8, r.from)
+    store(b + 16, 4)
+    put64(b + 24, r.to - at)
+    store(b + 32, 0x1000)
+    store(b + 36, 0x40)
+    store(b + 40, 0x20000)
+  else
+    next = 0x7FFFFFFF0000
+    for x in c.win.space.regions
+      if x.from > at and x.from < next: next = x.from
+    end
+    put64(b + 24, next - at)
+    store(b + 32, 0x10000)
+    store(b + 36, 1)
+  end
+  ret 48
+end
+
+fn _system_info(c Call) i64
+  b = c.p(0)
+  clear_bytes(b, 48)
+  put16(b, 9)
+  store(b + 4, 4096)
+  put64(b + 8, 0x10000)
+  put64(b + 16, 0x7FFFFFFEFFFF)
+  put64(b + 24, 1)
+  store(b + 32, 1)
+  store(b + 36, 8664)
+  store(b + 40, 65536)
+  put16(b + 44, 6)
+  ret 0
+end
+
+fn _memory_status(c Call) i64
+  b = c.p(0)
+  store(b + 4, 40)
+  total = i64(1) << 30
+  put64(b + 8, total)
+  put64(b + 16, max(total - (i64(pages_taken) << 12), i64(1) << 26))
+  put64(b + 24, total * 2)
+  put64(b + 32, total)
+  put64(b + 40, 0x7FFFFFFE0000)
+  put64(b + 48, 0x7FFFFFF00000)
+  ret 1
+end
+
+fn _module_handle(c Call) i64
+  if c.a(0) == 0: ret c.win.main.at
+  name = lower(path_name(c.t(0)))
+  if find(name, ".") < 0: name = name + ".dll"
+  for m in c.win.modules
+    if m.name == name: ret m.at
+  end
+  if _is_ours(name[:find_last(name, ".")]): ret module_named(c.win, name).at
+  ret c.error(126)
+end
+
+fn module_at(p Win, h i64) Module
+  if h == 0: ret p.main
+  for m in p.modules
+    if m.at == h & -4: ret m
+  end
+  ret null
+end
+
+fn _module_name(c Call) i64
+  m = module_at(c.win, c.a(0))
+  if m == null: ret c.error(126)
+  ret c.out(1, m.path, c.i(2))
+end
+
+fn _load_library(c Call) i64
+  before = len(c.win.modules)
+  m = module_named(c.win, c.t(0))
+  if m == null: ret c.error(126)
+  if m.exports != null and len(c.win.modules) > before and m.entry != 0
+    for i in before..len(c.win.modules)
+      x = c.win.modules[i]
+      if x.exports != null and x.entry != 0 and x != m: call_user(x.entry, x.at, 1, 0, 0)
+    end
+    call_user(m.entry, m.at, 1, 0, 0)
+  end
+  ret m.at
+end
+
+fn _proc_address(c Call) i64
+  m = module_at(c.win, c.a(0))
+  if m == null: ret c.error(126)
+  name = "#" + str(c.i(1)) if c.a(1) < 65536 and c.a(1) >= 0 else c.s(1)
+  if m.exports != null
+    at = m.exports.get(name, 0)
+    if at == 0: ret c.error(127)
+    ret at
+  end
+  if name[0] == '#': name = _NUMBERS.get(m.name + name, "")
+  at = data_of(c.win, name)
+  if at != 0: ret at
+  if not known(name): ret c.error(127)
+  ret stub_of(c.win, name)
+end
+
+fn _startup_info(c Call) i64
+  b = c.p(0)
+  clear_bytes(b, 104)
+  store(b, 104)
+  if c.win.console != null
+    store(b + 60, 0)
+    put64(b + 80, c.win.in_.h)
+    put64(b + 88, c.win.out.h)
+    put64(b + 96, c.win.err.h)
+  end
+  store(b + 64, 1)
+  ret 0
+end
+
+fn _create_process(c Call) i64
+  line = c.t(1) if c.a(1) != 0 else "\"" + c.t(0) + "\""
+  parts = cut_words(line)
+  name = c.t(0) if c.a(0) != 0 else parts[0] if len(parts) > 0 else ""
+  place = c.t(7) if c.a(7) != 0 else c.win.place
+  child = run_command(c.win, name, line, place)
+  if child == null: ret c.error(2)
+  si = c.p(8)
+  if load(si + 60) & 0x100 != 0
+    a = thing_of(c.win, get64(si + 80))
+    b = thing_of(c.win, get64(si + 88))
+    e = thing_of(c.win, get64(si + 96))
+    if a != null: child.in_ = _share(child, a)
+    if b != null: child.out = _share(child, b)
+    if e != null: child.err = _share(child, e)
+  end
+  h = new_thing(c.win, "null")
+  c.win.things[int(h.h - 0x100 >> 2)] = child.thing
+  child.thing.users += 1
+  h2 = new_thing(c.win, "null")
+  c.win.things[int(h2.h - 0x100 >> 2)] = child.threads[0].thing
+  child.threads[0].thing.users += 1
+  out = c.p(9)
+  put64(out, h.h)
+  put64(out + 8, h2.h)
+  store(out + 16, 4 + child.threads[0].id)
+  store(out + 20, child.threads[0].id)
+  ret 1
+end
+
+fn _share(p Win, t Thing) Thing                  # the same thing in another program
+  x = new_thing(p, "null")
+  p.things[int(x.h - 0x100 >> 2)] = t
+  t.users += 1
+  if t.kind == "output" and t.program.console != null: p.console = t.program.console
+  ret t
+end
+
+fn run_command(p Win, name str, line str, place str) Win              # null if there is no such program
+  for folder in ["", p.folder, place, PROGRAMS]
+    for end_ in ["", ".exe"]
+      path = clean_path(name + end_) if len(name) > 1 and name[1] == ':' else clean_path(path_in(folder if folder != "" else place, name + end_))
+      f = file_info(path)
+      if f == null: continue
+      if f.folder or lower(path_end(path)) != "exe": continue
+      child = start_windows(path, line, p.console)
+      child.place = place
+      ret child
+    end
+  end
+  ret null
+end
+
+fn _format_message(c Call) i64
+  flags = c.i(0)
+  code = c.i(2)
+  t = ""
+  if flags & 0x1000 != 0
+    t = _ERRORS.get(code, f"Қате {code}.") + "\r\n"
+  elif flags & 0x400 != 0: t = c.t(1)
+  if flags & 0x100 != 0
+    put64(c.p(4), keep_wide(c.win, t) if c.wide else keep_text(c.win, t))
+    ret c.long(t)
+  end
+  ret c.out(4, t, c.i(5))
+end
+
+global _ERRORS = {0: "Әрекет сәтті аяқталды.", 2: "Файл табылмады.", 3: "Жол табылмады.", 5: "Қол жеткізуге рұқсат жоқ.", 6: "Дескриптор қате.", 8: "Жад жетпейді.", 18: "Басқа файл жоқ.",
+                 32: "Файлды басқа бағдарлама пайдаланып тұр.", 80: "Файл бұрыннан бар.", 87: "Параметр қате.", 112: "Дискіде орын жоқ.", 126: "Модуль табылмады.", 127: "Функция табылмады.",
+                 145: "Бума бос емес.", 183: "Бұрыннан бар файлды жасау мүмкін емес.", 193: "Бұл Win32 бағдарламасы емес."}
+
+fn _critical(c Call) i64                         # EnterCriticalSection: the owner lies at 16, how often at 12
+  s = c.p(0)
+  while get64(s + 16) != 0 and get64(s + 16) != c.me.id: wait_ms(1)
+  put64(s + 16, c.me.id)
+  store(s + 12, load(s + 12) + 1)
+  ret 0
+end
+
+fn _critical_try(c Call) i64
+  s = c.p(0)
+  if get64(s + 16) != 0 and get64(s + 16) != c.me.id: ret 0
+  put64(s + 16, c.me.id)
+  store(s + 12, load(s + 12) + 1)
+  ret 1
+end
+
+fn _critical_leave(c Call) i64
+  s = c.p(0)
+  store(s + 12, load(s + 12) - 1)
+  if load(s + 12) <= 0
+    store(s + 12, 0)
+    put64(s + 16, 0)
+  end
+  ret 0
+end
+
+fn _new_critical(c Call) i64
+  clear_bytes(c.p(0), 40)
+  store(c.p(0) + 8, -1)
+  ret 1
+end
+
+fn _named(c Call, kind str, name str) Thing      # one that another program or thread has made already
+  if name == null or name == "": ret null
+  for p in programs
+    for t in p.things
+      if t != null and t.kind == kind and t.name == name
+        x = new_thing(c.win, "null")
+        c.win.things[int(x.h - 0x100 >> 2)] = t
+        t.users += 1
+        store(pointer(c.me.teb + 0x68), 183)
+        t.next = int(x.h)
+        ret t
+      end
+    end
+  end
+  ret null
+end
+
+fn _make(c Call, kind str, name str) Thing
+  t = _named(c, kind, name)
+  if t != null: ret t
+  store(pointer(c.me.teb + 0x68), 0)
+  t = new_thing(c.win, kind)
+  t.name = name if name != null else ""
+  t.next = int(t.h)
+  ret t
+end
+
+fn _wait_many(c Call) i64
+  list = new Thing[0]
+  for i in c.i(0): push(list, thing_of(c.win, get64(c.p(1) + i * 8)))
+  r = wait_things(list, c.i(2) != 0, c.i(3))
+  ret 258 if r < 0 else i64(r)
+end
+
+fn _wait_one(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null
+    c.error(6)
+    ret 0xFFFFFFFF
+  end
+  ret 0 if wait_things([t], false, c.i(1)) >= 0 else 258
+end
+
+fn _sleep(c Call) i64
+  ms = c.i(0)
+  flush_all(c.win)
+  if ms == 0: pause()
+  elif ms < 0
+    while true: wait_awake(1000000)
+  else: wait_ms(ms)
+  ret 0
+end
+
+fn _tls_alloc(c Call) i64
+  for i in 1..1088
+    if not c.win.slots[i]
+      c.win.slots[i] = true
+      for t in c.win.threads: _tls_put(t, i, 0)
+      ret i
+    end
+  end
+  ret 0xFFFFFFFF
+end
+
+fn _tls_place(t Thread, i) ptr
+  if i < 64: ret pointer(t.teb + 0x1480 + i * 8)
+  ret pointer(t.teb + 0x2000 + i * 8 - 512) if i < 576 else null
+end
+
+fn _tls_put(t Thread, i, v i64)
+  q = _tls_place(t, i)
+  if q != null: put64(q, v)
+end
+
+fn _tls_get(c Call) i64
+  q = _tls_place(c.me, c.i(0))
+  store(pointer(c.me.teb + 0x68), 0)
+  ret get64(q) if q != null else i64(0)
+end
+
+fn _tls_set(c Call) i64
+  _tls_put(c.me, c.i(0), c.a(1))
+  ret 1
+end
+
+# --- text ---
+fn _to_wide(c Call) i64                          # MultiByteToWideChar(page, flags, from, count, to, room)
+  n = c.i(3)
+  from = c.p(2)
+  if n < 0: n = text_size(from) + 1
+  out = c.p(4)
+  room = c.i(5)
+  t = str_from(from, n)
+  made = 0
+  i = 0
+  while i < len(t)
+    v = letter_from(t, i)
+    long_ = letter_long()
+    if t[i] >= 0x80 and long_ == 1: v = _old_letter(t[i])
+    i += long_
+    need = 2 if v >= 0x10000 else 1
+    if room > 0
+      if made + need > room: ret c.error(122)
+      if need == 1: put16(out + made * 2, v)
+      else
+        put16(out + made * 2, 0xD800 + (v - 0x10000 >> 10))
+        put16(out + made * 2 + 2, 0xDC00 + (v - 0x10000 & 1023))
+      end
+    end
+    made += need
+  end
+  ret made
+end
+
+fn _old_letter(b) i32                            # of the old Russian table, 1251
+  if b >= 0xC0: ret 0x410 + b - 0xC0
+  if b == 0xA8: ret 0x401
+  if b == 0xB8: ret 0x451
+  if b == 0xAB or b == 0xBB: ret b
+  if b == 0xB9: ret 0x2116
+  if b == 0x97: ret 0x2014
+  if b == 0x96: ret 0x2013
+  ret '?'
+end
+
+fn good_text(s str) str                          # as UTF-8, whatever it was
+  i = 0
+  while i < len(s)
+    if s[i] >= 0x80
+      letter_from(s, i)
+      n = letter_long()
+      bad = n == 1
+      for k in 1..n
+        if s[i + k] & 0xC0 != 0x80: bad = true
+      end
+      if bad
+        t = new_text()
+        for b in s: t.add(letter_text(_old_letter(b) if b >= 0x80 else b))
+        ret t.text_str()
+      end
+      i += n
+    else: i += 1
+  end
+  ret s
+end
+
+fn _from_wide(c Call) i64                        # WideCharToMultiByte(page, flags, from, count, to, room, ...)
+  n = c.i(3)
+  if n < 0: n = wide_size(c.p(2)) + 1
+  t = from_wide_part(c.p(2), n)
+  room = c.i(5)
+  if room == 0: ret len(t)
+  if len(t) > room: ret c.error(122)
+  copy_bytes(c.p(4), t, i64(len(t)))
+  ret len(t)
+end
+
+fn _map_text(c Call, flags, from i64, count, to i64, room) i64        # LCMapStringW
+  n = count if count >= 0 else wide_size(pointer(from)) + 1
+  if room == 0: ret n
+  for i in min(n, room)
+    v = get16(pointer(from) + i * 2)
+    if flags & 0x200 != 0: v = letter_case(v, true)
+    elif flags & 0x100 != 0: v = letter_case(v, false)
+    put16(pointer(to) + i * 2, v)
+  end
+  ret n
+end
+
+fn letter_case(v, up bool) i32
+  if v < 128
+    if up: ret v - 32 if v >= 'a' and v <= 'z' else v
+    ret v + 32 if v >= 'A' and v <= 'Z' else v
+  end
+  t = letter_text(v)
+  ret letter_from(upper(t) if up else lower(t), 0)
+end
+
+fn letter_kind(v) i32                            # as GetStringTypeW: 1 upper, 2 lower, 4 digit, 8 space, 16 punctuation, 32 control, 64 blank, 128 hex, 256 letter
+  if v < 32: ret 32 | (8 if v >= 9 and v <= 13 else 0) | (64 if v == 9 else 0)
+  if v == 32: ret 8 | 64
+  if v == 127: ret 32
+  if v >= '0' and v <= '9': ret 4 | 128
+  if v < 128
+    if v >= 'A' and v <= 'Z': ret 0x101 | (128 if v <= 'F' else 0)
+    if v >= 'a' and v <= 'z': ret 0x102 | (128 if v <= 'f' else 0)
+    ret 16
+  end
+  if v == 0xA0: ret 8 | 64
+  if v < 0xC0 or v >= 0x2000: ret 16
+  ret 0x100 | (2 if letter_case(v, true) != v else 1 if letter_case(v, false) != v else 0)
+end
+
+fn _compare(a str, b str, small bool) i32
+  x = lower(a) if small else a
+  y = lower(b) if small else b
+  ret -1 if x < y else 1 if x > y else 0
+end
+
+# --- files ---
+fn whole_path(p Win, name_ str) str
+  name = replace(name_, "/", "\\")
+  if starts(name, "\\\\?\\") or starts(name, "\\\\.\\"): name = name[4:]
+  if name == "": ret p.place
+  if len(name) > 1 and name[1] == ':'
+    if len(name) == 2: ret name + "\\"
+    ret clean_path(name)
+  end
+  if name[0] == '\\': ret clean_path(p.place[:2] + name)
+  ret clean_path(path_in(p.place, name))
+end
+
+fn open_file(p Win, name str, access, how, append bool) Thing         # how: 1 new, 2 always new, 3 there, 4 there or new, 5 emptied; the error is in open_error
+  open_error = 0
+  up = upper(name)
+  if up == "NUL" or up == "\\\\.\\NUL": ret new_thing(p, "null")
+  if up == "CONOUT$" or up == "CON": ret p.out
+  if up == "CONIN$": ret p.in_
+  path = whole_path(p, name)
+  there = file_info(path)
+  writing = access & 0x50000000 != 0 or access & 0x10116 != 0
+  if there != null and there.folder
+    t = new_thing(p, "folder")
+    t.path = path
+    ret t
+  end
+  if there == null and (how == 3 or how == 5)
+    folder = file_info(path_folder(path))
+    open_error = 2 if folder != null or len(path_folder(path)) <= 3 else 3
+    ret null
+  end
+  if there != null and how == 1
+    open_error = 80
+    ret null
+  end
+  if there != null and (how == 2 or how == 5): delete_path(path)
+  let s Stream = null
+  if there == null or how == 2 or how == 5: s = open_stream(path, true, true)
+  else: s = open_stream(path, writing, false)
+  if s == null
+    open_error = 3 if there == null else 5
+    ret null
+  end
+  if there != null and (how == 2 or how == 4): open_error = 183
+  t = new_thing(p, "file")
+  t.stream = s
+  t.path = path
+  t.append = append
+  t.signaled = true
+  ret t
+end
+
+global open_error = 0
+
+fn _create_file(c Call) i64
+  t = open_file(c.win, c.t(0), c.i(1), c.i(4), c.i(1) & 0x40000004 == 4)
+  c.error(open_error)
+  ret t.h if t != null else i64(-1)
+end
+
+fn read_thing(p Win, t Thing, to ptr, count i64) i64                  # -1: it cannot be read
+  if t == null: ret -1
+  switch t.kind
+    case "file":
+      n = t.stream.read_at(t.at, to, count)
+      t.at += n
+      ret n
+    case "null": ret 0
+    case "input":
+      if t.program.console == null: ret 0
+      flush_all(p)
+      if t.text == ""
+        if p.mode_in & 2 == 0
+          k = read_key_of(t.program.console)
+          if k < 0: ret 0
+          t.text = letter_text(k & 0xFFFF)
+        else
+          line = t.program.console.read_line()
+          if line == null
+            if p.over: end_task()
+            ret 0
+          end
+          if line == "\x04": ret 0
+          t.text = line + "\r\n"
+        end
+      end
+      n = min(count, i64(len(t.text)))
+      copy_bytes(to, t.text, n)
+      t.text = t.text[int(n):]
+      ret n
+    case "pipe":
+      while t.text == ""
+        if t.count <= 0: ret 0
+        push(t.waiters, current)
+        wait_awake(1000)
+      end
+      n = min(count, i64(len(t.text)))
+      copy_bytes(to, t.text, n)
+      t.text = t.text[int(n):]
+      ret n
+  end
+  ret -1
+end
+
+fn write_thing(p Win, t Thing, from ptr, count i64) i64
+  if t == null: ret -1
+  switch t.kind
+    case "file":
+      if t.append: t.at = t.stream.stream_size()
+      n = t.stream.write_at(t.at, from, count)
+      t.at += n
+      ret n
+    case "null": ret count
+    case "output":
+      if t.program.console != null: t.program.console.put_bytes(from, int(count))
+      else: log(p.name + ": " + trim(str_from(from, int(count))))
+      ret count
+    case "pipe-out":
+      t.other.text = t.other.text + str_from(from, int(count))
+      wake_all(t.other)
+      ret count
+  end
+  ret -1
+end
+
+fn _read_file(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  o = c.p(4)
+  if o != null and t != null and t.kind == "file": t.at = get64(o + 16)
+  n = read_thing(c.win, t, c.p(1), c.a(2) & 0xFFFFFFFF)
+  if c.a(3) != 0: store(c.p(3), int(max(n, 0)))
+  if n < 0: ret c.error(6)
+  if o != null
+    put64(o, 0)
+    put64(o + 8, n)
+    if n == 0 and c.a(2) != 0: ret c.error(38)
+  end
+  if n == 0 and t.kind == "pipe" and c.i(2) != 0: ret c.error(109)
+  ret 1
+end
+
+fn _write_file(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  o = c.p(4)
+  if o != null and t != null and t.kind == "file": t.at = get64(o + 16)
+  n = write_thing(c.win, t, c.p(1), c.a(2) & 0xFFFFFFFF)
+  if c.a(3) != 0: store(c.p(3), int(max(n, 0)))
+  if n < 0: ret c.error(6)
+  if o != null
+    put64(o, 0)
+    put64(o + 8, n)
+  end
+  ret c.done(n == c.a(2) & 0xFFFFFFFF, 112)
+end
+
+fn _seek(c Call, to i64, how) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null or t.kind != "file": ret -1
+  t.at = to if how == 0 else t.at + to if how == 1 else t.stream.stream_size() + to
+  if t.at < 0: t.at = 0
+  ret t.at
+end
+
+fn _find_data(c Call, b ptr, f Found)
+  clear_bytes(b, 592 if c.wide else 320)
+  store(b, 16 if f.folder else 32)
+  t = time_of_file(f) - _zone
+  put64(b + 4, t)
+  put64(b + 12, t)
+  put64(b + 20, t)
+  store(b + 28, int(f.size >> 32))
+  store(b + 32, int(f.size))
+  if c.wide: put_wide(b + 44, f.name, 260)
+  else: put_text(b + 44, f.name, 260)
+end
+
+fn name_fits(name str, form str) bool            # * and ?
+  if form == "*" or form == "*.*": ret true
+  a = lower(name)
+  b = lower(form)
+  ret _fits(a, 0, b, 0)
+end
+
+fn _fits(a str, i, b str, j) bool
+  if j == len(b): ret i == len(a)
+  if b[j] == '*'
+    for k in i..len(a) + 1
+      if _fits(a, k, b, j + 1): ret true
+    end
+    ret false
+  end
+  if i == len(a): ret b[j:] == ".*"
+  if b[j] != '?' and b[j] != a[i]: ret false
+  ret _fits(a, i + 1, b, j + 1)
+end
+
+fn _find_first(c Call) i64
+  path = whole_path(c.win, c.t(0))
+  form = path_name(path)
+  folder = path_folder(path)
+  list = new Found[0]
+  if find(form, "*") < 0 and find(form, "?") < 0
+    f = file_info(path)
+    if f != null: push(list, f)
+  else
+    all_ = list_folder(folder)
+    if all_ == null
+      c.error(3)
+      ret -1
+    end
+    if len(folder) > 3
+      for n in [".", ".."]
+        if name_fits(n, form) or form == "*": push(list, Found(n, 0, true, "1980-01-01 00:00"))
+      end
+    end
+    for f in all_
+      if name_fits(f.name, form): push(list, f)
+    end
+  end
+  if len(list) == 0
+    c.error(2)
+    ret -1
+  end
+  t = new_thing(c.win, "find")
+  t.list = list
+  t.next = 1
+  _find_data(c, c.p(1), list[0])
+  ret t.h
+end
+
+fn _find_next(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  if t.next >= len(t.list): ret c.error(18)
+  _find_data(c, c.p(1), t.list[t.next])
+  t.next += 1
+  ret 1
+end
+
+fn _file_kind(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  if t.kind == "input" or t.kind == "output": ret 2 if t.program.console != null else 0
+  if t.kind == "null": ret 2
+  if t.kind == "pipe" or t.kind == "pipe-out": ret 3
+  ret 1
+end
+
+fn _attributes(c Call) i64
+  f = file_info(whole_path(c.win, c.t(0)))
+  if f == null
+    c.error(2)
+    ret 0xFFFFFFFF
+  end
+  ret 16 if f.folder else 32
+end
+
+fn _attributes_ex(c Call) i64
+  f = file_info(whole_path(c.win, c.t(0)))
+  if f == null: ret c.error(2)
+  b = c.p(2)
+  store(b, 16 if f.folder else 32)
+  t = time_of_file(f)
+  for i in 3: put64(b + 4 + i * 8, t)
+  store(b + 28, int(f.size >> 32))
+  store(b + 32, int(f.size))
+  ret 1
+end
+
+fn _file_information(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  b = c.p(1)
+  clear_bytes(b, 52)
+  store(b, 16 if t.kind == "folder" else 32)
+  f = file_info(t.path) if t.path != "" else null
+  time_ = time_of_file(f) if f != null else now_time()
+  for i in 3: put64(b + 4 + i * 8, time_)
+  if t.kind == "file"
+    n = t.stream.stream_size()
+    store(b + 32, int(n >> 32))
+    store(b + 36, int(n))
+  end
+  store(b + 40, 1)
+  store(b + 48, hash(t.path))
+  ret 1
+end
+
+fn _delete(c Call) i64
+  path = whole_path(c.win, c.t(0))
+  f = file_info(path)
+  if f == null: ret c.error(2)
+  if f.folder: ret c.error(5)
+  ret c.done(delete_path(path), 5)
+end
+
+fn move_file(p Win, from str, to str, over_ bool) i32                 # the error, 0 is good
+  a = whole_path(p, from)
+  b = whole_path(p, to)
+  if file_info(a) == null: ret 2
+  if file_info(b) != null and lower(a) != lower(b)
+    if not over_: ret 183
+    delete_path(b)
+  end
+  if lower(path_folder(a)) == lower(path_folder(b)): ret 0 if rename_path(a, path_name(b)) else 5
+  data = read_all(a)
+  if data == null: ret 5
+  if not write_all(b, data): ret 3
+  delete_path(a)
+  ret 0
+end
+
+fn _copy_file(c Call) i64
+  data = read_all(whole_path(c.win, c.t(0)))
+  if data == null: ret c.error(2)
+  to = whole_path(c.win, c.t(1))
+  if c.i(2) != 0 and file_info(to) != null: ret c.error(80)
+  ret c.done(write_all(to, data), 3)
+end
+
+fn _full_name(c Call) i64
+  t = whole_path(c.win, c.t(0))
+  n = c.long(t)
+  if n + 1 > c.i(1): ret n + 1
+  c.out(2, t, c.i(1))
+  if c.a(3) != 0
+    name = path_name(t)
+    k = n - c.long(name)
+    put64(c.p(3), c.a(2) + k * (2 if c.wide else 1) if name != "" else i64(0))
+  end
+  ret n
+end
+
+fn _give_path(c Call, t str, at, room) i64       # GetTempPath and its like: room first or second
+  n = c.long(t)
+  if n + 1 > room: ret n + 1
+  c.out(at, t, room)
+  ret n
+end
+
+fn _temp_name(c Call) i64
+  folder = whole_path(c.win, c.t(0))
+  n = c.i(2)
+  k = n if n != 0 else int(cycles() & 0x7FFF) + 1
+  path = path_in(folder, c.t(1)[:3] + f"{k & 0xFFFF:x}" + ".tmp")
+  if n == 0: write_all(path, "")
+  c.out(3, path, 260)
+  ret k & 0xFFFF
+end
+
+fn _disk_space(c Call) i64
+  d = drives()[0]
+  for x in drives_full()
+    if c.a(0) != 0 and upper(c.t(0)[:1]) == x.letter: d = x
+  end
+  if c.a(1) != 0: put64(c.p(1), d.left)
+  if c.a(2) != 0: put64(c.p(2), d.size)
+  if c.a(3) != 0: put64(c.p(3), d.left)
+  ret 1
+end
+
+fn _drive_bits() i64
+  let n i64 = 0
+  for d in drives(): n = n | i64(1) << int(d.letter[0]) - 'A'
+  ret n
+end
+
+fn _drive_names(c Call) i64
+  t = new_text()
+  for d in drives()
+    t.add(d.letter + ":\\")
+    t.add_byte(0)
+  end
+  t.add_byte(0)
+  s = t.text_str()
+  if c.i(0) < len(s): ret len(s)
+  for i in len(s)
+    if c.wide: put16(c.p(1) + i * 2, s[i])
+    else
+      q = c.p(1)
+      q[i] = s[i]
+    end
+  end
+  ret len(s) - 1
+end
+
+fn _peek_pipe(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null or t.kind != "pipe": ret c.error(6)
+  if t.text == "" and t.count <= 0: ret c.error(109)
+  n = min(len(t.text), c.i(2))
+  if c.a(1) != 0 and n > 0: copy_bytes(c.p(1), t.text, i64(n))
+  if c.a(3) != 0: store(c.p(3), n)
+  if c.a(4) != 0: store(c.p(4), len(t.text))
+  if c.a(5) != 0: store(c.p(5), 0)
+  ret 1
+end
+
+fn _pipe(c Call) i64
+  a = new_thing(c.win, "pipe")
+  b = new_thing(c.win, "pipe-out")
+  a.count = 1
+  b.other = a
+  put64(c.p(0), a.h)
+  put64(c.p(1), b.h)
+  ret 1
+end
+
+fn _duplicate(c Call) i64
+  t = thing_of(c.win, c.a(1))
+  if t == null: ret c.error(6)
+  x = new_thing(c.win, "null")
+  c.win.things[int(x.h - 0x100 >> 2)] = t
+  t.users += 1
+  if c.a(3) != 0: put64(c.p(3), x.h)
+  if c.i(6) & 1 != 0 and c.a(1) > 0: close_thing(c.win, c.a(1))
+  ret 1
+end
+
+# --- time ---
+fn _put_time(b ptr, t i64)
+  for i, v in time_parts(t)
+    if i < 8: put16(b + i * 2, v)
+  end
+end
+
+fn _clock_page(p Win)                            # what programs read without asking: SharedUserData
+  at = 0x7FFE0000
+  if not is_free(p.space, at, at + 4096): ret
+  if not own_low(at, 4096): ret
+  add_region(p.space, at, 4096)
+  p.clock = page_place(p.space, at)
+  q = pointer(p.clock)
+  store(q + 4, 0x0FA00000)
+  store(q + 0x26C, 10)
+  store(q + 0x260, 19045)
+  store(q + 0x2D4, 1)
+  _set_clock(p.clock)
+end
+
+fn _put_clock(q ptr, v i64)                      # high part twice, so that readers notice a change
+  store(q + 8, int(v >> 32))
+  put64(q, v)
+end
+
+fn _set_clock(at i64)
+  q = pointer(at)
+  _put_clock(q + 8, _microseconds())
+  _put_clock(q + 0x14, now_time() - _zone)
+  _put_clock(q + 0x320, clock_ms() * 64 / 1000)
+end
+
+fn set_clocks()                                  # every round of the desktop
+  for p in programs
+    if p.clock != 0 and p.space.top != 0: _set_clock(p.clock)
+  end
+end
+
+# --- console ---
+fn _console(c Call) Console = c.win.console
+
+fn _console_info(c Call) i64
+  k = c.win.console
+  t = thing_of(c.win, c.a(0))
+  if k == null or t == null: ret c.error(6)
+  if t.kind != "output": ret c.error(6)
+  b = c.p(1)
+  put16(b, k.columns)
+  put16(b + 2, k.rows)
+  put16(b + 4, k.x)
+  put16(b + 6, k.y)
+  put16(b + 8, k.color)
+  put16(b + 10, 0)
+  put16(b + 12, 0)
+  put16(b + 14, k.columns - 1)
+  put16(b + 16, k.rows - 1)
+  put16(b + 18, k.columns)
+  put16(b + 20, k.rows)
+  ret 1
+end
+
+fn _is_console(c Call, h i64) bool
+  t = thing_of(c.win, h)
+  if t == null: ret false
+  ret (t.kind == "input" or t.kind == "output") and t.program.console != null
+end
+
+fn _console_mode(c Call) i64
+  if not _is_console(c, c.a(0)): ret c.error(6)
+  store(c.p(1), c.win.mode_in if thing_of(c.win, c.a(0)).kind == "input" else c.win.mode_out)
+  ret 1
+end
+
+fn _set_console_mode(c Call) i64
+  if not _is_console(c, c.a(0)): ret c.error(6)
+  if thing_of(c.win, c.a(0)).kind == "input"
+    c.win.mode_in = c.i(1)
+    c.win.console.raw = c.i(1) & 2 == 0
+  else: c.win.mode_out = c.i(1)
+  ret 1
+end
+
+fn _write_console(c Call) i64
+  k = c.win.console
+  if k == null: ret c.error(6)
+  n = c.i(2)
+  if c.wide: k.put_out(from_wide_part(c.p(1), n))
+  else: k.put_out(good_text(str_from(c.p(1), n)))
+  if c.a(3) != 0: store(c.p(3), n)
+  ret 1
+end
+
+fn _read_console(c Call) i64
+  if c.win.console == null: ret c.error(6)
+  room = c.i(2)
+  let b = pixels(room * 3 + 4)
+  n = read_thing(c.win, c.win.in_, b, i64(room))
+  if n < 0: ret c.error(6)
+  t = str_from(b, int(n))
+  if c.wide
+    w = wide(t)
+    k = wide_size(w)
+    copy_bytes(c.p(1), w, i64(k) * 2)
+    n = k
+  else: copy_bytes(c.p(1), t, n)
+  store(c.p(3), int(n))
+  ret 1
+end
+
+fn _console_text(c Call) i64                     # FillConsoleOutputCharacter: letter, count, place
+  k = c.win.console
+  if k == null: ret c.error(6)
+  at = c.i(3)
+  v = c.i(1) & 0xFFFF if c.wide else c.i(1) & 255
+  from = (at >> 16 & 0xFFFF) * k.columns + (at & 0xFFFF)
+  for i in from..min(from + c.i(2), len(k.cells)): k.cells[i] = v
+  k.redraw()
+  if c.a(4) != 0: store(c.p(4), c.i(2))
+  ret 1
+end
+
+fn _console_colors(c Call) i64
+  k = c.win.console
+  if k == null: ret c.error(6)
+  at = c.i(3)
+  from = (at >> 16 & 0xFFFF) * k.columns + (at & 0xFFFF)
+  for i in from..min(from + c.i(2), len(k.colors)): k.colors[i] = c.i(1) & 255
+  k.redraw()
+  if c.a(4) != 0: store(c.p(4), c.i(2))
+  ret 1
+end
+
+fn _console_block(c Call) i64                    # WriteConsoleOutput(h, cells, size, from, region)
+  k = c.win.console
+  if k == null: ret c.error(6)
+  cells = c.p(1)
+  wide_ = c.i(2) & 0xFFFF
+  fx = c.i(3) & 0xFFFF
+  fy = c.i(3) >> 16 & 0xFFFF
+  r = c.p(4)
+  for y in get16(r + 2)..min(get16(r + 6) + 1, k.rows)
+    for x in get16(r)..min(get16(r + 4) + 1, k.columns)
+      q = cells + ((y - get16(r + 2) + fy) * wide_ + x - get16(r) + fx) * 4
+      k.cells[y * k.columns + x] = get16(q) if c.wide else int(q[0])
+      k.colors[y * k.columns + x] = q[2]
+    end
+  end
+  k.redraw()
+  ret 1
+end
+
+fn _console_input(c Call, take bool) i64         # ReadConsoleInput(h, records, room, count): only keys
+  k = c.win.console
+  if k == null: ret c.error(6)
+  k.raw = true
+  take_console_events(k)
+  if take and len(k.keys) == 0
+    v = read_key_of(k)
+    if v < 0
+      store(c.p(3), 0)
+      ret 0
+    end
+    k.keys = [v] + k.keys
+  end
+  n = min(len(k.keys), c.i(2))
+  b = c.p(1)
+  for i in n
+    v = k.keys[i]
+    q = b + i * 20
+    clear_bytes(q, 20)
+    put16(q, 1)
+    store(q + 4, 1)
+    put16(q + 8, 1)
+    if v >= 0x10000: put16(q + 10, v & 0xFFFF)
+    else
+      put16(q + 10, letter_case(v, true) if v < 128 else 0)
+      put16(q + 14, v)
+    end
+  end
+  if take: k.keys = k.keys[n:]
+  store(c.p(3), n)
+  ret 1
+end
+
+# --- registry: kept in memory, one list of "KEY\value" for each program ---
+fn _key_name(h i64, p Win) str
+  if h & 0xFFFFFFFF >= i64(0x7FFFFFFF) + 1: ret f"{h & 15}"
+  t = thing_of(p, h)
+  ret t.path if t != null else ""
+end
+
+fn _open_key(c Call, make bool, out) i64
+  name = _key_name(c.a(0), c.win) + "\\" + (lower(c.t(1)) if c.a(1) != 0 else "")
+  there = make or name + "\\" in c.win.names
+  if not there: ret 2
+  c.win.names.set(name + "\\", "")
+  t = new_thing(c.win, "key")
+  t.path = name
+  put64(c.p(out), t.h)
+  ret 0
+end
+
+fn _get_value(c Call) i64                        # RegQueryValueEx(key, name, reserved, kind, data, size)
+  k = _key_name(c.a(0), c.win) + "\\" + (lower(c.t(1)) if c.a(1) != 0 else "") + "="
+  if not k in c.win.names: ret 2
+  v = c.win.names.get(k, "")
+  kind = int(v[0])
+  data = v[1:]
+  if c.a(3) != 0: store(c.p(3), kind)
+  if kind == 1 or kind == 2
+    w = wide(data)
+    n = wide_size(w) * 2 + 2 if c.wide else len(data) + 1
+    if c.a(4) != 0
+      if load(c.p(5)) < n
+        store(c.p(5), n)
+        ret 234
+      end
+      if c.wide: copy_bytes(c.p(4), w, i64(n))
+      else: put_text(c.p(4), data, n)
+    end
+    if c.a(5) != 0: store(c.p(5), n)
+    ret 0
+  end
+  if c.a(4) != 0
+    if load(c.p(5)) < len(data): ret 234
+    copy_bytes(c.p(4), data, i64(len(data)))
+  end
+  if c.a(5) != 0: store(c.p(5), len(data))
+  ret 0
+end
+
+fn _set_value(c Call) i64                        # RegSetValueEx(key, name, reserved, kind, data, size)
+  k = _key_name(c.a(0), c.win) + "\\" + (lower(c.t(1)) if c.a(1) != 0 else "") + "="
+  kind = c.i(3)
+  data = str_from(c.p(4), c.i(5)) if c.i(5) > 0 else ""
+  if kind == 1 or kind == 2: data = from_wide(c.p(4)) if c.wide else c.s(4)
+  c.win.names.set(k, chr(kind) + data)
+  ret 0
+end
+
+# --- ports: how Go and others wait for many things ---
+fn _wait_port(c Call, many_ bool) i64
+  t = thing_of(c.win, c.a(0))
+  ms = c.i(4)
+  if t == null: ret c.error(6)
+  until = clock_ms() + ms
+  while len(t.numbers) == 0
+    left = until - clock_ms()
+    if ms >= 0 and left <= 0: ret c.error(258)
+    push(t.waiters, current)
+    wait_awake(int(left) if ms >= 0 else 0)
+    t.waiters = new Task[0]
+  end
+  if many_
+    n = min(len(t.numbers) / 3, c.i(2))
+    for i in n
+      q = c.p(1) + i * 32
+      put64(q, t.numbers[i * 3])
+      put64(q + 8, t.numbers[i * 3 + 1])
+      put64(q + 16, 0)
+      put64(q + 24, t.numbers[i * 3 + 2])
+    end
+    t.numbers = t.numbers[n * 3:]
+    store(c.p(3), n)
+    ret 1
+  end
+  store(c.p(1), int(t.numbers[2]))
+  put64(c.p(2), t.numbers[0])
+  put64(c.p(3), t.numbers[1])
+  t.numbers = t.numbers[3:]
+  ret 1
+end
+
+fn _post_port(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  push(t.numbers, c.a(2))
+  push(t.numbers, c.a(3))
+  push(t.numbers, c.a(1))
+  wake_all(t)
+  ret 1
+end
+
+# --- waiting on an address: WaitOnAddress, SRW locks, condition variables ---
+fn _lock(c Call) i64
+  q = c.p(0)
+  while load(q) != 0: wait_ms(1)
+  store(q, 1)
+  ret 0
+end
+
+fn _lock_shared(c Call) i64                      # readers wait only for a writer
+  q = c.p(0)
+  while load(q) == 1: wait_ms(1)
+  store(q, load(q) + 16)
+  ret 0
+end
+
+fn _wait_condition(c Call, critical bool) i64
+  q = c.p(0)
+  mark = load(q)
+  lock = c.p(1)
+  if critical
+    put64(lock + 16, 0)
+    store(lock + 12, 0)
+  end
+  if not critical: store(lock, 0)
+  ms = c.i(2)
+  until = clock_ms() + ms
+  good = true
+  while load(q) == mark
+    if ms >= 0 and clock_ms() >= until
+      good = false
+      break
+    end
+    wait_ms(1)
+  end
+  if critical
+    while get64(lock + 16) != 0 and get64(lock + 16) != c.me.id: wait_ms(1)
+    put64(lock + 16, c.me.id)
+    store(lock + 12, load(lock + 12) + 1)
+  else
+    while load(lock) != 0: wait_ms(1)
+    store(lock, 1)
+  end
+  ret c.done(good, 1460)
+end
+
+fn _wait_address(c Call) i64                     # WaitOnAddress(place, compare, size, ms)
+  q = c.p(0)
+  before = c.p(1)
+  n = c.i(2)
+  until = clock_ms() + c.i(3)
+  while true
+    same = true
+    for i in n
+      if q[i] != before[i]: same = false
+    end
+    if not same: ret 1
+    if c.i(3) >= 0 and clock_ms() >= until: ret c.error(1460)
+    wait_ms(1)
+  end
+  ret 1
+end
+
+fn start_win()
+  apis = new Map<str, Api>
+  programs = new Win[0]
+  _views = new Thing[0]
+  _native = new Map<str, str>
+  for line in split(embed("native.txt"), "\n")
+    at = find(line, " = ")
+    if at < 0: continue
+    for n in split(line[:at], " "): _native.set(n, line[at + 3:])
+  end
+  _process_apis()
+  _file_apis()
+  _console_apis()
+end
+
+fn _process_apis()
+  apis_of("ExitProcess RtlExitUserProcess TerminateProcess_", c => _exit_process(c, 0))
+  api("TerminateProcess", c => _terminate(c))
+  apis_of("RtlExitUserThread FreeLibraryAndExitThread_", _exit_thread)
+  api("CreateThread", _create_thread)
+  api("ResumeThread", c => _hold(c, -1))
+  api("SuspendThread", c => i64(-1))
+  api("OpenThread", c => i64(0))
+  api("OpenProcess", c => c.error(5))
+  api("GetExitCodeThread", c => _exit_code(c))
+  api("GetExitCodeProcess", c => _exit_code(c))
+  api("GetProcessId", c => i64(1000))
+  api("GetThreadId", c => i64(thing_of(c.win, c.a(0)).thread.id))
+  apis_of("SwitchToThread", c => _sleep_none(c))
+  apis_of("Sleep SleepEx", _sleep)
+  api("VirtualAlloc", _virtual_alloc)
+  api("VirtualAllocEx", c => new_memory(c.win.space, c.a(2)))
+  api("VirtualFree", _virtual_free)
+  api("VirtualQuery", _virtual_query)
+  api("VirtualProtect", c => _protect(c))
+  apis_of("GetSystemInfo GetNativeSystemInfo", _system_info)
+  api("GlobalMemoryStatusEx", _memory_status)
+  api("GetPhysicallyInstalledSystemMemory", c => _put_answer(c, 0, i64(1048576)))
+  both("GetModuleHandle", _module_handle)
+  both("GetModuleHandleEx", c => _module_handle_ex(c))
+  both("GetModuleFileName", _module_name)
+  both("LoadLibrary", _load_library)
+  both("LoadLibraryEx", _load_library)
+  api("GetProcAddress", _proc_address)
+  both("GetStartupInfo", _startup_info)
+  both("CreateProcess", _create_process)
+  api("GetCommandLineA", c => c.win.command_a)
+  api("GetCommandLineW", c => c.win.command_w)
+  api("CommandLineToArgvW", c => _words_of_line(c))
+  api("RaiseFailFastException", c => _raise_fast(c))
+  both("FormatMessage", _format_message)
+  api("SetUnhandledExceptionFilter", c => _filter(c))
+  same_result("UnhandledExceptionFilter IsDebuggerPresent GetErrorMode SetErrorMode WerGetFlags GetThreadContext SetThreadContext GetSystemDefaultUILanguage_ HeapValidate_ CheckRemoteDebuggerPresent IsWow64Process2 SetThreadExecutionState GetThreadPriority_ SetHandleCount_ ActivateActCtx_ FlushProcessWriteBuffers GetNumaHighestNodeNumber EventRegister EventUnregister EventWrite EventWriteTransfer EventSetInformation SetThreadIdealProcessor", 0)
+  same_result("SetThreadPriority SetPriorityClass SetProcessPriorityBoost SetThreadPriorityBoost AddVectoredExceptionHandler AddVectoredContinueHandler RemoveVectoredExceptionHandler SetProcessAffinityMask SetThreadAffinityMask FreeLibrary DisableThreadLibraryCalls FlushInstructionCache HeapDestroy HeapSetInformation HeapValidate CreateActCtxA CreateActCtxW DeactivateActCtx ReleaseActCtx SetProcessDEPPolicy VirtualLock VirtualUnlock SetProcessShutdownParameters SetProcessWorkingSetSize SetDllDirectoryA SetDllDirectoryW SetDefaultDllDirectories RtlAddFunctionTable RtlDeleteFunctionTable RtlInstallFunctionTableCallback SetCurrentProcessExplicitAppUserModelID HeapCompact LocalUnlock GlobalUnlock_", 1)
+  same_result("WerSetFlags RegisterApplicationRestart GetThreadPriority SetThreadStackGuarantee_ RegCloseKey RegFlushKey RegDeleteKeyA RegDeleteKeyW RegNotifyChangeKeyValue", 0)
+  api("IsProcessorFeaturePresent", c => yes(c.i(0) == 10 or c.i(0) == 6 or c.i(0) == 13))
+  api("GetProcessAffinityMask", c => _put_two(c, 1, 1, 2, 1))
+  api("GetActiveProcessorCount", c => i64(1))
+  api("GetPriorityClass", c => i64(32))
+  api("ActivateActCtx", c => _put_answer(c, 1, i64(1)))
+  api("IsWow64Process", c => _put_short(c, 1, 0))
+  api("ProcessIdToSessionId", c => _put_short(c, 1, 1))
+  api("GetProcessTimes", c => _process_times(c))
+  api("GetThreadTimes", c => _process_times(c))
+  api("GetSystemTimes", c => _process_times(c))
+  api("GetVersion", c => i64(0x4A65000A))
+  both("GetVersionEx", c => _version(c, 0))
+  api("RtlGetVersion", c => _version(c, 1))
+  both("VerifyVersionInfo", c => i64(1))
+  api("VerSetConditionMask", c => c.a(0))
+  api("RtlGetNtVersionNumbers", c => _version_numbers(c))
+  api("RtlGetCurrentPeb", c => c.win.peb)
+  api("RtlNtStatusToDosError", c => c.a(0))
+  api("EncodePointer", c => c.a(0))
+  api("DecodePointer", c => c.a(0))
+  apis_of("OutputDebugStringA", c => _debug(c.s(0)))
+  apis_of("OutputDebugStringW", c => _debug(c.w(0)))
+  api("GetProductInfo", c => _put_short(c, 4, 48))
+
+  # memory
+  api("GetProcessHeap", c => i64(0x5000))
+  api("HeapCreate", c => i64(0x5000))
+  apis_of("HeapAlloc RtlAllocateHeap", c => give_memory(c.win, c.a(2), c.i(1) & 8 != 0))
+  apis_of("HeapReAlloc RtlReAllocateHeap", c => new_size(c.win, c.a(2), c.a(3), c.i(1) & 8 != 0))
+  apis_of("HeapFree RtlFreeHeap", c => _free(c, c.a(2), 1))
+  apis_of("HeapSize RtlSizeHeap", c => memory_size(c.a(2)))
+  apis_of("LocalAlloc GlobalAlloc", c => give_memory(c.win, c.a(1), true))
+  apis_of("LocalReAlloc GlobalReAlloc", c => new_size(c.win, c.a(0), c.a(1), true))
+  apis_of("LocalFree GlobalFree", c => _free(c, c.a(0), 0))
+  apis_of("LocalLock GlobalLock LocalHandle GlobalHandle", c => c.a(0))
+  apis_of("GlobalUnlock LocalUnlock", c => i64(1))
+  apis_of("LocalSize GlobalSize", c => memory_size(c.a(0)))
+  api("CoTaskMemAlloc", c => give_memory(c.win, c.a(0)))
+  api("CoTaskMemFree", c => _free(c, c.a(0), 0))
+  api("CoTaskMemRealloc", c => new_size(c.win, c.a(0), c.a(1)))
+  api("SysAllocString", c => _bstr(c.win, c.w(0)) if c.a(0) != 0 else i64(0))
+  api("SysAllocStringLen", c => _bstr_long(c))
+  api("SysFreeString", c => _free(c, c.a(0) - 8 if c.a(0) != 0 else i64(0), 0))
+  api("SysStringLen", c => i64(load(pointer(c.a(0) - 4)) / 2) if c.a(0) != 0 else i64(0))
+  api("SysStringByteLen", c => i64(load(pointer(c.a(0) - 4))) if c.a(0) != 0 else i64(0))
+  api("VariantInit", c => _clear(c, 24))
+  api("VariantClear", c => _forget_variant(c, c.p(0)))
+  api("VariantCopy", _copy_variant)
+  api("GetLargePageMinimum", c => i64(0x200000))
+
+  # waiting
+  apis_of("InitializeCriticalSection InitializeCriticalSectionAndSpinCount InitializeCriticalSectionEx RtlInitializeCriticalSection", _new_critical)
+  apis_of("EnterCriticalSection RtlEnterCriticalSection", _critical)
+  apis_of("TryEnterCriticalSection RtlTryEnterCriticalSection", _critical_try)
+  apis_of("LeaveCriticalSection RtlLeaveCriticalSection", _critical_leave)
+  same_result("DeleteCriticalSection RtlDeleteCriticalSection SetCriticalSectionSpinCount", 0)
+  apis_of("InitializeSRWLock InitializeConditionVariable InitOnceInitialize RtlInitializeSRWLock", c => _clear(c, 8))
+  apis_of("InitializeSListHead RtlInitializeSListHead", c => _clear(c, 16))
+  apis_of("AcquireSRWLockExclusive RtlAcquireSRWLockExclusive", _lock)
+  apis_of("ReleaseSRWLockExclusive RtlReleaseSRWLockExclusive", c => _unlock(c, 0))
+  apis_of("AcquireSRWLockShared RtlAcquireSRWLockShared", _lock_shared)
+  apis_of("ReleaseSRWLockShared RtlReleaseSRWLockShared", c => _unlock(c, 16))
+  api("TryAcquireSRWLockExclusive", c => _lock(c) + 1 if load(c.p(0)) == 0 else i64(0))
+  api("SleepConditionVariableSRW", c => _wait_condition(c, false))
+  api("SleepConditionVariableCS", c => _wait_condition(c, true))
+  apis_of("WakeConditionVariable WakeAllConditionVariable", c => _wake(c))
+  apis_of("WaitOnAddress RtlWaitOnAddress", _wait_address)
+  same_result("WakeByAddressSingle WakeByAddressAll RtlWakeAddressSingle RtlWakeAddressAll", 0)
+  api("InitOnceExecuteOnce", c => _once(c))
+  api("InitOnceBeginInitialize", c => _once_begin(c))
+  api("InitOnceComplete", c => _once_end(c))
+  apis_of("WaitForSingleObject WaitForSingleObjectEx", _wait_one)
+  apis_of("WaitForMultipleObjects WaitForMultipleObjectsEx", _wait_many)
+  both("CreateEvent", c => _new_event(c, c.i(1) != 0, c.i(2) != 0, c.t(3)))
+  both("CreateEventEx", c => _new_event(c, c.i(2) & 1 != 0, c.i(2) & 2 != 0, c.t(1)))
+  both("OpenEvent", c => _open_named(c, "event"))
+  both("OpenSemaphore", c => _open_named(c, "semaphore"))
+  both("OpenMutex", c => _open_named(c, "mutex"))
+  api("SetEvent", c => _set_event(c, true))
+  api("PulseEvent", c => _set_event(c, true))
+  api("ResetEvent", c => _set_event(c, false))
+  both("CreateMutex", c => _new_mutex(c, c.i(1) != 0, c.t(2)))
+  both("CreateMutexEx", c => _new_mutex(c, c.i(2) & 1 != 0, c.t(1)))
+  api("ReleaseMutex", c => _release_mutex(c))
+  both("CreateSemaphore", c => _new_semaphore(c, c.i(1), c.t(3)))
+  both("CreateSemaphoreEx", c => _new_semaphore(c, c.i(1), c.t(3)))
+  api("ReleaseSemaphore", c => _release_semaphore(c))
+  both("CreateWaitableTimer", c => _new_timer(c, c.i(1) != 0))
+  both("CreateWaitableTimerEx", c => _new_timer(c, c.i(2) & 1 != 0))
+  apis_of("SetWaitableTimer SetWaitableTimerEx", c => _set_timer(c))
+  api("CancelWaitableTimer", c => _set_event(c, false))
+  api("CreateIoCompletionPort", c => _new_port(c))
+  api("GetQueuedCompletionStatus", c => _wait_port(c, false))
+  api("GetQueuedCompletionStatusEx", c => _wait_port(c, true))
+  api("PostQueuedCompletionStatus", _post_port)
+  apis_of("TlsAlloc FlsAlloc", _tls_alloc)
+  apis_of("TlsFree FlsFree", c => _tls_free(c))
+  apis_of("TlsGetValue FlsGetValue TlsGetValue2", _tls_get)
+  apis_of("TlsSetValue FlsSetValue", _tls_set)
+  api("CloseHandle", c => c.done(close_thing(c.win, c.a(0)), 6))
+  api("DuplicateHandle", _duplicate)
+  api("SetHandleInformation", c => i64(1))
+  api("GetHandleInformation", c => _put_short(c, 1, 0))
+
+  # time
+  apis_of("GetTickCount timeGetTime", c => clock_ms() & 0xFFFFFFFF)
+  api("GetTickCount64", c => clock_ms())
+  api("QueryPerformanceCounter", c => _put_answer(c, 0, _microseconds()))
+  api("QueryPerformanceFrequency", c => _put_answer(c, 0, 10000000))
+  apis_of("GetSystemTimeAsFileTime GetSystemTimePreciseAsFileTime", c => _put_answer(c, 0, now_time() - _zone))
+  apis_of("QueryUnbiasedInterruptTime", c => _put_answer(c, 0, _microseconds()))
+  api("GetLocalTime", c => _give_time(c, now_time()))
+  api("GetSystemTime", c => _give_time(c, now_time() - _zone))
+  api("FileTimeToSystemTime", c => _time_to_parts(c, 0))
+  api("SystemTimeToFileTime", c => _put_answer(c, 1, _parts_to_time(c.p(0))))
+  api("FileTimeToLocalFileTime", c => _put_answer(c, 1, get64(c.p(0)) + _zone))
+  api("LocalFileTimeToFileTime", c => _put_answer(c, 1, get64(c.p(0)) - _zone))
+  api("SystemTimeToTzSpecificLocalTime", c => _to_zone(c))
+  api("CompareFileTime", c => i64(-1) if get64(c.p(0)) < get64(c.p(1)) else yes(get64(c.p(0)) > get64(c.p(1))))
+  api("FileTimeToDosDateTime", c => _dos_time(c))
+  apis_of("GetTimeZoneInformation GetDynamicTimeZoneInformation", c => _zone_information(c))
+  same_result("timeBeginPeriod timeEndPeriod", 0)
+  api("timeGetDevCaps", c => _dev_caps(c))
+  both("GetDateFormat", c => _format_day(c))
+  both("GetTimeFormat", c => _format_hour(c))
+
+  # text and language
+  api("MultiByteToWideChar", _to_wide)
+  api("WideCharToMultiByte", _from_wide)
+  same_result("GetACP GetOEMCP GetConsoleCP GetConsoleOutputCP", 65001)
+  same_result("IsValidCodePage SetConsoleCP SetConsoleOutputCP IsValidLocale", 1)
+  same_result("GetUserDefaultLCID GetSystemDefaultLCID GetThreadLocale GetUserDefaultLangID GetSystemDefaultLangID GetUserDefaultUILanguage GetSystemDefaultUILanguage", 0x43F)
+  same_result("SetThreadLocale SetThreadUILanguage", 0x43F)
+  api("GetCPInfo", c => _code_page(c))
+  api("LCMapStringW", c => _map_text(c, c.i(1), c.a(2), c.i(3), c.a(4), c.i(5)))
+  api("LCMapStringEx", c => _map_text(c, c.i(1), c.a(2), c.i(3), c.a(4), c.i(5)))
+  api("GetStringTypeW", c => _string_type(c, c.p(1), c.i(2), c.p(3)))
+  api("CompareStringW", c => i64(_compare(from_wide_part(c.p(2), _count_of(c, 2, 3)), from_wide_part(c.p(4), _count_of(c, 4, 5)), c.i(1) & 1 != 0) + 2))
+  api("CompareStringEx", c => i64(_compare(from_wide_part(c.p(2), _count_of(c, 2, 3)), from_wide_part(c.p(4), _count_of(c, 4, 5)), c.i(1) & 1 != 0) + 2))
+  api("CompareStringOrdinal", c => i64(_compare(from_wide_part(c.p(0), _count_of(c, 0, 1)), from_wide_part(c.p(2), _count_of(c, 2, 3)), c.i(4) != 0) + 2))
+  both("GetLocaleInfo", c => _locale(c, c.i(1), 2, c.i(3)))
+  api("GetLocaleInfoEx", c => _locale(Call(c.frame, c.me, c.win, true, c.name, 0), c.i(1), 2, c.i(3)))
+  api("GetUserDefaultLocaleName", c => i64(put_wide(c.p(0), "kk-KZ", c.i(1)) + 1))
+  both("lstrlen", c => i64(0) if c.a(0) == 0 else i64(wide_size(c.p(0)) if c.wide else text_size(c.p(0))))
+  both("lstrcpy", c => _copy_text(c, 0x7FFFFFFF))
+  both("lstrcpyn", c => _copy_text(c, c.i(2)))
+  both("lstrcat", c => _add_text(c))
+  both("lstrcmp", c => i64(_compare(c.t(0), c.t(1), false)))
+  both("lstrcmpi", c => i64(_compare(c.t(0), c.t(1), true)))
+  api("MulDiv", c => (c.a(0) << 32 >> 32) * (c.a(1) << 32 >> 32) / (c.a(2) << 32 >> 32) if c.i(2) != 0 else i64(-1))
+  both("GetEnvironmentVariable", c => _get_environment(c))
+  both("SetEnvironmentVariable", c => _set_environment(c))
+  both("ExpandEnvironmentStrings", c => _expand(c))
+  api("GetEnvironmentStringsW", c => _environment_block(c, true))
+  apis_of("GetEnvironmentStrings GetEnvironmentStringsA", c => _environment_block(c, false))
+  same_result("FreeEnvironmentStringsW FreeEnvironmentStringsA", 1)
+  both("GetComputerName", c => _name_out(c, "SHANYRAQ"))
+  both("GetComputerNameEx", c => _name_out_at(c, "SHANYRAQ", 1))
+  both("GetUserName", c => _name_out(c, "user"))
+
+  # numbers by chance
+  api("ProcessPrng", c => _chance(c, 0, c.i(1)))
+  api("SystemFunction036", c => _chance(c, 0, c.i(1)))
+  api("RtlGenRandom", c => _chance(c, 0, c.i(1)))
+  api("CryptGenRandom", c => _chance(c, 2, c.i(1)))
+  api("BCryptGenRandom", c => _chance(c, 1, c.i(2)) - 1)
+  both("CryptAcquireContext", c => _put_answer(c, 0, i64(1)))
+  same_result("CryptReleaseContext AdjustTokenPrivileges", 1)
+  both("LookupPrivilegeValue", c => i64(1))
+  api("OpenProcessToken", c => _put_answer(c, 2, 0x5004))
+
+  # registry
+  both("RegOpenKeyEx", c => _open_key(c, false, 4))
+  both("RegOpenKey", c => _open_key(c, false, 2))
+  both("RegCreateKeyEx", c => _open_key(c, true, 7))
+  both("RegCreateKey", c => _open_key(c, true, 2))
+  both("RegQueryValueEx", _get_value)
+  both("RegSetValueEx", _set_value)
+  both("RegDeleteValue", c => i64(2))
+  both("RegEnumKeyEx", c => i64(259))
+  both("RegEnumValue", c => i64(259))
+  both("RegQueryInfoKey", c => i64(2))
+  both("RegGetValue", c => i64(2))
+end
+
+global _zone = i64(180000000000)                 # local time is 5 hours ahead of the common one
+
+fn _exit_process(c Call, at) i64
+  if len(c.win.modules) > 0 and c.win.main != null and c.me == c.win.threads[0]: _call_modules(c.win, 0)
+  end_program(c.win, c.i(at))
+  ret 0
+end
+
+fn _terminate(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  if t.program != null: end_program(t.program, c.i(1))
+  ret 1
+end
+
+fn _hold(c Call, n) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null or t.thread == null: ret -1
+  before = t.thread.held
+  t.thread.held = max(before + n, 0)
+  if t.thread.held == 0: awake(t.thread.task)
+  ret before
+end
+
+fn _exit_code(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  store(c.p(1), t.code if t.signaled else 259)
+  ret 1
+end
+
+fn _sleep_none(c Call) i64
+  pause()
+  ret 1
+end
+
+fn _protect(c Call) i64
+  if c.a(3) != 0: store(c.p(3), 4)
+  ret 1
+end
+
+fn _put_answer(c Call, i, v i64) i64
+  if c.a(i) != 0: put64(c.p(i), v)
+  ret 1
+end
+
+fn _put_short(c Call, i, v) i64
+  if c.a(i) != 0: store(c.p(i), v)
+  ret 1
+end
+
+fn _put_two(c Call, i, a i64, j, b i64) i64
+  put64(c.p(i), a)
+  put64(c.p(j), b)
+  ret 1
+end
+
+fn _clear(c Call, n) i64
+  clear_bytes(c.p(0), i64(n))
+  ret 0
+end
+
+fn _free(c Call, at i64, r i64) i64
+  take_memory(c.win, at)
+  ret r
+end
+
+fn _bstr(p Win, s str) i64
+  w = wide(s)
+  n = wide_size(w)
+  at = give_memory(p, n * 2 + 16) + 8
+  store(pointer(at - 4), n * 2)
+  copy_bytes(pointer(at), w, i64(n) * 2 + 2)
+  ret at
+end
+
+fn _forget_variant(c Call, v ptr) i64            # only a text is ours
+  if get16(v) == 8 and get64(v + 8) != 0: take_memory(c.win, get64(v + 8) - 8)
+  for i in 3: put64(v + i * 8, 0)
+  ret 0
+end
+
+fn _copy_variant(c Call) i64
+  a = c.p(0)
+  b = c.p(1)
+  if address(a) == address(b): ret 0
+  _forget_variant(c, a)
+  copy_bytes(a, b, 24)
+  if get16(b) == 8 and get64(b + 8) != 0
+    n = load(pointer(get64(b + 8) - 4))
+    at = give_memory(c.win, n + 16, true) + 8
+    store(pointer(at - 4), n)
+    copy_bytes(pointer(at), pointer(get64(b + 8)), i64(n))
+    put64(a + 8, at)
+  end
+  ret 0
+end
+
+fn _bstr_long(c Call) i64
+  n = c.i(1)
+  at = give_memory(c.win, n * 2 + 16, true) + 8
+  store(pointer(at - 4), n * 2)
+  if c.a(0) != 0: copy_bytes(pointer(at), c.p(0), i64(n) * 2)
+  ret at
+end
+
+fn _module_handle_ex(c Call) i64
+  if c.i(0) & 4 != 0
+    for m in c.win.modules
+      if c.a(1) >= m.at and c.a(1) < m.at + m.size
+        put64(c.p(2), m.at)
+        ret 1
+      end
+    end
+    ret c.error(126)
+  end
+  if c.a(1) == 0
+    put64(c.p(2), c.win.main.at)
+    ret 1
+  end
+  m = module_named(c.win, c.t(1))
+  put64(c.p(2), m.at if m != null else i64(0))
+  ret c.done(m != null, 126)
+end
+
+fn _words_of_line(c Call) i64
+  keep = c.win.arguments
+  c.win.arguments = c.w(0)
+  list = arguments_of(c.win)
+  c.win.arguments = keep
+  store(c.p(1), len(list))
+  ret list_of_texts(c.win, list, true)
+end
+
+fn _raise_fast(c Call) i64
+  end_program(c.win, -1073741819)
+  ret 0
+end
+
+fn _filter(c Call) i64
+  old = c.win.filter
+  c.win.filter = c.a(0)
+  ret old
+end
+
+fn _debug(s str) i64
+  log("debug: " + s)
+  ret 0
+end
+
+fn _process_times(c Call) i64
+  used = c.me.task.busy / clock_cycles() * 10000
+  for i in 1..5
+    if c.a(i) != 0: put64(c.p(i), used if i == 4 else i64(0))
+  end
+  ret 1
+end
+
+fn _version(c Call, kind) i64
+  b = c.p(0)
+  store(b + 4, 10)
+  store(b + 8, 0)
+  store(b + 12, 19045)
+  store(b + 16, 2)
+  put16(b + 20, 0)
+  ret 1 - kind
+end
+
+fn _version_numbers(c Call) i64
+  store(c.p(0), 10)
+  store(c.p(1), 0)
+  store(c.p(2), 19045 | -268435456)
+  ret 0
+end
+
+fn _unlock(c Call, n) i64
+  q = c.p(0)
+  store(q, max(load(q) - n, 0) if n > 0 else 0)
+  ret 0
+end
+
+fn _wake(c Call) i64
+  store(c.p(0), load(c.p(0)) + 1)
+  ret 0
+end
+
+fn _once(c Call) i64                             # (place, function, parameter, context)
+  q = c.p(0)
+  if load(q) == 2: ret 1
+  while load(q) == 1: wait_ms(1)
+  if load(q) == 2: ret 1
+  store(q, 1)
+  r = call_user(c.a(1), c.a(0), c.a(2), c.a(3), 0)
+  store(q, 2 if int(r) != 0 else 0)
+  ret int(r)
+end
+
+fn _once_begin(c Call) i64
+  q = c.p(0)
+  store(c.p(2), 0 if load(q) == 2 else 1)
+  if load(q) != 2: store(q, 1)
+  ret 1
+end
+
+fn _once_end(c Call) i64
+  store(c.p(0), 2)
+  ret 1
+end
+
+fn _new_event(c Call, manual bool, on bool, name str) i64
+  t = _make(c, "event", name)
+  if t.name == "" or load(pointer(c.me.teb + 0x68)) != 183
+    t.manual = manual
+    t.signaled = on
+  end
+  ret t.next
+end
+
+fn _open_named(c Call, kind str) i64
+  t = _named(c, kind, c.t(2))
+  if t == null: ret c.error(2)
+  ret t.next
+end
+
+fn _set_event(c Call, on bool) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  t.signaled = on
+  if on: wake_all(t)
+  elif t.kind == "timer": t.due = 0
+  ret 1
+end
+
+fn _new_mutex(c Call, own bool, name str) i64
+  t = _make(c, "mutex", name)
+  if own and t.owner == null
+    t.owner = c.me
+    t.count = 1
+  end
+  ret t.next
+end
+
+fn _release_mutex(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null or t.owner != c.me: ret c.error(288)
+  t.count -= 1
+  if t.count <= 0
+    t.owner = null
+    wake_all(t)
+  end
+  ret 1
+end
+
+fn _new_semaphore(c Call, count, name str) i64
+  t = _make(c, "semaphore", name)
+  if load(pointer(c.me.teb + 0x68)) != 183: t.count = count
+  ret t.next
+end
+
+fn _release_semaphore(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  if c.a(2) != 0: store(c.p(2), t.count)
+  t.count += c.i(1)
+  wake_all(t)
+  ret 1
+end
+
+fn _new_timer(c Call, manual bool) i64
+  t = new_thing(c.win, "timer")
+  t.manual = manual
+  ret t.h
+end
+
+fn _set_timer(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  due = get64(c.p(1))
+  t.signaled = false
+  t.due = clock_ms() + (-due / 10000 if due < 0 else max((due + _zone - now_time()) / 10000, i64(0)))
+  t.count = c.i(2)
+  wake_all(t)
+  ret 1
+end
+
+fn _new_port(c Call) i64
+  if c.a(1) != 0: ret c.a(1)
+  t = new_thing(c.win, "port")
+  t.numbers = new i64[0]
+  ret t.h
+end
+
+fn _tls_free(c Call) i64
+  i = c.i(0)
+  if i > 0 and i < 1088: c.win.slots[i] = false
+  ret 1
+end
+
+fn _microseconds() i64                           # in units of 100 ns
+  k = clock_cycles()
+  now = cycles()
+  ret now / k * 10000 + now % k * 10000 / k
+end
+
+fn _give_time(c Call, t i64) i64
+  _put_time(c.p(0), t)
+  ret 0
+end
+
+fn _time_to_parts(c Call, move i64) i64
+  _put_time(c.p(1), get64(c.p(0)) + move)
+  ret 1
+end
+
+fn _parts_to_time(b ptr) i64 = file_time(get16(b), get16(b + 2), get16(b + 6), get16(b + 8), get16(b + 10), get16(b + 12)) + get16(b + 14) * 10000
+
+fn _to_zone(c Call) i64
+  _put_time(c.p(2), _parts_to_time(c.p(1)) + _zone)
+  ret 1
+end
+
+fn _dos_time(c Call) i64
+  t = time_parts(get64(c.p(0)))
+  put16(c.p(1), t[0] - 1980 << 9 | t[1] << 5 | t[3])
+  put16(c.p(2), t[4] << 11 | t[5] << 5 | t[6] / 2)
+  ret 1
+end
+
+fn _zone_information(c Call) i64
+  clear_bytes(c.p(0), 172)
+  store(c.p(0), -300)
+  put_wide(c.p(0) + 4, "Qyzylorda Standard Time", 32)
+  put_wide(c.p(0) + 88, "Qyzylorda Standard Time", 32)
+  ret 0
+end
+
+fn _dev_caps(c Call) i64
+  store(c.p(0), 1)
+  store(c.p(0) + 4, 1000000)
+  ret 0
+end
+
+fn _time_of_call(c Call) i32[]
+  if c.a(2) == 0: ret time_parts(now_time())
+  ret time_parts(_parts_to_time(c.p(2)))
+end
+
+fn _format_day(c Call) i64
+  t = _time_of_call(c)
+  s = f"{t[3]:02}.{t[1]:02}.{t[0]}"
+  if c.i(5) == 0: ret c.long(s) + 1
+  ret c.out(4, s, c.i(5)) + 1
+end
+
+fn _format_hour(c Call) i64
+  t = _time_of_call(c)
+  s = f"{t[4]:02}:{t[5]:02}:{t[6]:02}"
+  if c.i(5) == 0: ret c.long(s) + 1
+  ret c.out(4, s, c.i(5)) + 1
+end
+
+fn _code_page(c Call) i64
+  clear_bytes(c.p(1), 20)
+  store(c.p(1), 4 if c.i(0) == 65001 or c.i(0) == 0 else 1)
+  q = c.p(1)
+  q[4] = '?'
+  ret 1
+end
+
+fn _string_type(c Call, from ptr, count, to ptr) i64
+  n = count if count >= 0 else wide_size(from) + 1
+  for i in n: put16(to + i * 2, letter_kind(get16(from + i * 2)) if c.i(0) == 1 else 0)
+  ret 1
+end
+
+fn _count_of(c Call, at, count) i32 = c.i(count) if c.i(count) >= 0 else wide_size(c.p(at))
+
+fn _locale(c Call, what, to, room) i64
+  v = ""
+  switch what & 0xFFFF
+    case 0xE: v = "."
+    case 0xF: v = " "
+    case 0xC: v = ";"
+    case 0x14: v = "₸"
+    case 0x1F: v = "dd.MM.yyyy"
+    case 0x20: v = "d MMMM yyyy"
+    case 0x1003: v = "HH:mm:ss"
+    case 0x5C: v = "kk-KZ"
+    case 0x59: v = "kk"
+    case 0x5A: v = "KZ"
+    case 0x1D: v = "."
+    case 0x1E: v = ":"
+    case 0x1004: v = "65001"
+    case 0x11, 0x21, 0x23, 0x24: v = "1"
+    case 0x10: v = "3;0"
+    case 0x1001: v = "Kazakh"
+    case 0x1002: v = "Kazakhstan"
+    else: v = "0"
+  end
+  if what & 0x20000000 != 0
+    store(c.p(to), int(v))
+    ret 2
+  end
+  if room == 0: ret c.long(v) + 1
+  ret c.out(to, v, room) + 1
+end
+
+fn _copy_text(c Call, room) i64
+  if c.wide: put_wide(c.p(0), c.w(1), room)
+  else: put_text(c.p(0), c.s(1), room)
+  ret c.a(0)
+end
+
+fn _add_text(c Call) i64
+  if c.wide: put_wide(c.p(0) + wide_size(c.p(0)) * 2, c.w(1), 0x7FFFFFFF)
+  else: put_text(c.p(0) + text_size(c.p(0)), c.s(1), 0x7FFFFFFF)
+  ret c.a(0)
+end
+
+fn environment_value(p Win, name str) str        # null if there is none
+  for k, v in p.environment
+    if upper(k) == upper(name): ret v
+  end
+  ret null
+end
+
+fn _get_environment(c Call) i64
+  v = environment_value(c.win, c.t(0))
+  if v == null: ret c.error(203)
+  ret _give_path(c, v, 1, c.i(2))
+end
+
+fn _set_environment(c Call) i64
+  name = c.t(0)
+  for k in [x for x in c.win.environment.keys]
+    if upper(k) == upper(name): c.win.environment.remove(k)
+  end
+  if c.a(1) != 0: c.win.environment.set(name, c.t(1))
+  ret 1
+end
+
+fn _expand(c Call) i64
+  t = c.t(0)
+  for k, v in c.win.environment: t = replace(t, "%" + k + "%", v)
+  c.out(1, t, c.i(2))
+  ret c.long(t) + 1
+end
+
+fn _environment_block(c Call, wide_ bool) i64
+  size = 2
+  for e in environment_of(c.win): size += len(e) + 1
+  at = give_memory(c.win, size * 2)
+  q = pointer(at)
+  for e in environment_of(c.win)
+    if wide_: q = q + put_wide(q, e, 0x7FFFFFFF) * 2 + 2
+    else: q = q + put_text(q, e, 0x7FFFFFFF) + 1
+  end
+  put16(q, 0)
+  ret at
+end
+
+fn _name_out(c Call, s str) i64
+  room = load(c.p(1))
+  store(c.p(1), len(s) + 1)
+  if room <= len(s): ret c.error(122)
+  c.out(0, s, room)
+  ret 1
+end
+
+fn _name_out_at(c Call, s str, at) i64
+  room = load(c.p(at + 1))
+  store(c.p(at + 1), len(s) + 1)
+  if room <= len(s): ret c.error(234)
+  c.out(at, s, room)
+  ret 1
+end
+
+fn _chance(c Call, at, n) i64
+  q = c.p(at)
+  for i in n: q[i] = random(256)
+  ret 1
+end
+
+fn _file_apis()
+  both("CreateFile", _create_file)
+  api("ReadFile", _read_file)
+  api("WriteFile", _write_file)
+  api("SetFilePointer", c => _old_seek(c))
+  api("SetFilePointerEx", c => _new_seek(c))
+  api("GetFileSize", c => _file_size(c))
+  api("GetFileSizeEx", c => _file_size_ex(c))
+  api("SetEndOfFile", c => _cut_file(c))
+  api("FlushFileBuffers", c => i64(1))
+  api("GetFileType", _file_kind)
+  api("GetFileInformationByHandle", _file_information)
+  api("GetFileInformationByHandleEx", c => c.error(87))
+  api("GetFileTime", c => _file_times(c))
+  same_result("SetFileTime SetFileAttributesA SetFileAttributesW LockFile UnlockFile LockFileEx UnlockFileEx SetFileApisToOEM SetFileApisToANSI AreFileApisANSI SetFileInformationByHandle SetFileCompletionNotificationModes CancelIo CancelIoEx", 1)
+  both("GetFileAttributes", _attributes)
+  both("GetFileAttributesEx", _attributes_ex)
+  both("FindFirstFile", _find_first)
+  api("FindFirstFileExW", c => _find_first_ex(c))
+  both("FindNextFile", _find_next)
+  api("FindClose", c => c.done(close_thing(c.win, c.a(0)), 6))
+  same_result("FindFirstStreamW FindFirstVolumeW FindFirstChangeNotificationW", -1)
+  same_result("FindNextStreamW DeviceIoControl CreateHardLinkW CreateSymbolicLinkW", 0)
+  both("DeleteFile", _delete)
+  both("RemoveDirectory", c => c.done(delete_path(whole_path(c.win, c.t(0))), 2))
+  both("CreateDirectory", c => _make_directory(c))
+  both("MoveFile", c => _moved(c, move_file(c.win, c.t(0), c.t(1), false)))
+  both("MoveFileEx", c => _moved(c, move_file(c.win, c.t(0), c.t(1), c.i(2) & 1 != 0)))
+  both("MoveFileWithProgress", c => _moved(c, move_file(c.win, c.t(0), c.t(1), c.i(4) & 1 != 0)))
+  both("ReplaceFile", c => _moved(c, move_file(c.win, c.t(1), c.t(0), true)))
+  both("CopyFile", _copy_file)
+  both("GetFullPathName", _full_name)
+  both("GetLongPathName", c => _give_path(c, c.t(0), 1, c.i(2)))
+  both("GetShortPathName", c => _give_path(c, c.t(0), 1, c.i(2)))
+  both("GetFinalPathNameByHandle", c => _final_name(c))
+  both("GetTempPath", c => _give_path(c, _temp_folder(), 1, c.i(0)))
+  both("GetTempFileName", _temp_name)
+  both("GetCurrentDirectory", c => _give_path(c, c.win.place, 1, c.i(0)))
+  both("SetCurrentDirectory", c => _go_folder(c))
+  both("GetSystemDirectory", c => _give_path(c, "C:\\Windows\\System32", 0, c.i(1)))
+  both("GetWindowsDirectory", c => _give_path(c, "C:\\Windows", 0, c.i(1)))
+  both("GetSystemWindowsDirectory", c => _give_path(c, "C:\\Windows", 0, c.i(1)))
+  both("GetDiskFreeSpaceEx", _disk_space)
+  both("GetDiskFreeSpace", c => _old_disk_space(c))
+  both("GetLogicalDriveStrings", _drive_names)
+  api("GetLogicalDrives", c => _drive_bits())
+  both("GetDriveType", c => i64(3))
+  both("GetVolumeInformation", c => _volume(c))
+  api("GetStdHandle", c => _std_handle(c))
+  api("SetStdHandle", c => _set_std_handle(c))
+  api("CreatePipe", _pipe)
+  api("PeekNamedPipe", _peek_pipe)
+  api("SetNamedPipeHandleState", c => i64(1))
+  both("CreateNamedPipe", c => i64(-1))
+  both("CreateFileMapping", c => _new_map(c))
+  both("OpenFileMapping", c => c.error(2))
+  apis_of("MapViewOfFile MapViewOfFileEx", c => _map_view(c))
+  api("UnmapViewOfFile", c => _unmap(c))
+  api("FlushViewOfFile", c => i64(1))
+  both("SHGetFolderPath", c => _known_folder(c))
+  api("GetFileSecurityW", c => c.error(1))
+  api("SetFileSecurityW", c => c.error(1))
+  both("GetPrivateProfileString", c => _ini_text(c))
+  both("GetPrivateProfileInt", c => _ini_number(c))
+  both("WritePrivateProfileString", c => _ini_write(c))
+end
+
+fn _find_first_ex(c Call) i64                    # (name, level, data, ...)
+  b = get64(c.frame + 168)
+  put64(c.frame + 168, c.a(2))
+  c.wide = true
+  r = _find_first(c)
+  put64(c.frame + 168, b)
+  ret r
+end
+
+fn _moved(c Call, code) i64 = c.done(code == 0, code)
+
+fn _old_seek(c Call) i64
+  to = i64(c.i(1))
+  if c.a(2) != 0: to = i64(load(c.p(2))) << 32 | c.a(1) & 0xFFFFFFFF
+  r = _seek(c, to, c.i(3))
+  if r < 0
+    c.error(6)
+    ret 0xFFFFFFFF
+  end
+  if c.a(2) != 0: store(c.p(2), int(r >> 32))
+  c.error(0)
+  ret r & 0xFFFFFFFF
+end
+
+fn _new_seek(c Call) i64
+  r = _seek(c, c.a(1), c.i(3))
+  if r < 0: ret c.error(6)
+  if c.a(2) != 0: put64(c.p(2), r)
+  ret 1
+end
+
+fn _file_size(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null or t.kind != "file"
+    c.error(6)
+    ret 0xFFFFFFFF
+  end
+  n = t.stream.stream_size()
+  if c.a(1) != 0: store(c.p(1), int(n >> 32))
+  c.error(0)
+  ret n & 0xFFFFFFFF
+end
+
+fn _file_size_ex(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null or t.kind != "file": ret c.error(6)
+  put64(c.p(1), t.stream.stream_size())
+  ret 1
+end
+
+fn _cut_file(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null or t.kind != "file": ret c.error(6)
+  ret c.done(t.stream.set_stream_size(t.at), 5)
+end
+
+fn _file_times(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  f = file_info(t.path) if t != null and t.path != "" else null
+  v = time_of_file(f) if f != null else now_time()
+  for i in 1..4
+    if c.a(i) != 0: put64(c.p(i), v - _zone)
+  end
+  ret 1
+end
+
+fn _make_directory(c Call) i64
+  path = whole_path(c.win, c.t(0))
+  if file_info(path) != null: ret c.error(183)
+  ret c.done(make_folder(path), 3)
+end
+
+fn _final_name(c Call) i64
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  ret _give_path(c, "\\\\?\\" + t.path, 1, c.i(2))
+end
+
+fn _temp_folder() str
+  if file_info("C:\\Temp") == null: make_folder("C:\\Temp")
+  ret "C:\\Temp\\"
+end
+
+fn _go_folder(c Call) i64
+  path = whole_path(c.win, c.t(0))
+  f = file_info(path)
+  if f == null: ret c.error(2)
+  if not f.folder: ret c.error(267)
+  c.win.place = path
+  ret 1
+end
+
+fn _old_disk_space(c Call) i64
+  d = drives()[0]
+  store(c.p(1), 8)
+  store(c.p(2), 512)
+  store(c.p(3), int(d.left / 4096))
+  store(c.p(4), int(d.size / 4096))
+  ret 1
+end
+
+fn _volume(c Call) i64
+  if c.a(1) != 0: c.out(1, "Shanyraq", c.i(2))
+  if c.a(3) != 0: store(c.p(3), 0x20261231)
+  if c.a(4) != 0: store(c.p(4), 255)
+  if c.a(5) != 0: store(c.p(5), 6)
+  if c.a(6) != 0: c.out(6, "FAT", c.i(7))
+  ret 1
+end
+
+fn _std_handle(c Call) i64
+  t = thing_of(c.win, i64(c.i(0)))
+  if t == null: ret c.error(6)
+  if c.win.console == null and (t.kind == "input" or t.kind == "output"): ret 0
+  ret t.h
+end
+
+fn _set_std_handle(c Call) i64
+  t = thing_of(c.win, c.a(1))
+  switch c.i(0)
+    case -10: c.win.in_ = t
+    case -11: c.win.out = t
+    case -12: c.win.err = t
+  end
+  ret 1
+end
+
+fn _new_map(c Call) i64
+  f = thing_of(c.win, c.a(0)) if c.a(0) != -1 else null
+  t = new_thing(c.win, "map")
+  t.other = f
+  t.at = c.a(3) << 32 | c.a(4) & 0xFFFFFFFF
+  t.manual = c.i(2) & 0x44 != 0                  # is it written to?
+  if t.at == 0 and f != null: t.at = f.stream.stream_size()
+  if t.at == 0
+    close_thing(c.win, t.h)
+    ret c.error(1006)
+  end
+  if f != null and f.stream.stream_size() < t.at: f.stream.set_stream_size(t.at)
+  t.path = "" if f == null else f.path
+  c.error(0)
+  ret t.h
+end
+
+fn _map_view(c Call) i64                         # a copy; what was changed is written back when it is given up
+  t = thing_of(c.win, c.a(0))
+  if t == null: ret c.error(6)
+  from = c.a(2) << 32 | c.a(3) & 0xFFFFFFFF
+  n = c.a(4) if c.a(4) != 0 else t.at - from
+  if t.other == null and t.numbers != null: ret t.numbers[0] + from
+  at = new_memory(c.win.space, n)
+  if t.other != null: t.other.stream.read_at(from, pointer(at), n)
+  t.numbers = [at, from, n]
+  push(_views, t)
+  ret at
+end
+
+global _views Thing[]
+
+fn _unmap(c Call) i64
+  for i, t in _views
+    if t.program == c.win and t.numbers != null and t.numbers[0] == c.a(0)
+      if t.manual and t.other != null and t.other.stream != null and t.other.stream.is_open()
+        t.other.stream.write_at(t.numbers[1], pointer(c.a(0)), min(t.numbers[2], t.at - t.numbers[1]))
+      end
+      if t.other != null
+        cut_region(c.win.space, t.numbers[0], t.numbers[0] + t.numbers[2] + 4095 & -4096, true)
+        t.numbers = null
+      end
+      _views = _views[:i] + _views[i + 1:]
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn folder_of(p Win, k) str                       # by the numbers of SHGetFolderPath
+  path = "C:\\Documents"
+  if k == 0x10 or k == 0: path = DESKTOP
+  elif k == 0x27: path = PICTURES
+  elif k == 0x26 or k == 0x2A: path = PROGRAMS
+  elif k == 0x24: path = "C:\\Windows"
+  if file_info(path) == null: make_folder(path)
+  ret path
+end
+
+fn _known_folder(c Call) i64
+  c.out(4, folder_of(c.win, c.i(1) & 255), 260)
+  ret 0
+end
+
+fn _ini_find(p Win, file str, part str, key str) str
+  data = read_all(whole_path(p, file))
+  if data == null: ret null
+  here = false
+  for line in split(replace(data, "\r", ""), "\n")
+    l = trim(line)
+    if l[:1] == "[": here = lower(l) == "[" + lower(part) + "]"
+    elif here
+      at = find(l, "=")
+      if at > 0 and lower(trim(l[:at])) == lower(key): ret trim(l[at + 1:])
+    end
+  end
+  ret null
+end
+
+fn _ini_text(c Call) i64
+  v = _ini_find(c.win, c.t(5), c.t(0), c.t(1)) if c.a(0) != 0 and c.a(1) != 0 else ""
+  if v == null: v = c.t(2) if c.a(2) != 0 else ""
+  ret c.out(3, v, c.i(4))
+end
+
+fn _ini_number(c Call) i64
+  v = _ini_find(c.win, c.t(3), c.t(0), c.t(1))
+  ret i64(int(v)) if v != null else c.a(2)
+end
+
+fn _ini_write(c Call) i64
+  path = whole_path(c.win, c.t(3))
+  data = read_all(path)
+  lines_ = split(replace(data, "\r", ""), "\n") if data != null else new str[0]
+  part = "[" + lower(c.t(0)) + "]"
+  key_ = lower(c.t(1)) if c.a(1) != 0 else ""
+  line = c.t(1) + "=" + c.t(2) if c.a(1) != 0 and c.a(2) != 0 else ""
+  out = new str[0]
+  here = false
+  seen = false
+  done = false
+  for l in lines_
+    if trim(l)[:1] == "["
+      if here and not done and line != ""
+        push(out, line)
+        done = true
+      end
+      here = lower(trim(l)) == part
+      if here: seen = true
+    elif here and find(l, "=") > 0 and lower(trim(l[:find(l, "=")])) == key_
+      if line != "": push(out, line)
+      done = true
+      continue
+    end
+    push(out, l)
+  end
+  if not done and line != ""
+    while len(out) > 0 and trim(out[len(out) - 1]) == "": pop(out)
+    if not seen: push(out, "[" + c.t(0) + "]")
+    push(out, line)
+    push(out, "")
+  end
+  ret c.done(write_all(path, join(out, "\r\n")), 5)
+end
+
+fn _console_apis()
+  api("AllocConsole", c => _alloc_console(c))
+  same_result("AttachConsole FreeConsole", 0)
+  api("GetConsoleWindow", c => i64(0))
+  api("GetConsoleMode", _console_mode)
+  api("SetConsoleMode", _set_console_mode)
+  api("GetConsoleScreenBufferInfo", _console_info)
+  api("GetLargestConsoleWindowSize", c => i64(c.win.console.columns | c.win.console.rows << 16) if c.win.console != null else i64(0))
+  api("SetConsoleTextAttribute", c => _console_color(c))
+  api("SetConsoleCursorPosition", c => _console_place(c))
+  api("SetConsoleCursorInfo", c => _console_cursor(c))
+  api("GetConsoleCursorInfo", c => _put_two(c, 1, i64(25) | i64(1) << 32, 1, i64(25) | i64(1) << 32))
+  both("SetConsoleTitle", c => _console_title(c))
+  both("GetConsoleTitle", c => i64(c.out(0, c.win.name, c.i(1))))
+  both("WriteConsole", _write_console)
+  both("ReadConsole", _read_console)
+  both("FillConsoleOutputCharacter", _console_text)
+  api("FillConsoleOutputAttribute", _console_colors)
+  both("WriteConsoleOutput", _console_block)
+  both("ReadConsoleInput", c => _console_input(c, true))
+  both("PeekConsoleInput", c => _console_input(c, false))
+  api("GetNumberOfConsoleInputEvents", c => _console_count(c))
+  api("FlushConsoleInputBuffer", c => _console_forget(c))
+  same_result("SetConsoleCtrlHandler SetConsoleScreenBufferSize SetConsoleWindowInfo SetConsoleActiveScreenBuffer SetCurrentConsoleFontEx GenerateConsoleCtrlEvent", 1)
+  api("GetConsoleProcessList", c => i64(2))
+  api("GetCurrentConsoleFont", c => i64(0))
+end
+
+fn _alloc_console(c Call) i64
+  if c.win.console != null: ret 0
+  c.win.console = open_console(c.win.name, c.win.picture)
+  ret 1
+end
+
+fn _console_color(c Call) i64
+  if c.win.console == null: ret c.error(6)
+  c.win.console.color = c.i(1) & 255
+  ret 1
+end
+
+fn _console_place(c Call) i64
+  k = c.win.console
+  if k == null: ret c.error(6)
+  k.go(min(c.i(1) & 0xFFFF, k.columns - 1), min(c.i(1) >> 16 & 0xFFFF, k.rows - 1))
+  ret 1
+end
+
+fn _console_cursor(c Call) i64
+  if c.win.console == null: ret c.error(6)
+  c.win.console.hide = load(c.p(1) + 4) == 0
+  c.win.console.redraw()
+  ret 1
+end
+
+fn _console_title(c Call) i64
+  if c.win.console != null: rename(c.win.console.w, c.t(0))
+  ret 1
+end
+
+fn _console_count(c Call) i64
+  k = c.win.console
+  if k == null: ret c.error(6)
+  take_console_events(k)
+  store(c.p(1), len(k.keys) + len(k.waiting))
+  ret 1
+end
+
+fn _console_forget(c Call) i64
+  if c.win.console == null: ret c.error(6)
+  c.win.console.keys = new i32[0]
+  c.win.console.waiting = new str[0]
+  ret 1
+end
